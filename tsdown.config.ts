@@ -553,7 +553,6 @@ function shouldAlwaysBundleDependency(id: string): boolean {
   return (
     // Ship the lazy QR renderer without installing its command-line tool and argument parser.
     id === "qrcode" ||
-    // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
     id === "tar" ||
     id.startsWith("tar/") ||
     // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
@@ -642,6 +641,8 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "agents/models-config.runtime": "src/agents/models-config.runtime.ts",
     "agents/tool-images.runtime": "src/agents/tool-images.runtime.ts",
     "infra/device-identity": "src/infra/device-identity.ts",
+    "process/supervisor/service-child-windows-task-launcher":
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
     "config/sessions/session-transcript-reconcile":
       "src/config/sessions/session-transcript-reconcile.ts",
     ...createRootRuntimeProcessBuildEntries(pluginIds),
@@ -680,6 +681,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/runtime/index": "src/plugins/runtime/index.ts",
     "mcp/plugin-tools-serve": "src/mcp/plugin-tools-serve.ts",
     "mcp/openclaw-tools-serve": "src/mcp/openclaw-tools-serve.ts",
+    "mcp/loopback-stdio-bridge": "src/mcp/loopback-stdio-bridge.ts",
   };
 }
 
@@ -1245,42 +1247,50 @@ const configs: UserConfig[] = [
           entry,
           outDir: `dist/${surface}`,
           deps: unifiedDeps,
-          ...(retention && {
-            outputOptions: { codeSplitting: false },
-            plugins: [
-              {
-                name: "openclaw:retained-state-chunks",
-                generateBundle(_options, bundle) {
-                  // Rolldown can retain a disconnected dynamic cycle even with splitting off.
-                  // Keep every facade (including emitted URL targets) and its dependencies.
-                  const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
-                  const live = new Set(
-                    chunks
-                      .filter(
-                        (chunk) => chunk.isEntry || chunk.isDynamicEntry || chunk.facadeModuleId,
-                      )
-                      .map((chunk) => chunk.fileName),
-                  );
-                  for (const name of live) {
-                    const chunk = bundle[name];
-                    if (chunk?.type === "chunk") {
-                      for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
-                        live.add(dep);
-                      }
-                    }
-                  }
-                  for (const chunk of chunks) {
-                    if (!live.has(chunk.fileName)) {
-                      delete bundle[chunk.fileName];
-                      if (chunk.sourcemapFileName) {
-                        delete bundle[chunk.sourcemapFileName];
-                      }
-                    }
-                  }
+          ...(!retention && {
+            treeshake: {
+              moduleSideEffects: [
+                {
+                  test: /[\\/]src[\\/]plugin-sdk[\\/]doctor-migration-plan-adapter\.ts$/u,
+                  sideEffects: false,
                 },
-              } satisfies TsdownPlugin,
-            ],
+              ],
+            },
           }),
+          ...(retention && { outputOptions: { codeSplitting: false } }),
+          plugins: [
+            {
+              name: "openclaw:retained-doctor-chunks",
+              generateBundle(_options, bundle) {
+                const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                const live = new Set(
+                  chunks
+                    .filter(
+                      (chunk) =>
+                        chunk.isEntry ||
+                        (retention && (chunk.isDynamicEntry || chunk.facadeModuleId)),
+                    )
+                    .map((chunk) => chunk.fileName),
+                );
+                for (const name of live) {
+                  const chunk = bundle[name];
+                  if (chunk?.type === "chunk") {
+                    for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                      live.add(dep);
+                    }
+                  }
+                }
+                for (const chunk of chunks) {
+                  if (!live.has(chunk.fileName)) {
+                    delete bundle[chunk.fileName];
+                    if (chunk.sourcemapFileName) {
+                      delete bundle[chunk.sourcemapFileName];
+                    }
+                  }
+                }
+              },
+            } satisfies TsdownPlugin,
+          ],
         },
         false,
       ),

@@ -75,9 +75,6 @@ beforeAll(async () => {
         const authStorage = AuthStorage.inMemory();
         authStorage.setRuntimeApiKey(provider, "synthetic-compaction-key");
         const modelRegistry = ModelRegistry.inMemory(authStorage);
-        // The real system prompt and tools take about 45k tokens, and the checkpoint request
-        // must fit beside them: a 16k window leaves no room for history. 150k usage still
-        // overflows this window.
         return {
           ...resolved,
           model: { ...resolved.model, contextWindow: 128_000 },
@@ -106,7 +103,6 @@ beforeEach(async () => {
 });
 
 async function joinSuspensionWrites() {
-  // A no-config request joins the production FIFO without looking up a session.
   await suspendSession({
     cfg: undefined,
     sessionId: "queue-barrier",
@@ -125,7 +121,6 @@ const expectAbsent = async (file: string) => expect(fs.access(file)).rejects.toT
 
 afterEach(async () => {
   await joinSuspensionWrites();
-  // Worker lease release still needs the fixture's shared-state database.
   await closeAgentDatabases();
   for (const root of tempRoots.dirs) {
     await closeOpenClawStateDatabaseByPathAsync(
@@ -277,7 +272,6 @@ describe("embedded run detached session metadata", () => {
 
   it("suspends the canonical agent selected during prepared-runtime acquisition", async () => {
     const { params, scope } = await createRun(undefined, "main");
-    // Global keys have an explicit owner but no agent prefix to contradict a rebind.
     params.sessionKey = scope.sessionKey = "global";
     const researchScope = {
       agentId: "research",
@@ -326,7 +320,6 @@ describe("embedded run detached session metadata", () => {
           run: async (provider, model) => {
             candidates.push(model);
             if (model === "mock-2") {
-              // No second suspension: only the first candidate's deferred request can flush.
               throw new Error("fallback preparation failed");
             }
             return runEmbeddedAgent({ ...params, provider, model });
@@ -494,7 +487,6 @@ describe("embedded run detached session metadata", () => {
       vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
       runAttempt
         .mockImplementationOnce(async () => {
-          // Recovery starts after the real run owner has prepared portable identity.
           resolveTarget.mockClear();
           return makeEmbeddedRunnerAttempt({
             sessionIdUsed: params.sessionId,
@@ -606,7 +598,6 @@ describe("embedded run detached session metadata", () => {
         expect.soft(loadSessionEntry(scope)?.quotaSuspension).toBeUndefined();
         expect.soft(deferred).toMatchObject([{ sessionId: params.sessionId, agentId: "research" }]);
 
-        // Only one durable run inherits deferral; subsequent direct work still suspends.
         await expect(
           run({ sessionPersistence: "durable", runId: "later-direct-run" }),
         ).rejects.toMatchObject({ reason: "rate_limit" });

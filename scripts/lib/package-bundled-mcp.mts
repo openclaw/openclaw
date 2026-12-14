@@ -2,11 +2,6 @@ import { isRecord } from "./record-shared.mjs";
 
 export const PATCHED_MCP_NAME = "chrome-devtools-mcp";
 export const PATCHED_MCP_CLI = "build/src/bin/chrome-devtools-mcp.js";
-// pnpm patches installed bytes; npm consumers must receive that same runtime.
-// Trusted tooling also qualifies frozen targets. Retain the exact 1.8.0 contract
-// shipped in v2026.9.6 (eb377ac59e6c9fd6c7705028034812becf00271b) until supported
-// release targets no longer pin it; a dependency refresh is not its retirement.
-// Never derive expected hashes from the artifact being checked.
 function mcpFileHashes(hashes: {
   main: string;
   cli: string;
@@ -15,8 +10,9 @@ function mcpFileHashes(hashes: {
   page: string;
   thirdParty: string;
   patchNotice: string;
+  input?: string;
 }): ReadonlyMap<string, string> {
-  return new Map([
+  const files = new Map([
     [PATCHED_MCP_CLI, hashes.cli],
     ["build/src/bin/chrome-devtools-mcp-main.js", hashes.main],
     ["LICENSE", "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"],
@@ -26,6 +22,10 @@ function mcpFileHashes(hashes: {
     ["build/src/third_party/index.js", hashes.thirdParty],
     ["build/src/OPENCLAW_PATCH_NOTICE.md", hashes.patchNotice],
   ]);
+  if (hashes.input) {
+    files.set("build/src/tools/input.js", hashes.input);
+  }
+  return files;
 }
 
 const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
@@ -85,8 +85,9 @@ const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
       snapshot: "21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963",
       notices: "79e0eeaebdc9a605a3a2a51ecfe8da1e0f68df37416e405ba96dd4376a488e64",
       page: "313ce4bfaaea85ab3c57a0bb8f4ad23c093ad33f25407170b2bef6f1654b30b8",
-      thirdParty: "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
-      patchNotice: "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+      thirdParty: "35630b597be9cc96fa9c35700e4a181ea844523bf4ecd400a3aac3c32928e747",
+      patchNotice: "de34b51e24ddabd279d69288855f365d0116b52b000d3cea8d3ddafac14bd54b",
+      input: "e670219eb9982e320e6e47c40e16fcb00edb5df47899f5a11e5558e23f19a5ee",
     }),
   ],
 ]);
@@ -101,10 +102,7 @@ export function isSupportedPatchedMcpVersion(version: unknown): version is strin
   return typeof version === "string" && MCP_FILE_HASHES.has(version);
 }
 
-/** The published MCP bundles contain optional UMD/BiDi imports; exact patches and assets own their artifact contract. */
 export function collectPatchedMcpArtifactErrors({
-  // The node-bootstrap producer checks the current runtime; frozen package
-  // consumers pass their independently checked exact dependency pin.
   declaredVersion = "1.12.0",
   manifest,
   files,

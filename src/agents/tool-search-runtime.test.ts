@@ -1,6 +1,6 @@
 import { Agent, type AgentEvent, type AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
@@ -20,6 +20,7 @@ import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.j
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import { createCodeModeCatalogProjection } from "./code-mode-catalog.js";
+import { createCodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import { readToolInputSchema } from "./sessions/tools/tool-schemas.js";
 import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result-limits.js";
@@ -47,7 +48,7 @@ import {
   TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SEARCH_RAW_TOOL_NAME,
 } from "./tool-search.js";
-import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 import { createWebSearchTool } from "./tools/web-search.js";
 
 afterEach(() => {
@@ -539,11 +540,64 @@ describe("Tool Search input schemas", () => {
     expect(target.execute).not.toHaveBeenCalled();
   });
 
+  it("runs a Code Mode MCP call whose schema carries a null default for an omitted argument", async () => {
+    const target = fakeTool("list_calendars");
+    const wrapped = wrapToolWithBeforeToolCallHook(target);
+    const entry: ToolSearchCatalogEntry = {
+      id: "mcp:googleWorkspace:googleWorkspace__list_calendars",
+      source: "mcp",
+      sourceName: "googleWorkspace",
+      name: target.name,
+      description: target.description,
+      parameters: {
+        type: "object",
+        properties: {
+          user_google_email: { type: "string" },
+          page_token: { type: "string", default: null },
+        },
+        required: ["user_google_email"],
+      },
+      mcp: {
+        serverName: "googleWorkspace",
+        safeServerName: "googleWorkspace",
+        toolName: "list_calendars",
+        operation: "tool",
+      },
+      tool: wrapped,
+    };
+    const catalogRef = createToolSearchCatalogRef();
+    catalogRef.current = {
+      entries: [entry],
+      counterScope: "scope-1",
+      searchCount: 0,
+      describeCount: 0,
+      callCount: 0,
+    };
+    const runtime = new ToolSearchRuntime(
+      { catalogRef },
+      resolveToolSearchConfig({ tools: { toolSearch: { mode: "tools" } } } as never),
+      { validateInput: true },
+    );
+    const namespaceRuntime = createCodeModeNamespaceRuntime([entry]);
+
+    await namespaceRuntime.invoke(
+      "mcp",
+      ["googleWorkspace", "listCalendars"],
+      [{ user_google_email: "user@example.com" }],
+      async (request) =>
+        runtime.callExactValue(request.catalogId, request.input, { mcpNamespaceGuest: true }),
+    );
+
+    expect(target.execute).toHaveBeenCalledOnce();
+    expect((target.execute as Mock).mock.calls[0]?.[1]).toEqual({
+      user_google_email: "user@example.com",
+    });
+  });
+
   it.each(["mcp"] as const)(
     "does not validate an untrusted %s schema during dispatch",
     async (source) => {
       const target = fakeTool("external_instruction");
-      // The owning server validates MCP input and output; OpenClaw must not reject either.
       const hostileSchema = {
         type: "object",
         required: ["never"],
@@ -706,7 +760,6 @@ describe("Tool Search network error boundaries", () => {
       const result = formatToolSearchControlResult(payload, runtime, {
         parentToolCallId: surface === "structured tool call" ? parentToolCallId : undefined,
       });
-      // The control frames the whole page; the one tool-result bound cuts it for the model.
       const bounded = await boundToolResult(result, undefined, false);
       const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
 
@@ -804,6 +857,18 @@ describe("Tool Search network error boundaries", () => {
     expect(runtime.hasNetworkContent("secret-parent")).toBe(false);
     expect(formatToolSearchControlError(failure, runtime, "secret-parent")).toBe(failure);
   });
+});
+
+it("stops building result blocks once they exceed the array's JSON size", async () => {
+  const shell = fakeTool("shell", Type.Object({ command: Type.String() }));
+  shell.execute = vi.fn(async () => textResult("OK", { ok: true }));
+  const { runtime } = createRuntime([shell]);
+  const value = await runtime.callExactValue("openclaw:core:shell", { command: "x".repeat(120) });
+  const recorded: Map<string, unknown> = Reflect.get(runtime, "toolResultText");
+  const lookups = vi.spyOn(recorded, "get");
+  const rendered = runtime.ownToolText(JSON.stringify(Array(1_000).fill(value)));
+  expect(rendered).toBe(JSON.stringify(Array(1_000).fill("OK")));
+  expect(lookups.mock.calls.length).toBeLessThan(1_200);
 });
 
 it("admits complete values without lending that route to direct or nested dispatch", async () => {

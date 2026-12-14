@@ -243,9 +243,9 @@ describe("managed Crabbox", () => {
   });
 
   it("upgrades an old candidate, preserves its distribution, and reuses it offline", async () => {
-    const test = await fixture("0.83.2");
+    const test = await fixture("0.85.0");
     await expect(test.ensure()).resolves.toEqual(test.installed);
-    expect(await fs.readFile(test.candidate, "utf8")).toBe("0.83.2");
+    expect(await fs.readFile(test.candidate, "utf8")).toBe("0.85.0");
     await test.expectFiles({
       "companion-helper": "keep me",
       "crabbox-runtime/manifest.json": '{"runtime":"fixture"}',
@@ -256,11 +256,11 @@ describe("managed Crabbox", () => {
         expect((await fs.stat(path.join(test.directory, name))).mode & 0o111).toBe(0o111);
       }
     }
-    await fs.writeFile(test.binary, "0.85.1");
+    await fs.writeFile(test.binary, "0.85.2");
     test.fetch.mockRejectedValue(new Error("offline"));
     await expect(test.ensure()).resolves.toEqual({
       ...test.installed,
-      version: "0.85.1",
+      version: "0.85.2",
     });
     expect(await test.entries()).toEqual([path.basename(test.directory)]);
   });
@@ -393,8 +393,6 @@ describe("managed Crabbox", () => {
     );
     const cancelled = test.ensure({ signal: controller.signal });
     const cancelledResult = expect(cancelled).rejects.toThrow("caller stopped");
-    // Candidate probes happen before acquisition admission. Cancel only after
-    // this caller joins the held download and subscribes to abandonment.
     await cancellationReady.promise;
     controller.abort(new Error("caller stopped"));
     try {
@@ -519,7 +517,6 @@ describe("managed Crabbox", () => {
         if (url.endsWith("/checksums.txt")) {
           return download(test.checksums);
         }
-        // Retain the SDK's real deadline behavior while replacing only the HTTP transport.
         const deadline = buildTimeoutAbortSignal({ signal, timeoutMs });
         let timer: ReturnType<typeof setTimeout> | undefined;
         let offset = 0;
@@ -628,10 +625,12 @@ describe("Crabbox version admission", () => {
   it.each([
     ["0.83.2", "outdated"],
     ["0.84.0", "outdated"],
-    ["0.85.0", "supported"],
-    ["0.85.0-rc.1", "outdated"],
-    ["0.85.0+build.1", "supported"],
+    ["0.85.0", "outdated"],
+    ["0.85.0+build.1", "outdated"],
+    ["0.85.1-rc.1", "outdated"],
     ["0.85.1", "supported"],
+    ["0.85.1+build.1", "supported"],
+    ["0.85.2", "supported"],
     ["unparseable", "indeterminate"],
     ["0.9007199254740993.0", "indeterminate"],
   ])("classifies %s as %s", async (version, status) => {

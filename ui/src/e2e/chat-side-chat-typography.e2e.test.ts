@@ -70,8 +70,6 @@ suite.define(() => {
       );
       const sideInput = await typography(side.getByRole("textbox"));
       if (width === 390) {
-        // The compact row and multiline Side chat share type and text scaling,
-        // while each layout owns its line height.
         expect(mainInput.size).toBe("17.5px");
         expect(sideInput).toMatchObject({
           family: mainInput.family,

@@ -85,7 +85,6 @@ export function Skills(props: SkillsProps) {
     const value = acceptedReport();
     return receipt?.completion ?? Promise.resolve({ value, error: null });
   });
-  // Toolbar counts and selection stay available outside the inventory's first-load boundary.
   const skills = createMemo(() => props.mutationSkills);
   const readError = () => {
     const outcome = latest(read);
@@ -141,8 +140,7 @@ export function Skills(props: SkillsProps) {
   let opener: HTMLElement | null = null;
   return (
     <>
-      {/* The list stays mounted behind a skill's page, so going back finds it as it was. The
-          wrapper only hides it: the list keeps its own page as the layout owner. */}
+      {}
       <div
         class="skills-list-surface"
         hidden={pageOpen()}
@@ -203,7 +201,7 @@ export function Skills(props: SkillsProps) {
       <Show when={pageOpen()}>
         <SkillPageFocus list={() => list} opener={() => opener}>
           <SettingsPage wide carapace={props.surface === "discovery"}>
-            {/* Library notices and its import dialog also serve a ClawHub skill's page. */}
+            {}
             <Show when={props.surface === "discovery"}>{props.library}</Show>
             <Show when={props.state.skillsDetailKey}>
               {(skillKey) => (
@@ -256,7 +254,6 @@ function SkillPageFocus(props: {
       region.focus();
     }
     return () => {
-      // Back first unhides the retained list; leaving Skills entirely must not move focus.
       queueMicrotask(() => {
         if (!list.isConnected || list.hidden || document.activeElement !== document.body) {
           return;
@@ -288,7 +285,6 @@ function SkillsInventory(props: { skills: SkillStatusEntry[]; view: SkillsProps 
   const visible = createProgressiveList(() => props.skills, { initial: 1, batch: 500 });
   const visibleGroups = createMemo(() => {
     let remaining = visible.items().length;
-    // Reveal one grouped prefix so adding earlier rows never moves a later heading.
     return groups().flatMap((group) => {
       const count = Math.min(remaining, group.skills.length);
       remaining -= count;

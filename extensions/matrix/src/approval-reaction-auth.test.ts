@@ -1,4 +1,3 @@
-// Matrix tests cover approval reaction auth behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { isMatrixApprovalReactionAuthorizedSender } from "./approval-reaction-auth.js";

@@ -69,7 +69,6 @@ async function stopSocketServer({
   receiver,
   socketServer,
 }: Awaited<ReturnType<typeof createSocketServer>>) {
-  // Bolt stop resolves before the SDK's close handshake and timer cleanup.
   const disconnected = new Promise<void>((resolve) => {
     receiver.client.once("disconnected", resolve);
   });

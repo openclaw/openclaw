@@ -187,7 +187,6 @@ export function createGatewayStartupTrace(
     ];
     recordGatewayRestartTraceSpan(`restart.ready.${name}`, durationMs, totalMs, metrics);
     if (logEnabled || (serviceOutcome && durationMs >= 250)) {
-      // Bootstrap steps are replayed later; current memory would misattribute their peak.
       const memory = name.startsWith("process.bootstrap.")
         ? ""
         : ` ${formatGatewayStartupMemoryUsage()}`;

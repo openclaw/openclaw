@@ -1,27 +1,21 @@
-// Owns path spelling for containment decisions: every root and candidate compared for
-// "is this inside an allowed folder" resolves through the same function.
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode, isMissingPathError } from "./errno.js";
 import { isPathInside } from "./path-guards.js";
 
-/** Why a path has no canonical spelling; callers treat all of these as outside. */
 type UncanonicalReason = "parent-after-missing" | "unreadable" | "link-loop";
 
 export type ContainmentPath =
   | {
       kind: "resolved";
       path: string;
-      /** First dangling symlink followed on the way; the target it names does not exist yet. */
       danglingLink?: string;
     }
   | { kind: "unresolved"; reason: UncanonicalReason; prefix: string };
 
 const MAX_DANGLING_LINK_HOPS = 32;
 
-// One walk serves sync and async callers: it yields filesystem probes and the driver answers
-// them, so both entry points share every rule below.
 type Probe = { op: "realpath" | "readlink" | "lstat"; path: string };
 type ProbeResult = { ok: true; value: string } | { ok: false; error: unknown };
 
@@ -53,7 +47,6 @@ function* walkForContainment(
     }
     const link = yield { op: "readlink", path: prefix };
     if (link.ok) {
-      // A dangling link: continue from the location it names, keeping the unresolved suffix.
       if (hops <= 0) {
         return { kind: "unresolved", reason: "link-loop", prefix };
       }
@@ -72,8 +65,6 @@ function* walkForContainment(
   return { kind: "unresolved", reason: "unreadable", prefix: root };
 }
 
-// Native realpath(3) resolves ".." after each link the way the kernel does; Node's JS
-// fs.realpath normalizes the string first, which would fold "link/.." lexically.
 function realpathNative(target: string): Promise<string> {
   return new Promise((resolve, reject) => {
     fs.realpath.native(target, (error, resolved) => (error ? reject(error) : resolve(resolved)));
@@ -110,15 +101,6 @@ async function answerAsync(probe: Probe): Promise<ProbeResult> {
   }
 }
 
-/**
- * Canonicalizes a path to where the kernel would land, through its longest existing prefix.
- *
- * ".." is never folded lexically: the kernel resolves it inside existing prefixes, and a ".."
- * after a missing segment has no canonical meaning until that segment exists (it could become a
- * symlink). Only definite absence falls back to a parent. A dangling symlink is followed through
- * its stored target, so the result names the location a create or read would actually reach; an
- * unreadable or looping prefix has no knowable target and is reported instead of guessed.
- */
 export async function canonicalizeForContainment(candidate: string): Promise<ContainmentPath> {
   const walk = walkForContainment(candidate, MAX_DANGLING_LINK_HOPS);
   let step = walk.next();
@@ -128,7 +110,6 @@ export async function canonicalizeForContainment(candidate: string): Promise<Con
   return step.value;
 }
 
-/** Synchronous counterpart for callers whose surrounding contract is synchronous. */
 function canonicalizeForContainmentSync(candidate: string): ContainmentPath {
   const walk = walkForContainment(candidate, MAX_DANGLING_LINK_HOPS);
   let step = walk.next();
@@ -138,34 +119,26 @@ function canonicalizeForContainmentSync(candidate: string): ContainmentPath {
   return step.value;
 }
 
-/** Canonical spelling for containment, or undefined when it cannot be known safely. */
 export async function realpathViaExistingPrefix(candidate: string): Promise<string | undefined> {
   const resolved = await canonicalizeForContainment(candidate);
   return resolved.kind === "resolved" ? resolved.path : undefined;
 }
 
-/** Synchronous counterpart of `realpathViaExistingPrefix`. */
 export function realpathViaExistingPrefixSync(candidate: string): string | undefined {
   const resolved = canonicalizeForContainmentSync(candidate);
   return resolved.kind === "resolved" ? resolved.path : undefined;
 }
 
-/** Canonical root spelling; configured roots are trusted, so ".." folds lexically first. */
 export async function canonicalizeContainmentRoot(root: string): Promise<string> {
   const resolved = path.resolve(root);
   return (await realpathViaExistingPrefix(resolved)) ?? resolved;
 }
 
-/** Synchronous counterpart of `canonicalizeContainmentRoot`, for trusted recorded paths. */
 export function canonicalizeContainmentRootSync(root: string): string {
   const resolved = path.resolve(root);
   return realpathViaExistingPrefixSync(resolved) ?? resolved;
 }
 
-/**
- * Re-spells a candidate under the caller's own spelling of root when both canonicalize to a
- * containing pair, so lexical checks that follow (and alias-escape walks) see one spelling.
- */
 export async function respellUnderRoot(
   root: string,
   candidate: string,

@@ -8,12 +8,10 @@ import type { JsoncAst, JsoncEntry, JsoncValue } from "./ast.js";
 
 const MAX_PARSE_DEPTH = 256;
 
-// parseTree allocates before our depth check; cap source bytes to bound that allocation.
 export const MAX_JSONC_INPUT_BYTES = 16 * 1024 * 1024;
 
 type LineForOffset = (offset: number) => number;
 
-/** jsonc-parser's findNodeAtLocation picks the first duplicate key; this picks the effective last one. */
 export function findEffectiveJsoncNode(
   root: JsoncParserNode,
   path: readonly (string | number)[],
@@ -62,9 +60,7 @@ export function parseJsonc(raw: string): JsoncAst & { oversizedInputBytes?: numb
   ) {
     try {
       root = nodeToJsoncValue(tree, lineForOffset, 0);
-    } catch {
-      // Depth-limited values remain unaddressable; raw bytes are retained.
-    }
+    } catch {}
   }
 
   return { kind: "jsonc", raw, root };

@@ -1,10 +1,3 @@
-/**
- * Guarded ClawHub tracking publication through install, untrack and rollback.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/clawhub-write-main-thread-measure.ts
- * --owner selects a prepared baseline owner; alternate baseline/candidate processes.
- * --delay-ms injects equal latency into sync and async content writes.
- * --allocations samples allocations separately from untraced CPU/timing passes.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";

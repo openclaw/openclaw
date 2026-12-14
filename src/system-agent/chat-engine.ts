@@ -83,7 +83,6 @@ export type SystemAgentChatTurnOptions = {
 
 export type SystemAgentChatEngineOptions = {
   readonly verifiedInference?: SystemAgentVerifiedInferenceBinding;
-  /** Prepare a real inference binding only when conversational work needs it. */
   prepareInference?: () => Promise<SystemAgentVerifiedInferenceBinding>;
   yes?: boolean;
   deps?: SystemAgentCommandDeps;
@@ -146,8 +145,6 @@ export class SystemAgentChatEngine {
       return null;
     }
     const operation = this.recordCreateAgentRequester(proposal.operation);
-    // Request provenance participates in approval identity, but reading the
-    // operator projection must not transfer ownership of a host-seeded plan.
     const described = this.pendingDescription
       ? { ...proposal, description: this.pendingDescription }
       : proposal;
@@ -163,7 +160,6 @@ export class SystemAgentChatEngine {
     terminalStatus?: "expired" | "cancelled",
   ): Promise<SystemAgentChatReply | null> {
     return await this.enqueueTurn(async () => {
-      // Approval consumes pending state before applying. Retain its host-owned provenance.
       const exactConfig = this.pendingExactConfig;
       const reply = await resolveOperatorApprovalDecision<SystemAgentChatReply>({
         decision,
@@ -219,17 +215,12 @@ export class SystemAgentChatEngine {
     }
   }
 
-  /**
-   * Project the live interaction onto a rejoin reply so a reconnecting
-   * client can answer the wizard or pending approval this session still awaits.
-   */
   decorateRejoinReply(reply: SystemAgentChatReply): SystemAgentChatReply {
     return this.decorateReply(reply);
   }
 
   async handle(text: string, options?: SystemAgentChatTurnOptions): Promise<SystemAgentChatReply> {
     return await this.enqueueTurn(async () => {
-      // Handle the whole paste before wizard, approval, or model dispatch.
       const explanation = !this.options.operatorApprovalOnly && explainPastedSystemAgentError(text);
       if (explanation) {
         return this.completeTurn(
@@ -529,7 +520,6 @@ export class SystemAgentChatEngine {
       uiContext,
       this.inferenceRuntime.session.templateResult,
     );
-    // The runtime already owns recovery; a terminal failure must not start another inference turn.
     const runTurn = () =>
       agentTurn({
         input: loopInput,
@@ -577,8 +567,6 @@ export class SystemAgentChatEngine {
     if (!exactConfig) {
       await this.requireVerifiedInference();
     }
-    // All inputs (typed commands and tool directives) enter
-    // here before any wizard or handoff starts.
     if (this.options.operatorApprovalOnly && isSystemAgentNavigationOperation(recordedOperation)) {
       return {
         text: SYSTEM_AGENT_OPERATOR_NAVIGATION_HANDOFF,
@@ -649,8 +637,6 @@ export class SystemAgentChatEngine {
         (recordedOperation.kind === "plugin-install" && recordedOperation.capabilityReview))
     ) {
       this.clearPendingProposals();
-      // Validate through the executor before staging; delegated handoff copy must
-      // not turn a forbidden operation into an approvable proposal.
       const proposal = await executeSystemAgentOperation(recordedOperation, capture, {
         approved: false,
         operatorApprovalOnly: this.options.operatorApprovalOnly,

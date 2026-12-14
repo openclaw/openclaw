@@ -1,5 +1,4 @@
 import type { DoctorSessionSqliteIssue } from "../infra/session-sqlite-migration-issues.js";
-/** Manifest-owned redirection of verified redundant archive references. */
 import {
   HISTORICAL_IMPORT_REASON,
   migrationMoveKey,
@@ -11,7 +10,6 @@ import {
   type SessionSqliteMigrationTargetInput,
 } from "../infra/session-sqlite-migration-manifest.js";
 
-/** Publish settlement-verified replacements without removing any run's rollback coverage. */
 export function coalesceSessionSqliteArchiveReferences(
   replacements: ReadonlyMap<string, SessionSqliteMigrationMove>,
   runs: readonly ActiveSessionSqliteMigrationRun[],
@@ -66,7 +64,6 @@ export function coalesceSessionSqliteArchiveReferences(
             };
           }
           const moveKey = migrationMoveKey(move);
-          // Keep acknowledgment after explicit session deletion; never resurrect coalesced history.
           if (moves.get(moveKey)?.artifact?.reason !== HISTORICAL_IMPORT_REASON) {
             moves.set(moveKey, move);
           }

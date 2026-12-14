@@ -116,8 +116,6 @@ async function createContainerSandboxBackend(
       const boundEngine = podmanTarget
         ? { ...bindPodmanSandboxEngine(podmanTarget), stateGuard }
         : configuredEngine;
-      // Allocation pins the generation under its lifecycle lock; never rediscover it
-      // by reusable name after another admission or recreation can acquire the lock.
       phases.mark("attempt.setup.sandbox.backend.mount_snapshot");
       const containerOnlyMounts = await resolveSandboxContainerOnlyMounts({
         engine: boundEngine,
@@ -131,7 +129,6 @@ async function createContainerSandboxBackend(
       assertCurrent();
       phases.mark("attempt.setup.sandbox.backend.handle");
       const { workdir: defaultWorkdir, env: configuredEnv, image } = params.cfg.docker;
-      // Read-only workspaces retain writable temp owned by the container lifecycle.
       const tempDir =
         params.cfg.workspaceAccess === "ro"
           ? "/tmp"
@@ -233,18 +230,13 @@ async function createContainerSandboxBackend(
             }
             argv.push("--env-file", envFile.path);
             if (githubProfileDir) {
-              // The host launcher supplies values privately; the engine reads them by name.
               argv.push(
                 ...Object.keys(CLEARED_GITHUB_CREDENTIALS).flatMap((name) => ["--env", name]),
               );
             }
-            // Apply the staged prepend only after login profile sourcing; direct PATH
-            // injection can break the container engine's initial executable lookup.
             const pathExport = prependPath
               ? 'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; '
               : "";
-            // Only implicit scratch variables may fall back. Check as the container UID,
-            // not the Gateway user, without another engine exec or changing the mount.
             const defaults = (["TMPDIR", "TMP", "TEMP"] as const).filter(
               (key) => configuredEnv?.[key] === undefined && requestedEnv[key] === undefined,
             );
@@ -261,10 +253,7 @@ async function createContainerSandboxBackend(
                 : "";
             const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
             stripGatewayAllocatorEnv(hostEnv);
-            // The engine copies the script from its own environment; multi-line values
-            // cannot travel through the env file.
             argv.push("--env", SHELL_SCRIPT_ENV);
-            // Use absolute path for sh to avoid dependency on PATH resolution during exec.
             argv.push(
               containerId,
               "/bin/sh",
@@ -322,8 +311,6 @@ async function createContainerSandboxBackend(
                 if (result.code === 0) {
                   return result;
                 }
-                // A fresh authorized request may already have restarted the same ID.
-                // Preserve the old lifetime's confirmed termination across either await.
                 if (
                   wasTerminated() ||
                   (await containerHasTerminated(boundEngine, containerId, command.signal)) ||
@@ -529,7 +516,6 @@ function createContainerSandboxBackendManager(
         : bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target))
       : engine;
   return {
-    // The registry owner holds runtime admission, the entry lock, and allocation's lifecycle queue.
     async stopRuntime(entry, assertCurrent, prepareCurrent) {
       const target = resolveTarget(entry);
       await validateSandboxContainerEngineTarget(engine, target);
@@ -585,9 +571,7 @@ function createContainerSandboxBackendManager(
               actualConfigLabel = inspected || actualConfigLabel;
             }
           }
-        } catch {
-          // ignore inspect failures
-        }
+        } catch {}
       }
       const sandboxCfg = resolveSandboxConfigForAgent(config, agentId);
       const configuredImage =
@@ -606,9 +590,7 @@ function createContainerSandboxBackendManager(
             const normalizeImageId = (value: string) => value.trim().replace(/^sha256:/u, "");
             configLabelMatch = normalizeImageId(actualImageId) === normalizeImageId(result.stdout);
           }
-        } catch {
-          // Keep the name comparison result when image inspection fails.
-        }
+        } catch {}
       }
       return {
         running: state.running,

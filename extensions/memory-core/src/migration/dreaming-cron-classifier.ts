@@ -16,7 +16,6 @@ type DreamingCronIdentifiers = Pick<
 
 export type DreamingCronKind = "declared" | "legacy" | "phase" | "ambiguous";
 
-/** Doctor owns historical recognition; runtime may use the result only for diagnosis. */
 export function classifyDreamingCronJob(
   raw: Record<string, unknown>,
   constants: DreamingCronIdentifiers,
@@ -48,7 +47,6 @@ export function classifyDreamingCronJob(
     ],
   ] as const) {
     if (description?.includes(tag)) {
-      // A retained phase tag cannot authorize replacing an operator-authored prompt.
       if (token !== event && token !== constants.MEMORY_DREAMING_SYSTEM_EVENT_TEXT) {
         return "ambiguous";
       }

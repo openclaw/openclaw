@@ -50,7 +50,6 @@ const qaSharedFlowPreparationActions = [
   { call: "waitForTransportReady", args: [{ ref: "env" }, 60_000] },
   { resetTransport: true },
 ] as const;
-// The DSL branch value is an action array, never a callable JavaScript `then`.
 const qaSharedFlowPositiveBranch = ["th", "en"].join("");
 
 function sendSharedFlowMarker(marker: string) {

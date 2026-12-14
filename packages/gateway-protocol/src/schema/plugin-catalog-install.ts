@@ -12,8 +12,6 @@ export const PluginCatalogOfficialInstallSchema = closedObject({
   pluginId: NonEmptyString,
 });
 
-// Branches stay named schemas: the Swift generator only emits discriminated
-// unions whose branches resolve to registered types (see PluginsSessionActionResult).
 export const PluginCatalogInstallActionSchema = Type.Union([
   PluginCatalogClawHubInstallSchema,
   PluginCatalogOfficialInstallSchema,

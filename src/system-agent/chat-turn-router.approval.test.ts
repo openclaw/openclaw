@@ -560,7 +560,6 @@ describe("SystemAgentChatEngine approval", () => {
         return setupResult();
       });
       if (!valid) {
-        // Flip only after the write: preflight succeeds, but hatching must not.
         const validSnapshot = mocks.readConfigFileSnapshot.getMockImplementation()!;
         mocks.readConfigFileSnapshot.mockImplementation(async () => {
           const snapshot = await validSnapshot();
@@ -622,8 +621,6 @@ describe("SystemAgentChatEngine approval", () => {
     await engine.handle("change the model");
     const declined = await engine.handle("no thanks");
 
-    // The host consumes the registered hash without giving the model another
-    // turn that could recreate the declined operation.
     expect(proposalRef?.current).toBeUndefined();
     expect(engine.getPendingOperatorProposal()).toBeNull();
     expect(declined.text).toContain("Skipped");

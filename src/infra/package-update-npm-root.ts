@@ -14,7 +14,6 @@ import {
 } from "./package-update-integrity.js";
 import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 
-/** The retained package link owns this baseline; its checkout remains operator-owned. */
 async function captureNpmLinkedGitRecovery(
   packageRoot: string,
   link: Extract<PackageRootIntegrityFingerprint, { kind: "link" }>,
@@ -79,37 +78,26 @@ export async function createNpmPackageRootLinkLifecycle(params: {
     async acquire(): Promise<{ acquired: true } | { acquired: false; error: string }> {
       await fs.rename(params.liveRoot, params.backupRoot);
       try {
-        // Only the moved entry can establish ownership of the retained link.
         await assertUnchanged(params.backupRoot);
         return { acquired: true };
       } catch (error) {
-        // A mismatch already disproves ownership. Do not compensate into a
-        // live path where another package publisher may now be writing.
         return {
           acquired: false,
           error: `Npm package link backup refused: ${formatErrorMessage(error)}; moved entry retained at ${params.backupRoot}; inspect it before manual recovery`,
         };
       }
     },
-    /**
-     * `obsolete` means the filesystem refused to remove the link this update
-     * moved aside and that link is still in place. A changed, missing, or
-     * unreadable entry is not classified.
-     */
     async retire(assertCurrent = () => {}): Promise<{ message: string; obsolete: boolean } | null> {
       let removalAttempted = false;
       try {
         assertCurrent();
         await assertUnchanged(params.backupRoot);
-        // This observation does not exclude concurrent writers. Non-recursive
-        // removal protects a substituted directory and the external checkout.
         assertCurrent();
         removalAttempted = true;
         await fs.unlink(params.backupRoot);
         return null;
       } catch (error) {
         assertCurrent();
-        // A substituted entry also refuses unlink; only the same link is obsolete.
         const obsolete =
           removalAttempted &&
           (await assertUnchanged(params.backupRoot).then(
@@ -126,12 +114,6 @@ export async function createNpmPackageRootLinkLifecycle(params: {
   };
 }
 
-/**
- * A directory cannot be renamed over a link, so replacing npm's package link
- * leaves the package path empty between two renames. An updater killed there
- * leaves the link under its backup name. The checkout that link names puts it
- * back before its next update judges the destination; a dry run only finds it.
- */
 export async function restoreInterruptedNpmPackageRootLink(
   globalRoot: string,
   liveRoot: string,
@@ -140,14 +122,11 @@ export async function restoreInterruptedNpmPackageRootLink(
 ): Promise<string | undefined> {
   const names = await fs.readdir(globalRoot).catch((error: unknown) => ignoreMissingPath(error));
   const owner = await fs.realpath(checkout);
-  // Only the name the swap gives a live backup; a retired "-" name is obsolete.
   for (const name of (names ?? []).filter((entry) =>
     /^\.openclaw\.package-backup-\d+-\d+$/u.test(entry),
   )) {
     const backup = path.join(globalRoot, name);
-    // An entry removed since the listing matches nothing.
     const entry = await fs.lstat(backup).catch((error: unknown) => ignoreMissingPath(error));
-    // A link to another checkout, or an old package directory, is not this installation.
     if (entry?.isSymbolicLink() && (await fs.realpath(backup).catch(() => null)) === owner) {
       if (!dryRun) {
         await fs.rename(backup, liveRoot);
@@ -158,7 +137,6 @@ export async function restoreInterruptedNpmPackageRootLink(
   return undefined;
 }
 
-/** Verify retained recovery material before replacing the candidate. */
 export async function verifyRetainedNpmRootRecovery(
   params: {
     root: string;

@@ -8,7 +8,6 @@ type McpAppUnmountKey = string | readonly string[];
 
 const registeredTargets = new Set<McpAppUnmountTarget>();
 
-/** Each mounted App owns its registration until its rendering owner disposes. */
 export function registerMcpAppUnmountTarget(target: McpAppUnmountTarget): () => void {
   registeredTargets.add(target);
   return () => {
@@ -23,7 +22,6 @@ export function findMcpAppUnmountTargets(roots: Iterable<ParentNode>): McpAppUnm
   );
 }
 
-/** Keeps rendered DOM and owner state together until one coalesced MCP teardown completes. */
 export function createMcpAppUnmountGate<Value = unknown>(invalidate?: () => void) {
   let renderedKey: McpAppUnmountKey | null = null;
   let renderedValue: Value;
@@ -49,7 +47,6 @@ export function createMcpAppUnmountGate<Value = unknown>(invalidate?: () => void
     const restarting = restartTargets;
     if (restarting) {
       restartTargets = null;
-      // Restart only torn-down views that survived the owning renderer's commit.
       const restart = () => {
         for (const target of restarting) {
           if (target.isConnected) {

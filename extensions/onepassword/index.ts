@@ -40,8 +40,6 @@ export default definePluginEntry({
     };
     const grants = api.runtime.state.openKeyedStoreV2<StandingGrant>({
       namespace: "grants",
-      // Evicting the oldest grant is fail-closed: that agent must approve again.
-      // Keep enough room for 32 agents holding every registered slug.
       maxEntries: MAX_STANDING_GRANTS,
       overflowPolicy: "evict-oldest",
     });

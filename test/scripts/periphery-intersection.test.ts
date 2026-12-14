@@ -120,7 +120,6 @@ async function resolve(env = producerOutputs, artifacts = reports, head = "curre
     {
       rest: { actions },
       paginate: async (route: unknown, params: unknown) => {
-        // The upload receipts are available even if the jobs listing has no producer rows.
         if (route === actions.listJobsForWorkflowRun) {
           return [];
         }

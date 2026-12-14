@@ -235,7 +235,6 @@ describe("SystemAgentChatEngine operations", () => {
       };
       let authReads = 0;
       vi.spyOn(authStore, "loadAuthProfileStoreForRuntimeAsync").mockImplementation(async () => {
-        // Without stable identity, rotate only at the fourth (persistent-apply) guard.
         if (++authReads === 4 && !stableIdentity) {
           rotate();
         }

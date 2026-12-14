@@ -7,7 +7,6 @@ import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi, type MockInstance } from "vitest";
-// Route tests mock the public facade in shared workers; exercise the real owners here.
 import {
   clickChromeMcpCoords,
   clickChromeMcpElement,
@@ -672,7 +671,6 @@ describe("chrome MCP page parsing", () => {
         },
       });
       first.client.close = vi.fn(async () => {
-        // Model a tools/list reply arriving while SDK close waits for its child to exit.
         lateCleanup ??= refreshChromeMcpCleanupProcess(first)
           .catch(() => {})
           .then(() => original.owner.close(first));
@@ -755,13 +753,9 @@ describe("chrome MCP page parsing", () => {
     mockCleanupProcesses({
       platform: "linux",
       listProcesses: vi.fn(async () =>
-        [
-          processSnapshot(123, 1),
-          // 124 reparented before the snapshot; 125 remains its child. An exited
-          // child is simply absent. Neither can become owned through stale ancestry.
-          processSnapshot(124, 999),
-          processSnapshot(125, 124),
-        ].filter(({ pid }) => alive.has(pid)),
+        [processSnapshot(123, 1), processSnapshot(124, 999), processSnapshot(125, 124)].filter(
+          ({ pid }) => alive.has(pid),
+        ),
       ),
       killProcess,
     });
@@ -1317,8 +1311,6 @@ describe("chrome MCP page parsing", () => {
       ...fakeTarget,
       url: "https://slow-site.example",
     });
-    // Suppress unhandled-rejection detection: navPromise rejects during timer
-    // advancement, before the expect below attaches its handler.
     void navPromise.catch(() => {});
 
     await vi.advanceTimersByTimeAsync(25_001);
@@ -1544,7 +1536,6 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
       expect(session.routing!.snapshotsByTarget.has(target.targetId)).toBe(false);
       url = "https://page-1.example";
       documentId = "root";
-      // Admit the screenshot's initial document, then replace it during the capture.
       moveDuringCapture = false;
       moveDuringScreenshot = true;
       await expect(capture()).rejects.toThrow("Snapshot document changed");

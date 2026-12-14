@@ -14,7 +14,6 @@ const CAPABILITY_CATALOG_FAMILIES = [
 export const capabilityCatalogFamilies: readonly (typeof CAPABILITY_CATALOG_FAMILIES)[number]["family"][] =
   CAPABILITY_CATALOG_FAMILIES.map(({ family }) => family);
 
-/** Materialize one registration without copying its descriptor or invoking provider operations. */
 export function resolveCapabilityProviderRegistration<T extends { id: string }>(
   entry: T | ((context: PluginCapabilityCatalogHostContext) => T),
   resolveContext: (() => PluginCapabilityCatalogHostContext) | undefined,
@@ -35,14 +34,12 @@ export function resolveCapabilityProviderRegistration<T extends { id: string }>(
   return provider;
 }
 
-/** Validate the declared public surface without copying provider objects or their hidden methods. */
 export function resolvePluginCapabilityCatalog(
   module: unknown,
   context: PluginCapabilityCatalogHostContext,
 ): PluginCapabilityCatalog {
   const entry = unwrapDefaultModuleExport(module);
   if (typeof entry === "function") {
-    // Catalog results contain registrations whose callbacks retain their setup inventory's lifetime.
     getPluginValueInstance(entry)?.admitFactory(
       // SAFETY: The checked callable accepts catalog host context; its unknown result is validated below.
       entry as (context: PluginCapabilityCatalogHostContext) => unknown,
@@ -78,7 +75,6 @@ export function resolvePluginCapabilityCatalog(
       throw new Error(`${family} must contain complete provider descriptors`);
     }
   }
-  // Retain the objects so hidden methods and registrar-bound identity survive.
   // SAFETY: every family and required descriptor field/method was checked above.
   return catalog as PluginCapabilityCatalog;
 }

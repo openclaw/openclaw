@@ -81,7 +81,6 @@ export function seedSessionActorOutcomeTransferEntry(
   fixture: Pick<ReturnType<typeof createSessionCompoundWorkerFixture>, "database" | "scope">,
   bytes = SQLITE_WORKER_MAX_MESSAGE_BYTES + 1024,
 ): void {
-  // Transfer coverage needs a genuinely oversized result, not copied history indexes.
   runSqliteImmediateTransactionSync(fixture.database.db, () =>
     writeSessionEntry(fixture.database, fixture.scope.sessionKey, {
       sessionId: fixture.scope.sessionId,
@@ -166,7 +165,6 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
       }
       return;
     }
-    // Preserve real admission exchanges while their native caller blocks on this isolate.
     admission.port.postMessage(
       received,
       received.port instanceof MessagePort ? [received.port] : [],
@@ -211,7 +209,6 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
         isRecord(evidence) && evidence.kind === "committed",
         "Actor acknowledgement has no native committed outcome",
       );
-      // The worker's native receipt is the typed outcome; the command reply carries only failure.
       let committed = evidence as Extract<Outcome, { kind: "committed" }>;
       if (admissionReference) {
         committed = restoreSessionActorCommittedOutcome(

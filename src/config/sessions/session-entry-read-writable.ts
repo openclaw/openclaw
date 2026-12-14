@@ -27,7 +27,6 @@ import {
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Preserve logical lookup and writable open semantics on the canonical file-backed actor. */
 export async function readSessionEntryInWorker(
   input: SessionEntryReadScope,
   assertCallerCurrent: () => void = () => {},

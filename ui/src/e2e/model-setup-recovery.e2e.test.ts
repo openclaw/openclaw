@@ -1,4 +1,3 @@
-// Control UI tests cover local-provider recovery against a mocked Gateway.
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -65,7 +64,6 @@ suite.define(() => {
         await button(dialog, "Close").click();
         await expectCount(page.locator(".model-setup-discovery"), 1);
         await expect.poll(() => signIn.isDisabled()).toBe(outcome === "uncertain");
-        // Catalog sign-in cannot start a replacement attempt while the activation may commit.
         const catalogConnect = page.locator("[data-models-catalog-provider] button").first();
         await catalogConnect.waitFor({ state: "attached" });
         expect(await catalogConnect.isDisabled()).toBe(outcome === "uncertain");
@@ -101,7 +99,6 @@ suite.define(() => {
       await expect.poll(() => gateway.getRequests(rpc.detect).then((r) => r.length)).toBe(1);
       expect(await page.getByRole("button", { name: "Check model" }).count()).toBe(0);
 
-      // A catalog sign-in on the same page selects the agent's model.
       await gateway.setMethodResponse(
         rpc.detect,
         makeDetection({ configuredModel: "openai/gpt-5", setupComplete: true }),
@@ -122,7 +119,6 @@ suite.define(() => {
         const modelRef = "lmstudio/qwen3-8b-instruct";
         const config = {
           agents: { defaults: { model: modelRef } },
-          // LM Studio persists this non-secret placeholder for local, unauthenticated access.
           models: {
             providers: {
               lmstudio: {
@@ -171,7 +167,6 @@ suite.define(() => {
               configuredModel: modelRef,
               setupComplete: true,
             }),
-            // models.probe intentionally sanitizes raw connection errors.
             "models.probe": {
               provider: "lmstudio",
               status: "unknown",
@@ -192,7 +187,7 @@ suite.define(() => {
         await button(selectedModel, "Test access: Studio Models").click();
         await selectedModel
           .locator(".model-providers__probe-summary")
-          .getByText("Access failed", { exact: true })
+          .getByText("Access check failed", { exact: true })
           .waitFor();
         await page
           .getByRole("alert")

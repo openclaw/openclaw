@@ -8,7 +8,6 @@ export interface DeepInfraSurfaceModel {
   tags: string[];
   contextWindow?: number;
   maxTokens?: number;
-  // Wire format mirrors deepapi/agent_models_api.AgentOpenAIModelsOut.
   pricing: {
     input_tokens?: number;
     output_tokens?: number;
@@ -37,11 +36,6 @@ export const DEEPINFRA_IMAGE_FALLBACK_MODELS = [
   "stabilityai/sdxl-turbo",
 ] as const;
 
-// tts — Kokoro first so the shipped default voice (af_bella) pairs with
-// the chosen default model; the rest are alternative TTS providers
-// currently served by DeepInfra. Qwen3-TTS / chatterbox-turbo / csm-1b
-// each require their own voice; they ship as discoverable alternatives,
-// not the implicit default.
 export const DEEPINFRA_TTS_FALLBACK_MODELS = [
   "hexgrad/Kokoro-82M",
   "Qwen/Qwen3-TTS",

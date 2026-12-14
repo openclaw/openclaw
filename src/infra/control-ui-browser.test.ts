@@ -50,7 +50,6 @@ beforeEach(async () => {
   vi.stubEnv("NODE_ENV", "development");
   mockProcessPlatform("darwin");
   const consoleStat = await fs.stat(fileURLToPath(import.meta.url));
-  // Model the Mac console user independently of the native test host.
   Object.defineProperty(process, "getuid", { configurable: true, value: () => 501 });
   consoleStat.uid = 501;
   vi.spyOn(fs, "stat").mockResolvedValue(consoleStat);
@@ -248,7 +247,6 @@ it.each(["unknown-html", "unsupported-html"])(
       },
     });
     readOs.mockImplementation(async (_command: string, args: string[]) => ({
-      // Execute the actual JXA program against fixed native-boundary responses.
       stdout: runInNewContext(args.at(-1)!, {
         $: bridge,
         ObjC: {

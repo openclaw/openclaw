@@ -175,6 +175,5 @@ const msTeamsNativeApprovalCapability = createApproverRestrictedNativeApprovalCa
 
 export const msTeamsApprovalCapability: ChannelApprovalCapability = {
   ...msTeamsNativeApprovalCapability,
-  // Preserve implicit same-chat authorization when no explicit approvers exist.
   authorizeActorActionAsync: async (params) => msTeamsApprovalAuth.authorizeActorAction?.(params),
 };

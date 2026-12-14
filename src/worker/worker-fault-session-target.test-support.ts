@@ -46,7 +46,6 @@ export async function bindWorkerFixtureTurnSource(
       return;
     }
     lifetime.abort();
-    // Placement settlement or fixture database close owns the durable claim.
     releaseAgentRunDelegatedAuthority(authority);
     await assertCurrent.release();
   };
@@ -63,7 +62,6 @@ export async function bindWorkerFixtureTurnSource(
       modelRef &&
       createWorkerModelObserver({ sessionId: claim.sessionId, runId: claim.runId, ...modelRef }),
     inference,
-    // Fault scenarios start with admitted input and exercise later transport failures.
     admitTurn: async (_request, assertAdmissionCurrent, recordApproval) => {
       assertAdmissionCurrent();
       recordApproval();

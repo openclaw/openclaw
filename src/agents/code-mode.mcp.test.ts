@@ -209,7 +209,6 @@ describe("Code Mode MCP namespace", () => {
   });
 
   it("preserves native MCP results through bundled materialization and the guest namespace", async () => {
-    // SessionMcpRuntime retains its published v1 result shapes during the deprecation window.
     const success: LegacyCallToolResult = {
       content: [
         {
@@ -624,7 +623,6 @@ describe("MCP declaration consumers", () => {
     expect(targets.every((target) => vi.mocked(target.execute).mock.calls.length === 1)).toBe(true);
     expect(value.file.content).toBe(value.api.header);
     expect(value.file.bytes).toBe(Buffer.byteLength(value.file.content));
-    // Compile real accepted calls against the advertised header, not a parallel expected renderer.
     const fileName = "/mcp-declaration-consumer.ts";
     const source = `${value.file.content}\n${calls.join(";\n")};
 // @ts-expect-error Dictionary values are strings.

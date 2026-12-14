@@ -45,8 +45,7 @@ const { registry, greeting } = vi.hoisted(() => ({
   greeting: vi.fn(async () => {}),
 }));
 // mock-isolation: Only the external registry's verified bytes/trust and the subsequent
-// greeting model call are fixed. Tool, engine, approval store, installer, config,
-// workspace, ordinary admission and session finalization use their production owners.
+
 vi.mock("../../templates/clawhub-source.js", async (original) => ({
   ...(await original<typeof import("../../templates/clawhub-source.js")>()),
   withResolvedClawHubSource: registry,
@@ -363,7 +362,6 @@ it.for([
                 expect(automaticDecisions[0]?.details).not.toHaveProperty("resolvedBy");
                 expect(await manager.listPendingRecords()).toEqual([]);
               }
-              // Duplicate approval delivery cannot replay or allocate a second agent.
               expect(await engine.resolveOperatorApproval("allow-once", proposal.hash)).toBeNull();
               const stored = (await readConfigFileSnapshot()).config;
               if (succeeds) {

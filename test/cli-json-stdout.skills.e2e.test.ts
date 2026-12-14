@@ -123,7 +123,6 @@ describe("cli json stdout contract", () => {
     { name: "on", debug: "1", includesCause: true },
   ])("keeps skills search nested causes behind debug mode ($name)", async (testCase) => {
     await withCliHome(async (tempHome) => {
-      // Match the selected runtime's SyntaxError for the same malformed response.
       let syntaxError: unknown;
       try {
         JSON.parse("not-json");

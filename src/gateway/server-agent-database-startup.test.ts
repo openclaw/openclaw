@@ -67,7 +67,6 @@ import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflig
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
 import "./server-methods/chat-send-external-entry.js";
-// Keep cold module evaluation outside the lifecycle and RPC behavior deadlines.
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { gatewayReplyMock, testState } from "./test-helpers.runtime-state.js";
 import {
@@ -90,9 +89,6 @@ afterEach(async () => {
   }
 });
 
-// The Gateway shares this process's event loop. A keep-alive probe can reuse a
-// socket that Undici still considers live, then a synchronous startup stall lets
-// the server's idle timer destroy it before the request is read (ECONNRESET).
 function probeGateway(port: number, pathname: "/healthz" | "/readyz") {
   return fetch(`http://127.0.0.1:${port}${pathname}`, { headers: { Connection: "close" } });
 }
@@ -250,14 +246,11 @@ it.for([
       database.db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1").run();
     }
     const agentPath = database.path;
-    // Join worker reader retirement before changing journal mode or replacing files.
     await closeDatabases();
-    // A new process reloads sealed facts instead of retaining the test reset's revoked cells.
     for (const pathname of [healthyPath, agentPath]) {
       retireSqliteDatabaseAdmissionForPath(pathname);
     }
     if (outcome !== "fast") {
-      // Unclean external mutation requires the writable owner's integrity gate.
       revokeSqliteDatabaseAdmissionsForPath(agentPath);
       const raw = new DatabaseSync(agentPath);
       try {
@@ -267,7 +260,6 @@ it.for([
             "PRAGMA foreign_keys=OFF; CREATE TABLE broken_parent(id INTEGER PRIMARY KEY); CREATE TABLE broken_child(parent_id REFERENCES broken_parent(id)); INSERT INTO broken_child VALUES (42)",
           );
         } else if (outcome === "shutdown-preparation") {
-          // Repair keeps full verification before writes; exact-schema verification is background.
           raw.exec("DROP INDEX idx_agent_session_nodes_active");
         }
       } finally {
@@ -277,8 +269,6 @@ it.for([
     if (outcome === "physical-corrupt") {
       fs.writeFileSync(agentPath, "not a SQLite database");
     } else if (outcome === "shutdown-preparation") {
-      // A configured, unregistered store needs cold write admission before the
-      // canonical-validation worker can lend its own verification receipt.
       unregisterOpenClawAgentDatabase({ agentId, path: agentPath, env });
       await closeStateDatabaseForTest();
     }
@@ -337,7 +327,6 @@ it.for([
         vi.spyOn(broker, "close").mockImplementation(async () => {
           try {
             const marker = outcome === "shutdown" ? enteredPath : pause!.preparationEnteredPath;
-            // Failed preparation may never create its marker; preserve the primary error.
             if (fs.existsSync(marker)) {
               inspectionAliveAtBrokerClose = inspectionAlive(marker);
             }
@@ -440,7 +429,6 @@ it.for([
         inspectionSettled = admission.pendingPreparation;
         waitForHealthyAgent = () =>
           admission.waitForAgentPreparation(healthyAgentId, { env, signal });
-        // Other Unix hosts exercise the broker context without pretending their OS is Linux.
         if (brokerExpected && !nativeBroker) {
           suppliedBroker = await spawnBroker.startGatewaySpawnBroker({
             onReady: () => {},
@@ -476,7 +464,6 @@ it.for([
       }
       expect((await probeGateway(port, "/healthz")).status).toBe(200);
       if (outcome === "corrupt") {
-        // Gateway startup can settle before background integrity inspection does.
         await withinTest(inspectionSettled ?? Promise.resolve(), signal);
         expect(refusal()).toMatchObject({
           code: "agent-database-inspection-failed",
@@ -488,7 +475,6 @@ it.for([
         expect((await probeGateway(port, "/readyz")).status).toBe(agentId === "main" ? 503 : 200);
         return;
       }
-      // Sidecar settlement can precede the unpaused sibling's database admission.
       await waitForHealthyAgent();
       expect(readAgentDatabaseAdmissionRefusal(healthyAgentId, { env })).toBeUndefined();
       const readiness = await probeGateway(port, "/readyz");
@@ -511,7 +497,6 @@ it.for([
         });
         expect(() => openOpenClawAgentDatabase(scope)).toThrow(AgentDatabaseAdmissionError);
         if (outcome === "handoff") {
-          // Old startup blocks in full-file preflight before claiming its writable lease.
           expect(fs.existsSync(enteredPath)).toBe(false);
           const preparationMarker = pause!.preparationEnteredPath;
           await vi.waitFor(() => expect(fs.existsSync(preparationMarker)).toBe(true), {
@@ -522,8 +507,6 @@ it.for([
         }
       }
       if (outcome === "recover") {
-        // Full post-attach model preparation can republish auth-store containers;
-        // assert the bootstrap fence before that independent publication.
         const snapshot = getActiveSecretsRuntimeSnapshot();
         expect(snapshot?.authStores.some((entry) => entry.databasePath === agentPath)).toBe(false);
         expect(snapshot?.degradedOwners?.some((owner) => owner.paths.includes(agentPath))).toBe(
@@ -531,8 +514,6 @@ it.for([
         );
       }
       if (agentId === "main") {
-        // Minimal Gateway skips the real post-bind model phase; exercise that owner
-        // while the default agent is still unavailable to protect inherited auth.
         await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
           gatewayLifecycle: true,
           defaultWorkspaceDir: resolveDefaultAgentWorkspaceDir(),
@@ -619,7 +600,6 @@ it.for([
             supportsTemperature: false,
             codeMode: "preferred",
           };
-          // Startup keeps catalog defaults in the secrets input, separate from authored config.
           activateSecretsRuntimeSnapshotWithSource(
             { ...active, config: runtime, sourceConfig: runtime },
             source,
@@ -755,7 +735,6 @@ it("admits an unsealed fleet including reserved system agents while skipping an 
   for (const pathname of paths) {
     const database = new DatabaseSync(pathname);
     try {
-      // Index repair retains late publication, after all native generations have opened.
       database.exec("PRAGMA journal_mode=DELETE; DROP INDEX idx_agent_session_nodes_active");
     } finally {
       database.close();
@@ -828,7 +807,6 @@ it("admits an unsealed fleet including reserved system agents while skipping an 
             }
           },
           publishAgent: async (input) => {
-            // Five completed opens exceed the owner's four-idle-executor limit.
             await withinTest(allOpened.promise, signal);
             await activation.publishAgent(input);
             publishedGenerations.set(

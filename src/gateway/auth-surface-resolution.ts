@@ -1,4 +1,3 @@
-// Centralizes credential precedence for probes and interactive clients.
 import type { OpenClawConfig } from "../config/types.js";
 import { createGatewayCredentialPlan } from "./credential-planner.js";
 import { trimToUndefined, type ExplicitGatewayAuth } from "./credentials.js";
@@ -8,9 +7,6 @@ import {
   type SupportedGatewaySecretInputPath,
 } from "./secret-input-paths.js";
 
-// Gateway auth is resolved differently for passive probes and interactive
-// clients. This module owns the shared precedence so CLI, UI, and remote
-// surfaces do not silently choose different token/password sources.
 type GatewayCredentialDiagnostic = {
   message: string;
   code?: "SECRET_REF_REDACTED_VALUE";
@@ -54,7 +50,6 @@ function withDiagnostics<T extends object>(
     : result;
 }
 
-/** Resolves best-effort credentials for non-mutating local/remote gateway probes. */
 export async function resolveGatewayProbeSurfaceAuth(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -83,8 +78,6 @@ export async function resolveGatewayProbeSurfaceAuth(params: {
     const envToken = trimToUndefined(env.OPENCLAW_GATEWAY_TOKEN);
     const envPassword = trimToUndefined(env.OPENCLAW_GATEWAY_PASSWORD);
     const hasConfiguredAuth = Boolean(remoteToken.value || remotePassword.value);
-    // A failed remote ref may retain a healthy configured sibling, never an
-    // ambient credential that would hide the operator's selected secret owner.
     const allowEnvAuth = !hasConfiguredAuth && diagnostics.length === 0;
     return withDiagnostics(diagnostics, {
       token: remoteToken.value ?? (allowEnvAuth ? envToken : undefined),
@@ -136,8 +129,6 @@ export async function resolveGatewayProbeSurfaceAuth(params: {
   if (envPassword) {
     return withDiagnostics(diagnostics, { password: envPassword, source: "env" as const });
   }
-  // Plaintext passwords retain their original position after ambient auth;
-  // configured password refs were resolved authoritatively above.
   return withDiagnostics(diagnostics, {
     token: token.value,
     password: password.value,
@@ -145,7 +136,6 @@ export async function resolveGatewayProbeSurfaceAuth(params: {
   });
 }
 
-/** Resolves credentials for client paths that must either authenticate or explain the failure. */
 export async function resolveGatewayInteractiveSurfaceAuth(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

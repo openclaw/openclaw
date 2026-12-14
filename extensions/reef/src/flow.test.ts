@@ -211,7 +211,6 @@ describe("ReefMessageFlow inbound", () => {
   it("parks a review-pending inbound message until the owner decides, without re-classifying", async () => {
     const id = "01JZ0000000000000000000106";
     const review: Verdict = { ...allow, decision: "review", category: "ambiguous" };
-    // A stochastic classifier would allow a second call; pending review owns redelivery.
     const {
       peerKeys: alice,
       keys: bob,
@@ -228,7 +227,6 @@ describe("ReefMessageFlow inbound", () => {
       name: "ReefInboxEntryParkedError",
     });
     expect(relay.acknowledge).not.toHaveBeenCalled();
-    // Redelivery before the decision parks again with zero guard calls.
     await expect(flow.processEntries([{ ...entry, seq: 2 }])).rejects.toMatchObject({
       name: "ReefInboxEntryParkedError",
     });
@@ -241,10 +239,7 @@ describe("ReefMessageFlow inbound", () => {
     await flow.processEntries([{ ...entry, seq: 3 }]);
     expect(onIngress).toHaveBeenCalledOnce();
     expect(relay.acknowledge).toHaveBeenCalledOnce();
-    // One post-approval classification, never a per-redelivery re-roll.
     expect(classifier.classify).toHaveBeenCalledTimes(2);
-    // One durable read observation for the whole park lifecycle — a 30s
-    // re-poll cadence must not fill the audit chain with retries.
     const readEvents = (await audit.entries()).filter((row) => row.event.type === "read");
     expect(readEvents).toHaveLength(1);
   });

@@ -1,4 +1,3 @@
-/* The settings trigger sits in the composer's lead slot and follows its chip sizing. */
 .palette-session-settings__trigger {
   display: grid;
   place-items: center;

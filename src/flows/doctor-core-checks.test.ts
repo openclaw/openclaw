@@ -270,7 +270,6 @@ describe("CORE_HEALTH_CHECKS", () => {
       "openai/not-in-the-local-catalog",
       "google/not-in-the-local-catalog",
     ];
-    // OpenRouter's decision-only seed rows do not establish a conversational catalog.
     const accepted = [
       "groq/openai/gpt-oss-120b",
       "google/gemini-2.5-flash",

@@ -164,7 +164,6 @@ describe("handleEmbeddedPromptFailure", () => {
     expect(() => guard?.()).toThrow("not advertised");
   });
   it("keeps a stale session Access choice out of shared credential health", async () => {
-    // The same guard runs again before a request, after initial preparation.
     const attempt = {
       provider: "openai",
       modelId: "gpt-5",
@@ -425,9 +424,6 @@ describe("handleEmbeddedPromptFailure", () => {
   );
 
   it("never refreshes auth or retries a recorded CLI terminal stop, even with an auth-shaped reason", async () => {
-    // The stop message repeats the backend's own terminal_reason; a value like
-    // `unauthorized` reads as an auth failure to text classifiers, and a retry
-    // would replay tool effects the terminal-stop policy exists to protect.
     const promptError = new FailoverError(
       "Claude CLI ended the turn without a reply (terminal_reason: unauthorized, stop_reason: end_turn). " +
         "Tool actions may already have run; verify their effects before retrying.",

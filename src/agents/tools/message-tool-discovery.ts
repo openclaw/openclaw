@@ -57,7 +57,6 @@ export type MessageToolDiscoveryParams = {
   currentChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string | number;
-  /** Stable source capability, independent of the current turn's authority. */
   supportsPromptReactions?: boolean;
   currentAccountId?: string;
   sessionKey?: string;
@@ -65,7 +64,6 @@ export type MessageToolDiscoveryParams = {
   agentId?: string;
   requesterSenderId?: string;
   senderIsOwner?: boolean;
-  /** Scheduled session identity; independent of the current turn's authority. */
   isScheduledRun?: boolean;
   scheduledAccountScope?: {
     channels?: readonly string[];
@@ -115,7 +113,6 @@ function readMessageToolSessionBinding(options?: MessageToolSessionOptions) {
   return { scope, current };
 }
 
-/** Released synchronous SDK factories retain the existing synchronous session reader. */
 export function readMessageToolSessionEntry(options?: MessageToolSessionOptions) {
   const binding = readMessageToolSessionBinding(options);
   return binding?.current
@@ -238,7 +235,6 @@ function inferDeliveryFromSessionKey(
   };
 }
 
-/** A session can receive WebChat prompts independently of its delivery route. */
 export function supportsMessageToolPromptReactions(
   options?: MessageToolCurrentContextOptions,
   entry?: SessionEntry,
@@ -252,7 +248,6 @@ export function resolveMessageToolDefinitionContext(
   options?: MessageToolCurrentContextOptions,
   entry?: SessionEntry,
 ) {
-  // Standalone tools have no session prefix to retain; session tools never use ingress facts.
   if (!options?.agentSessionKey) {
     return resolveEffectiveCurrentChannelContext(options);
   }
@@ -286,7 +281,6 @@ export function resolveMessageToolScheduledAccountScope(
     return undefined;
   }
   const origin = policy.ownerOrigin;
-  // Discovery is stable across runs; it describes a supported action, never a grant.
   const dashboard = isDashboardDiscordRead(
     policy,
     parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true,
@@ -311,7 +305,6 @@ export function resolveEffectiveCurrentChannelContext(options?: MessageToolCurre
   );
 }
 
-/** Use the message tool's effective route and target defaulting for reply guidance. */
 export function hasMessageToolSourceConversation(
   options?: MessageToolCurrentContextOptions,
 ): boolean {
@@ -324,7 +317,6 @@ export function hasMessageToolSourceConversation(
   );
 }
 
-/** Recover opaque peer casing through the session owner only when executing an inferred send. */
 export async function resolveEffectiveCurrentChannelContextForRequest(
   options: MessageToolCurrentContextOptions | undefined,
   request?: MessageToolDeliveryRequest,
@@ -358,8 +350,6 @@ function projectCurrentChannelContext(
 ) {
   const currentChannelProvider = options?.currentChannelProvider;
   const currentChannelId = options?.currentChannelId;
-  // WebChat turns address their own session; only a target-less internal context means
-  // the ambient channel drifted, so the session key's external route stands in for it.
   const sessionDelivery =
     normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL &&
     currentChannelId !== options?.agentSessionKey
@@ -436,8 +426,6 @@ function resolveMessageToolDiscoveryChannels(params: MessageToolDiscoveryParams)
       }
     }
   }
-  // Scheduled authority scopes accounts, not destinations. Unbound local runs
-  // also retain the configured union; channel sessions only need their bindings.
   return listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)
     .filter(
       (plugin) => params.isScheduledRun || boundChannels.size === 0 || boundChannels.has(plugin.id),
@@ -490,7 +478,6 @@ function* resolveMessageToolSchemaActionsSteps(
     }
   }
   if (!available) {
-    // Bindings prune schema details, not the outbound routes execution can use.
     for (const channel of listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)) {
       const outbound = resolveConfiguredOutboundMessageToolDiscoveryAdapter(
         channel.id,
@@ -513,7 +500,6 @@ function* resolveMessageToolSchemaActionsSteps(
       }
     }
   }
-  // Defaults describe the retained schema, not evidence of an executable route.
   actions.add("send");
   if (!currentChannel) {
     actions.add("broadcast");
@@ -583,9 +569,6 @@ function resolveIncludeBestEffort(params: MessageToolDiscoveryParams): boolean {
   }
   const prepared = params.preparedMessageToolCatalog?.getChannel(currentChannel);
   if (params.preparedMessageToolCatalog) {
-    // The prepared catalog is the exact runtime-registry generation for this
-    // turn. A missing channel is an authoritative absence, not permission to
-    // rediscover bundled plugins on the request path.
     return prepared?.reconcilesUnknownSend ?? false;
   }
   const adapter =

@@ -34,7 +34,6 @@ describe("Skill page addresses", () => {
       kind: "clawhub",
       ref: "@steipete/gog",
     });
-    // The workshop keeps its own address.
     expect(skillPageFromPath("/skills/workshop")).toBeNull();
     expect(skillPageFromPath("/skills/installed/..")).toBeNull();
   });
@@ -175,7 +174,6 @@ describe("Installed skill page route", () => {
       });
       await waitForFast(() => expect(mounted.page.querySelector(".skill-page")).toBeNull());
       expect(list.hidden).toBe(false);
-      // The same list comes back, not a reloaded one.
       expect(mounted.page.querySelector(".plugins-item")).toBe(row);
     },
   );
