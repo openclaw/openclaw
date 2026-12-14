@@ -131,7 +131,7 @@ suite.define(() => {
         await page.getByRole("button", { name: "Start session" }).click();
         const { params } = await gateway.waitForRequest("sessions.create");
         expect(params).toMatchObject({ model: preference.model, message: "Restored speed proof" });
-        expect(params).not.toHaveProperty("fastMode");
+        expect(params).toHaveProperty("fastMode", "ultrafast");
         await waitForCommittedChatRoute(page);
         expect(
           await page.evaluate(

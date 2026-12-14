@@ -761,11 +761,7 @@ it.each(["unsupported", "supported", "unknown", "runtime", "proxy", "default"] a
       visibility: "normal",
     });
     expect(params.model).toBe(route === "default" ? undefined : model);
-    if (route === "unsupported") {
-      expect(params).not.toHaveProperty("fastMode");
-    } else {
-      expect(params.fastMode).toBe("ultrafast");
-    }
+    expect(params.fastMode).toBe("ultrafast");
     expect(control.fastMode).toBe("ultrafast");
     expect(preference.fastMode).toBe("ultrafast");
     expect(persistModelPreference).not.toHaveBeenCalled();
