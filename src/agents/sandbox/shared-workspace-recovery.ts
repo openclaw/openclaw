@@ -83,7 +83,7 @@ async function archive(
       await fs.rm(temporary, { force: true });
     } catch (cleanup) {
       throw new AggregateError([cause, cleanup], "Sandbox recovery archive and cleanup failed", {
-        cause,
+        cause: cleanup,
       });
     }
     throw cause;
@@ -240,7 +240,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
         await fs.rm(uncommittedAttempt, { recursive: true, force: true });
       } catch (cleanup) {
         throw new AggregateError([cause, cleanup], "Sandbox recovery and cleanup failed", {
-          cause,
+          cause: cleanup,
         });
       }
     }

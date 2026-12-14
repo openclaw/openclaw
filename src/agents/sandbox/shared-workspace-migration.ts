@@ -417,7 +417,6 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       }
       if (
         params.cfg.workspaceAccess === "ro" &&
-        ownerConfig?.workspaceAccess === "ro" &&
         layoutOwner?.entry.sessionKey === params.scopeKey
       ) {
         intentionalSources.push({

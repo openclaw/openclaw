@@ -20,6 +20,7 @@ import {
 } from "./registry.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
 import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
+import { assertLegacySharedWorkspaceRetired } from "./shared-workspace-migration.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 import { prepareLegacySharedWorkspaceRecreation } from "./shared-workspace-recreate.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
@@ -432,6 +433,24 @@ it("recognizes configured read-only sharing from another legacy scope", async ()
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("uses effective read-only access for a role-required workspace override", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
+  const scopeKey = "agent:private:main";
+  await registerLegacy(scopeKey, "docker", false);
+  mounts = [{ Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false }];
+  await assertLegacySharedWorkspaceRetired({
+    cfg: { ...resolveSandboxConfigForAgent(config, "private"), workspaceAccess: "ro" },
+    config,
+    rootDir: agentWorkspace,
+    scopeKey,
+    assertCurrent: owner.assertCurrent,
+  });
   expect(legacyExists).toBe(true);
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
