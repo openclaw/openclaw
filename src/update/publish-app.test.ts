@@ -386,12 +386,15 @@ it.runIf(process.platform === "darwin").each(["missing", "empty"])(
 );
 
 it.runIf(process.platform === "darwin").each([
-  ["pending", "direct"],
-  ["committed", "launcher"],
-  ["committed", "direct"],
+  ["pending", "direct", "direct"],
+  ["committed", "launcher", "per-build launcher"],
+  ["committed", "direct", "direct"],
+  ["committed", "direct", "per-build launcher"],
+  ["committed", "direct", "stable launcher"],
+  ["committed", "direct", "different port"],
 ] as const)(
-  "restores the stable Bun without replacing the %s trial for a %s service",
-  async (phase, entry) => {
+  "preserves the %s trial for a %s service with a %s pin",
+  async (phase, entry, binding) => {
     const { env, prefix, trial, launcher, direct, plistPath, stateDir, savedScope, writeCommand } =
       await seedDirectAppGateway();
     const receipt = { ...trial, phase };
@@ -414,19 +417,19 @@ it.runIf(process.platform === "darwin").each([
       await fs.mkdir(path.dirname(executable), { recursive: true });
       await fs.writeFile(executable, "", { mode: 0o755 });
     }
-    const programArguments = [
-      previous,
-      "--no-install",
-      entry === "launcher" ? launcher : direct,
-      "gateway",
-    ];
-    await writeCommand(programArguments);
+    const args = (bun: string, script: string) => [bun, "--no-install", script, "gateway"];
+    await writeCommand(args(previous, entry === "launcher" ? launcher : direct));
+    const pinned = binding === "direct" || binding === "per-build launcher" ? previous : stable;
+    const programArguments = args(pinned, binding === "direct" ? direct : launcher);
+    if (binding === "different port") {
+      programArguments.push("--port", "29999");
+    }
     await withDaemonRuntimePinMigration(savedScope.env, () => {
       commitDaemonRuntimePin(
         savedScope,
         {
           expected: readDaemonRuntimePin(savedScope, null),
-          pin: { runtime: "bun", path: previous },
+          pin: { runtime: "bun", path: pinned },
         },
         { programArguments },
       );
@@ -434,11 +437,22 @@ it.runIf(process.platform === "darwin").each([
     const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
     await expect(publishAppRelease(env, stable)).resolves.toEqual(receipt);
     expect(open).not.toHaveBeenCalled();
+    if (binding === "different port") {
+      const original = await fs.readFile(plistPath);
+      const pin = readDaemonRuntimePin(savedScope, { programArguments });
+      await expect(stageGatewayBunLaunchAgent({ env, runtimePath: stable })).rejects.toThrow(
+        "changed since its runtime pin was saved",
+      );
+      expect(await fs.readFile(plistPath)).toEqual(original);
+      expect(readDaemonRuntimePin(savedScope, { programArguments })).toEqual(pin);
+      expect(await readTrial(prefix)).toEqual(receipt);
+      return;
+    }
     await expect(stageGatewayBunLaunchAgent({ env, runtimePath: stable })).resolves.toBe(true);
     expect(await readTrial(prefix)).toEqual(receipt);
     await fs.access(launcher);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
-    expect(saved?.programArguments).toEqual([stable, "--no-install", launcher, "gateway"]);
+    expect(saved?.programArguments).toEqual(args(stable, launcher));
     expect(readDaemonRuntimePin(savedScope, saved).pin).toEqual({ runtime: "bun", path: stable });
   },
 );

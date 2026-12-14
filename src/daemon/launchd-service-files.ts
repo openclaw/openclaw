@@ -723,12 +723,17 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
       "The Gateway service belongs to another installation. Run openclaw gateway status --deep to find its location.",
     );
   }
-  const programArguments = agent.argv.with(agent.gateway - 1, launcher);
+  const launcherArgs = agent.argv.with(agent.gateway - 1, launcher);
+  const programArguments = appBun ? launcherArgs.with(0, appBun) : launcherArgs;
   const repaired = { ...agent.command, programArguments };
+  const previousCommands = managed ? [agent.command] : [];
+  if (appBun && !agent.resident) {
+    previousCommands.push({ ...agent.command, programArguments: launcherArgs });
+  }
   return async (stdout?: GatewayServiceInstallArgs["stdout"]) => {
     const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
     const scope = { kind: "gateway", env: serviceEnv } as const;
-    const expected = readDaemonRuntimePin(scope, repaired, managed ? agent.command : undefined);
+    const expected = readDaemonRuntimePin(scope, repaired, previousCommands);
     if (!managed && (!stdout || expected.pin?.path !== agent.runtime)) {
       throw new Error("Cannot verify the saved launcher command. Open the app to restore it.");
     }
@@ -739,7 +744,6 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
           "The saved runtime pin names another executable. Run openclaw gateway status --deep to inspect the service.",
         );
       }
-      programArguments[0] = appBun;
       pin = { runtime: "bun", path: appBun };
     }
     const stage = async () => {
