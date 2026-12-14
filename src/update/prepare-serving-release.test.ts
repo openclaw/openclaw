@@ -776,7 +776,12 @@ describe("preparing the selected Git release", () => {
       if (invoker === "checkout") {
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
         const pin = await createUpdateRunAsync({ trigger: "cli" });
-        await prepareUpdate({ ...update, runId: pin.runId, sha: fixture.servingSha });
+        await prepareUpdate({
+          ...update,
+          runId: pin.runId,
+          sha: fixture.servingSha,
+          gitPin: { ref: fixture.servingSha, yes: true, json: true },
+        });
         const next = path.resolve(fixture.prefix, (await readTrial())!.target);
         expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(
           fixture.servingSha,
@@ -913,6 +918,20 @@ describe("preparing the selected Git release", () => {
       if (state === "missing-slot") {
         await fs.unlink(path.join(fixture.prefix, "openclaw"));
       }
+      if (state === "owned-marker") {
+        const gateway = await createUpdateRunAsync({ trigger: "api" });
+        const current = await prepareUpdate({
+          runId: gateway.runId,
+          runningRoot: restored,
+          runningVersion: servingVersion,
+          channel: "dev",
+          sha: fixture.servingSha,
+          node,
+        });
+        expect(current.status).toBe("current");
+        expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
+        expect(await readTrial()).toEqual(previousTrial);
+      }
       const run = await createUpdateRunAsync({
         trigger: "cli",
         before: { version: targetVersion },
@@ -925,6 +944,7 @@ describe("preparing the selected Git release", () => {
         runningVersion: targetVersion,
         channel: "dev",
         sha: requested,
+        gitPin: state === "owned-marker" ? { ref: requested, yes: true, json: true } : undefined,
         node,
       });
 
