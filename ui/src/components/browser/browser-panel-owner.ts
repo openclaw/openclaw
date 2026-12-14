@@ -219,7 +219,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async refreshAll(recovery: TabClose | null = panel.closeRecovery): Promise<void> {
+    async refreshAll(initialRecovery?: TabClose | null): Promise<void> {
+      const recovery = initialRecovery === undefined ? panel.closeRecovery : initialRecovery;
       native.presentation.update();
       const client = operations.captureClient();
       if (!client) {
