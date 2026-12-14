@@ -22,9 +22,11 @@ import {
 } from "../../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
+import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { operatorFixture } from "./subagent-registry.completed-followup-authority.test-support.js";
-import { registerSubagentRun } from "./subagent-registry.js";
+import { adoptSubagentRunForRequesterTurn, registerSubagentRun } from "./subagent-registry.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 
 vi.mock("../../../gateway/call.js", { spy: true });
@@ -161,11 +163,10 @@ it.each([
       }
       expect(sends.map(({ accountId, to, threadId }) => ({ accountId, to, threadId }))).toEqual([
         { accountId: "work", to: "-100123", threadId: 7 },
-        { accountId: "work", to: "-100123", threadId: 7 },
         { accountId: "personal", to: "456", threadId: 9 },
       ]);
       await vi.advanceTimersByTimeAsync(1000);
-      expect(sends).toHaveLength(6);
+      expect(sends).toHaveLength(4);
       if (scenario === "other channel") {
         return;
       }
@@ -201,8 +202,14 @@ it.each([
         release.resolve();
         await tick;
         expect(sends.map(({ to }) => to)).toEqual(
-          scenario === "revoked" ? ["-100123", "-100123", "456"] : ["456"],
+          scenario === "revoked" ? ["-100123", "456"] : ["456"],
         );
+        if (scenario === "revoked") {
+          pendingSend = undefined;
+          sends.length = 0;
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(sends.map(({ to }) => to)).toEqual(["-100123", "456"]);
+        }
         return;
       }
       for (const [runId, outcome] of [
@@ -252,3 +259,138 @@ it.each([
     }
   });
 });
+
+it.each(["adopted", "yielded"] as const)(
+  "starts requester wait typing when a %s worker owes the requester",
+  async (trigger) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const cfg = {
+        session: { store: state.path("sessions.json") },
+        agents: { defaults: { typingIntervalSeconds: 1, typingMode: "instant" } },
+      } satisfies OpenClawConfig;
+      setRuntimeConfigSnapshot(cfg);
+      vi.mocked(callGateway).mockResolvedValue({ status: "pending" });
+      vi.mocked(bindGatewayLifecycleRequest).mockReturnValue(callGateway);
+      vi.mocked(onAgentEvent).mockReturnValue(() => {});
+      const sends: string[] = [];
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "telegram",
+            source: "test",
+            plugin: {
+              ...createChannelTestPluginBase({ id: "telegram" }),
+              heartbeat: {
+                sendTypingGuarded: async (target) => {
+                  target.assertPlatformSendAuthorized?.();
+                  sends.push(target.to);
+                },
+              },
+            },
+          },
+        ]),
+      );
+      const typing = createLifecycleTypingManager({
+        getConfig: () => cfg,
+        isAvailable: () => true,
+        resolveAdapter: async (resolved) => getLoadedChannelPluginById(resolved)?.heartbeat,
+      });
+      const context = createContext();
+      context.lifecycleRuntime = createMockGatewayLifecycleRuntime({
+        startTyping: (params) => typing.start(params),
+      });
+      const fixture = operatorFixture("typing-wait", true, context);
+      const origin = { channel: "telegram", accountId: "work", to: "-100123", threadId: 7 };
+      const requesterSessionKey = "agent:main:telegram:parent";
+      const scope = {
+        agentId: "main",
+        sessionKey: requesterSessionKey,
+        storePath: cfg.session.store,
+      };
+      const route = (to: string) => ({
+        sessionId: "parent",
+        updatedAt: Date.now(),
+        delivery: normalizeSessionDeliveryState({ context: { ...origin, to } }),
+      });
+      await upsertSessionEntryCore(scope, route("elsewhere"));
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        await withPluginRuntimeGatewayRequestScope(
+          { ...fixture, isWebchatConnect: () => false },
+          () =>
+            registerSubagentRun({
+              runId: "worker",
+              childAgentId: "main",
+              childSessionKey: "agent:main:subagent:worker",
+              sessionEntry: { sessionId: "child-worker" },
+              requesterSessionKey,
+              requesterAgentId: "main",
+              requesterDisplayKey: "source",
+              requesterOrigin: origin,
+              completionRequesterSessionId: "parent",
+              gatewayContextResolver: fixture.resolveGatewayContext,
+              expectsCompletionMessage: true,
+              task: "long work",
+              cleanup: "keep",
+            }),
+        );
+        await vi.dynamicImportSettled();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(sends).toEqual([]);
+
+        await upsertSessionEntryCore(scope, route("-100123"));
+        if (trigger === "adopted") {
+          const expected = subagentRuns.get("worker")!;
+          await withPluginRuntimeGatewayRequestScope(
+            { ...fixture, isWebchatConnect: () => false },
+            () =>
+              adoptSubagentRunForRequesterTurn({
+                expected,
+                requesterSessionKey,
+                requesterAgentId: "main",
+                requesterTurnRunId: "steer-turn",
+                assertCurrent: () => {},
+              }),
+          );
+        } else {
+          const claim = createRequesterYieldCallback({
+            requesterSessionKey,
+            requesterAgentId: "main",
+          });
+          expect(await claim?.()).toMatchObject({ pendingChildren: [{ runId: "worker" }] });
+        }
+        await vi.waitFor(() => expect(sends).toEqual(["-100123"]));
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(sends).toHaveLength(4);
+
+        await mutateSubagentRuns(["worker"], (rows) => {
+          const row = rows.get("worker")!;
+          return {
+            value: undefined,
+            postimages: new Map([
+              [
+                "worker",
+                {
+                  ...row,
+                  execution: {
+                    ...row.execution,
+                    status: "terminal",
+                    endedAt: Date.now(),
+                    outcome: { status: "ok" },
+                  },
+                },
+              ],
+            ]),
+          };
+        });
+        sends.length = 0;
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(sends).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        fixture.revoked.abort();
+        typing.close();
+      }
+    });
+  },
+);

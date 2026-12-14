@@ -5,23 +5,58 @@ import { createTypingCallbacks, type TypingCallbacks } from "../channels/typing.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayLifecycleTypingParams } from "./server-instance-runtime.types.js";
 
+const MAX_CONSECUTIVE_TYPING_FAILURES = 5;
+
+type LifecycleTypingHolder = { isCurrent: (cfg: OpenClawConfig) => boolean };
+
+function isHolderCurrent(holder: LifecycleTypingHolder, cfg: OpenClawConfig) {
+  try {
+    return holder.isCurrent(cfg);
+  } catch {
+    return false;
+  }
+}
+
 export function createLifecycleTypingManager(options: {
   isAvailable: () => boolean;
   getConfig: () => OpenClawConfig;
   resolveAdapter: (channel: string) => Promise<ChannelHeartbeatAdapter | undefined>;
   onError?: (error: unknown) => void;
 }) {
-  const active = new Map<string, () => void>();
+  const active = new Map<
+    string,
+    { holders: Set<LifecycleTypingHolder>; stop: () => void; stopped: () => boolean }
+  >();
   let closed = false;
+  const lease = (key: string, holder: LifecycleTypingHolder) => {
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const loop = active.get(key);
+      if (!loop?.holders.delete(holder)) {
+        return;
+      }
+      if (loop.holders.size === 0) {
+        loop.stop();
+      }
+    };
+  };
   return {
     start(params: GatewayLifecycleTypingParams): () => void {
       if (closed) {
         return () => {};
       }
-      const existing = active.get(params.runId);
-      if (existing) {
-        return existing;
+      const key = params.key ?? params.runId;
+      const holder: LifecycleTypingHolder = { isCurrent: params.isCurrent };
+      const existing = active.get(key);
+      if (existing && !existing.stopped()) {
+        existing.holders.add(holder);
+        return lease(key, holder);
       }
+      const holders = new Set<LifecycleTypingHolder>([holder]);
       let stopped = false;
       const controller = new AbortController();
       let callbacks: TypingCallbacks | undefined;
@@ -31,12 +66,23 @@ export function createLifecycleTypingManager(options: {
         }
         stopped = true;
         controller.abort();
-        active.delete(params.runId);
+        if (active.get(key)?.stop === stop) {
+          active.delete(key);
+        }
+        holders.clear();
         callbacks?.onCleanup?.();
       };
+      const holdersCurrent = (cfg: OpenClawConfig) => {
+        for (const entry of holders) {
+          if (!isHolderCurrent(entry, cfg)) {
+            holders.delete(entry);
+          }
+        }
+        return holders.size > 0;
+      };
       const current = (cfg = options.getConfig()) =>
-        !stopped && !closed && options.isAvailable() && params.isCurrent(cfg);
-      active.set(params.runId, stop);
+        !stopped && !closed && options.isAvailable() && holdersCurrent(cfg);
+      active.set(key, { holders, stop, stopped: () => stopped });
       void (async () => {
         if (!current()) {
           stop();
@@ -75,6 +121,7 @@ export function createLifecycleTypingManager(options: {
             controller.signal.throwIfAborted();
           }
         };
+        let consecutiveFailures = 0;
         callbacks = createTypingCallbacks({
           keepaliveIntervalMs: resolveTypingIntervalMs(cfg.agents?.defaults?.typingIntervalSeconds),
           start: async () => {
@@ -89,14 +136,20 @@ export function createLifecycleTypingManager(options: {
               signal: controller.signal,
               assertPlatformSendAuthorized,
             });
+            consecutiveFailures = 0;
           },
           stop: async () => {
             stop();
             await adapter.clearTyping?.(target);
           },
+          maxConsecutiveFailures: MAX_CONSECUTIVE_TYPING_FAILURES,
           maxDurationMs: resolveAgentTimeoutMs({ cfg }),
           onStartError: (error) => {
-            if (controller.signal.aborted && error === controller.signal.reason) {
+            if (stopped || controller.signal.aborted) {
+              return;
+            }
+            consecutiveFailures += 1;
+            if (consecutiveFailures < MAX_CONSECUTIVE_TYPING_FAILURES) {
               return;
             }
             stop();
@@ -106,14 +159,17 @@ export function createLifecycleTypingManager(options: {
         });
         await callbacks.onReplyStart();
       })().catch((error: unknown) => {
+        if (stopped) {
+          return;
+        }
         stop();
         options.onError?.(error);
       });
-      return stop;
+      return lease(key, holder);
     },
     close() {
       closed = true;
-      for (const stop of active.values()) {
+      for (const { stop } of active.values()) {
         stop();
       }
     },
