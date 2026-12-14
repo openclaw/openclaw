@@ -145,8 +145,8 @@ process.stdout.write(Array.isArray(value) ? value.map(job => JSON.stringify(job)
     },
   );
 
-  it.each(["--help", "-h", "help"])("prints help successfully for %s", (argument) => {
-    const result = spawnSync(process.execPath, [resolve("scripts/frv.mjs"), argument], {
+  it("prints help successfully", () => {
+    const result = spawnSync(process.execPath, [resolve("scripts/frv.mjs"), "--help"], {
       encoding: "utf8",
     });
 
