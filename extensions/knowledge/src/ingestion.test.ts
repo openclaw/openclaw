@@ -11,6 +11,8 @@ import { GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { PublicationFiles } from "./publication-files.js";
+import { publicationRequestId } from "./publication-request-id.js";
+import { digest } from "./scan-primitives.js";
 import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -528,6 +530,45 @@ function literalClaim(
     evidence: [f.original.evidence!],
   };
 }
+
+it("counts every saved memory published during recovery once", async () => {
+  const f = await batchFixture();
+  const entries = ["one", "two"].map((id) => ({
+    id,
+    text: "Morgan attended the review.",
+    category: "fact",
+    createdAt: 1234,
+  }));
+  const claims = entries.map(({ id, text, category, createdAt }) => {
+    const hash = digest(JSON.stringify([digest(text), createdAt, category]));
+    const key = ["lancedb", f.config.vaultId, "main", `lancedb:${id}`, hash];
+    return {
+      ...literalClaim(f, text, `lancedb:${id}`, text),
+      requestId: publicationRequestId(JSON.stringify(key)),
+    };
+  });
+  const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
+    if (stage === "after-accept") {
+      throw new Error("interrupted");
+    }
+  });
+  await expect(interrupted.createClaims(claims, f.access(), "agent")).rejects.toThrow(
+    "interrupted",
+  );
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ entries: entries.slice(0, 1), nextCursor: "one" })
+    .mockResolvedValueOnce({ entries: entries.slice(1) })
+    .mockRejectedValueOnce(new Error("Reader stopped during rescan"))
+    .mockResolvedValue({ entries });
+  f.owner.tool.toolBindings = {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
+    knowledge_memory_import_lancedb: { read },
+  };
+  const run = () => f.service.memory_import_progress({ operation: "import_lancedb" }, f.owner);
+  await expect(run()).resolves.toMatchObject({ saved: 2, alreadyKnown: 0 });
+  await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: 2 });
+});
 
 it("recovers literal claims by source after interruption and regrouping", async () => {
   const f = await batchFixture();

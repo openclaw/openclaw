@@ -366,14 +366,22 @@ async function attachSavedMemory(
   return original.evidence;
 }
 
+async function rowState(runtime: StoreRuntime, access: VaultAccess, requestId: string) {
+  const { receipt } = await runtime.client.call("mutation", access, {
+    requestId,
+    includeFiles: false,
+  });
+  return receipt?.state;
+}
+
 async function publishPage(
   rows: LanceDbMemorySource[],
+  record: (row: LanceDbMemorySource, unchanged: boolean) => Promise<void>,
   runtime: StoreRuntime,
   access: VaultAccess,
   signal?: AbortSignal,
 ) {
   const values: ClaimInput[] = [];
-  const known = new Set<string>();
   let bytes = 0,
     originalBytes = 0;
   let fingerprint: string | undefined;
@@ -386,18 +394,19 @@ async function publishPage(
     if (receipts.length !== values.length || receipts.some((r) => r.state !== "published")) {
       throw new Error("Knowledge could not finish saving the selected memories.");
     }
+    for (const row of rows) {
+      if (receipts.some((receipt) => receipt.requestId === row.requestId)) {
+        await record(row, false);
+      }
+    }
     values.length = 0;
     bytes = 0;
     originalBytes = 0;
   }
   for (const row of rows) {
     signal?.throwIfAborted();
-    const { receipt } = await runtime.client.call("mutation", access, {
-      requestId: row.requestId,
-      includeFiles: false,
-    });
-    if (receipt?.state === "published") {
-      known.add(row.requestId);
+    if ((await rowState(runtime, access, row.requestId)) === "published") {
+      await record(row, true);
       continue;
     }
     const attribution = lanceDbImportAttribution(
@@ -441,7 +450,18 @@ async function publishPage(
     }
   }
   await flush();
-  return known;
+}
+
+function ownsRequest(row: LanceDbMemorySource, requestId: string) {
+  if (row.requestId === requestId) {
+    return true;
+  }
+  for (const { parts } of claimsFor(row)) {
+    if (parts.some((part) => part.requestId === requestId)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function importLanceDbMemories(
@@ -460,6 +480,20 @@ export async function importLanceDbMemories(
   // An accepted group blocks attachments. Only resume it if its last request belongs
   // to this selection, then read from the beginning in case the pages have shifted.
   const [latest] = (await runtime.client.call("history", access, { limit: 1 })).mutations;
+  const recovered = new Map<string, { path: string; sha256: string }>();
+  async function record(file: { path: string; sha256: string }, unchanged: boolean) {
+    if (unchanged) {
+      alreadyKnown++;
+    } else {
+      saved++;
+    }
+    if (typeof observe === "function") {
+      await observe(
+        { completed: [file.path], unchanged },
+        { path: file.path, sha256: file.sha256 },
+      );
+    }
+  }
   let pending = latest?.state === "accepted" ? latest.requestId : undefined;
   let cursor: string | undefined;
   for (;;) {
@@ -471,15 +505,12 @@ export async function importLanceDbMemories(
     const rows = page.entries.map((row) => identify(row, runtime.vaultId, access.agentId));
     if (pending) {
       const requestId = pending;
-      if (
-        rows.some(
-          (row) =>
-            row.requestId === requestId ||
-            [...claimsFor(row)].some(({ parts }) =>
-              parts.some((part) => part.requestId === requestId),
-            ),
-        )
-      ) {
+      for (const row of rows) {
+        if ((await rowState(runtime, access, row.requestId)) === "accepted") {
+          recovered.set(row.requestId, { path: row.path, sha256: row.sha256 });
+        }
+      }
+      if (rows.some((row) => ownsRequest(row, requestId))) {
         const resumed = await runtime.enqueue(
           access.assertCurrent,
           () => runtime.client.call("resume", access, { requestId }),
@@ -488,30 +519,23 @@ export async function importLanceDbMemories(
         if (resumed.state !== "published") {
           throw new Error("Knowledge could not finish the previous save.");
         }
+        for (const file of recovered.values()) {
+          await record(file, false);
+        }
         pending = undefined;
-        cursor = undefined;
-        continue;
+        if (cursor !== undefined) {
+          cursor = undefined;
+          continue;
+        }
       }
-    } else if (rows.length) {
-      const known = await runtime.enqueue(
+    }
+    if (!pending && rows.length) {
+      const fresh = rows.filter((row) => !recovered.has(row.requestId));
+      await runtime.enqueue(
         access.assertCurrent,
-        () => publishPage(rows, runtime, access, signal),
+        () => publishPage(fresh, record, runtime, access, signal),
         { signal },
       );
-      for (const row of rows) {
-        const unchanged = known.has(row.requestId);
-        if (unchanged) {
-          alreadyKnown++;
-        } else {
-          saved++;
-        }
-        if (typeof observe === "function") {
-          await observe(
-            { completed: [row.path], unchanged },
-            { path: row.path, sha256: row.sha256 },
-          );
-        }
-      }
     }
     cursor = page.nextCursor;
     if (cursor === undefined) {
