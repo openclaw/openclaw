@@ -254,6 +254,11 @@ function OrdinaryNotice(props: ChatNoticeProps) {
           </Show>
         </SystemLine>
       </Show>
+      <Show when={props.item.description}>
+        <div class="chat-divider__details">
+          <span class="chat-divider__description">{props.item.description}</span>
+        </div>
+      </Show>
       <Show when={props.item.text}>
         <NoticeBody text={props.item.text} />
       </Show>

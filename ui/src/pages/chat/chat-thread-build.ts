@@ -96,6 +96,7 @@ import {
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
 import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 
@@ -197,19 +198,23 @@ export function buildChatItems(
   let latestResetAt: number | undefined;
   let lastModelTransition: string | undefined;
   const projectSubmittedModel = createSubmittedModelNoticeProjector();
-  // A recorded switch view relabels its turn's last model change (a fallback after a selected
-  // model, when both happen); the fallback notice may follow the reply that records the view.
-  // A view with no change shown in its turn (a changed default) takes a slot before its reply.
-  let turnTransition:
-    | { index: number; timestamp: number; from: string; to: string; reason?: string; slot?: true }
-    | undefined;
-  let turnHandoff: ContextHandoffFact | undefined;
+  // A recorded switch view relabels the turn's last model change into the model that received it
+  // (a fallback after a selected model, when both happen); a fallback notice may follow the reply
+  // that records the view. A view with no change shown in its turn (a changed default) adds one.
+  type Transition = {
+    index: number;
+    timestamp: number;
+    from: string;
+    to: string;
+    description?: string;
+    added?: true;
+  };
+  let transitions: Transition[] = [];
+  const handoffs = new Map<string, ContextHandoffFact>();
   const settleHandoff = () => {
-    if (turnTransition && turnHandoff) {
-      const { index, timestamp, from, to, reason } = turnTransition;
-      const detail = t("chat.systemNotice.contextHandoffDetail", {
-        omitted: String(turnHandoff.omitted),
-      });
+    const target = transitions.findLast((transition) => handoffs.has(transition.to));
+    if (target) {
+      const { index, timestamp, from, to, description } = target;
       items[index] = {
         kind: "notice",
         key: items[index]!.key,
@@ -217,36 +222,41 @@ export function buildChatItems(
         icon: "arrowLeftRight",
         label: t("chat.systemNotice.contextHandoff", { from, to }),
         modelChange: { from, to },
-        handoffDetail: reason ? `${detail} · ${reason}` : detail,
+        handoffDetail: t("chat.systemNotice.contextHandoffDetail", {
+          omitted: String(handoffs.get(to)!.omitted),
+        }),
+        ...(description ? { description } : {}),
         text: "",
       };
     }
-    turnTransition = turnHandoff = undefined;
+    transitions = [];
+    handoffs.clear();
   };
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
-    if (record?.role === "user" && asRecord(record["__openclaw"])?.lateMedia !== true) {
-      settleHandoff();
+    if (record?.role === "user") {
+      // Late media and input steered into the running request stay within its turn.
+      if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
+        settleHandoff();
+      }
     } else {
-      // Every reply of the request records its view; the first of each model's run marks it.
+      // Every reply of the request records its view, failed attempts included.
       const handoff = readContextHandoffFact(msg);
-      if (handoff && handoff.route !== turnHandoff?.route) {
-        turnHandoff = handoff;
-        if (!turnTransition && handoff.previousModel) {
+      if (handoff && !handoffs.has(handoff.route)) {
+        handoffs.set(handoff.route, handoff);
+        const to = handoff.route;
+        if (handoff.previousModel && !transitions.some((transition) => transition.to === to)) {
+          const change = { from: handoff.previousModel, to };
           const timestamp = rawMessageTimestamp(msg) ?? Date.now();
-          turnTransition = {
-            index: items.length,
-            timestamp,
-            from: handoff.previousModel,
-            to: handoff.route,
-            slot: true,
-          };
+          transitions.push({ index: items.length, timestamp, ...change, added: true });
           items.push({
             kind: "notice",
             key: `notice:context-handoff:${itemKey}`,
-            text: "",
             timestamp,
+            label: t("chat.systemNotice.modelChanged", change),
+            modelChange: change,
+            text: "",
           });
         }
       }
@@ -275,11 +285,11 @@ export function buildChatItems(
     if (modelNotice) {
       items.push(modelNotice);
       if (modelNotice.kind === "notice" && modelNotice.modelChange) {
-        turnTransition = {
+        transitions.push({
           index: items.length - 1,
           timestamp: modelNotice.timestamp,
           ...modelNotice.modelChange,
-        };
+        });
       }
     }
     const reset = marker?.kind === "reset";
@@ -303,19 +313,24 @@ export function buildChatItems(
       const reason = fallback.reason
         ? t("chat.composer.fallbackReason", { reason: fallback.reason.replace(/_/g, " ") })
         : undefined;
-      const slot = turnTransition?.slot ? turnTransition : undefined;
-      const timestamp = slot?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
-      turnTransition = {
-        index: slot?.index ?? items.length,
+      // A change added for the reply this notice follows takes the notice's place.
+      const added = transitions.find(
+        (transition) => transition.added && transition.to === fallback.toModel,
+      );
+      const timestamp = added?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
+      const index = added?.index ?? items.length;
+      transitions = transitions.filter((transition) => transition !== added);
+      transitions.push({
+        index,
         timestamp,
         from: fallback.fromModel,
         to: fallback.toModel,
-        ...(reason ? { reason } : {}),
-      };
-      if (slot) {
-        continue;
-      }
-      items.push({
+        description:
+          [restored ? t("chat.systemNotice.contextHandoffRestored") : undefined, speed, reason]
+            .filter(Boolean)
+            .join(" · ") || undefined,
+      });
+      items[index] = {
         kind: "divider",
         key: `divider:model-fallback:${itemKey}`,
         systemEvent: "info",
@@ -325,7 +340,7 @@ export function buildChatItems(
         ),
         description: [speed, reason].filter(Boolean).join(" · ") || undefined,
         timestamp,
-      });
+      };
       continue;
     }
     if (marker?.kind === "compaction" || isContextCompactionMessage(msg)) {

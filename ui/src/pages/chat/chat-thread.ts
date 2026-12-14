@@ -155,6 +155,7 @@ const CHAT_ITEM_FIELDS = {
     "text",
     "label",
     "handoffDetail",
+    "description",
     "handoffBoundary",
     "activityBoundary",
     "startsTurn",

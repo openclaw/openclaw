@@ -193,25 +193,35 @@ describe("model fallback transcript dividers", () => {
         },
       },
     });
-    const fallback = (timestamp: number) => ({
+    const fallback = (timestamp: number, fromModel: string, toModel: string) => ({
       ...notice,
       timestamp,
-      __openclaw: { id: `fallback-${timestamp}`, runId: "run-2" },
-      openclawDeliveryMirror: {
-        kind: "model-fallback",
-        runId: "run-2",
-        fromModel: "fixture/b",
-        toModel: "fixture/c",
-      },
+      __openclaw: { id: `fallback-${timestamp}`, runId: `run-${timestamp}` },
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, fromModel, toModel },
+    });
+    const userTurn = (timestamp: number, steerTargetRunId?: string) => ({
+      role: "user",
+      content: "Next",
+      timestamp,
+      __openclaw: { id: `input-${timestamp}`, ...(steerTargetRunId ? { steerTargetRunId } : {}) },
     });
     const transitions = (messages: unknown[]) =>
       buildItems({ messages }).flatMap((item) =>
         item.kind === "notice" || item.kind === "divider" ? [item] : [],
       );
 
-    it("labels a turn's last model change only when its switch view was recorded", () => {
+    it("labels the change into the model whose request was served a recorded view", () => {
       const detail = (omitted: number) =>
         `Earlier messages omitted: ${omitted} · Full history still saved`;
+      const handoff = (from: string, to: string, omitted: number, extra = {}) =>
+        expect.objectContaining({
+          ...extra,
+          kind: "notice",
+          icon: "arrowLeftRight",
+          label: `Context handoff fixture/${from} → fixture/${to}`,
+          modelChange: { from: `fixture/${from}`, to: `fixture/${to}` },
+          handoffDetail: detail(omitted),
+        });
       const items = transitions([
         reply("a", 1000),
         switchTo("b", "a", 2000),
@@ -219,38 +229,37 @@ describe("model fallback transcript dividers", () => {
         // A warm return replays the whole history and records nothing.
         switchTo("a", "b", 4000),
         reply("a", 5000),
+        // The failed model's error reply records its view too; the fallback after the answer that
+        // records the next view takes one divider with its reason still shown.
         switchTo("b", "a", 6000),
-        // The failed model's error reply records its view too; the turn's last change is labeled.
         reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
         reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
-        fallback(8000),
-        // A changed default shows no model change, so the view draws its own divider, once.
-        { role: "user", content: "Next", timestamp: 9000, __openclaw: { id: "input-9000" } },
-        reply("d", 10_000, { previousModel: "fixture/c", omitted: 4 }),
-        reply("d", 11_000, { previousModel: "fixture/c", omitted: 4 }),
-        { role: "user", content: "Later", timestamp: 12_000, __openclaw: { id: "input-12000" } },
-        reply("d", 13_000),
+        fallback(8000, "fixture/b", "fixture/c"),
+        // A fallback to a model that read the whole history keeps its plain divider.
+        switchTo("b", "c", 9000),
+        reply("b", 9500, { previousModel: "fixture/c", omitted: 12 }),
+        fallback(10_000, "fixture/b", "fixture/c"),
+        reply("c", 10_500),
+        // A changed default shows no model change, so the view adds one, once across a steer.
+        userTurn(11_000),
+        reply("d", 12_000, { previousModel: "fixture/c", omitted: 4 }),
+        userTurn(12_500, "run-12000"),
+        reply("d", 13_000, { previousModel: "fixture/c", omitted: 4 }),
+        userTurn(14_000),
+        reply("d", 15_000),
       ]);
       expect(items).toEqual([
-        expect.objectContaining({
-          kind: "notice",
-          icon: "arrowLeftRight",
-          label: "Context handoff fixture/a → fixture/b",
-          modelChange: { from: "fixture/a", to: "fixture/b" },
-          handoffDetail: detail(12),
-        }),
+        handoff("a", "b", 12),
         expect.objectContaining({ label: "Model changed from fixture/b to fixture/a." }),
         expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+        handoff("b", "c", 9, { description: "Reason: empty response" }),
+        handoff("c", "b", 12),
         expect.objectContaining({
-          key: expect.stringContaining("fallback-8000"),
-          label: "Context handoff fixture/b → fixture/c",
-          handoffDetail: detail(9),
+          kind: "divider",
+          label: "Model fallback: fixture/b → fixture/c",
+          description: "Reason: empty response",
         }),
-        expect.objectContaining({
-          label: "Context handoff fixture/c → fixture/d",
-          modelChange: { from: "fixture/c", to: "fixture/d" },
-          handoffDetail: detail(4),
-        }),
+        handoff("c", "d", 4),
       ]);
     });
   });
