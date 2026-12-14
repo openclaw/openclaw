@@ -278,7 +278,6 @@ const enActivity = {
     runningRetry: "Retry running sessions",
     automationGroup: "{count} automation sessions",
     automation: "Automation",
-    inspectRun: "Inspect run",
     recap: "Session recap",
     recapMissing: "No recap yet",
     recapUpdating: "Updating recap…",
