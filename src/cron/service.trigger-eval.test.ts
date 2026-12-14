@@ -665,24 +665,43 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  it.each(["direct", "legacy grant", "inherited"])("interval renewal with %s", async (source) => {
-    const operatorSource = source === "direct" ? gatewaySource : grantedSource;
+  const firstDevice = { deviceId: "first", key: "a".repeat(64) };
+  const directSource = {
+    ...gatewaySource,
+    snapshot: operatorRecoverySnapshotFixture("owner", "current", {
+      device: firstDevice,
+      scopes: ["operator.admin"],
+    }),
+  };
+  const intervalCases = [
+    { label: "new device", direct: true, armed: false },
+    { label: "reduced scopes", direct: true, armed: true },
+    { label: "new generation", direct: true, armed: true },
+    { label: "legacy grant", direct: undefined, armed: false },
+    { label: "inherited", direct: false, armed: true },
+  ] as const;
+  it.each(intervalCases)("interval renewal with $label", async ({ label, direct, armed }) => {
+    const operatorSource = direct ? directSource : grantedSource;
     const pending = await pendingWatcher(
       { schedule: { kind: "every", everyMs: 30_000 } },
-      {
-        operatorSource,
-        directGatewayCapture: source === "legacy grant" ? undefined : source === "direct",
-      },
+      { operatorSource, directGatewayCapture: direct },
     );
+    const snapshot = direct
+      ? operatorRecoverySnapshotFixture("owner", label === "new generation" ? "new" : "current", {
+          device:
+            label === "new device" ? { deviceId: "second", key: "b".repeat(64) } : firstDevice,
+          scopes: [label === "reduced scopes" ? "operator.write" : "operator.admin"],
+        })
+      : operatorSource.snapshot;
     await saveWatcherSource(
       pending,
       { kind: "every", everyMs: 45_000 },
       {
         directGatewayCapture: true,
-        operatorSource: { ...operatorSource, sourceRunId: "renew" },
+        operatorSource: { ...operatorSource, sourceRunId: "renew", snapshot },
       },
     );
-    const saved = await expectWatcherCompletion(pending, source === "inherited");
+    const saved = await expectWatcherCompletion(pending, armed);
     expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
   });
 

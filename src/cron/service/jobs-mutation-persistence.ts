@@ -96,6 +96,16 @@ function resolveWatcherSourceMatch(
   if (directRefresh && deliveryOnly && sameGrant && before.source.snapshot.grant) {
     return "retry-only";
   }
+  if (intervalEdit) {
+    const oldSnapshot = before.source.snapshot;
+    const newSnapshot = after.source.snapshot;
+    if (
+      oldSnapshot.authPolicy?.grantGeneration !== newSnapshot.authPolicy?.grantGeneration ||
+      !isDeepStrictEqual(new Set(oldSnapshot.scopes), new Set(newSnapshot.scopes))
+    ) {
+      return "replacement";
+    }
+  }
   return after.directGatewayCapture &&
     isIndependentOperator(before.source) &&
     isIndependentOperator(after.source) &&
