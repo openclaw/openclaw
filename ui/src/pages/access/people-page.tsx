@@ -8,6 +8,8 @@ import {
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
+import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
+import { quickjsExecutorPatch } from "./code-mode-switch.ts";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
@@ -243,6 +245,17 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     },
   };
 
+  const switchToQuickjs: QuickjsSwitch = async (agentIds) => {
+    const result = await host.config.patch((base) => {
+      const raw = quickjsExecutorPatch(base, agentIds);
+      return raw ? { raw } : { error: roleText("codeModeSwitchAgentsChanged") };
+    }, "Use QuickJS so invited guests get Code Mode");
+    if (result.saved && !disposed) {
+      await observer?.refresh();
+    }
+    return result;
+  };
+
   const canManage = () =>
     Boolean(latest(ownDevicePub)) && host.connection.canAdmin && !latest(busy);
 
@@ -324,6 +337,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                   <Show when={latest(ownDevicePub) && !props.params?.member && !request()}>
                     <InviteForm
                       sandboxSetup={canManage() ? sandboxSetup : undefined}
+                      switchToQuickjs={host.config.canPatch ? switchToQuickjs : undefined}
                       motion={motion}
                       roles={current().link.roles ?? []}
                       disabled={!canManage() || latest(creatingInvite)}
