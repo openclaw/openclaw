@@ -140,6 +140,7 @@ export function createDispatchFixture(
       run_attempt: number;
       head_sha: string;
       plan?: unknown;
+      unavailableCandidateArtifact?: string;
     }>;
     releaseNotes?: string;
     npmLatest?: string;
@@ -467,7 +468,26 @@ const publicationChild = endpoint.match(/actions[/](?:runs|jobs)[/]([0-9]+)(?:$|
 const publicationRun = Number(publicationChild?.[1]);
 const publicationStage = publicationRun % 10;
 const publicationParent = publicationParents.find(({id}) => id === Math.floor((publicationRun - 1000) / 10));
-if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))) {
+const candidateArtifactId = endpoint.match(/actions[/]artifacts[/]([0-9]+)$/)?.[1];
+const boundParent = publicationParents.find(({id}) => id === Math.floor((Number(candidateArtifactId) - 2000) / 10));
+if (boundParent) {
+  const binding = boundParent.plan.candidate;
+  const [artifact, kind] = [
+    [binding.evidenceArtifact, "evidence"],
+    [binding.package.artifact, "package"],
+    [binding.prepublishPluginRegistry.artifact, "registry"],
+    [binding.sharedImage.artifact, "image"],
+  ].find(([artifact]) => artifact.id === candidateArtifactId);
+  if (kind === "evidence" && boundParent.unavailableCandidateArtifact === "missing evidence") {
+    fail("HTTP 404: Not Found");
+  }
+  console.log(JSON.stringify({
+    id: Number(artifact.id), name: artifact.name, digest: "sha256:" + artifact.digest,
+    expires_at: artifact.expiresAt, size_in_bytes: 512,
+    expired: kind === "image" && boundParent.unavailableCandidateArtifact === "expired image",
+    workflow_run: {id: Number(artifact.runId), head_sha: binding.producer.workflowSha},
+  }));
+} else if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))) {
   console.log(JSON.stringify({total_count: publicationJobs.length, jobs: publicationJobs.map((name, stage) => ({
     name, id: 1000 + Number(publicationParentJobs[1]) * 10 + stage,
   }))}));
@@ -609,7 +629,7 @@ if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))
   console.log(JSON.stringify({ id: 17, path: ".github/workflows/full-release-validation.yml" }));
 } else if (args[0] === "api" && /\\/actions\\/workflows\\/(?:17|full-release-validation.yml)\\/runs$/.test(endpoint)) {
   if (endpoint.endsWith("/full-release-validation.yml/runs") && fields.get("status") === "completed") {
-    console.log(JSON.stringify({ workflow_runs: publicationParents.map(({ plan, ...run }) => ({
+    console.log(JSON.stringify({ workflow_runs: publicationParents.map(({ plan, unavailableCandidateArtifact, ...run }) => ({
       ...run, status: "completed", conclusion: "failure",
     })) }));
     process.exit(0);

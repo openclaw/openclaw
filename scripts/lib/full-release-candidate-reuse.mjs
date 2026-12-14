@@ -248,12 +248,13 @@ function candidateConstituentArtifacts(binding) {
 
 async function validateCandidateConstituentArtifacts({
   binding,
+  artifacts = candidateConstituentArtifacts(binding),
   minimumRemainingMs,
   now,
   readArtifact,
   unavailableAsMiss,
 }) {
-  for (const [label, artifact] of candidateConstituentArtifacts(binding)) {
+  for (const [label, artifact] of artifacts) {
     let metadata;
     try {
       metadata = await readArtifact(artifact.id);
@@ -302,6 +303,22 @@ export function validateCandidateBinding(
     fail("full release candidate binding contains expired or near-expiry artifact evidence");
   }
   return binding;
+}
+
+export async function verifyCandidateBindingAvailability({
+  binding: value,
+  now = Date.now(),
+  readArtifact,
+}) {
+  const binding = validateCandidateBinding(value, { now });
+  await validateCandidateConstituentArtifacts({
+    binding,
+    artifacts: [["evidence", binding.evidenceArtifact], ...candidateConstituentArtifacts(binding)],
+    minimumRemainingMs: 0,
+    now,
+    readArtifact,
+    unavailableAsMiss: false,
+  });
 }
 
 export function candidateArtifactJsonFromBinding(value) {

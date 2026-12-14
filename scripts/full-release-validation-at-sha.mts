@@ -1287,6 +1287,8 @@ async function findPublicationArtifactSource(
 ) {
   const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
   const { witnessedRun } = await import("./lib/full-release-publication-artifacts.mjs");
+  const { verifyCandidateBindingAvailability } =
+    await import("./lib/full-release-candidate-reuse.mjs");
   const client = createReleaseEvidenceClient(REPOSITORY);
   const route = `repos/${REPOSITORY}/actions/workflows/${WORKFLOW}/runs`;
   const inventory: unknown = JSON.parse(
@@ -1395,9 +1397,15 @@ async function findPublicationArtifactSource(
           );
         }),
       );
-      if (available.every((result) => result.status === "fulfilled" && result.value)) {
-        return { runId, runAttempt: Number(parent.run_attempt) };
+      if (!available.every((result) => result.status === "fulfilled" && result.value)) {
+        continue;
       }
+      await verifyCandidateBindingAvailability({
+        binding: candidate,
+        readArtifact: async (artifactId) =>
+          JSON.parse(readGhApi(`repos/${REPOSITORY}/actions/artifacts/${artifactId}`)),
+      });
+      return { runId, runAttempt: Number(parent.run_attempt) };
     } catch (error) {
       console.warn(
         "Skipping unavailable publication artifact source " +

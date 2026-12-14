@@ -6,7 +6,10 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { canonicalizeJsonValue } from "../../scripts/lib/canonical-json.mjs";
 import { semanticQualificationInputs } from "../../scripts/release-qualification-admission.mjs";
-import { fullReleaseCandidateBindingFixture } from "../helpers/full-release-candidate.js";
+import {
+  canonicalTestSha256,
+  fullReleaseCandidateBindingFixture,
+} from "../helpers/full-release-candidate.js";
 import {
   createDispatchFixture,
   ghApiEndpoint,
@@ -27,6 +30,30 @@ const npmVersionsArgs = ["view", "openclaw", "versions", "--json", "--silent", "
 const promotionPreview =
   "Evidence reuse preview: reuse run 123 (stable-qualified-beta-final-v1), pending authenticated admission";
 
+function dispatchCandidateBinding(id: number, request: Record<string, unknown>) {
+  const binding = fullReleaseCandidateBindingFixture(request);
+  for (const [offset, artifact] of [
+    binding.evidenceArtifact,
+    binding.package.artifact,
+    binding.prepublishPluginRegistry.artifact,
+    binding.sharedImage.artifact,
+  ].entries()) {
+    artifact.id = String(2000 + id * 10 + offset);
+    artifact.expiresAt = "2099-01-01T00:00:00Z";
+  }
+  const {
+    schema: _schema,
+    evidenceArtifact: _evidence,
+    manifestSha256: _hash,
+    ...manifest
+  } = binding;
+  binding.manifestSha256 = canonicalTestSha256({
+    ...manifest,
+    schema: "openclaw.full-release-candidate/v2",
+  });
+  return binding;
+}
+
 function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
   return fixture.readCalls(fixture.ghCallsPath).filter(isWorkflowDispatch).map(ghApiEndpoint);
 }
@@ -36,6 +63,8 @@ describe("candidate-owned full release dispatch entry point", () => {
     { dryRun: false, preview: "miss" },
     { dryRun: true, preview: "miss" },
     { dryRun: true, preview: "changed baseline" },
+    { dryRun: true, preview: "expired image" },
+    { dryRun: true, preview: "missing evidence" },
     { dryRun: true, preview: "unavailable" },
     { dryRun: true, preview: "inventory unavailable" },
     { dryRun: true, preview: "changelog-only" },
@@ -45,6 +74,8 @@ describe("candidate-owned full release dispatch entry point", () => {
     const aggregatePreview = {
       miss: undefined,
       "changed baseline": undefined,
+      "expired image": undefined,
+      "missing evidence": undefined,
       unavailable: null,
       "inventory unavailable":
         "Evidence reuse preview: start fresh — could not list prior successful validation runs",
@@ -56,12 +87,24 @@ describe("candidate-owned full release dispatch entry point", () => {
     }[preview];
     const publicationSelection = publicationSelectionFixture();
     const priorQ = "b".repeat(40);
+    const changedBaseline = ["changed baseline", "expired image", "missing evidence"].includes(
+      preview,
+    );
+    const staleParent = preview === "expired image" || preview === "missing evidence";
     const f = createDispatchFixture({
       candidateOwned: true,
       ghRoute: "path",
       aggregatePreview,
       publicationParents: (targetSha) =>
-        [59, 58, 57, 56, 52].map((id) => ({
+        [
+          59,
+          58,
+          57,
+          56,
+          ...(staleParent ? [54] : []),
+          ...(preview === "missing evidence" ? [] : [52]),
+        ].map((id) => ({
+          unavailableCandidateArtifact: id === 54 ? preview : undefined,
           id,
           run_attempt: 3,
           head_sha: priorQ,
@@ -85,16 +128,15 @@ describe("candidate-owned full release dispatch entry point", () => {
               qualificationAdmission: {},
               publicationSelection,
             },
-            candidate: fullReleaseCandidateBindingFixture({
+            candidate: dispatchCandidateBinding(id, {
               targetSha,
               toolingSha: priorQ,
               releaseProfile: id === 59 ? "full" : "stable",
               packagePublished: id === 58,
-              upgradeSurvivorBaseline:
-                preview === "changed baseline"
-                  ? "openclaw@2026.7.9"
-                  : frozenBaselines.upgradeBaseline,
-              upgradeSurvivorBaselines: (preview === "changed baseline"
+              upgradeSurvivorBaseline: changedBaseline
+                ? "openclaw@2026.7.9"
+                : frozenBaselines.upgradeBaseline,
+              upgradeSurvivorBaselines: (changedBaseline
                 ? ["openclaw@2026.7.8", "openclaw@2026.7.9"]
                 : frozenBaselines.upgradeSurvivorBaselines
               ).join(" "),
@@ -117,6 +159,16 @@ describe("candidate-owned full release dispatch entry point", () => {
       expect(dispatches(f)).toEqual([P, Q]);
       const envelope = JSON.parse(f.record().admission.request.inputs.trusted_workflow_json);
       expect(envelope.laneInputs).not.toHaveProperty("publication_artifact_source_json");
+      return;
+    }
+    if (staleParent) {
+      expect(result.stderr).toContain("Skipping unavailable publication artifact source 54");
+      expect(result.stdout).not.toContain("actions/runs/54 (attempt 3)");
+    }
+    if (preview === "missing evidence") {
+      expect(result.stdout).not.toContain("Pinned publication artifacts");
+      expect(dispatches(f)).toEqual([]);
+      expect(f.refs()).toEqual([]);
       return;
     }
     expect(result.stdout, result.stderr).toContain("actions/runs/52 (attempt 3)");

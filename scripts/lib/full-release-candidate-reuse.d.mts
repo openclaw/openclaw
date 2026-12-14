@@ -34,6 +34,12 @@ export function loadSelectedFullReleaseCandidate(input: {
   token: string;
 }): Promise<FullReleaseCandidateBinding>;
 
+export function verifyCandidateBindingAvailability(input: {
+  binding: unknown;
+  now?: number;
+  readArtifact: (artifactId: string) => Promise<unknown>;
+}): Promise<void>;
+
 export function candidateArtifactJsonFromBinding(value: unknown): string;
 
 export function validateCandidateBinding(
