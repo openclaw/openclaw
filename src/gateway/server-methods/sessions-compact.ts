@@ -124,6 +124,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         resolveSessionDispatchKind(compactPrimaryKey, entry) === "acp"
       ) {
         respondNotCompacted({
+          ok: false,
           reason:
             "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
         });

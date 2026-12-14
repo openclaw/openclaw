@@ -123,7 +123,7 @@ test("sessions.compact leaves an ACP session uncompacted instead of reporting su
     expect(response, JSON.stringify(response)).toMatchObject({
       ok: true,
       payload: {
-        ok: true,
+        ok: false,
         compacted: false,
         reason:
           "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
