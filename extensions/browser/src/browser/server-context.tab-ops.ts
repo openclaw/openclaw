@@ -269,7 +269,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         targetId,
         timeouts: getRemoteCdpActionTimeouts(),
         signal: options?.signal,
-      });
+      }).catch(() => false);
       options?.signal?.throwIfAborted();
       if (
         gone &&

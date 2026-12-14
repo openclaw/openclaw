@@ -55,9 +55,11 @@ export function createBrowserToolDefinition(
     actions.has("requestLogin")
       ? 'Use {"action":"tabs"} first for an existing page. Read the matching tab in place. Opening a URL creates a different tab. Use requestLogin for user sign-in. It returns immediately. Do other work or end your turn. Do not use that tab until OpenClaw wakes you with the handback event. Never ask for passwords or codes in chat.'
       : undefined,
-    actions.has("requestLogin")
-      ? "Use the matching suggestedTargetId as targetId for reads and snapshot refs."
-      : "To read an open tab, match its URL or label with action=tabs and pass its suggestedTargetId as targetId. Reuse that targetId with snapshot refs.",
+    capabilities.tabBound
+      ? "This run uses the assigned tab. Omit targetId."
+      : actions.has("requestLogin")
+        ? "Use the matching suggestedTargetId as targetId for reads and snapshot refs."
+        : "To read an open tab, match its URL or label with action=tabs and pass its suggestedTargetId as targetId. Reuse that targetId with snapshot refs.",
     `Available actions: ${capabilities.actions.join(", ")}.`,
     ...(actions.has("profiles")
       ? [

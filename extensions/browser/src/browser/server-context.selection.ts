@@ -204,8 +204,9 @@ export function createProfileSelectionOps({
     const deadline = performance.now() + CLOSE_TAB_VERIFY_WINDOW_MS;
     for (;;) {
       let stillOpen: boolean;
+      const reserved = getOptionalBrowserStateRuntime()?.loginRequests?.has(targetId);
       try {
-        stillOpen = getOptionalBrowserStateRuntime()?.loginRequests?.has(targetId)
+        stillOpen = reserved
           ? !(await isCdpTargetGone({
               cdpUrl: profile.cdpUrl,
               cdpPolicy: getCdpControlPolicy(),
@@ -215,6 +216,13 @@ export function createProfileSelectionOps({
           : (await listTabs(options)).some((tab) => tab.targetId === targetId);
       } catch (error) {
         options?.signal?.throwIfAborted();
+        if (reserved) {
+          throw new BrowserError(
+            "Couldn’t confirm whether the sign-in tab closed. Check the browser before trying again.",
+            500,
+            { cause: error },
+          );
+        }
         throw new BrowserError(
           `Close was requested but tab ${targetId} may still be open: ` +
             `the tab list could not be read (${formatErrorMessage(error)}). ` +
@@ -306,12 +314,6 @@ export function createProfileSelectionOps({
       return close();
     });
 
-    if (
-      capabilities.usesPersistentPlaywright &&
-      getOptionalBrowserStateRuntime()?.loginRequests?.has(resolvedTargetId)
-    ) {
-      await assertTabClosed(resolvedTargetId, options);
-    }
     await closeBrowserLogin(resolvedTargetId);
     if (runtime.lastTargetId === resolvedTargetId) {
       runtime.lastTargetId = null;

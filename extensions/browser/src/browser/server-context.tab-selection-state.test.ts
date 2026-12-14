@@ -20,6 +20,7 @@ import {
 } from "./server-context.constants.js";
 import { registerProfileHandle } from "./server-context.lifecycle.js";
 import {
+  createRemoteRouteHarness,
   createTestBrowserRouteContext,
   makeManagedTabsWithNew,
   makeState,
@@ -801,6 +802,34 @@ describe("browser tab selection and ownership", () => {
   });
 });
 
+it("accepts a confirmed Playwright sign-in close without another discovery request", async () => {
+  const { pwAi } = await import("./pw-ai.js");
+  const { remote, fetchMock } = createRemoteRouteHarness();
+  const { state, tab, enqueueSessionEvent } = await signInRequest("ABC999", "remote");
+  vi.spyOn(pwAi, "listPagesViaPlaywright").mockResolvedValue([
+    { targetId: tab.targetId, type: "page", title: "Page", url: "https://example.test/" },
+  ]);
+  const close = vi.spyOn(pwAi, "closePageByTargetIdViaPlaywright").mockResolvedValue(undefined);
+  await expect(remote.closeTab(tab.targetId)).resolves.toBe(tab.targetId);
+  expect(close).toHaveBeenCalledOnce();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+  expect(state.loginRequests?.size).toBe(0);
+});
+
+it("keeps the sign-in request when an HTTP close cannot be confirmed", async () => {
+  const { openclaw, runtime, lookup } = await labeled();
+  const { state, tab, enqueueSessionEvent } = await signInRequest("ABC999");
+  runtime.lastTargetId = tab.targetId;
+  lookup.mockRejectedValue(new CdpSocketError("timeout", "Target lookup timed out"));
+  await expect(openclaw.closeTab("app")).rejects.toThrow(
+    "Couldn’t confirm whether the sign-in tab closed",
+  );
+  expect(runtime.lastTargetId).toBe(tab.targetId);
+  expect(browserLoginForTab(tab.targetId, state)?.id).toBe("request");
+  expect(enqueueSessionEvent).not.toHaveBeenCalled();
+});
+
 it.each(["panel", "website", "failed notification", "browser exit", "stopped retry"])(
   "notifies the conversation on sign-in tab close via %s",
   async (scenario) => {
@@ -846,7 +875,7 @@ it.each(["panel", "website", "failed notification", "browser exit", "stopped ret
   },
 );
 
-async function signInRequest(targetId: string) {
+async function signInRequest(targetId: string, profile = "openclaw") {
   const enqueueSessionEvent = vi
     .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
     .mockReturnValue({
@@ -863,7 +892,7 @@ async function signInRequest(targetId: string) {
     system: { captureSessionEventTarget, enqueueSessionEvent },
   });
   const sessionKey = "agent:main:chat";
-  const tab = { target: "host" as const, profile: "openclaw", targetId };
+  const tab = { target: "host" as const, profile, targetId };
   state.loginRequests = new Map([
     [
       tab.targetId,

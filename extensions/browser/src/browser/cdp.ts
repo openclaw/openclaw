@@ -218,23 +218,21 @@ async function withBrowserCdpSocket<T>(
 export async function isCdpTargetGone(
   opts: BrowserCdpOptions & { targetId: string },
 ): Promise<boolean> {
-  try {
-    return await withBrowserCdpSocket(opts, async (send) => {
-      try {
-        await send("Target.getTargetInfo", { targetId: opts.targetId });
-        return false;
-      } catch (error) {
-        return (
-          error instanceof CdpSocketError &&
-          error.kind === "protocol" &&
-          error.message === "No target with given id found"
-        );
+  return await withBrowserCdpSocket(opts, async (send) => {
+    try {
+      await send("Target.getTargetInfo", { targetId: opts.targetId });
+      return false;
+    } catch (error) {
+      if (
+        error instanceof CdpSocketError &&
+        error.kind === "protocol" &&
+        error.message === "No target with given id found"
+      ) {
+        return true;
       }
-    });
-  } catch {
-    opts.signal?.throwIfAborted();
-    return false;
-  }
+      throw error;
+    }
+  });
 }
 
 export async function createTargetViaCdp(
