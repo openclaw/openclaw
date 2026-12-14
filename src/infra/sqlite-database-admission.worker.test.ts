@@ -183,7 +183,7 @@ it("distinguishes the writers observed at the start and failure of a native BEGI
     expect(ready).toBe("writer A acquired");
     const clock = vi.spyOn(Date, "now").mockReturnValue(2_500);
     const exec = database.exec.bind(database);
-    let nativeError: unknown;
+    let nativeError: Error | undefined;
     vi.spyOn(database, "exec").mockImplementation((sql) => {
       if (sql !== "BEGIN IMMEDIATE") {
         return exec(sql);
@@ -193,9 +193,14 @@ it("distinguishes the writers observed at the start and failure of a native BEGI
       expect(Atomics.wait(gate, 0, 1, 5_000), "writer B did not acquire").not.toBe("timed-out");
       expect(Atomics.load(gate, 0)).toBe(2);
       clock.mockReturnValue(4_000);
-      nativeError = thrownBy(() => exec(sql));
-      if (nativeError !== undefined) {
-        throw nativeError;
+      try {
+        return exec(sql);
+      } catch (error) {
+        if (!(error instanceof Error)) {
+          throw new Error("native BEGIN threw a non-Error value", { cause: error });
+        }
+        nativeError = error;
+        throw error;
       }
     });
     const logger = { warn: vi.fn() };
