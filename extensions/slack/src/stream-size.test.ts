@@ -24,15 +24,12 @@ function card(index: number, chars = 242): AnyChunk {
 describe("SlackStreamMessageLedger", () => {
   it("counts what Slack's size check counts", () => {
     const ledger = new SlackStreamMessageLedger();
-    // Text: a character is one unit, an emoji its shortcode (rounded up to 20).
     ledger.record({ text: "🧠 ab" });
     expect(ledger.textSize).toBe(20 + 3);
-    // Plan block JSON: 58 for the block, 49 + id per task, a CJK title escaped to six.
     ledger.record({ chunks: [task("a", "字")] });
     expect(ledger.rowSize).toBe(58 + 49 + 1 + 6);
     ledger.record({ text: undefined });
     expect(ledger.size).toBe(114 + 23);
-    // Rich text: 132 for the field, an emoji element rounded up to 80; titles escape `/` and `"`.
     ledger.record({ chunks: [task("b", 'a/"', { details: "🧠x" })] });
     expect(ledger.rowSize).toBe(114 + 49 + 1 + 5 + 132 + 80 + 1);
   });
@@ -44,7 +41,6 @@ describe("SlackStreamMessageLedger", () => {
         task(`t${index}`, title(index), { status: "complete" }),
       ),
     ];
-    // Each message below was accepted and one more unit was rejected.
     const accepted: Array<{ text: string; chunks?: AnyChunk[] }> = [
       { text: "x", chunks: rows(30, (index) => "a".repeat(index < 29 ? 400 : 81)) },
       { text: "x".repeat(6_000), chunks: rows(16, (index) => "a".repeat(index < 15 ? 400 : 368)) },
@@ -73,7 +69,6 @@ describe("SlackStreamMessageLedger", () => {
         task("a", "1234567890", { details: "e", output: "+1 −2", status: "complete" }),
       ],
     });
-    // Title 5 -> 10 counts once; details 2 + 1 share one field; output 10 (the minus sign is 6).
     expect(ledger.rowSize).toBe(58 + 14 + (49 + 1 + 10) + (132 + 3) + (132 + 10));
     expect(ledger.textSize).toBe(5);
     expect(ledger.size).toBe(ledger.rowSize + 5);
@@ -101,8 +96,6 @@ describe("planSlackStreamUpdateFit", () => {
     ledger.record({ chunks: [{ type: "plan_update", title: "Thinking" }] });
     const chunks = Array.from({ length: 30 }, (_, index) => card(index + 1));
     const fit = planSlackStreamUpdateFit(ledger, { chunks });
-    // A card is 49 + its id (11-12) + its title (252, the emoji escapes to 12): 66 for
-    // the block and title plus 22 cards is 6,943, under 7,000; the 23rd would not fit.
     expect(fit.fits).toBe(false);
     expect(fit.textFits).toBe(true);
     expect([...fit.admittedTaskIds]).toEqual(
@@ -122,7 +115,6 @@ describe("planSlackStreamUpdateFit", () => {
     });
     expect(fit.admittedTaskIds.size).toBe(7);
     expect(fit.deferredTaskIds.size).toBe(3);
-    // The limit never passes Slack's 50-row plan block.
     expect(new SlackStreamMessageLedger(80).taskLimit).toBe(50);
   });
 
@@ -167,11 +159,9 @@ describe("planSlackStreamUpdateFit", () => {
 
   it("moves text that would pass the message budget to the next message", () => {
     const ledger = new SlackStreamMessageLedger();
-    // 22 cards are 6,935 units of 10,500: 3,565 remain for text.
     ledger.record({ chunks: Array.from({ length: 22 }, (_, index) => card(index + 1)) });
     expect(planSlackStreamUpdateFit(ledger, { text: "a".repeat(3_566) }).textFits).toBe(false);
     expect(planSlackStreamUpdateFit(ledger, { text: "a".repeat(3_565) }).textFits).toBe(true);
-    // Text counts before new rows: the answer takes the space, the row is deferred.
     const fit = planSlackStreamUpdateFit(ledger, { text: "a".repeat(3_000), chunks: [card(23)] });
     expect(fit.textFits).toBe(true);
     expect([...fit.deferredTaskIds]).toEqual(["reasoning_23"]);
@@ -196,12 +186,10 @@ describe("slack stream message age", () => {
   it("marks a message expiring once it reaches the roll age", () => {
     vi.useFakeTimers();
     const ledger = new SlackStreamMessageLedger();
-    // Roll at eight minutes, before Slack closes the native stream at about ten.
     vi.advanceTimersByTime(8 * 60_000 - 1);
     expect(ledger.expiring).toBe(false);
     vi.advanceTimersByTime(1);
     expect(ledger.expiring).toBe(true);
-    // A new message starts a new ledger.
     expect(new SlackStreamMessageLedger().expiring).toBe(false);
   });
 });

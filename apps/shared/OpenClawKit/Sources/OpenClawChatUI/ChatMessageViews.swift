@@ -55,7 +55,7 @@ struct ChatSystemNoticeRow: View {
 /// chevron, 44 pt target) that never moves, with content easing in below it. A default
 /// DisclosureGroup there turns into an outline row that the label tap does not toggle.
 struct ChatInlineDisclosureStyle: DisclosureGroupStyle {
-    enum Header { case plain, toolGroup, systemNotice }
+    enum Header { case plain, toolGroup, activity, systemNotice }
 
     var header: Header = .plain
 
@@ -88,6 +88,7 @@ private struct ChatInlineDisclosure: View {
             } label: {
                 let label = ChatToolRowLabel(
                     asset: self.header == .toolGroup ? "wrench" : nil,
+                    symbol: self.header == .activity ? "rectangle.stack" : nil,
                     disclosure: .degrees(self.configuration.isExpanded ? 90 : 0))
                 {
                     self.configuration.label
@@ -151,7 +152,7 @@ struct ChatHistoryDividerRow: View {
     }
 }
 
-private enum ChatUIConstants {
+enum ChatUIConstants {
     #if os(iOS)
     static let bubbleCorner: CGFloat = 16
     /// The gap below a user bubble when it has a delivery status.
@@ -196,7 +197,8 @@ extension ChatColumnLayout {
 /// What the transcript attaches to a user bubble: its long-press menu, its reactions pill, and
 /// where it is on its way to the Gateway.
 struct ChatUserBubbleAccessories {
-    let menu: () -> AnyView
+    let confirmRewind: @MainActor () -> Void
+    let menu: (Binding<Bool>) -> AnyView
     let reactions: () -> AnyView?
     var send: ChatUserSendPresentation?
 }
@@ -254,7 +256,7 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     drop: drop,
                     pill: isReady ? self.pill : .zero,
                     mirrored: self.peer != nil))
-            .chatActionContextMenu { self.accessories.menu() }
+            .modifier(ChatUserBubbleMenu(accessories: self.accessories))
             .padding(edge, -reach)
             .padding(.bottom, -drop)
             .onChange(of: reactions != nil) { _, hasReactions in
@@ -262,6 +264,26 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     self.bubbleWidth = 0
                     self.pill = .zero
                 }
+            }
+    }
+}
+
+private struct ChatUserBubbleMenu: ViewModifier {
+    let accessories: ChatUserBubbleAccessories
+    @State private var isConfirmingRewind = false
+
+    func body(content: Content) -> some View {
+        content
+            .chatActionContextMenu { self.accessories.menu(self.$isConfirmingRewind) }
+            .confirmationDialog(
+                "Rewind to before this message?",
+                isPresented: self.$isConfirmingRewind,
+                titleVisibility: .visible)
+            {
+                Button("Rewind", role: .destructive, action: self.accessories.confirmRewind)
+            } message: {
+                Text("It returns to the composer. Later messages leave this chat.")
+                    .font(OpenClawChatTypography.body)
             }
     }
 }
@@ -353,6 +375,11 @@ extension EnvironmentValues {
 /// through the environment, so a health flip or a source-context refresh updates those leaves and
 /// never changes a row's inputs. Equal per owner: the getters read observable state when a leaf
 /// calls them from its body, so each leaf observes only what it reads.
+typealias ChatImageDisplay = @MainActor @Sendable (
+    String,
+    OpenClawChatImageVariant,
+    @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async -> Bool
+
 struct ChatGatewayResources: Equatable {
     let owner: ObjectIdentifier
     /// Media artifacts and widget resources resolve only over a healthy connection.
@@ -370,6 +397,8 @@ struct ChatGatewayResources: Equatable {
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
 
+    var displayImage: ChatImageDisplay?
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
     }
@@ -382,11 +411,7 @@ private struct ChatUserBubbleSurface: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if let peer {
-            OpenClawChatParticipantColors.bubble(hue: peer.hue, scheme: self.colorScheme)
-        } else {
-            OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent)
-        }
+        OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent, author: self.peer)
     }
 }
 
@@ -479,6 +504,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     /// Compared by send phase only: SwiftUI diffs this Equatable view with `==` even without the
     /// render gate, so a phase left out of it would keep a confirmed message dimmed.
     var userBubbleAccessories: ChatUserBubbleAccessories?
+    @Environment(\.openClawChatPluginTile) private var pluginTile
     @Environment(\.chatInlineVideos) private var inlineVideos
     @Environment(\.openClawReadingPosition) private var readingPosition
     @Environment(\.locale) private var locale
@@ -589,31 +615,22 @@ enum ChatUserMessageDisclosurePolicy {
     static let collapsedCharacterLimit = 700
 
     static func collapsedPreview(_ text: String) -> String? {
-        var end = Self.stringIndex(atUTF16Offset: min(text.utf16.count, Self.collapsedCharacterLimit), in: text)
-        var lineCount = 1
-        for index in text.indices where index < end {
-            let character = text[index]
-            guard character == "\n" || character == "\r\n" else { continue }
-            if lineCount == Self.collapsedLineLimit {
-                end = index
-                break
+        let units = text.utf16
+        var end = units.startIndex
+        var lines = 1
+        for _ in 0..<Self.collapsedCharacterLimit {
+            guard end < units.endIndex else { return nil }
+            if units[end] == 0x0A {
+                if lines == Self.collapsedLineLimit { break }
+                lines += 1
             }
-            lineCount += 1
+            units.formIndex(after: &end)
         }
         guard end < text.endIndex else { return nil }
-        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func stringIndex(atUTF16Offset offset: Int, in text: String) -> String.Index {
-        var safeOffset = offset
-        while safeOffset > 0 {
-            let utf16Index = text.utf16.index(text.utf16.startIndex, offsetBy: safeOffset)
-            if let index = String.Index(utf16Index, within: text) {
-                return index
-            }
-            safeOffset -= 1
+        while String.Index(end, within: text) == nil {
+            units.formIndex(before: &end)
         }
-        return text.startIndex
+        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -676,6 +693,12 @@ extension ChatMessageBubble {
                             self.userAttachments(hasBubble: hasBubble)
                                 .modifier(ChatClockAnchor(clock: hasBubble ? nil : self.clock, isMediaOnly: true))
                                 .padding(.bottom, hasBubble ? self.userAttachmentsToTextSpacing : 0)
+                        }
+                        if let items = self.message.sourceMetadata?.appContext {
+                            let gap = ChatUIConstants.userMediaToTextSpacing - ChatUIConstants.userFooterSpacing
+                            ChatSubmittedAppContext(items: items, alignment: self.userColumn)
+                                .frame(maxWidth: self.column.bubbleAndMediaMaxWidth, alignment: self.userEdge)
+                                .padding(.bottom, hasBubble ? gap : 0)
                         }
                         if hasBubble {
                             self.userBubble(text: bubbleText, textColor: textColor)
@@ -755,7 +778,7 @@ extension ChatMessageBubble {
                 }
             } else {
                 #if os(iOS)
-                if self.message.content.contains(where: \.isInlineAttachment) {
+                if self.message.content.contains(where: { $0.isInlineAttachment || $0.pluginRecommendation != nil }) {
                     self.assistantMediaContent(text: text, color: textColor)
                 } else {
                     self.assistantText(text, color: textColor)
@@ -832,6 +855,8 @@ extension ChatMessageBubble {
             switch parts[index] {
             case let .text(prose):
                 self.assistantText(prose, color: color)
+            case let .plugin(id, name):
+                self.pluginTile?(id, name)
             case let .attachments(range):
                 if let album = ChatMessagePhotoAlbum(Array(self.message.content[range]), sentPhotos: false),
                    album.pages.count == range.count
@@ -921,7 +946,8 @@ extension ChatMessageBubble {
         guard !self.message.isToolResult else { return false }
         return !self.primaryText.isEmpty ||
             !self.inlineAttachments.isEmpty ||
-            !self.inlineWidgets.isEmpty
+            !self.inlineWidgets.isEmpty ||
+            self.message.hasRecommendation
     }
 
     private var toolActivityItems: [ChatToolActivityItem] {
@@ -1030,7 +1056,7 @@ extension ChatMessageBubble {
             if hasBubble {
                 group
                     .contentShape(.contextMenuPreview, shape)
-                    .chatActionContextMenu { accessories.menu() }
+                    .modifier(ChatUserBubbleMenu(accessories: accessories))
             } else {
                 ChatUserBubbleDecorations(bubble: group, shape: shape, accessories: accessories)
             }
@@ -1102,7 +1128,9 @@ extension ChatMessageBubble {
             ForEach(rows.indices, id: \.self) { row in
                 HStack(spacing: gap) {
                     ForEach(rows[row].indices, id: \.self) { index in
-                        self.userAttachmentRow(rows[row][index], tileSide: side)
+                        let photo = rows[row][index]
+                        self.userAttachmentRow(photo, tileSide: side)
+                            .id(ChatUserImageSource.pageID(photo))
                     }
                 }
             }
@@ -1250,19 +1278,44 @@ private struct AttachmentRow: View {
     }
     #endif
 
+    @ViewBuilder private func fileRow(artifactID: String?) -> some View {
+        #if os(iOS)
+        let inbound = self.isUser ? OpenClawChatInboundMedia.canonicalSource(self.att.url) : nil
+        let source: ChatDocumentAttachment.Source? = if self.isUser, let bytes = self.att.content?.stringValue {
+            .inline(bytes)
+        } else {
+            (artifactID ?? inbound).map(ChatDocumentAttachment.Source.remote)
+        }
+        ChatDocumentAttachment(
+            name: self.att.fileName?.trimmedNonEmpty ?? self.attachmentLabel,
+            mimeType: self.att.mimeType ?? "",
+            sizeBytes: self.att.sizeBytes,
+            source: source,
+            resolverReady: self.gateway?.isResolverReady() == true,
+            load: { try await self.loadMedia($0, .file, nil) })
+            .id(artifactID ?? inbound ?? self.att.fileName)
+        #else
+        if let artifactID {
+            ChatFileAttachment(
+                artifactId: artifactID,
+                label: self.attachmentLabel,
+                fileName: self.att.fileName ?? self.attachmentLabel,
+                mimeType: self.att.mimeType ?? "",
+                resolverReady: self.gateway?.isResolverReady() == true,
+                load: { try await self.loadMedia($0, .file, nil) })
+        } else {
+            self.fallbackRow
+        }
+        #endif
+    }
+
     @ViewBuilder
     private var gatewayMedia: some View {
         if let artifactId = Self.fetchableArtifactId(self.att), let kind = self.att.mediaKind {
             let resolverReady = self.gateway?.isResolverReady() == true
             switch kind {
             case .file:
-                ChatFileAttachment(
-                    artifactId: artifactId,
-                    label: self.attachmentLabel,
-                    fileName: self.att.fileName ?? self.attachmentLabel,
-                    mimeType: self.att.mimeType ?? "",
-                    resolverReady: resolverReady,
-                    load: { try await self.loadMedia($0, .file, nil) })
+                self.fileRow(artifactID: artifactId)
             case .image:
                 ChatMediaImageAttachment(
                     artifactId: artifactId,
@@ -1299,6 +1352,8 @@ private struct AttachmentRow: View {
                     load: { try await self.loadMedia($0, .video, self.att.playback ?? .transcode) })
                 #endif
             }
+        } else if self.att.mediaKind == .file {
+            self.fileRow(artifactID: nil)
         } else {
             self.fallbackRow
         }
@@ -1446,7 +1501,7 @@ struct ChatOutboxStatusLabel: View {
     private var modeTitle: LocalizedStringResource? {
         switch self.queueMode {
         case .steer: "Steer"
-        case .followup: "Queue next"
+        case .followup: LocalizedStringResource("Queue next")
         case nil: nil
         }
     }
@@ -1734,7 +1789,7 @@ struct ChatStreamingAssistantTextBody: View {
                     let count = self.entries[index].parser.reusedPrefixCount
                     return (blocks, Array(self.entries[index].renderedPrefix.prefix(count)))
                 })
-            self.entries[index].renderedPrefix = Array(snapshot.blocks.prefix(
+            self.entries[index].renderedPrefix = snapshot.placedImages ? [] : Array(snapshot.blocks.prefix(
                 snapshot.lastProseIndex ?? snapshot.blocks.count))
             return snapshot
         }

@@ -9,7 +9,6 @@ import {
   isPending,
   Loading,
   onSettled,
-  Repeat,
   Show,
 } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -25,6 +24,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { createSessionSnoozeWake } from "../../lib/reactive/session-snooze-wake.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
@@ -32,43 +32,17 @@ import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import { isPinnableUiSessionRow } from "../../lib/sessions/session-key.ts";
 import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import { limitSessionList, projectSessionList, SessionList } from "./session-list.tsx";
+import { SessionSkeletonRows } from "./session-skeleton-rows.tsx";
 import { countActiveSessionFilters, SessionsAdvancedFilters } from "./sessions-filters.tsx";
+import { SessionsSearch } from "./sessions-search.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
 import type { SessionsProps } from "./view-types.ts";
 
 registerSessionMenuEnglish();
 
-const SKELETON_ROW_COUNT = 4;
-// Keep in sync with the phone block in styles/sessions.css.
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
-
-function SkeletonRows() {
-  return (
-    <div class="session-list session-list--skeleton" aria-hidden="true">
-      <Repeat count={SKELETON_ROW_COUNT}>
-        {(index) => (
-          <div class="session-row session-row--skeleton">
-            <span class="session-row__lead">
-              <span class="session-skeleton session-skeleton--avatar" />
-            </span>
-            <span class="session-row__main">
-              <span
-                class="session-skeleton session-skeleton--title"
-                style={{ "animation-delay": index * 120 + "ms" }}
-              />
-              <span
-                class="session-skeleton session-skeleton--facts"
-                style={{ "animation-delay": index * 120 + "ms" }}
-              />
-            </span>
-          </div>
-        )}
-      </Repeat>
-    </div>
-  );
-}
 
 const STATUS_FILTERS = [
   ["active", "common.active"],
@@ -83,12 +57,9 @@ export function SessionsView(props: SessionsProps) {
   );
   const [pinnedCollapsed, setPinnedCollapsed] = createSignal(false);
   const [selecting, setSelecting] = createSignal(false);
-  const rows = createMemo(() => props.result?.sessions ?? []);
-  const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
-  // Readiness may lag during revalidation; owner rows and controls must keep publishing.
   const roster = createDeferred<RosterOutcome>(() => {
     const promise = receipt().promise;
     return promise
@@ -163,7 +134,7 @@ export function SessionsView(props: SessionsProps) {
               <SessionsControls
                 {...props}
                 phoneLayout={phoneLayout()}
-                archivedCount={archivedCount()}
+                archivedCount={props.statusFilter === "archived" ? projection().rootKeys.length : 0}
                 onSelect={() => setSelecting(true)}
               />
             }
@@ -208,7 +179,6 @@ function withListPin(
   ranks: ReadonlyMap<string, number>,
   now: number,
 ): GatewaySessionRow {
-  // Only project on already visible, eligible rows. A stale saved key cannot create a row.
   const pinned =
     ranks.has(row.key) &&
     !row.archived &&
@@ -236,8 +206,6 @@ function createSessionsProjection(props: SessionsProps) {
     const sortDirection = direction();
     const ranks = pinRanks();
     const roster = rawRows();
-    // The roster refreshes at the Gateway's snooze deadline. Use its clock, but keep
-    // membership and order live from navigation, even before a pin edit's list reply.
     const gatewayTime = gatewayTimestamp();
     const now = gatewayTime ?? Date.now();
     wake(
@@ -285,19 +253,11 @@ function SessionsControls(
   const application = useOptionalApplication();
   return (
     <>
-      <div class="sessions-search">
-        <span class="sessions-search__icon" aria-hidden="true">
-          <Icon name="search" />
-        </span>
-        <input
-          type="search"
-          class="sessions-search__input"
-          value={props.searchQuery}
-          aria-label={t("sessionsView.searchPlaceholder")}
-          placeholder={t("sessionsView.searchPlaceholder")}
-          onInput={(event) => props.onSearchChange(event.currentTarget.value)}
-        />
-      </div>
+      <SessionsSearch
+        label={t("sessionsView.searchPlaceholder")}
+        value={props.searchQuery}
+        onInput={(value) => props.onSearchChange(value)}
+      />
       <TranscriptSearchForm {...props} phoneLayout />
       <div class="sessions-state" role="group" aria-label={t("sessionsView.sessionState")}>
         <For each={STATUS_FILTERS}>
@@ -325,9 +285,11 @@ function SessionsControls(
           <button
             type="button"
             class="btn btn--ghost sessions-select"
+            aria-label={t("sessionsView.select")}
             onClick={() => props.onSelect()}
           >
-            {t("sessionsView.select")}
+            <Icon name="listChecks" class="sessions-select__icon" />
+            <span class="sessions-select__label">{t("sessionsView.select")}</span>
           </button>
         }
       >
@@ -351,7 +313,7 @@ function SessionsControls(
           />
         )}
       </Show>
-      <Show when={props.commandPending}>
+      <Show when={props.commandPending && !props.preparingArchivedDelete}>
         <span class="sessions-controls__status" role="status">
           <SettingsStatus kind="muted" label={t("common.working")} />
         </span>
@@ -389,6 +351,7 @@ function SelectionControls(
       <button
         type="button"
         class="btn btn--ghost sessions-selection__archive"
+        aria-label={t("sessionsView.archive")}
         disabled={count() === 0 || props.loading || Boolean(props.archiveDisabledReason)}
         title={props.archiveDisabledReason ?? undefined}
         onClick={() => {
@@ -400,11 +363,12 @@ function SelectionControls(
         }}
       >
         <Icon name="archive" />
-        {t("sessionsView.archive")}
+        <span class="sessions-selection__label">{t("sessionsView.archive")}</span>
       </button>
       <button
         type="button"
         class="btn btn--ghost danger sessions-selection__delete"
+        aria-label={t("sessionsView.deleteSelectedEllipsis")}
         disabled={count() === 0 || props.loading || Boolean(props.deleteSelectedDisabledReason)}
         title={props.deleteSelectedDisabledReason ?? undefined}
         onClick={() => {
@@ -412,7 +376,7 @@ function SelectionControls(
         }}
       >
         <Icon name="trash" />
-        {t("sessionsView.deleteSelectedEllipsis")}
+        <span class="sessions-selection__label">{t("sessionsView.deleteSelectedEllipsis")}</span>
       </button>
       <IconButton
         class="sessions-selection__exit"
@@ -425,6 +389,47 @@ function SelectionControls(
   );
 }
 
+function SessionsLoadMore(props: {
+  page: string | undefined;
+  loading: boolean;
+  onRevealMore: () => void;
+}) {
+  let button!: HTMLButtonElement;
+  let requestedPage: string | undefined;
+  const readyPage = createMemo(() => (props.loading ? undefined : props.page));
+  function revealMore() {
+    requestedPage = props.page;
+    props.onRevealMore();
+  }
+  createIntersectionObserver(
+    () => {
+      const page = readyPage();
+      return page !== undefined && page !== requestedPage ? [button] : [];
+    },
+    (entries) => {
+      const page = readyPage();
+      if (page !== undefined && page !== requestedPage && entries.at(-1)?.isIntersecting) {
+        revealMore();
+      }
+    },
+  );
+  return (
+    <div class="sessions-load-more">
+      <button
+        ref={(element) => {
+          button = element;
+        }}
+        type="button"
+        class="btn btn--ghost"
+        disabled={props.loading}
+        onClick={revealMore}
+      >
+        {t("sessionsView.loadMore")}
+      </button>
+    </div>
+  );
+}
+
 function SessionsListArea(
   props: SessionsProps & {
     readRoster: () => RosterOutcome;
@@ -434,14 +439,16 @@ function SessionsListArea(
     onTogglePinned: () => void;
   },
 ) {
+  const hasMore = () =>
+    props.projection.hiddenCount > 0 || (props.result?.hasMore && props.result.nextOffset != null);
   const empty = () =>
+    !hasMore() &&
     props.projection.groups.every((group) => !group.collapsed && group.rows.length === 0);
   const emptyBecauseFiltered = () =>
-    (props.result?.sessions.length ?? 0) === 0 &&
-    (normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
-      parseStrictPositiveInteger(props.activeMinutes) !== undefined ||
-      !props.includeGlobal ||
-      countActiveSessionFilters(props) > 0);
+    normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
+    parseStrictPositiveInteger(props.activeMinutes) !== undefined ||
+    !props.includeGlobal ||
+    countActiveSessionFilters(props) > 0;
   const emptyStateMessage = () =>
     t(
       emptyBecauseFiltered()
@@ -453,11 +460,10 @@ function SessionsListArea(
             : "sessionsView.noSessions",
     );
   function ListStatus() {
-    // Only cold loads consult pending; accepted empty rows use the deferred outcome.
     return (
       <>
         {!props.result && isPending(props.readRoster) ? (
-          <SkeletonRows />
+          <SessionSkeletonRows grouped={props.groupBy !== "none"} />
         ) : !props.readRoster().ok || props.error || !props.result || !empty() ? undefined : (
           <div class="sessions-empty" role="status" aria-live="polite">
             <div class="sessions-empty__message">
@@ -476,26 +482,24 @@ function SessionsListArea(
   }
   return (
     <>
-      <Loading fallback={!props.result ? <SkeletonRows /> : null}>
+      <Loading
+        fallback={!props.result ? <SessionSkeletonRows grouped={props.groupBy !== "none"} /> : null}
+      >
         <ListStatus />
       </Loading>
       <SessionList {...props} />
-      <Show
-        when={
-          props.projection.hiddenCount > 0 ||
-          (props.result?.hasMore && props.result.nextOffset != null)
-        }
-      >
-        <div class="sessions-load-more">
-          <button
-            type="button"
-            class="btn btn--ghost"
-            disabled={props.loading}
-            onClick={() => props.onRevealMore()}
-          >
-            {t("sessionsView.loadMore")}
-          </button>
-        </div>
+      <Show when={hasMore()}>
+        <SessionsLoadMore
+          page={
+            props.projection.hiddenCount > 0
+              ? `held:${props.visibleRows}`
+              : props.refreshing
+                ? undefined
+                : `remote:${props.result?.nextOffset}`
+          }
+          loading={props.loading}
+          onRevealMore={() => props.onRevealMore()}
+        />
       </Show>
     </>
   );

@@ -24,6 +24,7 @@ export type SessionsPageState = TranscriptSearchState & {
   roster: Promise<null> | null;
   loading: boolean;
   refreshing: boolean;
+  preparingArchivedDelete: boolean;
   error: unknown;
   activeMinutes: string;
   limit: string;

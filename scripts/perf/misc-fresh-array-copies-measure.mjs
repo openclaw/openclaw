@@ -1,12 +1,3 @@
-/**
- * Measure the real plugin-health formatter with 40 synthetic plugins.
- * Save the base owner with git show <base>:src/status/status-plugin-health.ts
- * to a .ts file; run each revision in separate, alternating processes:
- * node --expose-gc scripts/perf/misc-fresh-array-copies-measure.mjs \
- *   --owner-file <owner.ts> --mode timing --iterations 6000
- * Repeat with --mode allocation; sampled allocation includes collected objects.
- * Timing and allocation passes are separate because sampling perturbs CPU time.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
@@ -25,7 +16,6 @@ const { values } = parseArgs({
 const iterations = Number(values.iterations);
 assert.ok(Number.isSafeInteger(iterations) && iterations > 0);
 assert.ok(values.mode === "timing" || values.mode === "allocation");
-// A saved base owner uses the same unchanged production dependency as the candidate.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     return specifier === "../shared/dedupe-by-key.js"

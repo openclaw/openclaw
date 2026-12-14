@@ -36,7 +36,6 @@ try {
   for (const [index, mode] of (["require", "off", "require"] as const).entries()) {
     configureFsSafeNative({ mode });
     const pending = removeLegacyWorkspaceStateForReset(plan);
-    // Even cached dynamic imports resume after this synchronous mode change.
     configureFsSafeNative({ mode: "off" });
     const result = await pending;
     configureFsSafeNative({ mode });

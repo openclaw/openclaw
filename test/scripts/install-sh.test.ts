@@ -625,8 +625,6 @@ NODE
   });
 
   it("propagates package manager failure out of install_build_tools_linux", () => {
-    // PATH="" hides real package managers so only the stubbed function below is
-    // discoverable, keeping the selected branch identical on macOS and Linux.
     for (const packageManager of ["apt-get", "dnf", "yum", "apk", "pacman"]) {
       const result = runInstallShell(`
         set -uo pipefail
@@ -1079,6 +1077,33 @@ CLI
       );
     },
   );
+
+  it.each(["node", "bun"])("preserves strict %s Gateway probe diagnostics", (runtime) => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw
+      claw() {
+        if [[ "$1" == --version ]]; then echo 1.0.0; return; fi
+        echo 'status subprocess warning' >&2
+        if [[ "$INSTALL_RUNTIME" == bun ]]; then
+          echo '{"ok":false,"error":{"type":"cli_error","message":"Gateway status failed: configuration is unreadable"}}'
+          return 1
+        fi
+        echo '{"rpc":{"ok":true,"server":{"buildId":"installed"}}}'
+      }
+      NPM_GATEWAY_RELEASE='{"buildId":"installed"}' verify_installation true resume
+    `,
+      { OPENCLAW_RUNTIME: runtime, OPENCLAW_BUN_PATH: process.execPath },
+    );
+    if (runtime === "bun") {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Gateway status failed: configuration is unreadable");
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("status subprocess warning");
+    }
+  });
 
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
@@ -2011,11 +2036,27 @@ EOF
 
   defineInstallerNpmFreshnessContract(installerContract);
 
+  it("only cleans up installer files when the owning shell exits", () => {
+    const root = tempDirs.make("openclaw-install-cleanup-owner-");
+    const result = runInstallShell(
+      `set -e
+      source "${SCRIPT_PATH}"
+      mktempfile installer_log
+      printf 'installer log' > "$installer_log"
+      trap -p EXIT > "$HOME/installer-exit-trap"
+      ( source "$HOME/installer-exit-trap"; exit 0 )
+      cat "$installer_log"
+    `,
+      { TMPDIR: root },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("installer log");
+    expect(readdirSync(root)).toEqual([]);
+  });
+
   it.each([0, 17])("joins the finalization watchdog after probe exit %s", (probeExit) => {
     const root = tempDirs.make("openclaw-install-watchdog-");
     const sleep = join(root, "sleep");
-    // Synchronize on the real watchdog sleep without shortening its deadline
-    // or making the assertion depend on host timing.
     writeFileSync(
       sleep,
       '#!/bin/bash\nprintf "%s\\n" "$$" > "$WATCHDOG_PID"\nprintf "ready\\n" > "$WATCHDOG_READY"\nexec /bin/sleep "$@"\n',
@@ -2055,6 +2096,30 @@ EOF
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe(`probe-output:status=${probeExit}\n`);
     expect(result.stderr).toBe("");
+  });
+
+  it("terminates the direct probe when its deadline expires", () => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      cd "$HOME"
+      mkfifo deadline
+      sleep() {
+        if [[ "$1" == "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS" ]]; then
+          read -r _ < deadline
+        else
+          command sleep "$@"
+        fi
+      }
+      rc=0
+      bounded_probe_output "direct probe" /bin/sh -c 'echo $$ > pid; echo ready > deadline; exec sleep 60' || rc=$?
+      pid=$(cat pid)
+      if kill -0 "$pid" 2>/dev/null; then kill "$pid"; echo "probe survived its deadline"; exit 1; fi
+      test "$rc" = 124
+    `,
+      { OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: "9" },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it.each([
@@ -2892,7 +2957,6 @@ EOF
           spawnOptions,
         );
       } else if (dropReadCapabilities) {
-        // Some VM images grant non-root processes capabilities that bypass chmod.
         result = spawnSync(
           "setpriv",
           [
@@ -3269,6 +3333,34 @@ esac
     const diagnostic = verify("diagnostic-only");
     expect(diagnostic.status, diagnostic.stdout + diagnostic.stderr).toBe(0);
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
+  });
+
+  it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd -P "$HOME"
+      git init -q checkout
+      mkdir -p checkout/dist
+      touch checkout/dist/index.js
+      git -C checkout add dist/index.js
+      git -C checkout -c user.name=test -c user.email=test@example.invalid commit -qm base
+      release="$PWD/git-install/releases/selected/openclaw"
+      git -C checkout worktree add -q --detach "$release"
+      git init -q other
+      gateway_install_root="$PWD/checkout"
+      status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
+      state=stopped; root="$release"
+      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
+      gateway_service_refresh_plan status
+      root="$gateway_install_root"
+      gateway_service_refresh_plan status
+      root="$release"
+      status | macos_gateway_runtime_from_status node "$PWD/other" git
+      state=running
+      status | macos_gateway_runtime_from_status node "$gateway_install_root" git
+    `);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["stopped", "stopped", "unknown", "unknown"]);
   });
 
   it.each([
@@ -3813,8 +3905,6 @@ SH
 });
 
 describe("install.sh macOS Homebrew Node behavior", () => {
-  const script = readStandaloneInstaller(process.cwd(), SCRIPT_PATH.slice("scripts/".length));
-
   it("aborts before brew link when Homebrew node installation fails at runtime", () => {
     const result = runInstallShell(`
       set -euo pipefail
@@ -3958,13 +4048,11 @@ describe("install.sh macOS Homebrew Node behavior", () => {
     const inputLog = join(dir, "stdin-content");
     const input = "spinner fixture input\n";
     writeFileSync(stdinPath, input);
-    // Gum stub: skip args up to and including "--", then run the rest
     writeFileSync(
       gumPath,
       '#!/usr/bin/env bash\nwhile [[ "$#" -gt 0 && "$1" != "--" ]]; do shift; done\nshift\n"$@"\n',
       { mode: 0o755 },
     );
-    // -ef follows the fd symlink when comparing device and inode on macOS and Linux.
     writeFileSync(
       commandPath,
       `#!/usr/bin/env bash
@@ -3992,15 +4080,8 @@ exit 0
     const observed = readFileSync(stdinLog, "utf8").trim();
     expect(observed).toBe(isolate ? "devnull" : "other");
     expect(readFileSync(inputLog, "utf8")).toBe(isolate ? "" : input);
-    expect(script).toContain("needs_stdin_isolation; then");
-    expect(script).toContain(
-      isolate
-        ? '"$GUM" spin --spinner dot --title "$title" -- "$@" < /dev/null >"$gum_out" 2>"$gum_err" || gum_status=$?'
-        : '"$GUM" spin --spinner dot --title "$title" -- "$@" >"$gum_out" 2>"$gum_err" || gum_status=$?',
-    );
   });
 
-  // A terminal stdin under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
   it.each([
     { gum: false, verbose: "0" },
     { gum: true, verbose: "0" },
@@ -4096,7 +4177,6 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     },
   );
 
-  // A detached Node child aborts on macOS when its inherited stdin is the /dev/tty alias.
   it.each([
     { ps: 'echo " null "', expected: "/dev/null" },
     { ps: 'echo "??"', expected: "/dev/tty" },
@@ -4131,8 +4211,6 @@ describe("install.sh duplicate OpenClaw install detection", () => {
   });
 
   it("run_quiet_step blocks cat from reading pipe data", () => {
-    // Stronger version of the isolation test: uses cat to consume all of
-    // stdin and verifies it reads nothing (empty output from /dev/null).
     const dir = tempDirs.make("openclaw-stdin-cat-");
     const marker = join(dir, "stdin-state");
     const result = spawnSync(
@@ -4162,6 +4240,46 @@ describe("install.sh duplicate OpenClaw install detection", () => {
 });
 
 describe("install.sh final Gateway readiness", () => {
+  it.runIf(process.platform === "linux").each(["ready", "timeout"])(
+    "leaves the systemd Gateway verification deadline to the CLI (%s)",
+    (outcome) => {
+      const result = runInstallShell(`
+        source "${SCRIPT_PATH}"
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture_claw GUM=""
+        fixture_claw() {
+          case "$*" in
+            --version) return 0 ;;
+            'daemon status --no-probe --json')
+              echo '{"service":{"loaded":true,"runtime":{"state":"activating","subState":"auto-restart","systemd":{"scope":"user","unit":"openclaw-gateway-work.service"}}},"gateway":{"port":28789}}' ;;
+            'gateway status --deep --require-rpc')
+              echo 'RPC verification' >&2
+              return ${outcome === "timeout" ? 1 : 0} ;;
+            *) touch "$HOME/gateway-mutated"; return 77 ;;
+          esac
+        }
+        curl() { touch "$HOME/downloader-used"; return 127; }
+        wget() { touch "$HOME/downloader-used"; return 127; }
+        systemctl() { echo "unit status: $*"; return 3; }
+        journalctl() { echo "journal tail: $*"; }
+        rc=0
+        verify_installation true || rc=$?
+        [[ ! -e "$HOME/gateway-mutated" && ! -e "$HOME/downloader-used" ]] || exit 77
+        exit "$rc"
+      `);
+      expect(result.status, result.stderr + result.stdout).toBe(outcome === "timeout" ? 1 : 0);
+      if (outcome === "timeout") {
+        expect(result.stderr).toContain("RPC verification");
+        expect(result.stderr).toContain(
+          "unit status: --user status --no-pager --lines=0 -- openclaw-gateway-work.service",
+        );
+        expect(result.stderr).toContain("journal tail: --user -u openclaw-gateway-work.service");
+      } else {
+        expect(result.stdout).toContain("Install verify complete");
+        expect(result.stderr).not.toContain("journal tail");
+      }
+    },
+  );
+
   it.each(["restart", "verify", "stage"])("honors the %s lifecycle mode", (mode) => {
     const result = runInstallShell(
       [

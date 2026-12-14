@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import { isAutomationResult } from "./persisted-validators.generated.js";
 
-/** A recorded result never settles a yielded turn or outstanding tool work. */
 export function hasPendingAutomationContinuation(
   meta:
     | {
@@ -19,7 +18,6 @@ export function hasPendingAutomationContinuation(
   );
 }
 
-/** Normalize once at the model/stored-history boundary against the wire contract. */
 export function parseAutomationResult(value: unknown): AutomationResult | undefined {
   if (!isRecord(value)) {
     return undefined;

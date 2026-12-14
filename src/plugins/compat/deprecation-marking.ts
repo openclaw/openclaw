@@ -9,7 +9,6 @@ const DEPRECATION_MARKING = {
   removeAfter: "2026-10-01",
 } as const;
 
-/** The elapsed window does not replace each family's required reader-migration proof. */
 export const DEPRECATION_MARKING_COMPAT_RECORDS = [
   {
     code: "plugin-sdk-channel-setup-input-fields",

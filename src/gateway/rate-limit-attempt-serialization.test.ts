@@ -1,4 +1,3 @@
-// Auth serialization tests cover exemption-aware credential fallback ordering.
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";

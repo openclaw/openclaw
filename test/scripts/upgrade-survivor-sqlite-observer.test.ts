@@ -73,7 +73,7 @@ it("separates cached prepare intentions, execution, live reprepare and iterator 
   const cached = db.prepare("SELECT id FROM bulk WHERE id > ?");
   db.exec("CREATE INDEX existing ON bulk(id)");
   const { observation } = await guard.observe(() => {
-    db.prepare("DELETE FROM bulk WHERE 0"); // Unstepped preparation is not execution.
+    db.prepare("DELETE FROM bulk WHERE 0");
     const unconsumed = cached.iterate(0);
     unconsumed.return?.();
     expect(cached.all(1)).toEqual([{ id: 2 }]);
@@ -146,7 +146,7 @@ it("attributes integrity only to its own async chain and rethrows original failu
 it("fails coverage for unsupported APIs even when the chain catches their errors", async () => {
   const { db, guard } = fixture();
   const tags = db.createTagStore();
-  expect(tags.all`SELECT * FROM bulk`).toHaveLength(2); // Warm cache cannot bypass observation.
+  expect(tags.all`SELECT * FROM bulk`).toHaveLength(2);
   const tagRows = tags.iterate`SELECT * FROM bulk`;
   const session = db.createSession();
   try {
@@ -164,9 +164,7 @@ it("fails coverage for unsupported APIs even when the chain catches their errors
         .observe(async () => {
           try {
             await operation();
-          } catch {
-            /* The observation must still reject. */
-          }
+          } catch {}
         })
         .then(
           () => null,
@@ -233,7 +231,6 @@ it("qualifies the unmodified named SQLite binding in a fresh native ESM process"
       } finally { db.close(); }
     } finally { guard.dispose(); }
   `;
-  // A pristine process qualifies the native binding, not Vitest's module graph.
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     env: { ...process.env, NODE_OPTIONS: "" },
     encoding: "utf8",

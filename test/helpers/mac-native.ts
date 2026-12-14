@@ -6,7 +6,6 @@ import {
 } from "../scripts/mac-native-fixtures.test-support.js";
 import type { MacScriptFixture } from "../scripts/mac-script-fixture.test-support.js";
 
-// SDK mach-o/{loader,fat}.h layouts; classification uses the host's real tools.
 export function machoFixture(bits = 64, little = true, fat = false, fileType = 2): Buffer {
   const thin = Buffer.alloc(32);
   const write = (buffer: Buffer, value: number, offset: number) =>

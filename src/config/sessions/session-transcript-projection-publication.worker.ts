@@ -74,10 +74,8 @@ export type ProjectionPublisher = Pick<
   "execute"
 >;
 
-/** The canonical agent executor lends its connection for each bounded publication. */
 export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorkerDatabaseContext) {
   const db = context.database;
-  // Incognito rebuild callers expose no global maintenance commands or results.
   function execute(
     command: SqliteWorkerCommand<TranscriptProjectionRebuildOperations>,
   ): TranscriptProjectionRebuildOperations[keyof TranscriptProjectionRebuildOperations]["output"];
@@ -103,8 +101,6 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
       if (isSessionTranscriptIndexReady(context.databasePath)) {
         return statusReply({ sessionIds: [], hasMore: false, traversalComplete: true });
       }
-      // Derived maintenance has no prepared row or publication facts. Admit the whole
-      // bounded effect, then reread rows without waiting for the host under a write lock.
       context.admit("transaction");
       context.admit("commit");
       let entered = false;
@@ -133,7 +129,6 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
         if (entered || !isSqliteLockError(error)) {
           throw error;
         }
-        // The existing drain yields and obtains fresh grants on its next attempt.
         return statusReply({ sessionIds: [], hasMore: true, traversalComplete: false });
       }
     }

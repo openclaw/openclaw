@@ -74,7 +74,6 @@ it("batches fallback delivery reads without hiding individual target results", (
     assert(firstDelivery?.kind === "external" && secondDelivery?.kind === "external");
     firstDelivery.context!.to = "caller-edit";
     expect(secondDelivery.context!.to).toBe("main-recipient");
-    // A route can change without advancing either timestamp or lifecycle revision.
     save("agent:main:source", "new-source-recipient");
     save("agent:main:main", "new-main-recipient");
     expect(await readCronDeliveryTargetContexts(cfg, requests.slice(0, 3))).toMatchObject([

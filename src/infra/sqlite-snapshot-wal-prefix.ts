@@ -36,18 +36,11 @@ function readWalGeneration(descriptor: number): WalGeneration | undefined {
     header.readUInt32BE(24) !== first ||
     header.readUInt32BE(28) !== second
   ) {
-    // SQLite ignores a WAL with an invalid header; keep the whole-file path.
     return undefined;
   }
   return { header, byteOrder, frameBytes: WAL_FRAME_HEADER_BYTES + pageSize };
 }
 
-/**
- * Copy the frames SQLite recovery would accept, up to the last commit frame
- * within the file length observed at capture. A restarted WAL rewrites frames
- * from offset 0 over a stale tail, so bytes past the last valid commit are
- * neither part of this generation's committed state nor stable under writers.
- */
 function copyCommittedWalFrames(
   source: number,
   target: number,
@@ -140,7 +133,6 @@ function matchesCapturedWalPrefix(source: number, destination: string, bytes: nu
   }
 }
 
-/** Preserve source coordination bytes while SQLite interprets a bounded private WAL. */
 export function prepareSqliteWalPrefixCopy(
   source: number,
   destination: string,
@@ -148,11 +140,8 @@ export function prepareSqliteWalPrefixCopy(
 ): (() => boolean) | undefined {
   const generation = readWalGeneration(source);
   if (!generation) {
-    // Empty or unrecognized WALs retain the conservative whole-file copy path.
     return undefined;
   }
-  // A checkpoint may put existing frames into main. Capture its WAL prefix only
-  // afterward, and fence resets across both copies, including main-file ABA.
   return () => {
     const walBytes = fs.fstatSync(source).size;
     if (!Number.isSafeInteger(walBytes) || walBytes < WAL_HEADER_BYTES) {
@@ -165,8 +154,6 @@ export function prepareSqliteWalPrefixCopy(
     } finally {
       fs.closeSync(target);
     }
-    // Committed frames are immutable within one WAL generation; appends and
-    // rewrites of a stale tail past them are later commits, not a change.
     return (
       committedBytes !== false &&
       verifyMainCopy() &&

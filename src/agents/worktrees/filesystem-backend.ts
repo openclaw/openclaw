@@ -28,7 +28,6 @@ async function createTemplateDirectory(destination: string, options: WorktreeFil
   source.assertCurrent();
 }
 
-/** Probe without creating artifacts; the caller supplies an existing destination parent. */
 export async function detectWorktreeFilesystemBackend(
   parentPath: string,
   options: WorktreeFilesystemOptions,
@@ -85,7 +84,6 @@ export async function detectWorktreeFilesystemBackend(
   };
   return {
     id: backend,
-    // Btrfs shares directory metadata; APFS and XFS allocate per-entry metadata.
     estimateCloneBytes: (entries, indexBytes) =>
       16 * 1024 ** 2 + 2 * indexBytes + (backend === "btrfs" ? 0 : entries * 8192),
     async createTemplate(destination, templateOptions) {
@@ -99,7 +97,6 @@ export async function detectWorktreeFilesystemBackend(
       const parent = path.dirname(destination);
       await assertCloneAcls(source, parent, cloneOptions);
       assertActive(cloneOptions);
-      // Native writes retain their descriptors until settlement, including after abort.
       await nativeWorktreeFilesystem.copy(source, destination, cloneOptions);
       assertActive(cloneOptions);
       await assertCloneAcls(destination, parent, cloneOptions);

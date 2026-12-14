@@ -41,7 +41,6 @@ function expectPayload(params: PayloadCase, expected: Record<string, unknown>, t
         streamFn: baseStreamFn,
         extraParams: params.extraParams,
       } as never);
-  // Bypass cases still invoke the base stream and capture its unchanged payload.
   void (wrapped ?? baseStreamFn)(model, { messages: [] } as Context, {
     reasoning: params.reasoning,
   });

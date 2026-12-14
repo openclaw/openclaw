@@ -46,11 +46,17 @@ let candidateSha: string;
 const originalExitCode = process.exitCode;
 const uiHelper =
   "apps/android/release-validation/src/main/java/ai/openclaw/releasevalidation/ReleaseValidationUi.kt";
+const phoneTest =
+  "apps/android/app/src/androidTest/java/ai/openclaw/app/AndroidReleasePhoneTest.kt";
+const wearTest =
+  "apps/android/wear/src/androidTest/java/ai/openclaw/wear/AndroidReleaseWearTest.kt";
 function checkout(root: string) {
   initGit(root, { name: "Fixture", email: "fixture@example.invalid" });
-  const helper = path.join(root, uiHelper);
-  mkdirSync(path.dirname(helper), { recursive: true });
-  writeFileSync(helper, path.basename(root));
+  for (const fixture of [uiHelper, phoneTest, wearTest]) {
+    const source = path.join(root, fixture);
+    mkdirSync(path.dirname(source), { recursive: true });
+    writeFileSync(source, path.basename(root));
+  }
   writeFileSync(path.join(root, ".gitignore"), "apps/android/**/build/\n");
   writeFileSync(path.join(root, "identity.txt"), path.basename(root));
   return commit(root, "fixture");
@@ -70,13 +76,15 @@ afterEach(() => {
   mocks.rpc.mockReset();
 });
 const tag = "v2026.11.17";
-function argv(output: string, root?: string, sha?: string) {
+function argv(output: string, root?: string, sha?: string, releaseTag = tag) {
   return [
     "--target-sha",
     candidateSha,
     "--output",
     output,
-    ...(root ? ["--client-root", root, "--client-sha", sha!, "--client-release-tag", tag] : []),
+    ...(root
+      ? ["--client-root", root, "--client-sha", sha!, "--client-release-tag", releaseTag]
+      : []),
   ];
 }
 it.each([
@@ -113,7 +121,11 @@ it("rejects the candidate checkout as the stable client", async () => {
 it.each([
   "compatibility",
   "default",
+  "gradle-bootstrap-failure",
   "build-failure",
+  "phone-review-v2026.12.9-build-failure",
+  "phone-review-v2026.12.10-build-failure",
+  "wear-long-reply-stale",
   "dirty-client",
   "wrong-client-head",
   "changed-client",
@@ -135,7 +147,10 @@ it.each([
         : candidateSha;
     const client = path.join(root, "stable");
     const clientSha = checkout(client);
-    git(client, "tag", tag);
+    const phoneReviewTag = /^phone-review-(v[\d.]+)-build-failure$/u.exec(scenario)?.[1];
+    const clientTag = phoneReviewTag ?? tag;
+    const needsPhoneReviewFixture = clientTag !== tag;
+    git(client, "tag", clientTag);
     const sdk = path.join(root, "sdk");
     mkdirSync(path.join(sdk, "build-tools/36"), { recursive: true });
     vi.stubEnv("ANDROID_HOME", sdk);
@@ -151,12 +166,13 @@ it.each([
     vi.spyOn(os, "tmpdir").mockReturnValue(root);
     const buildRoot = scenario === "default" ? mocks.repo : client;
     if (scenario === "dirty-client") {
-      // The candidate has no such file: mixed-root hashing cannot read it.
       writeFileSync(path.join(client, "stable-only.txt"), "untracked stable content");
     }
     const counters = new Map<string, number>();
     const launchedFrom: string[] = [];
     const helpersAtBuild: string[] = [];
+    const phoneTestsAtBuild: string[] = [];
+    const wearTestsAtBuild: string[] = [];
     const apkPaths: string[] = [];
     mocks.gateway.mockImplementation(async (options) => {
       if (separateCandidate) {
@@ -194,6 +210,8 @@ it.each([
     const serialRoles = new Map<string, string>();
     const phasePids = new Map<string, number>();
     const finishes = new Map<string, () => void>();
+    let failWearLongReply: (() => void) | undefined;
+    let wearContinueCount = 0;
     const traffic = Object.fromEntries(
       ["request", "response", "event"].map((kind) => ["/openclaw/wear/v1/" + kind, 1]),
     );
@@ -203,6 +221,9 @@ it.each([
         const role = url.includes(":4001/") ? "phone" : "wear";
         if (url.endsWith("/finish")) {
           finishes.get(role)?.();
+        }
+        if (role === "wear" && url.endsWith("/continue") && ++wearContinueCount === 2) {
+          failWearLongReply?.();
         }
         return {
           ok: true,
@@ -230,9 +251,20 @@ it.each([
       if (options.bin === "git") {
         emit(execFileSync("git", args, { cwd: options.cwd, encoding: "utf8" }));
       } else if (args.includes("scripts/run-android-gradle.mts")) {
+        if (args.includes("--version")) {
+          if (scenario === "gradle-bootstrap-failure") {
+            child.stderr.write(
+              "Could not download https://services.gradle.org/distributions/private-version",
+            );
+            return 1;
+          }
+          return 0;
+        }
         launchedFrom.push(options.cwd);
         helpersAtBuild.push(readFileSync(path.join(options.cwd, uiHelper), "utf8"));
-        if (scenario === "build-failure") {
+        phoneTestsAtBuild.push(readFileSync(path.join(options.cwd, phoneTest), "utf8"));
+        wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
+        if (scenario.endsWith("build-failure")) {
           return 1;
         }
         for (const relative of [
@@ -325,16 +357,26 @@ it.each([
         const count = (counters.get(role) ?? 0) + 1;
         counters.set(role, count);
         phasePids.set(role, count);
+        const failsLongReply =
+          scenario === "wear-long-reply-stale" && role === "wear" && count === 2;
         emit(
           ["initial", "relaunch", "phone-restart", "long-reply", "reader"]
+            .filter((phase) => !failsLongReply || phase !== "long-reply")
             .map((phase) => "OPENCLAW_ANDROID_PHASE_READY " + phase)
             .join("\n"),
         );
         return new Promise<number>((resolve) => {
+          if (failsLongReply) {
+            failWearLongReply = () => {
+              emit("androidx.test.uiautomator.StaleObjectException\nFAILURES!!!\n");
+              resolve(0);
+            };
+          }
           finishes.set(role, () => {
             emit("OK (1 test)");
             resolve(0);
           });
+          options.signal.addEventListener("abort", () => resolve(1), { once: true });
         });
       }
       return 0;
@@ -345,6 +387,7 @@ it.each([
         output,
         scenario === "default" ? undefined : client,
         scenario === "wrong-client-head" ? "0".repeat(40) : clientSha,
+        clientTag,
       ),
       ...(scenario === "dirty-client" ? ["--allow-dirty"] : []),
       ...(separateCandidate
@@ -377,11 +420,51 @@ it.each([
       });
       expect(JSON.stringify(proof)).not.toContain("private-");
       expect(counters.size).toBe(0);
+    } else if (scenario === "wear-long-reply-stale") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "wear-long-reply",
+        cleanupConfirmed: true,
+        phases: [
+          "phone:initial",
+          "wear:initial",
+          "wear:relaunch",
+          "phone:relaunch",
+          "wear:phone-restart",
+        ],
+      });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "wear-long-reply",
+        kind: "native",
+        details: expect.objectContaining({
+          class: "StaleObjectException",
+          phaseReady: expect.objectContaining({ "long-reply": false }),
+        }),
+      });
     } else if (["candidate-mismatch", "candidate-missing"].includes(scenario)) {
       expect(proof.status).toBe("failed");
       expect(proof.failure).toBe("gateway-install");
       expect(counters.size).toBe(0);
-    } else if (scenario === "build-failure") {
+    } else if (scenario === "gradle-bootstrap-failure") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "gradle-bootstrap",
+        cleanupConfirmed: true,
+        phases: [],
+      });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "gradle-bootstrap",
+        kind: "command",
+        details: expect.objectContaining({
+          buildFailure: "dependency-resolution",
+          buildRepositories: ["gradle-distribution"],
+          exitCode: 1,
+        }),
+      });
+      expect(JSON.stringify(proof)).not.toContain("private-version");
+      expect(launchedFrom).toEqual([]);
+      expect(mocks.gateway).not.toHaveBeenCalled();
+    } else if (scenario.endsWith("build-failure")) {
       expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
       expect(launchedFrom).toEqual([client]);
       expect(mocks.gateway).not.toHaveBeenCalled();
@@ -408,8 +491,27 @@ it.each([
       expect(options.targetSha).toBe(targetSha);
       expect(options.candidateDir).toBe(scenario === "default" ? undefined : candidateRoot);
     }
+    if (scenario === "compatibility") {
+      const [bootstrap, assemble] = mocks.command.mock.calls
+        .map(([options]) => options)
+        .filter(({ args }) => args.includes("scripts/run-android-gradle.mts"));
+      expect(bootstrap).toMatchObject({ cwd: client, args: expect.arrayContaining(["--version"]) });
+      expect(assemble).toMatchObject({
+        cwd: client,
+        args: expect.arrayContaining([":app:assemblePlayDebug", ":wear:assembleDebugAndroidTest"]),
+      });
+      const gradleHome = bootstrap.env.GRADLE_USER_HOME;
+      expect(gradleHome).toMatch(new RegExp(`^${root}/.*[/]gradle$`));
+      expect(assemble.env.GRADLE_USER_HOME).toBe(gradleHome);
+    }
     expect(helpersAtBuild).toEqual(launchedFrom.map(() => "candidate"));
     expect(readFileSync(path.join(client, uiHelper), "utf8")).toBe("stable");
+    expect(phoneTestsAtBuild).toEqual(
+      launchedFrom.map(() => (needsPhoneReviewFixture ? "candidate" : path.basename(buildRoot))),
+    );
+    expect(readFileSync(path.join(client, phoneTest), "utf8")).toBe("stable");
+    expect(wearTestsAtBuild).toEqual(launchedFrom.map(() => path.basename(buildRoot)));
+    expect(readFileSync(path.join(client, wearTest), "utf8")).toBe("stable");
     expect(proof.targetSha).toBe(scenario === "candidate-mismatch" ? "0".repeat(40) : targetSha);
     expect(proof.harnessSha).toBe(candidateSha);
     if (scenario === "separate-candidate") {
@@ -426,7 +528,7 @@ it.each([
         : {
             kind: "stable-release-source-rebuild",
             clientSha: scenario === "wrong-client-head" ? "0".repeat(40) : clientSha,
-            releaseTag: tag,
+            releaseTag: clientTag,
             source:
               scenario === "dirty-client"
                 ? { clean: false, diffSha256: expect.any(String) }

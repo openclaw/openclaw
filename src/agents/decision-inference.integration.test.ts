@@ -217,7 +217,6 @@ it.each([
       });
     }
     if (authScope === "profile") {
-      // A synthetic key exists only in the operation agent store: no config/env credential.
       await profileState!.writeAuthProfiles({
         version: 1,
         profiles: {
@@ -306,7 +305,6 @@ it.each([
           .mockImplementationOnce(async (...args) => {
             const prepared = await originalPrepare(...args);
             now += 200;
-            // Real authority I/O completes before the host's remaining-budget timer starts.
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             return prepared;
           });
@@ -349,7 +347,6 @@ it.each([
           if (deadlinePhase === "provider") {
             expect(trace.context?.signal.aborted).toBe(true);
           }
-          // Deadline cancellation retains the slot until catalog/provider work really settles.
           expect(settled).toBe(false);
           expect(providerHost.inspect(cfg).activeRequests).toBe(1);
           release.resolve();
@@ -413,7 +410,6 @@ it.each([
         trace.beforeRequest = (context) => {
           expect(context.auth.apiKey).toBe("synthetic-prepared-token");
           expect(getProviderAuthAuthority(context.model)).toBeTypeOf("function");
-          // Revoke the captured prepared owner; a replaced root registry cannot revoke retained work.
           const prepared = getPluginRuntimeGenerationRegistry();
           expect(prepared).toBeDefined();
           const provider = prepared!.providers.find((entry) => entry.provider.id === id)!.provider;
@@ -531,7 +527,6 @@ it.each([
       if (authScope === "plugin") {
         expect(usageEvents[1]?.costUsd).toBe(0.0002);
       } else {
-        // API normalization and exchanged endpoints both invalidate catalog-route prices.
         expect(usageEvents[1]).not.toHaveProperty("costUsd");
       }
       if (exchange) {
@@ -757,7 +752,6 @@ it("runs both SDK versions through the source TypeSafe plugin, prepared auth, an
         }),
         async () => {
           await harness.activateDecisionRegistry(cfg);
-          // Retain the prepared owner across SDK assertions; releasing it forces cold setup.
           await using prepared = await harness.prepareDecisionRuntime(
             cfg,
             "typesafe",

@@ -6,7 +6,6 @@ export const RUNTIME_DEPENDENCY_OWNERSHIP_RELATIVE_PATH = "dist/runtime-dependen
 export const RUNTIME_DEPENDENCY_OWNERSHIP_ASSET_NAME = "runtime-dependency-ownership.json";
 
 export type RuntimeDependencyOwnership = {
-  // Empty extensions identify chunks used only by local test/QA SDK entries.
   chunks: Record<string, { sha256: string; extensions: string[] }>;
 };
 

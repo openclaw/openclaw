@@ -18,8 +18,6 @@ export async function preflightLocalOverrides(params: {
   plan: LocalPackageOverridesPlan;
   builtWorktree?: boolean;
 }): Promise<LocalPackageOverridesResult["conflicts"]> {
-  // A Git build has no npm pack inventory. Compare its opened file to the shipped
-  // baseline directly; the guarded move verifies the same bytes again at publication.
   const nextInventory = params.builtWorktree
     ? undefined
     : new Map(
@@ -62,7 +60,6 @@ export async function preflightLocalOverrides(params: {
     }
     let targetInspection: { mode: number; sha256: string };
     try {
-      // Package verification runs earlier; rehash at replay preflight so later mutations fail closed.
       targetInspection = await inspectLocalOverrideTarget({
         packageFs,
         relativePath: change.path,
@@ -92,7 +89,6 @@ export async function preflightLocalOverrides(params: {
   }
   const conflictingPaths = new Set(conflicts.map((conflict) => conflict.path));
   if (conflictingPaths.size > 0) {
-    // Dependency discovery is best-effort, so any conflict makes the full plan fail closed.
     for (const change of params.plan.changes) {
       if (conflictingPaths.has(change.path)) {
         continue;

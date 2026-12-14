@@ -21,8 +21,6 @@ it("replays the shared Swift wire fixture through actual typed owner operations"
   if (!material) {
     throw new Error("Invalid fixed Ed25519 fixture");
   }
-  // Both runtimes execute the same input trace against its independent golden results.
-  // Only the synthetic private-key placeholder is hydrated; no fixture is rewritten.
   const fixture: {
     format: number;
     cases: { name: string; operation: ClientCredentialOperation; result: ClientCredentialResult }[];

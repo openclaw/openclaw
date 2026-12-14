@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 
-// Use the installed CLI after normal onboarding; a source-tree API would hide missing package surfaces.
 for (const only of [undefined, "codex/managed-app-server"]) {
   const args = ["doctor", "--lint", "--json", ...(only ? ["--only", only] : [])];
   const result = spawnSync("openclaw", args, { encoding: "utf8", timeout: 120_000 });

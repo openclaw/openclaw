@@ -60,13 +60,14 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
   fs.renameSync(`${filename}.previous`, filename);
   const database = new DatabaseSync(filename);
   if (version !== undefined) {
-    // These historical stores recorded their reader floor implicitly as the writer version.
     if (tableHasColumn(database, "schema_meta", "min_reader")) {
       database.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
     }
     database.exec(`
       ALTER TABLE session_members DROP COLUMN access;
       ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
+      DROP TABLE trajectory_archive_runs;
+      DROP TABLE trajectory_archive_state;
       PRAGMA user_version = ${version};
       UPDATE schema_meta SET schema_version = ${version} WHERE meta_key = 'primary';
     `);
@@ -240,7 +241,6 @@ describe("pending input additive schema", () => {
     const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
     try {
       await migratePreviousDatabase(options, filename);
-      // The step owns only its declared tables; the next start's whole-file check finds the orphan.
       expect(prepare.mock.calls.map(([sql]) => sql)).not.toContainEqual(
         expect.stringMatching(/^PRAGMA (?:quick_check|foreign_key_check);?$/u),
       );
@@ -378,6 +378,7 @@ describe("pending input additive schema", () => {
           ),
         );
         database.exec("PRAGMA user_version = 19");
+        database.exec("DROP TABLE session_input_completions");
         if (!existing) {
           database.exec("DROP TABLE session_pending_inputs");
         }
@@ -405,6 +406,12 @@ describe("pending input additive schema", () => {
         }
         ensureSessionPendingInputsSchema(database);
         expect(tableHasColumn(database, "session_pending_inputs", "consumed_event_id")).toBe(true);
+        expectRow(
+          database,
+          "SELECT name FROM sqlite_schema WHERE name = 'idx_agent_session_pending_inputs_session'",
+          { name: "idx_agent_session_pending_inputs_session" },
+        );
+        expect(tableExists(database, "session_input_completions")).toBe(false);
         const after = database.prepare("PRAGMA schema_version").get();
         ensureSessionPendingInputsSchema(database);
         expect(database.prepare("PRAGMA schema_version").get()).toEqual(after);

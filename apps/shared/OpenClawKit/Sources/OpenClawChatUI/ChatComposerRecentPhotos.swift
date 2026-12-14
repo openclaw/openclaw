@@ -174,7 +174,7 @@ extension OpenClawChatViewModel {
                 fileName: "\(baseName).\(metadata.fileExtension)",
                 mimeType: metadata.mimeType)
             let pick = OpenClawRecentPhotoPick(asset: asset, baseName: baseName, preparation: preparation)
-            self.setAttachmentPreparationReload(preparation) { await pick.load(owner: owner) }
+            owner.setReload(preparation, pick.load)
             return pick
         }
         self.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in

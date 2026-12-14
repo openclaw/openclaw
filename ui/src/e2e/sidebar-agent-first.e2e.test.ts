@@ -111,7 +111,10 @@ suite.define(() =>
         const expectPadding = async (target: typeof row, value: string) =>
           expect(await target.evaluate((el) => getComputedStyle(el).paddingRight)).toBe(value);
         await expectPadding(plainRow, touch ? "32px" : "0px");
-        await expectPadding(row, "0px");
+        expect(await headerLocator.getByRole("button", { name: /sessions for/i }).isVisible()).toBe(
+          true,
+        );
+        await expectPadding(row, touch ? "0px" : "64px");
         if (!touch) {
           await plainRow.hover();
           await expectPadding(plainRow, "32px");

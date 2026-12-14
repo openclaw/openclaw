@@ -92,8 +92,6 @@ async function writePackageDistInventoryFile(
   return inventory;
 }
 
-// Packers place transitive dependencies differently (npm nests them, pnpm hoists them), so
-// only each bundled package's own files have the same tarball path everywhere.
 async function writeBundledContentInventory(packageRoot: string): Promise<void> {
   const inventoryPath = path.join(packageRoot, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
   let manifest: unknown;
@@ -110,7 +108,6 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
     const relativeRoot = `node_modules/${name}`;
     let packageDir: string;
     try {
-      // pnpm's isolated linker links the package from its store.
       packageDir = await fs.realpath(path.join(packageRoot, relativeRoot));
     } catch (error) {
       if (hasErrnoCode(error, "ENOENT")) {
@@ -157,7 +154,6 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
 
 export async function writePackageDistInventory(packageRoot: string): Promise<string[]> {
   await assertNoLegacyPluginDependencyStagingDebris(packageRoot);
-  // Written first so both dist inventories cover it.
   await writeBundledContentInventory(packageRoot);
   return writePackageDistInventoryFile(packageRoot, await collectPackageDistInventory(packageRoot));
 }

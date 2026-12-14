@@ -1,4 +1,3 @@
-// Doctor Tailscale tests cover safe migration of shipped external Serve routes.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as exec from "../process/exec.js";

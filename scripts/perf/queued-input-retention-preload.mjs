@@ -1,9 +1,3 @@
-/**
- * Synthetic built-Gateway retention diagnostic; usage: queued-input-retention.md.
- * Captures the existing controller registry without importing a second source copy.
- * Heap capture runs after the last verified chat round. Its synchronous pause is
- * included in the harness diagnostics: use this pass for retention, never timing.
- */
 import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -36,7 +30,6 @@ if (isMainThread) {
       totals.mailboxInputs += entry.mailbox?.entries.length ?? 0;
       totals.mailboxClaims += entry.mailbox?.claim ? 1 : 0;
       for (const record of entry.mailbox?.recentSources.values() ?? []) {
-        // Compare the old input-owning representation with the identity-only candidate.
         const phase = record.input?.phase ?? "identity-only";
         totals.sourcePhases[phase] = (totals.sourcePhases[phase] ?? 0) + 1;
       }
@@ -60,7 +53,6 @@ if (isMainThread) {
     }
     if (settled) {
       const started = Date.now();
-      // V8 collects before producing the snapshot; no source-only constructor census.
       writeHeapSnapshot(path.join(root, "queued-settled.heapsnapshot"));
       writeFileSync(
         path.join(root, "queued-settled-memory.json"),

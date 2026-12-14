@@ -1,5 +1,4 @@
 import { writeFile } from "node:fs/promises";
-// Control UI tests cover mobile pairing setup through the mocked Gateway.
 import path from "node:path";
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { Page } from "playwright";
@@ -23,8 +22,6 @@ const suite = createControlUiE2eSuite({
     `Playwright Chromium is not installed or cannot start at ${executablePath}. Run \`pnpm --dir ui exec playwright install --with-deps chromium\`, or set OPENCLAW_UI_E2E_ALLOW_MISSING_CHROMIUM=1 only when intentionally skipping this lane.`,
 });
 
-// Visual proof rides the behavioral scenario so every captured state is one the
-// assertions above it already proved, at whatever SHA the lane ran.
 const captureUiProofEnabled = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 let uiProofArtifactDir: string;
 beforeEach(() => {
@@ -87,7 +84,6 @@ async function expectPairingLayout(page: Page, mode: "node" | "qr") {
   }, mode);
 
   expect(layout).toEqual({
-    // A code is minted for one access level, so the choice is gone once it exists.
     accessCards: 0,
     outside: [],
     pageOverflow: false,
@@ -306,8 +302,6 @@ suite.define(() => {
 
         const helpDocumentUrl = "https://docs.openclaw.ai/channels/pairing";
         const helpUrl = `${helpDocumentUrl}#pair-from-the-control-ui-recommended`;
-        // This mocked scenario owns navigation, not docs-site availability. Context
-        // routing also covers the popup's first request, which page routing misses.
         await page.context().route(helpDocumentUrl, (route) =>
           route.fulfill({
             contentType: "text/html",
@@ -396,8 +390,6 @@ suite.define(() => {
         await captureUiProof(page, "05-desktop-limited-success.png");
         await page.getByRole("button", { name: "Done" }).click();
 
-        // The completion event is droppable. With the event never delivered, the
-        // lapsing credential must still resolve to paired, not to expired.
         await pairFromSettings.click();
         await gateway.setMethodResponse(
           "device.pair.setupCode",
@@ -423,8 +415,6 @@ suite.define(() => {
         await captureUiProof(page, "06-desktop-reconciled-success.png");
         await page.getByRole("button", { name: "Done" }).click();
 
-        // Retiring the bearer is not success when the credential-bearing
-        // response did not finish. Surface a recovery path instead.
         await pairFromSettings.click();
         await gateway.setMethodResponse(
           "device.pair.setupCode",
@@ -588,7 +578,6 @@ suite.define(() => {
             await dialog.waitFor({ state: "hidden" });
           }
         }
-        // The body scrolls while completion actions stay outside it in the pinned footer.
         await page.setViewportSize({ height: 480, width: 390 });
         const scrollBody = setup.locator(".device-pair-setup__body");
         await scrollBody.hover();

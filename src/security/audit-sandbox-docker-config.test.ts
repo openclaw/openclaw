@@ -1,6 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SandboxDockerSettings } from "../config/types.sandbox.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -61,6 +63,59 @@ describe("security audit sandbox docker config", () => {
     });
   });
 
+  it("warns about refused binds using each agent's effective workspace and flags", () => {
+    const workspace = path.join(os.tmpdir(), "openclaw-audit-bind-workspace");
+    const binds = ["/srv/shared/reference:/reference:ro", `${workspace}/data:/workspace/data:ro`];
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { workspace, sandbox: { mode: "all", workspaceAccess: "rw", docker: { binds } } },
+        entries: {
+          main: { workspace },
+          allowed: {
+            sandbox: {
+              docker: {
+                dangerouslyAllowExternalBindSources: true,
+                dangerouslyAllowReservedContainerTargets: true,
+              },
+            },
+          },
+        },
+      },
+    };
+    const findings = collect(cfg).filter(({ checkId }) => checkId === "sandbox.refused_bind_mount");
+    expect(findings).toEqual([
+      finding("refused_bind_mount", {
+        severity: "warn",
+        detail: expect.stringContaining(
+          "agents.defaults.sandbox.docker.dangerouslyAllowExternalBindSources",
+        ),
+      }),
+      finding("refused_bind_mount", {
+        severity: "warn",
+        detail: expect.stringContaining(
+          "agents.defaults.sandbox.docker.dangerouslyAllowReservedContainerTargets",
+        ),
+      }),
+    ]);
+  });
+
+  it("warns about the Podman init bind conflict only for the affected backend", () => {
+    const workspace = path.join(os.tmpdir(), "openclaw-audit-bind-workspace");
+    const bind = `${workspace}/runtime:/run:ro`;
+    const findings = collect({
+      agents: {
+        defaults: { sandbox: { mode: "all", workspaceAccess: "rw", docker: { binds: [bind] } } },
+        entries: { pod: { workspace, sandbox: { backend: "podman" } }, docker: { workspace } },
+      },
+    }).filter(({ checkId }) => checkId === "sandbox.refused_bind_mount");
+
+    expect(findings).toEqual([
+      finding("refused_bind_mount", {
+        detail: expect.stringMatching(/Agent "pod".*\/run\/podman-init/u),
+      }),
+    ]);
+  });
+
   it("reports canonical agent paths for docker sandbox findings", () => {
     const config: OpenClawConfig = {
       agents: {
@@ -83,4 +138,116 @@ describe("security audit sandbox docker config", () => {
       );
     }
   });
+});
+
+it.each([
+  "slirp4netns:allow_host_loopback=true",
+  "pasta:--map-gw",
+  "pasta:--map-host-loopback=10.0.2.2",
+  "pasta:-T,8080",
+])("reports Podman host access through %s, including inherited settings", (network) => {
+  const docker = { network, dangerouslyAllowContainerNamespaceJoin: true };
+  for (const cfg of [
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman", docker, dangerous_network_mode: true } },
+      },
+    },
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman" } },
+        entries: { ops: { sandbox: { docker } } },
+      },
+    },
+    {
+      agents: {
+        defaults: { sandbox: { docker } },
+        entries: { ops: { sandbox: { backend: "podman" } } },
+      },
+    },
+  ]) {
+    const findings = collectSandboxDangerousConfigFindings(cfg);
+    expect(findings).toContainEqual(
+      finding("dangerous_network_mode", {
+        severity: "critical",
+        detail: expect.stringContaining(network),
+      }),
+    );
+    expect(
+      findings.find((entry) => entry.checkId === "sandbox.dangerous_network_mode")?.remediation,
+    ).not.toContain("dangerouslyAllowContainerNamespaceJoin");
+  }
+  expect(collect(sandboxConfig(docker))).not.toContainEqual(finding("dangerous_network_mode"));
+});
+
+it("directs shared Podman network remediation to effective defaults", () => {
+  const sandbox = { docker: { network: "pasta:--map-gw" }, dangerous_network_mode: false };
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: { sandbox },
+      entries: {
+        ops: {
+          sandbox: {
+            backend: "podman",
+            scope: "shared",
+            docker: { network: "none" },
+            dangerous_network_mode: true,
+          },
+        },
+      },
+    },
+  };
+  const networkFinding = collectSandboxDangerousConfigFindings(cfg).find(
+    (entry) => entry.checkId === "sandbox.dangerous_network_mode",
+  );
+  expect(networkFinding?.remediation).toContain("agents.defaults.sandbox.docker.network");
+  expect(networkFinding?.remediation).toContain(
+    "agents.defaults.sandbox.dangerous_network_mode=true",
+  );
+  expect(networkFinding?.remediation).not.toContain("agents.entries.ops");
+  sandbox.dangerous_network_mode = true;
+  const resolved = resolveSandboxConfigForAgent(cfg, "ops");
+  expect(
+    getBlockedNetworkModeReason({
+      network: resolved.docker.network,
+      backend: resolved.backend,
+      allowDangerousNetworkMode: resolved.dangerous_network_mode,
+    }),
+  ).toBeNull();
+  expect(collectSandboxDangerousConfigFindings(cfg)).toContainEqual(
+    finding("dangerous_network_mode", { severity: "critical" }),
+  );
+  sandbox.docker.network = "none";
+  expect(collectSandboxDangerousConfigFindings(cfg)).not.toContainEqual(
+    finding("dangerous_network_mode"),
+  );
+});
+
+it("audits effective Podman networks without flagging safe or Docker overrides", () => {
+  const unsafe = { network: "slirp4netns:allow_host_loopback=true" };
+  const safe = { network: "none" };
+  for (const cfg of [
+    {
+      agents: {
+        defaults: { sandbox: { docker: unsafe } },
+        entries: { ops: { sandbox: { backend: "podman", docker: safe } } },
+      },
+    },
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman" } },
+        entries: { ops: { sandbox: { backend: "docker", docker: unsafe } } },
+      },
+    },
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman", scope: "shared" as const, docker: safe } },
+        entries: { ops: { sandbox: { docker: unsafe } } },
+      },
+    },
+  ]) {
+    expect(collectSandboxDangerousConfigFindings(cfg)).not.toContainEqual(
+      finding("dangerous_network_mode"),
+    );
+  }
 });
