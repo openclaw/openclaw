@@ -21,6 +21,7 @@ import {
   onInternalSessionTranscriptUpdate,
   type InternalSessionTranscriptUpdate,
 } from "../sessions/transcript-events.js";
+import { writeSessionStoreSeed } from "./agent-session.test-support.js";
 import { agentCommand } from "./agent.js";
 import { createThrowingTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -373,44 +374,49 @@ it("delivers a literal sentinel after stripping the leading control line", () =>
     expect(logLines).toContain("NO_REPLY");
   }));
 
+async function setupConfiguredAcpAgent() {
+  const cfg = configIoModule.loadConfig();
+  const configured: OpenClawConfig = {
+    ...cfg,
+    agents: {
+      ...cfg.agents,
+      entries: { coder: { runtime: { type: "acp", acp: { agent: "codex" } } } },
+    },
+  };
+  loadConfigSpy.mockReturnValue(configured);
+  configIoModule.setRuntimeConfigSnapshot(configured, configured);
+  const storePath = configured.session?.store;
+  if (!storePath) {
+    throw new Error("Expected the fixture session store");
+  }
+  await writeSessionStoreSeed(storePath, {
+    "agent:coder:main": { sessionId: "coder-main" },
+  });
+  registerAcpRuntimeBackend({ id: "acpx", runtime: {} as AcpRuntime });
+  onTestFinished(() => unregisterAcpRuntimeBackend("acpx"));
+  let placed = false;
+  const initializeSession = vi.fn(async () => {
+    placed = true;
+  });
+  const runTurn = vi.fn(async (params: acpManagerModule.AcpRunTurnInput) => {
+    await params.onEvent?.({ type: "text_delta", text: "ACP reply" });
+    await params.onEvent?.({ type: "done", stopReason: "stop" });
+  });
+  getAcpSessionManagerSpy.mockReturnValue({
+    initializeSession,
+    runTurn,
+    resolveSessionAsync: async ({ sessionKey }: { sessionKey: string }) =>
+      placed
+        ? { ...resolveReadySession(sessionKey), agentId: "coder" }
+        : { kind: "none", sessionKey },
+  } as unknown as ReturnType<typeof acpManagerModule.getAcpSessionManager>);
+
+  return { initializeSession, runTurn };
+}
+
 it("runs a configured ACP agent's session through ACP instead of the built-in runtime", () =>
   withAcpSession(async () => {
-    const cfg = configIoModule.loadConfig();
-    const configured: OpenClawConfig = {
-      ...cfg,
-      agents: {
-        ...cfg.agents,
-        entries: { coder: { runtime: { type: "acp", acp: { agent: "codex" } } } },
-      },
-    };
-    loadConfigSpy.mockReturnValue(configured);
-    configIoModule.setRuntimeConfigSnapshot(configured, configured);
-    const storePath = configured.session?.store;
-    if (!storePath) {
-      throw new Error("Expected the fixture session store");
-    }
-    writeFixtureJsonSync(storePath, {
-      "agent:coder:main": { sessionId: "coder-main", updatedAt: Date.now() },
-    });
-    registerAcpRuntimeBackend({ id: "acpx", runtime: {} as AcpRuntime });
-    onTestFinished(() => unregisterAcpRuntimeBackend("acpx"));
-    let placed = false;
-    const initializeSession = vi.fn(async () => {
-      placed = true;
-    });
-    const runTurn = vi.fn(async (params: acpManagerModule.AcpRunTurnInput) => {
-      await params.onEvent?.({ type: "text_delta", text: "ACP reply" });
-      await params.onEvent?.({ type: "done", stopReason: "stop" });
-    });
-    getAcpSessionManagerSpy.mockReturnValue({
-      initializeSession,
-      runTurn,
-      resolveSessionAsync: async ({ sessionKey }: { sessionKey: string }) =>
-        placed
-          ? { ...resolveReadySession(sessionKey), agentId: "coder" }
-          : { kind: "none", sessionKey },
-    } as unknown as ReturnType<typeof acpManagerModule.getAcpSessionManager>);
-
+    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
     const result = await runCommand({ sessionKey: "agent:coder:main", json: true });
 
     expect(initializeSession).toHaveBeenCalledWith(
@@ -424,6 +430,18 @@ it("runs a configured ACP agent's session through ACP instead of the built-in ru
     expect(runTurn).toHaveBeenCalledTimes(1);
     expect(runEmbeddedAgentSpy).not.toHaveBeenCalled();
     expect(result?.payloads).toEqual([{ text: "ACP reply" }]);
+  }));
+
+it("rejects an invalid thinking level before placing a configured ACP agent's session", () =>
+  withAcpSession(async () => {
+    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
+
+    await expect(runCommand({ sessionKey: "agent:coder:main", thinking: "bogus" })).rejects.toThrow(
+      "Invalid thinking level",
+    );
+
+    expect(initializeSession).not.toHaveBeenCalled();
+    expect(runTurn).not.toHaveBeenCalled();
   }));
 
 it("fails closed for ACP-shaped session keys missing ACP metadata", () =>

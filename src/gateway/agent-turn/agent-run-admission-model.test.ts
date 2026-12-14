@@ -117,13 +117,17 @@ it("admits a runnable configured ACP agent without a native model; others still 
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
   registerAcpRuntimeBackend({ id: "acp-admission-test", runtime: {} as AcpRuntime });
-  const admitAgent = async (agentId: string, lane?: string) => {
+  const admitAgent = async (
+    agentId: string,
+    lane?: string,
+    sessionKey = `agent:${agentId}:main`,
+  ) => {
     const emitAcceptance = vi.fn();
     const admission = await resolveAgentRunAdmissionModel({
       cfg,
       request: { lane },
       sessionEntry: { sessionId: `${agentId}-session`, updatedAt: 1 },
-      resolvedSessionKey: `agent:${agentId}:main`,
+      resolvedSessionKey: sessionKey,
       activeSessionAgentId: agentId,
       allowModelOverride: false,
       lifecycleStorePath: "",
@@ -136,13 +140,15 @@ it("admits a runnable configured ACP agent without a native model; others still 
     expect(acp.emitAcceptance).not.toHaveBeenCalled();
     expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
 
-    const refusals: Array<{ agentId: string; lane?: string }> = [
+    const nativeChildKey = "agent:coder:subagent:child";
+    const refusals: Array<{ agentId: string; lane?: string; sessionKey?: string }> = [
       { agentId: "main" },
       { agentId: "denied" },
       { agentId: "coder", lane: AGENT_LANE_SUBAGENT },
+      { agentId: "coder", lane: `nested:${nativeChildKey}`, sessionKey: nativeChildKey },
     ];
-    for (const { agentId, lane } of refusals) {
-      const refused = await admitAgent(agentId, lane);
+    for (const { agentId, lane, sessionKey } of refusals) {
+      const refused = await admitAgent(agentId, lane, sessionKey);
       expect(refused.admission).toBeUndefined();
       expect(refused.emitAcceptance).toHaveBeenCalledWith([
         false,

@@ -7,6 +7,7 @@ import { AGENT_LANE_SUBAGENT } from "../agents/lanes.js";
 import { parseModelRef } from "../agents/model-selection-normalize.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import {
   normalizeMode,
   normalizeText,
@@ -22,11 +23,12 @@ import { getAcpRuntimeBackend, isAcpRuntimeBackendHealthy } from "./runtime/regi
 export function resolveRunnableConfiguredAcpTarget(
   cfg: OpenClawConfig,
   agentId: string,
-  turn: { acpTurnSource?: "manual_spawn"; lane?: string },
+  turn: { acpTurnSource?: "manual_spawn"; lane?: string; sessionKey?: string },
 ): ConfiguredAcpTarget | undefined {
   if (
     resolveAgentConfig(cfg, agentId)?.runtime?.type !== "acp" ||
-    normalizeOptionalString(turn.lane) === AGENT_LANE_SUBAGENT
+    normalizeOptionalString(turn.lane) === AGENT_LANE_SUBAGENT ||
+    isSubagentSessionKey(turn.sessionKey)
   ) {
     return undefined;
   }

@@ -70,7 +70,10 @@ export async function resolveAgentRunAdmissionModel(
     if (
       params.request.modelRun !== true &&
       params.request.promptMode !== "none" &&
-      resolveRunnableConfiguredAcpTarget(runtimeConfig, params.activeSessionAgentId, params.request)
+      resolveRunnableConfiguredAcpTarget(runtimeConfig, params.activeSessionAgentId, {
+        ...params.request,
+        sessionKey: params.resolvedSessionKey,
+      })
     ) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};
       return { resolvedRuntime: undefined, providerFacts, modelSelection };

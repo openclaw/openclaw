@@ -329,28 +329,13 @@ export async function prepareAgentCommandExecution(
     assertAcpPreparationCurrent();
     const configuredAcpTarget =
       !isRawModelRun && sessionEntryRaw && acpResolution?.kind === "none"
-        ? resolveRunnableConfiguredAcpTarget(cfg, sessionAgentId, opts)
+        ? resolveRunnableConfiguredAcpTarget(cfg, sessionAgentId, { ...opts, sessionKey })
         : undefined;
     const isAcpPlacedSession =
       configuredAcpTarget !== undefined ||
       (acpResolution !== null && acpResolution.kind !== "none");
     if (isAcpPlacedSession) {
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
-    }
-    if (configuredAcpTarget && sessionKey) {
-      const { ensureConfiguredAcpSession } =
-        await import("../../acp/persistent-bindings.lifecycle.js");
-      const placed = await ensureConfiguredAcpSession({
-        assertActive: assertAcpPreparationCurrent,
-        cfg,
-        sessionKey,
-        spec: configuredAcpTarget,
-      });
-      if (!placed.ok) {
-        throw new Error(placed.error);
-      }
-      acpResolution = await resolveAcpSession(sessionKey);
-      assertAcpPreparationCurrent();
     }
     const cwd =
       normalizeOptionalString(opts.cwd) ??
@@ -432,6 +417,21 @@ export async function prepareAgentCommandExecution(
       throw new Error(
         `Invalid one-shot thinking level. Use one of: ${formatThinkingLevelsHint()}.`,
       );
+    }
+    if (configuredAcpTarget && sessionKey) {
+      const { ensureConfiguredAcpSession } =
+        await import("../../acp/persistent-bindings.lifecycle.js");
+      const placed = await ensureConfiguredAcpSession({
+        assertActive: assertAcpPreparationCurrent,
+        cfg,
+        sessionKey,
+        spec: configuredAcpTarget,
+      });
+      if (!placed.ok) {
+        throw new Error(placed.error);
+      }
+      acpResolution = await resolveAcpSession(sessionKey);
+      assertAcpPreparationCurrent();
     }
     const resolvedCwd = cwd ? resolveUserPath(cwd) : undefined;
     const worktreeSource =
