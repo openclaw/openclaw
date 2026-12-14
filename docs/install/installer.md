@@ -172,10 +172,22 @@ and configuration. The launcher checks the release on the next start. A branch o
 edits rebuilds the CLI and leaves the saved Gateway selection in place. If the requested checkout
 predates Git reinstall preparation, the installed release handles the update.
 If it cannot confirm the requested commit, the installer reports the
-failure before publishing the replacement command. If the checkout itself is the
-Gateway’s rollback target, the installer stops before checking out or building the
-requested revision. Prepare the commit with `openclaw update --sha <commit> --no-restart`
-and start the Gateway. Once the release is healthy, rerun the installer.
+failure before publishing the replacement command.
+
+If the Gateway needs the checkout for rollback, the installer stops before
+changing it. Use the saved Gateway’s profile and state directory for all three
+recovery steps. In the same shell, set `OPENCLAW_STATE_DIR` and
+`OPENCLAW_CONFIG_PATH` to the custom paths the service uses. Unset either
+variable if the service uses the profile default for that path.
+
+For example, replace `work` with the saved profile name and `<commit>` with
+the full Git commit ID.
+
+1. Prepare the release with `openclaw --profile work update --sha <commit> --no-restart`.
+2. Start that Gateway with `openclaw --profile work gateway start`.
+3. Run `openclaw --profile work gateway status --deep --require-rpc`. Confirm
+   the service and configuration paths match the saved Gateway. Rerun the
+   installer only after that Gateway responds and is running the requested release.
 
 If the Gateway was running when the rerun began and remains enabled, the
 installer resumes it on its saved port and checks that it responds before reporting success. If you run
