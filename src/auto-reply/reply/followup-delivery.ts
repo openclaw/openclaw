@@ -21,6 +21,7 @@ import { buildAgentRuntimeDeliveryPlan } from "../../agents/runtime-plan/build.j
 import { logVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
@@ -328,6 +329,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
       result.didSendDeterministicApprovalPrompt === true,
+    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
   };
   const waitingStatusPayload = terminalRunFailed
     ? undefined
