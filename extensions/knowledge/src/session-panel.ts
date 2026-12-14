@@ -163,7 +163,7 @@ export function registerSessionPanel(host: ControlUiHost) {
         }),
       );
       const valid = (g: number) => !disposed && !context.signal.aborted && g === generation;
-      let lookup: Promise<{ session: ControlUiSession | null }> | undefined;
+      let lookup: { expectedId?: string } | undefined;
       let observed: ControlUiSession | null | undefined;
       function releaseLookup() {
         lookup = undefined;
@@ -171,7 +171,9 @@ export function registerSessionPanel(host: ControlUiHost) {
       }
       function sync() {
         const key = host.sessions.normalizeKey(context.props.sessionKey);
-        const matches = (row: ControlUiSession) => host.sessions.normalizeKey(row.key) === key;
+        const matches = (row: ControlUiSession) =>
+          host.sessions.normalizeKey(row.key) === key &&
+          (!context.props.agentId || !row.agentId || row.agentId === context.props.agentId);
         const row = host.sessions.rows.find(matches);
         if (
           row?.sessionId ||
@@ -181,28 +183,35 @@ export function registerSessionPanel(host: ControlUiHost) {
         ) {
           releaseLookup();
         } else if (!lookup) {
-          const read = host.request<{ session: ControlUiSession | null }>("sessions.describe", {
-            key,
-            agentId: context.props.agentId,
-          });
+          const read: { expectedId?: string } = {};
           lookup = read;
-          void read.then(
-            ({ session }) => {
-              if (lookup !== read) {
-                return;
-              }
-              observed = session?.sessionId && matches(session) ? session : null;
-              if (setTarget(key, observed)) {
-                void load();
-              }
-            },
-            () => {
-              if (lookup === read) {
-                observed = null;
-                status.textContent = t("knowledge.sessionPanel.refreshFailed");
-              }
-            },
-          );
+          void host
+            .request<{ session: ControlUiSession | null }>("sessions.describe", {
+              key,
+              agentId: context.props.agentId,
+            })
+            .then(
+              ({ session }) => {
+                if (lookup !== read) {
+                  return;
+                }
+                if (read.expectedId && session?.sessionId !== read.expectedId) {
+                  releaseLookup();
+                  sync();
+                  return;
+                }
+                observed = session?.sessionId && matches(session) ? session : null;
+                if (setTarget(key, observed)) {
+                  void load();
+                }
+              },
+              () => {
+                if (lookup === read) {
+                  observed = null;
+                  status.textContent = t("knowledge.sessionPanel.refreshFailed");
+                }
+              },
+            );
         }
         return setTarget(key, row?.sessionId ? row : observed);
       }
@@ -436,20 +445,30 @@ export function registerSessionPanel(host: ControlUiHost) {
       );
       const stopSession = host.onEvent("sessions.changed", (event) => {
         if (
-          lookup &&
-          event &&
-          typeof event === "object" &&
-          "sessionKey" in event &&
-          typeof event.sessionKey === "string" &&
-          host.sessions.normalizeKey(event.sessionKey) === sessionKey &&
-          (("sessionId" in event && event.sessionId !== sessionId) ||
-            ("reason" in event &&
-              (event.reason === "delete" || event.reason === "reset" || event.reason === "new")))
+          !lookup ||
+          !event ||
+          typeof event !== "object" ||
+          !("sessionKey" in event) ||
+          typeof event.sessionKey !== "string" ||
+          host.sessions.normalizeKey(event.sessionKey) !== sessionKey ||
+          ("agentId" in event && event.agentId && agent && event.agentId !== agent)
         ) {
-          releaseLookup();
-          if (sync()) {
-            void load();
+          return;
+        }
+        const reason = "reason" in event ? event.reason : undefined;
+        if (reason !== "delete" && reason !== "reset" && reason !== "new") {
+          const id = "sessionId" in event ? event.sessionId : undefined;
+          if (typeof id !== "string" || !id || id === sessionId) {
+            return;
           }
+          if (observed === undefined) {
+            lookup.expectedId = id;
+            return;
+          }
+        }
+        releaseLookup();
+        if (sync()) {
+          void load();
         }
       });
       const poll = setInterval(() => {

@@ -3,8 +3,7 @@ import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-
 import { expect, it, onTestFinished, vi } from "vitest";
 import { registerSessionPanel } from "./session-panel.js";
 
-function mountPanel(cold = false, pending?: Promise<void>) {
-  const sessionKey = "agent:main:review";
+function mountPanel(cold = false, pending?: Promise<void>, sessionKey = "agent:main:review") {
   const detail = Promise.withResolvers<unknown>();
   const events = [3, 2, 1].map((sequence) => ({
     sequence,
@@ -17,8 +16,9 @@ function mountPanel(cold = false, pending?: Promise<void>) {
   const row = { key: sessionKey, sessionId: "session", agentId: "main" };
   const request = vi.fn(async (method: string, params: { payload: { operation: string } }) => {
     if (method === "sessions.describe") {
+      const session = row.sessionId ? { ...row } : null;
       await pending;
-      return { session: row.sessionId ? row : null };
+      return { session };
     }
     switch (params.payload.operation) {
       case "status":
@@ -145,6 +145,45 @@ it("follows same-key resets and deletion without a navigation roster", async () 
   await vi.waitFor(() => expect(cards()).toHaveLength(0));
   expect(request).toHaveBeenCalledOnce();
 });
+
+it("keeps the preview open when another agent resets its global session", async () => {
+  const { onEvent, request } = mountPanel(true, undefined, "global");
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  cards()[0]!.click();
+  expect(preview().hidden).toBe(false);
+  request.mockClear();
+  const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
+  changed({ sessionKey: "global", agentId: "work", reason: "reset", sessionId: "other" });
+  expect(preview().hidden).toBe(false);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each(["session", "replacement"])(
+  "checks the pending lookup against a snapshot for %s",
+  async (id) => {
+    const pending = Promise.withResolvers<void>();
+    const { onEvent, request, row } = mountPanel(true, pending.promise);
+    const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
+    row.sessionId = id;
+    changed({ sessionKey: row.key, sessionId: id, reason: "patch" });
+    changed({ sessionKey: row.key, sessionId: id, reason: "send" });
+    expect(request).toHaveBeenCalledOnce();
+    pending.resolve();
+    await vi.waitFor(() => expect(cards()).toHaveLength(3));
+    expect(request.mock.calls.filter(([method]) => method === "sessions.describe")).toHaveLength(
+      id === "session" ? 1 : 2,
+    );
+    expect(request).toHaveBeenLastCalledWith(
+      "plugins.sessionAction",
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          operation: "session_activity",
+          input: expect.objectContaining({ sessionId: id }),
+        }),
+      }),
+    );
+  },
+);
 
 it("ignores an exact lookup that finishes while the panel is hidden", async () => {
   const pending = Promise.withResolvers<void>();
