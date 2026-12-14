@@ -108,7 +108,8 @@ vi.mock("../session-prompt-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../session-prompt-state.js")>()),
   retainEmbeddedSessionPromptState: mocks.retainSessionPromptState,
 }));
-vi.mock("../tool-result-truncation.js", () => ({
+vi.mock("../tool-result-truncation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../tool-result-truncation.js")>()),
   restoreCacheTtlToolResultProjections: mocks.restoreProjections,
 }));
 vi.mock("./attempt-setup.js", () => ({
@@ -1361,16 +1362,8 @@ describe("saved MCP aliases", () => {
       });
       onTestFinished(runtime.cleanup);
       input.bundleTools.uncompactedEffectiveTools = tools;
-      const { sessionId, sessionKey, runId, workspaceDir } = input.attempt;
       Object.assign(input.toolBase, {
-        toolHookContext: {
-          config,
-          agentId: "main",
-          sessionId,
-          sessionKey,
-          runId,
-          cwd: workspaceDir,
-        },
+        toolHookContext: { config, agentId: "main" },
         toolSurfaceRuntime: runtime,
         toolsEnabled: true,
         toolSearchControlsEnabledForRun: runtime.toolSearchControlsEnabled,
