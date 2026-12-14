@@ -1,3 +1,4 @@
+import { resolveAnthropicEphemeralCacheControl } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -16,6 +17,7 @@ import {
   resolveExtraParams,
   resolvePreparedExtraParams,
 } from "./extra-params.js";
+import { parseCacheRetention } from "./prompt-cache-retention.js";
 
 const openaiModel = makeProviderModelFixture({
   id: "fixture-model",
@@ -86,6 +88,35 @@ beforeEach(() => vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("cache profile preparation", () => {
+  it.each([
+    { provider: "fixture", api: "anthropic-messages", id: "claude-fixture" },
+    { provider: "amazon-bedrock", api: "bedrock-converse-stream", id: "amazon.nova-pro-v1:0" },
+    { provider: "google", api: "google-generative-ai", id: "gemini-3-pro" },
+  ])("does not lower profile defaults for $provider/$api", (route) => {
+    const model = makeProviderModelFixture({ ...route, baseUrl: "https://fixture.invalid" });
+    expect(prepare({ model, retention: "long" }).prepared).toEqual({});
+  });
+
+  it("does not promote implicit environment retention to an explicit custom-host TTL", () => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", "long");
+    const model = makeProviderModelFixture({
+      id: "claude-fixture",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      baseUrl: "https://custom.invalid/v1",
+    });
+    const baseline = resolveAnthropicEphemeralCacheControl(
+      model.baseUrl,
+      parseCacheRetention(prepare({ model, modelProfile: undefined }).prepared.cacheRetention),
+    );
+    expect(baseline).toEqual({ type: "ephemeral" });
+    const projected = resolveAnthropicEphemeralCacheControl(
+      model.baseUrl,
+      parseCacheRetention(prepare({ model, retention: "short" }).prepared.cacheRetention),
+    );
+    expect(projected).toEqual(baseline);
+  });
+
   it("exposes the typed cache preference without projecting it as an explicit override", () => {
     let observed: CacheRetention | undefined;
     const result = resolveExtraParams({

@@ -77,7 +77,7 @@ export function resolveCacheRetention(
   }
 
   if (profileDefault !== undefined) {
-    return resolveDefaultCacheRetention(undefined, profileDefault);
+    return openAIEligible ? resolveDefaultCacheRetention(undefined, profileDefault) : undefined;
   }
 
   return family === "anthropic-direct" ? "short" : undefined;
