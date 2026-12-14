@@ -235,9 +235,9 @@ struct TalkMicrophoneMuteTests {
             delegate: manager)
         defer { manager.stop() }
         manager._test_prepareEnabledRealtimeSessionForClose(direct: session)
-        manager.realtimeSession(session, didChangeStatus: "Listening")
+        manager.realtimeSession(session, didChangeStatus: "Connecting")
 
-        for muted in [true, false, true] {
+        for (index, muted) in [true, false, true].enumerated() {
             let changed = XCTestExpectation(description: "Talk reflects the iOS microphone mute state")
             withObservationTracking {
                 _ = manager.isMicrophoneMuted
@@ -252,6 +252,12 @@ struct TalkMicrophoneMuteTests {
             #expect(manager.isMicrophoneMuted == muted)
             #expect(manager.isListening == !muted)
             #expect(manager.isEnabled)
+            if index == 0 {
+                #expect(manager.phase == .connecting)
+                manager.realtimeSession(session, didChangeStatus: "Listening")
+                #expect(manager.isMicrophoneMuted)
+                #expect(!manager.isListening)
+            }
         }
 
         manager.stop()

@@ -404,7 +404,6 @@ final class TalkModeManager {
         guard self.captureMode != .pushToTalk else { return }
         self.isListening = !self.isMicrophoneMuted
         self.captureMode = .continuous
-        self.observeRealtimeInputMute()
         if self.realtimeSessionReadyAt == nil {
             self.realtimeSessionReadyAt = Date()
         }
@@ -750,7 +749,7 @@ final class TalkModeManager {
     }
 
     private func observeRealtimeInputMute() {
-        guard self.isEnabled, self.realtimeInputMuteObservation == nil,
+        guard self.isEnabled, self.captureMode != .pushToTalk, self.realtimeInputMuteObservation == nil,
               self.realtimeSession != nil || self.realtimeRelaySession != nil
         else { return }
 
@@ -4120,6 +4119,7 @@ extension TalkModeManager {
     }
 
     private func updateRealtimeStatus(_ status: String, readyStatus: String) -> TalkPhase {
+        self.observeRealtimeInputMute()
         let presentation = Self.realtimePresentation(for: status)
         if status == readyStatus {
             // Ready can be followed by a buffered close before start() resumes. Commit continuous
