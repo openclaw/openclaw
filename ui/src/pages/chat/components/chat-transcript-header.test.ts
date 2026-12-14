@@ -49,15 +49,3 @@ it("records successive measurements without rebuilding the unmeasured transcript
   expect(virtualizer.itemSizeCache.get("2")).toBe(90);
   expect(virtualizer.getTotalSize()).toBe(9980);
 });
-
-it("keeps the first surviving row in place when prepending regroups the top row", () => {
-  const { virtualizer, keys } = fixture();
-  virtualizer.scrollOffset = 0;
-  const before = virtualizer.getVirtualItems()[1]!;
-  const prepended = [...Array.from({ length: 50 }, (_, i) => "old-" + i), ...keys.slice(1)];
-  commitTranscriptRows(virtualizer, prepended, 0, defaultRangeExtractor);
-  const rows = virtualizer.getVirtualItems();
-  const survivor = rows.find((row) => row.key === before.key);
-  expect(survivor).toBeDefined();
-  expect(survivor!.start - virtualizer.scrollOffset!).toBe(100);
-});

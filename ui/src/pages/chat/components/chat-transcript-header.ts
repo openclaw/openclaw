@@ -6,12 +6,6 @@ export function commitTranscriptRows(
   headerDelta: number,
   rangeExtractor: (range: Range) => number[],
 ): void {
-  const previous =
-    virtualizer.scrollOffset === 0 &&
-    keys.length > virtualizer.options.count &&
-    virtualizer.options.count > 0
-      ? virtualizer.getVirtualItems()
-      : undefined;
   virtualizer.setOptions({
     ...virtualizer.options,
     anchorTo: "end",
@@ -21,18 +15,6 @@ export function commitTranscriptRows(
     scrollMargin: virtualizer.options.scrollMargin + headerDelta,
   });
   virtualizer.setOptions({ ...virtualizer.options, anchorTo: "start" });
-  if (previous && virtualizer.scrollOffset === 0) {
-    for (const row of previous) {
-      const index = keys.indexOf(String(row.key));
-      if (index >= 0) {
-        const anchor = virtualizer.measurementsCache[index];
-        if (anchor?.key === row.key) {
-          virtualizer.scrollOffset = Math.max(0, anchor.start - row.start);
-        }
-        break;
-      }
-    }
-  }
 }
 
 export function reconcileTranscriptHeaderMargin(
