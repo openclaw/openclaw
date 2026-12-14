@@ -615,34 +615,44 @@ describe("Browser panel streaming", () => {
     },
   );
 
-  it("selects the survivor when a background close supersedes a disconnected page's list", async () => {
-    const close = createDeferred();
-    const prior = createDeferred<unknown>();
-    const survivor = createBrowserPanelTestTab("tab-c", NEXT_URL, "Next");
-    const lists = [
-      { running: true, tabs: [...both.tabs, survivor] },
-      prior.promise,
-      { running: true, tabs: [survivor] },
-    ];
-    const { controller } = setup(async ({ path }) =>
-      path === "/tabs" ? lists.shift() : path === "/tabs/tab-b" ? close.promise : undefined,
-    );
-    const socket = await start(controller);
-    const closing = controller.closeTab("tab-b");
-    socket.disconnect(4004, "target_closed");
-    await flush();
-    close.resolve();
-    await flush();
-    prior.resolve({ running: true, tabs: [both.tabs[1], survivor] });
-    await flush();
-    const current = sockets.at(-1)!;
-    current.receive(nextReady);
-    current.receive(screencastFrame(NEXT_URL));
-    await closing;
-    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-c"]);
-    expect(controller.activeTargetId).toBe("tab-c");
-    expect(controller.view?.targetId).toBe("tab-c");
-  });
+  it.each([false, true])(
+    "selects the survivor after a disconnect and a background close (offline first: %s)",
+    async (offline) => {
+      const close = createDeferred();
+      const prior = createDeferred<unknown>();
+      const survivor = createBrowserPanelTestTab("tab-c", NEXT_URL, "Next");
+      const lists = [
+        { running: true, tabs: [...both.tabs, survivor] },
+        prior.promise,
+        { running: true, tabs: [survivor] },
+      ];
+      const { controller } = setup(async ({ path }) =>
+        path === "/tabs" ? lists.shift() : path === "/tabs/tab-b" ? close.promise : undefined,
+      );
+      const socket = await start(controller);
+      const closing = controller.closeTab("tab-b");
+      socket.disconnect(4004, "target_closed");
+      await flush();
+      if (offline) {
+        prior.resolve({ running: false, tabs: [] });
+        await flush();
+        expect(controller.activeTargetId).toBeNull();
+      }
+      close.resolve();
+      await flush();
+      if (!offline) {
+        prior.resolve({ running: true, tabs: [both.tabs[1], survivor] });
+        await flush();
+      }
+      const current = sockets.at(-1)!;
+      current.receive(nextReady);
+      current.receive(screencastFrame(NEXT_URL));
+      await closing;
+      expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-c"]);
+      expect(controller.activeTargetId).toBe("tab-c");
+      expect(controller.view?.targetId).toBe("tab-c");
+    },
+  );
 
   it.each([false, true])(
     "captures the committed page when a close wins the list race (queued failure: %s)",

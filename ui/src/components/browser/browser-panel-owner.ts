@@ -639,10 +639,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("errorText", null);
         }
         const active = panel.activeTargetId;
-        const missing =
-          active !== null &&
-          !panel.tabs.some((tab) => tab.id === active || tab.targetId === active);
-        if (active !== targetId && !missing) {
+        const selected = panel.tabs.some((tab) => tab.id === active || tab.targetId === active);
+        if (active !== targetId && selected) {
           if (!operations.hasPendingCapture) {
             panel.setState("loading", false);
           }
