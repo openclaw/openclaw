@@ -8,6 +8,7 @@ import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import {
+  resolveTelegramGroupPreviewIntervalMs,
   runAuthorizedTelegramRequest,
   runReplaceableTelegramRequest,
 } from "./account-throttler.js";
@@ -28,6 +29,7 @@ import {
   isTelegramClientRejection,
   isTelegramMessageNotModifiedError,
   isTelegramRateLimitError,
+  readTelegramRetryAfterMs,
 } from "./network-errors.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
@@ -78,7 +80,12 @@ export function createTelegramDraftStream(params: {
   const richMessages = params.richMessages === true;
   const transportLimit = richMessages ? TELEGRAM_RICH_TEXT_LIMIT : TELEGRAM_TEXT_CHUNK_LIMIT;
   const maxChars = Math.min(params.maxChars ?? transportLimit, transportLimit);
-  const throttleMs = Math.max(250, params.throttleMs ?? DEFAULT_THROTTLE_MS);
+  const throttleMs = Math.max(
+    250,
+    params.throttleMs ??
+      resolveTelegramGroupPreviewIntervalMs(params.chatId) ??
+      DEFAULT_THROTTLE_MS,
+  );
   const minInitialChars = params.minInitialChars;
   const chatId = params.chatId;
   const threadParams = buildTelegramThreadParams(params.thread);
@@ -134,6 +141,25 @@ export function createTelegramDraftStream(params: {
   let requestedUpdates = 0;
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
+  let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  const retrySkippedPreview = (err: unknown) => {
+    if (previewRetryTimer) {
+      return;
+    }
+    previewRetryTimer = setTimeout(
+      () => {
+        previewRetryTimer = undefined;
+        if (streamState.stopped || streamState.final) {
+          return;
+        }
+        loop.flush().catch((retryErr: unknown) => {
+          params.warn?.(`telegram stream preview retry failed: ${formatErrorMessage(retryErr)}`);
+        });
+      },
+      Math.max(throttleMs, readTelegramRetryAfterMs(err) ?? 0),
+    );
+    previewRetryTimer.unref?.();
+  };
   const previewRequest = <T>(
     assertCurrent: (() => void) | undefined,
     run: () => Promise<T>,
@@ -306,6 +332,7 @@ export function createTelegramDraftStream(params: {
       }
       lastSentPreviewKey = previousSentPreviewKey;
       if (!streamState.final && isTelegramRateLimitError(err)) {
+        retrySkippedPreview(err);
         return false;
       }
       const retryable =

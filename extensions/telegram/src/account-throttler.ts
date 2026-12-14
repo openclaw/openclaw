@@ -193,7 +193,6 @@ type TelegramApiPayload = {
   message_thread_id?: unknown;
 };
 type QueuedApiRequest<T> = {
-  budget: GroupCallBudget;
   run: () => Promise<T>;
   skip: ((waitMs: number, reason: string) => T) | undefined;
   resolve: (value: T) => void;
@@ -201,29 +200,30 @@ type QueuedApiRequest<T> = {
 };
 
 const TELEGRAM_GROUP_CALLS_PER_WINDOW = 20;
+const TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW = 15;
 const TELEGRAM_GROUP_WINDOW_MS = 60_000;
-type GroupCallBudget = "messages" | "edits";
 
-function resolveGroupCallBudget(method: string): GroupCallBudget {
-  return isMessageDeliveryMethod(method) ? "messages" : "edits";
+export function resolveTelegramGroupPreviewIntervalMs(chatId: unknown): number | undefined {
+  return resolveGroupChatKey({ chat_id: chatId })
+    ? TELEGRAM_GROUP_WINDOW_MS / TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW
+    : undefined;
 }
 
 class RollingCallWindow {
   #calls: Array<{ settledAtMs?: number }> = [];
 
-  waitMs(nowMs: number): number {
+  waitMs(nowMs: number, limit: number): number {
     this.#calls = this.#calls.filter(
       ({ settledAtMs }) =>
         settledAtMs === undefined || settledAtMs + TELEGRAM_GROUP_WINDOW_MS > nowMs,
     );
-    if (this.#calls.length < TELEGRAM_GROUP_CALLS_PER_WINDOW) {
+    if (this.#calls.length < limit) {
       return 0;
     }
     const countedAtMs = this.#calls
       .map(({ settledAtMs }) => settledAtMs ?? nowMs)
       .toSorted((a, b) => a - b);
-    const freedAtMs =
-      countedAtMs[this.#calls.length - TELEGRAM_GROUP_CALLS_PER_WINDOW]! + TELEGRAM_GROUP_WINDOW_MS;
+    const freedAtMs = countedAtMs[this.#calls.length - limit]! + TELEGRAM_GROUP_WINDOW_MS;
     return Math.max(1, freedAtMs - nowMs);
   }
 
@@ -239,10 +239,7 @@ class RollingCallWindow {
 class GroupRequestScheduler {
   private readonly lanes = new Map<string, Array<QueuedApiRequest<unknown>>>();
   private laneCursor = this.lanes.entries();
-  private readonly windows: Record<GroupCallBudget, RollingCallWindow> = {
-    messages: new RollingCallWindow(),
-    edits: new RollingCallWindow(),
-  };
+  private readonly window = new RollingCallWindow();
   private readonly retirement = new AbortController();
   private wakeBlockedDrain: (() => void) | undefined;
   private pendingPriority = 0;
@@ -331,13 +328,12 @@ class GroupRequestScheduler {
     }
   }
 
-  noteDispatched(method: string): () => void {
-    return this.windows[resolveGroupCallBudget(method)].record();
+  noteDispatched(): () => void {
+    return this.window.record();
   }
 
   enqueue<T>(
     laneKey: string,
-    method: string,
     run: () => Promise<T>,
     replaceable: { skip: (waitMs: number, reason: string) => T } | undefined,
   ): Promise<T> {
@@ -349,7 +345,6 @@ class GroupRequestScheduler {
     }
     return new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
-        budget: resolveGroupCallBudget(method),
         run: replaceable
           ? async () =>
               this.pendingPriority > 0
@@ -437,7 +432,10 @@ class GroupRequestScheduler {
         this.lanes.delete(laneKey);
         continue;
       }
-      const waitMs = this.windows[request.budget].waitMs(nowMs);
+      const waitMs = this.window.waitMs(
+        nowMs,
+        request.skip ? TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW : TELEGRAM_GROUP_CALLS_PER_WINDOW,
+      );
       if (waitMs <= 0 || request.skip) {
         queue.shift();
         return { request, waitMs };
@@ -581,7 +579,6 @@ function createTelegramAccountThrottler(
       const laneKey = resolveForumLaneKey(apiPayload);
       return scheduler.enqueue(
         laneKey,
-        method,
         () => baseThrottler(prev, method, payload, signal),
         replaceable
           ? { skip: (waitMs, reason) => skippedFloodResponse(waitMs, reason, true) }
@@ -602,7 +599,7 @@ function createTelegramAccountThrottler(
       groupChatKey && method !== "sendChatAction" ? getScheduler(groupChatKey) : undefined;
     const network: TelegramApiCall = budgetedScheduler
       ? async (networkMethod, networkPayload, networkSignal) => {
-          const settle = budgetedScheduler.noteDispatched(networkMethod);
+          const settle = budgetedScheduler.noteDispatched();
           try {
             return await prev(networkMethod, networkPayload, networkSignal);
           } finally {

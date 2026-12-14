@@ -239,50 +239,24 @@ it("keeps group messages within a rolling minute across the old refill boundary"
   expect(busiestMinute(times)).toBe(20);
 });
 
-it("spends group edits and new messages from separate rolling budgets", async () => {
+it("spends group edits and new messages from one rolling budget", async () => {
   vi.useFakeTimers();
-  const { api, sent } = floodApi("split-budget", ({ method }) =>
+  const { api, sent } = floodApi("shared-budget", ({ method }) =>
     method === "editMessageText" ? response(success) : undefined,
   );
   const work = Array.from({ length: 20 }, (_, i) => [
     api.sendMessage(-100123, `tool ${i}`, { message_thread_id: 7 }),
     api.editMessageText(-100123, 1, `progress ${i}`),
   ]).flat();
-  const extraEdit = api.editMessageText(-100123, 1, "progress 20");
-  finishClock(120_000, () => Promise.all([...work, extraEdit]));
+  finishClock(180_000, () => Promise.all(work));
   await tick(41_000);
+  expect(sent).toHaveLength(20);
+  await tick(80_000);
   await Promise.all(work);
-  expect(sendsIn(sent, "sendMessage")).toHaveLength(20);
-  expect(sendsIn(sent, "editMessageText")).toHaveLength(20);
-  await tick(15_000);
-  expect(sendsIn(sent, "editMessageText")).toHaveLength(20);
-  await tick(6_000);
-  await extraEdit;
-  const edits = sendsIn(sent, "editMessageText");
-  expect(edits[20]! - edits[0]!).toBeGreaterThanOrEqual(60_000);
-});
-
-it("sends a reply while another lane waits for the group edit budget", async () => {
-  vi.useFakeTimers();
-  const { api, sent } = floodApi("cross-budget", ({ method }) =>
-    method === "sendMessage" ? undefined : response(success),
-  );
-  const edits = Array.from({ length: 20 }, (_, i) =>
-    api.editMessageText(-100123, 1, `progress ${i}`),
-  );
-  await tick(21_000);
-  await Promise.all(edits);
-  const cleanup = api.deleteMessage(-100123, 5);
-  finishClock(60_000, () => cleanup);
-  await tick(100);
-  const reply = api.sendMessage(-100123, "final answer", { message_thread_id: 9 });
-  await tick(1_000);
-  await expect(reply).resolves.toMatchObject({ text: "final answer" });
-  expect(sent.map(({ method }) => method).slice(20)).toEqual(["sendMessage"]);
-  await tick(40_000);
-  await cleanup;
-  expect(sent.at(-1)).toMatchObject({ method: "deleteMessage" });
-  expect(sent.at(-1)!.at).toBeGreaterThanOrEqual(60_000);
+  const times = sent.map(({ at }) => at);
+  expect(times).toHaveLength(40);
+  expect(busiestMinute(times)).toBe(20);
+  expect(times[20]! - times[0]!).toBeGreaterThanOrEqual(60_000);
 });
 
 it("ages a slow group send out of the budget a minute after it settles", async () => {
@@ -303,23 +277,27 @@ it("ages a slow group send out of the budget a minute after it settles", async (
   expect(sent[20]!.at).toBeGreaterThanOrEqual(90_000);
 });
 
-it("skips a replaceable preview instead of waiting for the group edit budget", async () => {
+it("skips previews past their share of the group budget and keeps room for replies", async () => {
   vi.useFakeTimers();
   const { api, sent } = floodApi("budget-preview", () => response(success));
-  const edits = Array.from({ length: 20 }, (_, i) =>
-    api.editMessageText(-100123, 1, `progress ${i}`),
+  const previews = Array.from({ length: 20 }, (_, i) =>
+    runReplaceableTelegramRequest(() =>
+      api.editMessageText(-100123, (i % 2) + 1, `progress ${i}`),
+    ).catch((err: unknown) => err),
   );
-  finishClock(120_000, () => Promise.all(edits));
+  finishClock(60_000, () => Promise.all(previews));
   await tick(21_000);
-  await Promise.all(edits);
-  const preview = runReplaceableTelegramRequest(() =>
-    api.editMessageText(-100123, 2, "preview", { message_thread_id: 9 } as never),
+  const outcomes = await Promise.all(previews);
+  expect(outcomes.slice(0, 15)).toEqual(Array.from({ length: 15 }, () => true));
+  expect(outcomes.slice(15)).toEqual(
+    Array.from({ length: 5 }, () =>
+      expect.objectContaining({
+        error_code: 429,
+        description: expect.stringMatching(/group budget wait; replaceable update not sent\)$/),
+      }),
+    ),
   );
-  await expect(preview).rejects.toMatchObject({
-    error_code: 429,
-    description: expect.stringMatching(/group budget wait; replaceable update not sent\)$/),
-  });
-  expect(sent).toHaveLength(20);
+  expect(sent).toHaveLength(15);
   const reply = api.sendMessage(-100123, "final answer", { message_thread_id: 9 });
   await tick(1_000);
   await expect(reply).resolves.toBe(true);

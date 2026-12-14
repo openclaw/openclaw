@@ -420,6 +420,50 @@ describe("createTelegramDraftStream", () => {
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("preview failed"));
   });
 
+  it("paces group previews to the group budget and keeps DM previews at one second", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const countPreviewCalls = async (chatId: number) => {
+        const api = createMockDraftApi();
+        const stream = createDraftStream(api, { chatId });
+        for (let step = 1; step <= 40; step += 1) {
+          stream.update(`Working on step ${step}`);
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        await stream.stop();
+        return api.sendMessage.mock.calls.length + api.editMessageText.mock.calls.length;
+      };
+
+      expect(await countPreviewCalls(123)).toBe(11);
+      expect(await countPreviewCalls(-100123)).toBe(4);
+    });
+  });
+
+  it("retries a skipped group preview after the reported wait without a newer update", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      api.sendMessage.mockRejectedValueOnce(
+        Object.assign(
+          new Error(
+            "429: Too Many Requests: retry after 6 (group budget wait; replaceable update not sent)",
+          ),
+          { error_code: 429, parameters: { retry_after: 6 } },
+        ),
+      );
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      stream.update("Thinking about the request");
+      await vi.advanceTimersByTimeAsync(5_900);
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+      expect(api.sendMessage).toHaveBeenLastCalledWith(-100123, "Thinking about the request", {});
+      expect(stream.messageId()).toBe(17);
+    });
+  });
+
   it("stops the preview after repeated retryable edit failures", async () => {
     const api = createMockDraftApi();
     api.editMessageText.mockRejectedValue(
