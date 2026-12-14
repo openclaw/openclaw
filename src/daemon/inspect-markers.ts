@@ -3,10 +3,8 @@ import path from "node:path";
 import { safeRealpathSync } from "@openclaw/fs-safe/path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import {
-  getCommandPositionalsWithRootOptions,
-  getRootOptionAwareCommandPath,
-} from "../infra/cli-root-options.js";
+import { resolveGatewayCommandPath } from "../cli/gateway-run-argv.js";
+import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { classifyOpenClawArgv, readProcessPackageIdentity } from "../infra/gateway-process-argv.js";
@@ -67,11 +65,7 @@ function classifyGatewayCommand(
   if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
     return "unknown";
   }
-  const subcommand = getCommandPositionalsWithRootOptions(argv, {
-    commandPath: ["gateway"],
-    maxPositionals: 1,
-    mode: "command-path",
-  })?.[0];
+  const subcommand = resolveGatewayCommandPath(argv)?.[1];
   const entry = args[entryIndex]!;
   const usesPath = entryIndex === 0 && !entry.includes("/") && process.platform !== "win32";
   const script =

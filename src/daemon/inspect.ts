@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
+import { pathEntryExists } from "../infra/path-existence.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
@@ -376,7 +377,8 @@ async function scanGatewayServices(
         if (userServices.some((service) => service.label === label)) {
           continue;
         }
-        const backupPath = path.join(userDir, `${name}.service.bak`);
+        const unitPath = path.join(userDir, label);
+        const backupPath = `${unitPath}.bak`;
         const backup = await fs.readFile(backupPath).catch((error: unknown) => {
           if (!hasErrnoCode(error, "ENOENT")) {
             errors.push({ source: backupPath, message: "Service path could not be inspected." });
@@ -384,6 +386,13 @@ async function scanGatewayServices(
           return null;
         });
         if (backup !== null) {
+          const hasUnit = await pathEntryExists(unitPath).catch(() => {
+            errors.push({ source: unitPath, message: "Service path could not be inspected." });
+            return true;
+          });
+          if (hasUnit) {
+            continue;
+          }
           push({
             platform: "linux",
             label,

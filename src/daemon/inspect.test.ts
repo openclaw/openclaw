@@ -67,9 +67,16 @@ const serviceMetadata = (kind: string, marker = "openclaw") =>
 it.skipIf(process.platform !== "linux")("reports an orphaned legacy systemd backup", async () => {
   const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
   const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-  const backupPath = path.join(systemdDir, "clawdbot-gateway.service.bak");
+  const unitPath = path.join(systemdDir, "clawdbot-gateway.service");
+  const backupPath = `${unitPath}.bak`;
   await fs.mkdir(systemdDir, { recursive: true });
   await fs.writeFile(backupPath, CLAWDBOT_GATEWAY_CONTENTS);
+  await fs.writeFile(
+    unitPath,
+    "[Service]\nExecStart=/usr/bin/openclaw gateway\nExecStart=\nExecStart=/usr/bin/worker\n",
+  );
+  expect((await findExtraGatewayServices({ HOME: tmpHome })).services).toEqual([]);
+  await fs.unlink(unitPath);
 
   const result = await findExtraGatewayServices({ HOME: tmpHome });
 
@@ -589,6 +596,7 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
     "node",
     path.join(home, "tools/dist/entry.js"),
     "gateway",
+    "--verbose",
     "status",
   ]);
   await writePlist("com.clawdbot.gateway", [
