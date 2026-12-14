@@ -65,7 +65,7 @@ export function resolveRetainedPluginResources(params: PluginResourceInventoryPa
 } {
   // Destructive planning needs today's declarations, not an activation snapshot.
   // Keep tracked installs while discarding cached discovery, without touching state.
-  return withPluginCache(createPluginCache(), () =>
+  return withPluginCache(createPluginCache({ discoveryPermissionPolicy: "preserve" }), () =>
     withArtifactPreservingStateReads(() => {
       const installRecords = loadInstalledPluginIndexInstallRecordsSync({
         env: params.env,

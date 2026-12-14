@@ -11,7 +11,7 @@ import {
   resolvePackageSetupSource,
 } from "./package-entry-resolution.js";
 import { pluginCacheStatSync } from "./plugin-cache-files.js";
-import { resetPluginCache } from "./plugin-cache.js";
+import { createPluginCache, resetPluginCache, withPluginCache } from "./plugin-cache.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -85,7 +85,10 @@ it.skipIf(process.platform === "win32").each(["root", "manifest"] as const)(
     const target = kind === "root" ? plugin : manifest;
     fs.chmodSync(target, 0o777);
     const options = { ...discoveryParams(root), bundledRoot: bundle };
-    const result = withArtifactPreservingStateReads(() => discoverOpenClawPlugins(options));
+    const result = withPluginCache(
+      createPluginCache({ discoveryPermissionPolicy: "preserve" }),
+      () => discoverOpenClawPlugins(options),
+    );
     expect(result.resourceDeclarations ?? []).toEqual([]);
     expect(result.diagnostics).toContainEqual(
       expect.objectContaining({
@@ -110,8 +113,11 @@ it.skipIf(process.platform === "win32").each(["root", "manifest"] as const)(
     ).toThrow("Cannot verify retained plugin resources");
     expect(fs.statSync(target).mode & 0o777).toBe(0o777);
     expect(fs.readFileSync(manifest, "utf8")).toBe(bytes);
-    resetPluginCache();
+    const artifact = withArtifactPreservingStateReads(() => discoverOpenClawPlugins(options));
+    expect(artifact.candidates).toHaveLength(1);
+    expect(artifact.diagnostics).toEqual([]);
     const ordinary = discoverOpenClawPlugins(options);
+    expect(ordinary).toBe(artifact);
     expect(ordinary.candidates).toHaveLength(1);
     expect(ordinary.diagnostics).toEqual([]);
     // Ordinary discovery repairs the candidate root; parsing a manifest adds no repair.

@@ -11,7 +11,6 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { isRootFileMissingFailure } from "../infra/boundary-file-read.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
-import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
@@ -153,7 +152,7 @@ function checkPathStatAndPermissions(params: {
     if (
       (modeBits & 0o002) !== 0 &&
       params.origin === "bundled" &&
-      !isArtifactPreservingStateRead()
+      getPluginCache().discoveryPermissionPolicy === "repair"
     ) {
       try {
         fs.chmodSync(targetPath, modeBits & ~0o022);
@@ -537,14 +536,15 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     if (manifest.manifest.backupResources?.length) {
       // Retention cannot depend on whether an executable entry is installed.
       // Its fresh read-only scan must also preserve unsafe metadata for refusal.
-      const issue = isArtifactPreservingStateRead()
-        ? checkPathStatAndPermissions({
-            source: manifest.manifestPath,
-            rootDir: params.rootRealPath ?? params.dir,
-            origin: params.origin,
-            uid: currentUid(),
-          })
-        : null;
+      const issue =
+        getPluginCache().discoveryPermissionPolicy === "preserve"
+          ? checkPathStatAndPermissions({
+              source: manifest.manifestPath,
+              rootDir: params.rootRealPath ?? params.dir,
+              origin: params.origin,
+              uid: currentUid(),
+            })
+          : null;
       if (issue) {
         diagnostics.push({
           ...issue,
