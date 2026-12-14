@@ -716,6 +716,37 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     expect(loadChangelogShippedBaseline("v2026.6.14", root, target).pullRequests).toEqual(
       new Set([101, 105, 106]),
     );
+
+    git("switch", "-c", "side-revert");
+    git("revert", "--no-edit", carriers[4]!);
+    git("switch", "stable");
+    git("merge", "--no-ff", "--no-edit", "side-revert");
+    git("tag", "v2026.6.15");
+    expect(loadChangelogShippedBaseline("v2026.6.15", root, target).pullRequests).toEqual(
+      new Set([101, 106]),
+    );
+
+    record(
+      "unrelated.txt",
+      "unrelated change\n",
+      "fix: revert unrelated carriers",
+      `Reverts ${carriers[1]} and ${carriers[2]}.`,
+    );
+    git("tag", "v2026.6.16");
+    expect(loadChangelogShippedBaseline("v2026.6.16", root, target).pullRequests).toEqual(
+      new Set([101, 106]),
+    );
+
+    record(
+      "related.txt",
+      "unrelated change\n",
+      "fix: revert verified carriers",
+      `Reverts ${carriers[0]} and ${carriers[4]}.`,
+    );
+    git("tag", "v2026.6.17");
+    expect(() => loadChangelogShippedBaseline("v2026.6.17", root, target)).toThrow(
+      "could not verify explicit multi-commit revert",
+    );
   });
 
   type QualificationCase = {

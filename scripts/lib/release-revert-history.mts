@@ -33,7 +33,7 @@ export function standardRevertedHash(message: string) {
   return undefined;
 }
 
-function verifiedMultiRevertedHashes(rootDir: string, { hash, subject, body }: RevertCommit) {
+function multiRevertedHashes({ subject, body }: RevertCommit) {
   if (!/^(?:[a-z][a-z0-9-]*(?:\([^)]+\))?!?:\s*)?revert\b/i.test(subject)) {
     return [];
   }
@@ -51,10 +51,10 @@ function verifiedMultiRevertedHashes(rootDir: string, { hash, subject, body }: R
     return [];
   }
   const targets: string[] = declarations[0]?.[1]?.toLowerCase().match(/[0-9a-f]{40}/g) ?? [];
-  if (new Set(targets).size !== targets.length) {
-    return [];
-  }
+  return new Set(targets).size === targets.length ? targets : [];
+}
 
+function verifyMultiRevert(rootDir: string, hash: string, targets: string[]) {
   const git = (args: string[]) =>
     execFileSync("git", args, {
       cwd: rootDir,
@@ -128,7 +128,6 @@ function verifiedMultiRevertedHashes(rootDir: string, { hash, subject, body }: R
     if (reversedTree !== git(["rev-parse", `${hash}^{tree}`])) {
       throw new Error("declared inverse patches do not reproduce the complete revert tree");
     }
-    return targets;
   } catch (error) {
     throw new Error(
       `could not verify explicit multi-commit revert ${hash}: ${error instanceof Error ? error.message : String(error)}`,
@@ -145,22 +144,37 @@ function verifiedMultiRevertedHashes(rootDir: string, { hash, subject, body }: R
 
 export function analyzeReleaseReverts<T extends RevertCommit>(
   history: Iterable<T>,
-  rootDir = process.cwd(),
+  {
+    rootDir = process.cwd(),
+    verifyAllBatches = true,
+  }: { rootDir?: string; verifyAllBatches?: boolean } = {},
 ) {
-  const targetsByCommit = new Map<string, string[]>();
-  function revertedHashesFor(commit: RevertCommit) {
-    let targets = targetsByCommit.get(commit.hash);
-    if (!targets) {
+  const targetsByCommit = new Map<string, { hashes: string[]; batch: boolean }>();
+  const verifiedBatches = new Set<string>();
+  function declarationFor(commit: RevertCommit) {
+    let declaration = targetsByCommit.get(commit.hash);
+    if (!declaration) {
       const standard = standardRevertedHash(commit.body);
-      targets = standard ? [standard] : verifiedMultiRevertedHashes(rootDir, commit);
-      targetsByCommit.set(commit.hash, targets);
+      const hashes = standard ? [standard] : multiRevertedHashes(commit);
+      declaration = { hashes, batch: !standard && hashes.length > 0 };
+      targetsByCommit.set(commit.hash, declaration);
     }
-    return targets;
+    return declaration;
+  }
+  function revertedHashesFor(commit: RevertCommit) {
+    const { hashes, batch } = declarationFor(commit);
+    if (batch && !verifiedBatches.has(commit.hash)) {
+      verifyMultiRevert(rootDir, commit.hash, hashes);
+      verifiedBatches.add(commit.hash);
+    }
+    return hashes;
   }
 
   const commits = new Map<string, T & { isRevert: boolean; revertedHashes: string[] }>();
   for (const commit of history) {
-    const revertedHashes = revertedHashesFor(commit);
+    const revertedHashes = verifyAllBatches
+      ? revertedHashesFor(commit)
+      : declarationFor(commit).hashes;
     const isRevert = revertedHashes.length > 0 || commit.subject.startsWith('Revert "');
     commits.set(commit.hash, { ...commit, isRevert, revertedHashes });
   }
@@ -190,6 +204,10 @@ export function analyzeReleaseReverts<T extends RevertCommit>(
     const cached = active.get(hash);
     if (cached !== undefined) {
       return cached;
+    }
+    const commit = commits.get(hash);
+    if (commit && !verifyAllBatches) {
+      revertedHashesFor(commit);
     }
     const cancellingReverts = revertsByTarget.get(hash) ?? [];
     const value = !cancellingReverts.some((revertHash) => isActive(revertHash));

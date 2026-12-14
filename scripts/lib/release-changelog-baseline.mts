@@ -119,28 +119,33 @@ function verifiedStableCarrierPullRequests(
   if (parseReleaseVersion(ref.slice(1))?.channel !== "stable") {
     return pullRequests;
   }
-  const records = git(rootDir, [
-    "log",
+  const history = (filters: string[]) =>
+    git(rootDir, [
+      "log",
+      "--topo-order",
+      "--reverse",
+      "--format=%H%x1f%P%x1f%s%x1f%B%x00",
+      "--regexp-ignore-case",
+      ...filters,
+      shippedCommit,
+      "--",
+    ])
+      .split("\x00")
+      .filter((record) => record.trim())
+      .map((record) => {
+        const [hash = "", parents = "", subject = "", ...bodyParts] = record
+          .trimStart()
+          .split("\x1f");
+        return { hash, parents, subject, body: bodyParts.join("\x1f") };
+      });
+  const firstParentCarriers = history([
     "--first-parent",
-    "--reverse",
-    "--format=%H%x1f%P%x1f%s%x1f%B%x00",
-    "--regexp-ignore-case",
     "--grep=^Source PR: https://github[.]com/openclaw/openclaw/pull/",
-    ...RELEASE_REVERT_LOG_FILTERS,
-    shippedCommit,
-    "--",
-  ])
-    .split("\x00")
-    .filter((record) => record.trim())
-    .map((record) => {
-      const [hash = "", parents = "", subject = "", ...bodyParts] = record
-        .trimStart()
-        .split("\x1f");
-      return { hash, parents, subject, body: bodyParts.join("\x1f") };
-    });
-  const { commits, isActive } = analyzeReleaseReverts(records, rootDir);
-  for (const { hash, parents, body, isRevert } of commits.values()) {
-    if (!parents || parents.includes(" ") || isRevert || !isActive(hash)) {
+  ]);
+  const verifiedCarriers = [];
+  for (const carrier of firstParentCarriers) {
+    const { hash, parents, body } = carrier;
+    if (!parents || parents.includes(" ")) {
       continue;
     }
     const trailerBlock = body.trimEnd().split(/\n\n+/u).at(-1);
@@ -156,7 +161,7 @@ function verifiedStableCarrierPullRequests(
       continue;
     }
     if (number === 218671 && hash === ASTRA_STABLE_CARRIER && origin === ASTRA_PR_HEAD) {
-      pullRequests.add(number);
+      verifiedCarriers.push({ ...carrier, number });
       continue;
     }
     const sources = sourceCommits(number);
@@ -169,6 +174,19 @@ function verifiedStableCarrierPullRequests(
       identity === patchIdentity(rootDir, origin) &&
       (origin === sources[0] || identity === patchIdentity(rootDir, sources[0]!))
     ) {
+      verifiedCarriers.push({ ...carrier, number });
+    }
+  }
+  if (verifiedCarriers.length === 0) {
+    return pullRequests;
+  }
+  const reachableReverts = history(RELEASE_REVERT_LOG_FILTERS);
+  const { commits, isActive } = analyzeReleaseReverts([...verifiedCarriers, ...reachableReverts], {
+    rootDir,
+    verifyAllBatches: false,
+  });
+  for (const { hash, number } of verifiedCarriers) {
+    if (isActive(hash) && !commits.get(hash)?.isRevert) {
       pullRequests.add(number);
     }
   }
