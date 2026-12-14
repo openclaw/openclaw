@@ -112,6 +112,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
       }
       return resolvePluginRuntime(owner);
     };
+    const runtimeInactive = () => new Error(`Plugin "${pluginId}" runtime is no longer active.`);
     const assertRuntimeCurrent = () => {
       if (
         !capturePluginLifecycleAuthority(currentRegistry(), record, {
@@ -120,7 +121,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           admittedRuntime: true,
         })?.()
       ) {
-        throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
+        throw runtimeInactive();
       }
     };
     const assertStateRuntimeCurrent = () => {
@@ -131,7 +132,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           currentRegistry: true,
         })?.()
       ) {
-        throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
+        throw runtimeInactive();
       }
     };
     const evaluateDecision = async <Evaluation, Outcome>(
