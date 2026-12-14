@@ -19,6 +19,66 @@ const child = sessionRow(firstKey, "Check release notes", baseTime - 2_000, chil
 const nextChild = sessionRow(nextKey, "Check package metadata", baseTime - 3_000, childScope);
 
 suite.define(() => {
+  it("finishes loading children after a same-build asset outage", () =>
+    ui.withSessionPage(
+      suite,
+      async (page) => {
+        const pageModule = controlUiE2eBuiltModuleRequest(
+          "ui/src/lib/sessions/paged-session-rows.ts",
+        );
+        let failures = 0;
+        await page.route(
+          pageModule,
+          async (route) => {
+            failures++;
+            await route.abort("connectionrefused");
+          },
+          { times: 1 },
+        );
+        const gateway = await support.installMockGateway(page, {
+          sessionKey: peerKey,
+          sessions: [parent, peer, child, nextChild],
+          methodResponses: {
+            "sessions.list": {
+              cases: [
+                {
+                  match: { ...childScope, offset: 1 },
+                  response: support.sessionsListResponse([nextChild], { offset: 1, totalCount: 2 }),
+                },
+                {
+                  match: childScope,
+                  response: support.sessionsListResponse([child], {
+                    hasMore: true,
+                    nextOffset: 1,
+                    totalCount: 2,
+                  }),
+                },
+                {
+                  response: support.sessionsListResponse([
+                    { ...parent, childSessions: [firstKey, nextKey] },
+                    peer,
+                  ]),
+                },
+              ],
+            },
+          },
+        });
+        await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, peerKey));
+        const toggle = page.locator(`[data-child-session-toggle="${parentKey}"]`);
+        await toggle.click();
+        await expect.poll(() => failures).toBe(1);
+        await expect
+          .poll(
+            async () =>
+              (await gateway.getRequests("sessions.list", { ...childScope, offset: 1 })).length,
+          )
+          .toBe(1);
+        await ui.sessionRows(page)(nextKey).waitFor({ state: "visible" });
+        expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+      },
+      { serviceWorkers: "block" },
+    ));
+
   it("does not restore the previous chat's auto-opened branch for a different chat", () =>
     ui.withSessionPage(
       suite,

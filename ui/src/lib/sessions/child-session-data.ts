@@ -1,4 +1,5 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionCapability } from "./index.ts";
 
 const CHILD_SESSION_LIST_PAGE_SIZE = 100;
@@ -60,7 +61,7 @@ export async function fetchChildSessionRows(params: {
     return first;
   }
   const [{ continueChildSessionRows }] = await Promise.all([
-    import("./paged-session-rows.ts"),
+    retryControlUiImport(() => import("./paged-session-rows.ts")),
     initialResult && sessions.refreshList(query),
   ]);
   return continueChildSessionRows(sessions, query, readWindow, isCurrent);
