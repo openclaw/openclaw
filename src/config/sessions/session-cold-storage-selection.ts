@@ -443,6 +443,7 @@ export function readSessionAdmissionProtectionKeys(
   if (selected.size === 0) {
     return keys;
   }
+  const selectedIds = [...selected];
   const db = getNodeSqliteKysely<DB>(database.db);
   for (const row of iterateSqliteQuerySync(
     database.db,
@@ -457,6 +458,14 @@ export function readSessionAdmissionProtectionKeys(
           .else(eb.ref("entry_json"))
           .end()
           .as("entry_json"),
+      )
+      .where((eb) =>
+        eb.or([
+          eb("entry_valid", "!=", 1),
+          eb("has_optional_references", "!=", 0),
+          eb("current_session_id", "in", sqliteStringSet(selectedIds)),
+          eb(eb.fn<string>("trim", ["current_session_id"]), "in", sqliteStringSet(selectedIds)),
+        ]),
       ),
   )) {
     assertCurrent?.();
@@ -477,7 +486,7 @@ export function readSessionAdmissionProtectionKeys(
     db
       .selectFrom("session_windows")
       .select("session_key")
-      .where("session_id", "in", sqliteStringSet(sessionIds)),
+      .where("session_id", "in", sqliteStringSet(selectedIds)),
   )) {
     assertCurrent?.();
     keys.add(normalizeStoreSessionKey(row.session_key));

@@ -5,6 +5,7 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import {
+  readSqliteDatabaseScopedWriteTokenForPath,
   readSqliteDatabaseWriteTokenForPath,
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
@@ -45,7 +46,11 @@ import {
 } from "./session-cold-storage-detach.worker.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
-import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
+import {
+  prepareSessionColdNavigationSlice,
+  retainSessionColdNavigationInTransaction,
+  type PreparedColdNavigationSlice,
+} from "./session-cold-storage-navigation.js";
 import {
   writeSessionColdRecordsInTransaction,
   type SessionColdWriteRecord,
@@ -225,6 +230,7 @@ export async function prepareSessionColdRestoreInWorker(
 export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
+  preparedNavigation?: PreparedColdNavigationSlice,
 ): { rows: number; afterSeq?: number } {
   if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
     return { rows: 0 };
@@ -239,6 +245,7 @@ export function sweepSessionColdInTransaction(
           input.sessionId,
           input.afterSeq,
           input.maxRows,
+          preparedNavigation,
         );
       }
       const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
@@ -338,6 +345,48 @@ export function prepareColdBatchCommit(plan: ColdBatch, assertCurrent?: () => vo
   };
 }
 
+export function prepareColdSweepNavigation(
+  plan: Extract<SessionColdMutationPlan, { kind: "cold-sweep" }>,
+  assertCurrent?: () => void,
+): ((database: OpenClawAgentDatabase) => PreparedColdNavigationSlice | undefined) | undefined {
+  assertCurrent?.();
+  if (plan.afterSeq === undefined) {
+    return undefined;
+  }
+  const scope = sqliteSessionIdWriteScope(plan.sessionId);
+  let token: string | undefined;
+  const opened = withOpenClawAgentDatabaseReadOnly((database) => {
+    token = readSqliteDatabaseScopedWriteTokenForPath(database.path, scope);
+    if (token === undefined) {
+      return undefined;
+    }
+    return runSqliteReadSnapshotSync(
+      database.db,
+      () => {
+        if (readSessionColdTranscript(database.db, plan.sessionId)?.storage !== "file") {
+          return undefined;
+        }
+        return prepareSessionColdNavigationSlice(
+          database,
+          plan.sessionId,
+          plan.afterSeq!,
+          plan.maxRows,
+          assertCurrent,
+        );
+      },
+      { databaseLabel: database.path, operationLabel: "cold navigation preparation" },
+    );
+  }, plan.databaseOptions);
+  if (!opened.found || !opened.value || token === undefined) {
+    return undefined;
+  }
+  const prepared = opened.value;
+  return (database: OpenClawAgentDatabase) =>
+    token === readSqliteDatabaseScopedWriteTokenForPath(database.path, scope)
+      ? prepared
+      : undefined;
+}
+
 export function mutateSessionColdTranscriptInWorker(
   plan: SessionColdMutationPlan,
   restore:
@@ -349,6 +398,9 @@ export function mutateSessionColdTranscriptInWorker(
   preparedDetach?: PreparedColdDetachment,
   batch = plan.kind === "cold-batch" ? prepareColdBatchCommit(plan) : undefined,
   assertCurrent?: () => void,
+  preparedSweep = plan.kind === "cold-sweep" && plan.afterSeq !== undefined
+    ? prepareColdSweepNavigation(plan, assertCurrent)
+    : undefined,
 ): SessionColdMutationResult {
   assertCurrent?.();
   const startedAt = performance.now();
@@ -380,7 +432,7 @@ export function mutateSessionColdTranscriptInWorker(
       }
       if (plan.kind === "cold-sweep") {
         result.sweep = {
-          ...sweepSessionColdInTransaction(database, plan),
+          ...sweepSessionColdInTransaction(database, plan, preparedSweep?.(database)),
           elapsedMs: 0,
         };
         onCommit(database);
