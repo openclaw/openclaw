@@ -19,10 +19,10 @@ struct ChatPluginListing: Decodable {
                 let packageName: String?
                 let pluginId: String?
 
-                var params: [String: AnyCodable]? {
+                func params(version: String?) -> [String: AnyCodable]? {
                     switch self.source {
-                    case "clawhub" where self.packageName?.isEmpty == false:
-                        ["source": AnyCodable(self.source), "packageName": AnyCodable(self.packageName)]
+                    case "clawhub":
+                        ChatPluginListing.clawHubParams(packageName: self.packageName, version: version)
                     case "official" where self.pluginId?.isEmpty == false:
                         ["source": AnyCodable(self.source), "pluginId": AnyCodable(self.pluginId)]
                     default: nil
@@ -46,8 +46,13 @@ struct ChatPluginListing: Decodable {
             let imageUrl: String?
         }
 
+        struct SelectedRelease: Decodable {
+            let version: String?
+        }
+
         let packageName: String?
         let author: Author?
+        let selectedRelease: SelectedRelease?
     }
 
     enum Artwork: Equatable {
@@ -70,9 +75,25 @@ struct ChatPluginListing: Decodable {
     var installParams: [String: AnyCodable]? {
         guard self.plugin.catalog.official, !self.plugin.local.installed, self.plugin.local.action == "install"
         else { return nil }
-        if let install = self.plugin.local.install { return install.params }
-        guard let name = self.detail.packageName?.trimmedNonEmpty else { return nil }
-        return ["source": AnyCodable("clawhub"), "packageName": AnyCodable(name)]
+        let version = self.detail.selectedRelease?.version?.trimmedNonEmpty
+        if let install = self.plugin.local.install { return install.params(version: version) }
+        return Self.clawHubParams(packageName: self.detail.packageName, version: version)
+    }
+
+    /// The exact package the admin inspected, pinned to the release the listing showed.
+    static func clawHubParams(packageName: String?, version: String?) -> [String: AnyCodable]? {
+        guard let name = packageName?.trimmedNonEmpty else { return nil }
+        var params = ["source": AnyCodable("clawhub"), "packageName": AnyCodable(name)]
+        if let version { params["version"] = AnyCodable(version) }
+        return params
+    }
+
+    /// The Gateway asked for a review this request can't give: an install-policy warning or a
+    /// capability consent. The Control UI's listing collects it and retries the same install.
+    static func needsGatewayReview(_ error: Error) -> Bool {
+        guard let error = error as? GatewayResponseError else { return false }
+        return error.details["installPolicyCode"]?.stringValue == "install_policy_warning_acknowledgement_required"
+            || error.details["capabilityConsentCode"]?.stringValue == "PLUGIN_CAPABILITY_CONSENT_REQUIRED"
     }
 }
 

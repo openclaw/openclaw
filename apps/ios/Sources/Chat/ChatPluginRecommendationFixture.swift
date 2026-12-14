@@ -12,6 +12,7 @@ enum ChatPluginRecommendationFixture {
         let args = ProcessInfo.processInfo.arguments
         guard args.contains("--openclaw-clawhub-fixture") else { return nil }
         let admin = !args.contains("--openclaw-clawhub-read-only")
+        let refreshFails = args.contains("--openclaw-clawhub-refresh-fails")
         let access = OpenClawSessionMenuConnection(
             methods: ["plugins.catalog.get", "plugins.install"],
             scopes: [admin ? "operator.admin" : "operator.read"],
@@ -27,6 +28,7 @@ enum ChatPluginRecommendationFixture {
                     ]
                     guard let id,
                           let (name, author, summary) = entries[id] else { throw URLError(.resourceUnavailable) }
+                    if refreshFails, id == "ch_github", self.installed { throw URLError(.timedOut) }
                     let installed = id == "ch_slack" || (id == "ch_github" && self.installed)
                     return try JSONSerialization.data(withJSONObject: [
                         "plugin": [
@@ -39,9 +41,10 @@ enum ChatPluginRecommendationFixture {
                             ],
                             "local": ["installed": installed, "action": installed ? "manage" : "install"],
                         ],
-                        "detail": ["packageName": id],
+                        "detail": ["packageName": id, "selectedRelease": ["version": "1.2.0"]],
                     ])
-                case "plugins.install" where admin && request.params["packageName"]?.value as? String == "ch_github":
+                case "plugins.install" where admin && request.params["packageName"]?.value as? String == "ch_github" &&
+                    request.params["version"]?.value as? String == "1.2.0":
                     try await Task.sleep(for: .seconds(2))
                     self.installed = true
                     return Data(#"{"ok":true,"restartRequired":false}"#.utf8)

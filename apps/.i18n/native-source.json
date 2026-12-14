@@ -4791,6 +4791,7 @@
     {"path":"apps/ios/Sources/Chat/ChatPluginRecommendationTile.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4f528899913049cc","source":"Install %@?"},
     {"path":"apps/ios/Sources/Chat/ChatPluginRecommendationTile.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6edef15427c7b44c","source":"Installed"},
     {"path":"apps/ios/Sources/Chat/ChatPluginRecommendationTile.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.0814a87d5fd1857d","source":"Installing…"},
+    {"path":"apps/ios/Sources/Chat/ChatPluginRecommendationTile.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.51c79220011b729a","source":"Plugins"},
     {"path":"apps/ios/Sources/Chat/ChatPluginRecommendationTile.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2b0caba46b0bc56c","source":"Restart required"},
     {"path":"apps/ios/Sources/Chat/ChatPluginRecommendationTile.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.0814a87d5fd1857d","source":"Installing…"},
     {"path":"apps/ios/Sources/Chat/ChatPluginRecommendationTile.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.e3b3f9a436c9f647","source":"Plugin"},

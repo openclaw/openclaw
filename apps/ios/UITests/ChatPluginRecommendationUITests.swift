@@ -30,6 +30,22 @@ final class ChatPluginRecommendationUITests: XCTestCase {
         XCTAssertEqual(next.frame.minY, baseline, accuracy: 1)
     }
 
+    func testInstalledStaysWhenTheCatalogRefreshFails() {
+        let app = self.launch(readOnly: false, extra: ["--openclaw-clawhub-refresh-fails"])
+        let install = app.buttons["chat-plugin-install-ch_github"]
+        XCTAssertTrue(install.waitForExistence(timeout: 15))
+        install.tap()
+        let confirm = app.buttons
+            .matching(NSPredicate(format: "label == 'Install' AND identifier != %@", install.identifier)).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let result = app.buttons["chat-plugin-detail-ch_github"]
+        expectation(for: NSPredicate(format: "label CONTAINS 'Installed'"), evaluatedWith: result)
+        waitForExpectations(timeout: 8)
+        XCTAssertTrue(result.label.contains("GitHub"))
+        XCTAssertFalse(install.exists)
+    }
+
     func testReaderCanOpenDetailsWithoutAnInstallAction() {
         let app = self.launch(readOnly: true)
         let github = app.buttons["chat-plugin-detail-ch_github"]
@@ -41,7 +57,7 @@ final class ChatPluginRecommendationUITests: XCTestCase {
         XCTAssertFalse(app.buttons["chat-plugin-install-ch_github"].exists)
     }
 
-    private func launch(readOnly: Bool) -> XCUIApplication {
+    private func launch(readOnly: Bool, extra: [String] = []) -> XCUIApplication {
         self.continueAfterFailure = false
         let app = XCUIApplication()
         setupSnapshot(app)
@@ -50,6 +66,7 @@ final class ChatPluginRecommendationUITests: XCTestCase {
             "--openclaw-sidebar-visibility", "hidden", "--openclaw-screenshot-mode", "--openclaw-clawhub-fixture",
         ]
         if readOnly { app.launchArguments.append("--openclaw-clawhub-read-only") }
+        app.launchArguments += extra
         app.launch()
         return app
     }

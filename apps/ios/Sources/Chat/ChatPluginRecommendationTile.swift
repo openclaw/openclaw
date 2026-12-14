@@ -12,6 +12,9 @@ struct ChatPluginRecommendationTile: View {
     @State private var showsDetail = false
     @State private var confirmsInstall = false
     @State private var installing = false
+    /// The Gateway's install receipt; it holds even if the next catalog read fails.
+    @State private var installedByReceipt = false
+    @State private var reviewsInPlugins = false
     @State private var notice: String?
     @State private var failure: String?
 
@@ -27,12 +30,16 @@ struct ChatPluginRecommendationTile: View {
         self.listing?.plugin.catalog.official == true
     }
 
+    private var installed: Bool {
+        self.installedByReceipt || self.listing?.plugin.local.installed == true
+    }
+
     private var canInstall: Bool {
-        self.listing.map { self.source?.allowsInstall($0) == true } ?? false
+        !self.installedByReceipt && (self.listing.map { self.source?.allowsInstall($0) == true } ?? false)
     }
 
     private var subtitle: String {
-        let status = self.installing ? String(localized: "Installing…") : self.listing?.plugin.local.installed == true
+        let status = self.installing ? String(localized: "Installing…") : self.installed
             ? String(localized: "Installed") : nil
         let publisher = self.listing?.plugin.catalog.author
         return [publisher, status].compactMap(\.self).joined(separator: " · ").trimmedNonEmpty ?? "ClawHub"
@@ -74,6 +81,13 @@ struct ChatPluginRecommendationTile: View {
             Text("This installs the plugin on your Gateway.")
         }
         .sheet(isPresented: self.$showsDetail) { self.detail }
+            .sheet(isPresented: self.$reviewsInPlugins) {
+                DashboardPageScreen(
+                    path: "/plugins/" + self.id,
+                    title: String(localized: "Plugins"),
+                    queryItems: [URLQueryItem(name: "action", value: "install")],
+                    onClose: { self.reviewsInPlugins = false })
+            }
             .task(id: self.identity) {
                 self.listing = nil
                 self.artwork = nil
@@ -82,6 +96,8 @@ struct ChatPluginRecommendationTile: View {
                 self.notice = nil
                 self.confirmsInstall = false
                 self.installing = false
+                self.installedByReceipt = false
+                self.reviewsInPlugins = false
                 guard let source = await self.appModel.chatPluginCatalogConnection(), !Task.isCancelled else { return }
                 self.source = source
                 await self.load(source)
@@ -134,7 +150,7 @@ struct ChatPluginRecommendationTile: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func load(_ source: ChatPluginCatalogConnection) async {
+    private func load(_ source: ChatPluginCatalogConnection, reportsFailure: Bool = true) async {
         do {
             let listing = try await source.listing(id: self.id)
             guard !Task.isCancelled, source.connection.isCurrent() else { return }
@@ -144,7 +160,7 @@ struct ChatPluginRecommendationTile: View {
             guard !Task.isCancelled, source.connection.isCurrent() else { return }
             self.artwork = data.flatMap { UIImage(data: $0) }
         } catch {
-            guard !Task.isCancelled, source.connection.isCurrent() else { return }
+            guard reportsFailure, !Task.isCancelled, source.connection.isCurrent() else { return }
             self.failure = error.localizedDescription
         }
     }
@@ -156,8 +172,9 @@ struct ChatPluginRecommendationTile: View {
         do {
             let result = try await source.install(listing)
             guard source.connection.isCurrent() else { return }
-            self.listing = nil
-            await self.load(source)
+            self.installedByReceipt = true
+            self.failure = nil
+            await self.load(source, reportsFailure: false)
             guard source.connection.isCurrent() else { return }
             let warnings = (result.warnings ?? []) +
                 (result.restartRequired ? [String(localized: "Restart required")] : [])
@@ -166,6 +183,10 @@ struct ChatPluginRecommendationTile: View {
             }
         } catch {
             guard source.connection.isCurrent() else { return }
+            if ChatPluginListing.needsGatewayReview(error) {
+                self.reviewsInPlugins = true
+                return
+            }
             self.failure = error.localizedDescription
             self.showsDetail = true
         }
