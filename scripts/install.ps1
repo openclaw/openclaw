@@ -2612,6 +2612,7 @@ function Switch-OpenClawToGit {
     $npmShimBackup = $null
     $shared = $false
     $packageRoot = $null
+    $npmLookupFailed = $false
     $switchingFromNpm = $false
     $retry = $false
     $previousNpmRoot = $null
@@ -2649,11 +2650,7 @@ function Switch-OpenClawToGit {
                 $switchingFromNpm = $npmSelected -or $retry
             }
         } catch {
-            if ($retry) {
-                Write-Host "[!] Git switch incomplete. Check that npm root -g shows the original npm location, then retry with the same Git directory. $($_.Exception.Message)" -ForegroundColor Red
-                Fail-Install
-                return
-            }
+            $npmLookupFailed = $retry
             Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
         }
         if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
@@ -2704,6 +2701,9 @@ function Switch-OpenClawToGit {
                 }
             } finally {
                 $env:Path = $processPath
+            }
+            if ($npmLookupFailed) {
+                throw "Git was rebuilt, but npm cleanup could not be verified. Check that npm root -g shows the original npm location, then retry with the same Git directory."
             }
             if ($previousNpmRoot) {
                 $null = Resolve-PreviousNpmShim -NpmCommand (Get-NpmCommandPath) -PackageRoot $previousNpmRoot

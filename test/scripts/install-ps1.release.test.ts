@@ -313,6 +313,7 @@ function Ensure-Pnpm {
     $command = Join-Path $InstallDirectory 'pnpm.ps1'
     $exitCode = if ($script:BuildFails) { 1 } else { 0 }
     Set-Content -LiteralPath $command -Value ('$global:LASTEXITCODE = ' + $exitCode)
+    Add-Content -LiteralPath $command -Value 'if ($args[0] -eq "build") { Set-Content -LiteralPath ./dist/entry.js -Value "candidate CLI" }'
     return $command
 }
 function Test-ShouldPreferOfflinePnpmInstall { return $false }
@@ -621,7 +622,9 @@ try {
             }
             $script:DoctorRan = $script:ForcedRefresh = $false
             $script:PrefixFails = $true
+            Remove-Item -LiteralPath $script:GitEntry
             $output = Main 6>&1 | Out-String
+            if (!(Test-Path $script:GitEntry)) { throw 'Prefix failure blocked Git repair' }
             if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or $script:ForcedRefresh -or $output -notmatch 'npm root -g' -or $output -match 'installed successfully|Upgrade complete' -or !(Test-Path $npmEntry) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Retry ignored failed npm prefix lookup' }
             $script:PrefixFails = $false
             $script:InstallExitCode = 0
