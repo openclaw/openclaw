@@ -220,7 +220,11 @@ async function createFixture(
         sessionKey,
         operationalRunInstance,
         delegatedAuthority: { kind: "local", ...delegatedAuthority },
-        messageActionContext: { ...messageActionContext, turnCapability },
+        messageActionContext: {
+          ...messageActionContext,
+          expiresAtMs: Date.now() + 60_000,
+          turnCapability,
+        },
       },
     },
   } as GatewayClient;

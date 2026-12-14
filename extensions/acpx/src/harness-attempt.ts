@@ -474,9 +474,22 @@ export async function runAcpHarnessAttempt(params: {
   let staleRetried = false;
   let text = "";
   let publishedLength = 0;
-  let pendingSegment: string | undefined = "";
+  let segmentText = "";
   let segmentMessageId: string | undefined;
-  let toolBoundary = false;
+  let segmentMayBeSilent = true;
+  let sawSilentSegment = false;
+  let fallbackBoundary = false;
+  const joinedText = () => (text ? `${text}\n\n${segmentText}` : segmentText);
+  const finishSegment = () => {
+    if (isSilentReplyText(segmentText)) {
+      sawSilentSegment = true;
+    } else if (segmentText.trim()) {
+      text = joinedText();
+    }
+    segmentText = "";
+    segmentMessageId = undefined;
+    segmentMayBeSilent = true;
+  };
   let assistantStarted = false;
   let reasoning = "";
   let started = false;
@@ -1271,6 +1284,7 @@ export async function runAcpHarnessAttempt(params: {
             return;
           }
           if (event.stream === "thought") {
+            fallbackBoundary = true;
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
@@ -1279,35 +1293,31 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            text += event.text;
             if (
-              pendingSegment &&
+              segmentText &&
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : toolBoundary)
+                : fallbackBoundary)
             ) {
-              pendingSegment = isSilentReplyText(pendingSegment) ? "" : undefined;
-              segmentMessageId = undefined;
+              finishSegment();
             }
-            if (pendingSegment !== undefined) {
-              toolBoundary = false;
-              segmentMessageId = event.messageId ?? segmentMessageId;
-              pendingSegment += event.text;
-              const candidate = pendingSegment.trimStart();
-              if (
+            fallbackBoundary = false;
+            segmentMessageId = event.messageId ?? segmentMessageId;
+            segmentText += event.text;
+            if (segmentMayBeSilent) {
+              const candidate = segmentText.trimStart();
+              segmentMayBeSilent =
                 (candidate.length <= SILENT_REPLY_TOKEN.length &&
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(pendingSegment) ||
-                (mayBeAccountCheck() && ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()))
-              ) {
-                return;
-              }
-              pendingSegment = undefined;
+                isSilentReplyText(segmentText) ||
+                (mayBeAccountCheck() && ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()));
             }
-            await publishText(text);
+            if (!segmentMayBeSilent) {
+              await publishText(joinedText());
+            }
           }
         } else {
-          toolBoundary = true;
+          fallbackBoundary = true;
           if (event.toolCallId) {
             if (event.status === "completed" || event.status === "failed") {
               runningTools.delete(event.toolCallId);
@@ -1330,6 +1340,7 @@ export async function runAcpHarnessAttempt(params: {
       turn.handle = (await prepareSession(contained, prepared)).handle;
     });
     assertActive();
+    finishSegment();
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
     if (mayBeAccountCheck() && text.trim() === ACCOUNT_CHECK_REPLY) {
       text = "";
@@ -1344,7 +1355,7 @@ export async function runAcpHarnessAttempt(params: {
         },
       );
     }
-    if (isSilentReplyText(pendingSegment)) {
+    if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
     } else {
       await publishText(text);
@@ -1489,6 +1500,7 @@ export async function runAcpHarnessAttempt(params: {
     ).buildSessionContext().messages;
   } catch (error) {
     failure = error;
+    finishSegment();
   } finally {
     settled = true;
     clearTimeout(timer);
