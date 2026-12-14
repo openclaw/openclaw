@@ -402,6 +402,39 @@ function buildReplayMessages(entries: SessionEntry[], previousIndex: number, cur
   return buildSessionContext(replay).messages;
 }
 
+// One ACP segment can carry several agent replies: Antigravity answers background-task wake-ups
+// inside the same prompt with extra replies that start with "\n\n" and have no message id, tool or
+// thought between them. A later reply drops the silent token the way the terminal reply contract
+// drops it from a whole reply: a reply that is only NO_REPLY, or one leading "NO_REPLY\n" line
+// (stripMixedSilentReplyTokens). The first reply stays with that contract. While streaming, text
+// that can still become such a control is held back so published text only grows.
+function visibleAcpSegment(raw: string, done: boolean): string {
+  const control = `${SILENT_REPLY_TOKEN}\n`;
+  let boundary = raw.indexOf("\n\n", raw.length - raw.trimStart().length);
+  let visible = boundary < 0 ? raw : raw.slice(0, boundary);
+  while (boundary >= 0) {
+    const next = raw.indexOf("\n\n", boundary + 2);
+    const reply = raw.slice(boundary + 2, next < 0 ? undefined : next);
+    if ((raw.slice(0, boundary).match(/```/gu)?.length ?? 0) % 2 === 1) {
+      visible += `\n\n${reply}`;
+    } else if (
+      next < 0 &&
+      !done &&
+      SILENT_REPLY_TOKEN.startsWith(reply.trimStart().toUpperCase())
+    ) {
+      return visible;
+    } else if (!isSilentReplyText(reply)) {
+      const leading = reply.slice(0, control.length).toUpperCase() === control;
+      visible += `\n\n${leading ? reply.slice(control.length) : reply}`;
+    } else if (next < 0 && !done) {
+      return visible;
+    }
+    boundary = next;
+  }
+  // A trailing newline may still become the boundary before a silent reply.
+  return !done && raw.endsWith("\n") ? visible.replace(/\n$/u, "") : visible;
+}
+
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -474,66 +507,24 @@ export async function runAcpHarnessAttempt(params: {
   let staleRetried = false;
   let text = "";
   let publishedLength = 0;
-  // Visible text of the current segment, and its trailing text that may still be a NO_REPLY line.
   let segmentText = "";
-  let held = "";
-  let lineStart = true;
-  let segmentSilent = false;
   let segmentMessageId: string | undefined;
+  let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
-  const joinedText = () => (text ? `${text}\n\n${segmentText}` : segmentText);
-  // A whole line that is exactly NO_REPLY is a reply control, not content. One ACP segment can
-  // carry several agent replies: Antigravity answers background task wake-ups inside one prompt
-  // with extra "\n\nNO_REPLY" replies that have no message id, tool or thought between them.
-  const absorbText = (chunk: string) => {
-    held += chunk;
-    while (held) {
-      const space = lineStart ? held.length - held.trimStart().length : 0;
-      const body = held.slice(space);
-      const end = body.indexOf("\n");
-      const line = end < 0 ? body : body.slice(0, end);
-      if (lineStart && end >= 0 && isSilentReplyText(line)) {
-        segmentSilent = true;
-        held = held.slice(0, space) + body.slice(end + 1).trimStart();
-        continue;
-      }
-      if (
-        lineStart &&
-        ((end < 0 && SILENT_REPLY_TOKEN.startsWith(line.trimEnd().toUpperCase())) ||
-          (!segmentText && mayBeAccountCheck() && ACCOUNT_CHECK_REPLY.startsWith(body.trimEnd())))
-      ) {
-        return;
-      }
-      if (end < 0) {
-        segmentText += held;
-        held = "";
-        lineStart = false;
-        return;
-      }
-      // Keep the newline held: the next line may be silent.
-      segmentText += held.slice(0, space + end);
-      held = held.slice(space + end);
-      lineStart = true;
-    }
+  const joinedText = (done: boolean) => {
+    const visible = visibleAcpSegment(segmentText, done);
+    return text ? `${text}\n\n${visible}` : visible;
   };
   const finishSegment = () => {
-    if (isSilentReplyText(held)) {
-      segmentSilent = true;
-    } else if (!segmentSilent || held.trim()) {
-      // Blank lines left around a dropped silent line are its separator, not content.
-      segmentText += held;
-    }
-    if (segmentText.trim()) {
-      text = joinedText();
-    } else if (segmentSilent) {
+    if (isSilentReplyText(visibleAcpSegment(segmentText, true))) {
       sawSilentSegment = true;
+    } else if (segmentText.trim()) {
+      text = joinedText(true);
     }
     segmentText = "";
-    held = "";
-    lineStart = true;
-    segmentSilent = false;
     segmentMessageId = undefined;
+    segmentMayBeSilent = true;
   };
   let assistantStarted = false;
   let reasoning = "";
@@ -1339,7 +1330,7 @@ export async function runAcpHarnessAttempt(params: {
               assertActive();
             }
             if (
-              (segmentText || held) &&
+              segmentText &&
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
                 : fallbackBoundary)
@@ -1348,9 +1339,17 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            absorbText(event.text);
-            if (segmentText.trim()) {
-              await publishText(joinedText());
+            segmentText += event.text;
+            if (segmentMayBeSilent) {
+              const candidate = segmentText.trimStart();
+              segmentMayBeSilent =
+                (candidate.length <= SILENT_REPLY_TOKEN.length &&
+                  SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
+                isSilentReplyText(segmentText) ||
+                (mayBeAccountCheck() && ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()));
+            }
+            if (!segmentMayBeSilent) {
+              await publishText(joinedText(false));
             }
           }
         } else {
