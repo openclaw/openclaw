@@ -291,7 +291,7 @@ describe("openHarnessToolLoopback", () => {
     };
 
     const core = await openSelection("openclaw");
-    expect(core.loopback?.toolNames).toEqual(["automations"]);
+    expect(core.loopback?.targetToolNames).toEqual(["automations"]);
     expect(state.grantToolsAllow).toEqual(["automations"]);
     expect(core.excluded).toEqual(
       expect.arrayContaining(["message", "web_fetch", "skill_workshop", "remote_search"]),
@@ -300,7 +300,7 @@ describe("openHarnessToolLoopback", () => {
     await core.loopback?.close();
 
     const plugins = await openSelection("plugin");
-    expect(plugins.loopback?.toolNames).toEqual(["skill_workshop"]);
+    expect(plugins.loopback?.targetToolNames).toEqual(["skill_workshop"]);
     expect(plugins.excluded).toEqual(expect.arrayContaining(["automations", "message"]));
     expect(plugins.excluded).not.toContain("skill_workshop");
     await plugins.loopback?.close();
