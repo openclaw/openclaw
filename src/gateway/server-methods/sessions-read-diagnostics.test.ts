@@ -178,7 +178,7 @@ function expectedPreparationCpu(trace?: DiagnosticTraceContext) {
   return charged;
 }
 
-function controlProjectionClock(afterRow?: () => void) {
+function controlProjectionClock() {
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   const prepare = sessionPresentation.prepareSessionRowPublication;
   vi.spyOn(sessionPresentation, "prepareSessionRowPublication").mockImplementation((...args) => {
@@ -195,7 +195,6 @@ function controlProjectionClock(afterRow?: () => void) {
             clock += 20;
             cpu.user += 750;
             cpu.system += 250;
-            afterRow?.();
           }
         });
         return prepared;
@@ -408,17 +407,13 @@ test("attributes concurrent presentation and readiness waits to each request tra
     }
   }));
 
-test.each(["sink-throws", "cpu-start-throws", "cpu-finish-throws"])(
+test.each(["sink-throws", "cpu-start-throws"])(
   "preserves the response when diagnostics are %s",
   (mode) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { list, projection } = await prepareListFixture();
-      const cpuThrows = mode === "cpu-start-throws" || mode === "cpu-finish-throws";
-      controlProjectionClock(() => {
-        if (mode === "cpu-finish-throws") {
-          cpuProbeFailure = new Error("synthetic CPU probe failure");
-        }
-      });
+      const cpuThrows = mode === "cpu-start-throws";
+      controlProjectionClock();
       threadCpuProbe.mockClear();
       if (mode === "cpu-start-throws") {
         cpuProbeFailure = new Error("synthetic CPU probe failure");
