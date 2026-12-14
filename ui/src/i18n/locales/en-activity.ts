@@ -21,6 +21,7 @@ const enActivity = {
       usageUnavailable: "Usage unavailable",
       noSessions: "No sessions",
       joined: "Joined {date}",
+      joinedAxis: "{date} (joined)",
       period: "Period",
       days: "{count} days",
       search: "Search {name}’s sessions…",

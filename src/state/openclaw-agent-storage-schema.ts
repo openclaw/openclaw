@@ -36,8 +36,17 @@ const LEGACY_STORAGE_TABLES = {
 ) STRICT;`,
 };
 
+export function withoutAgentOptionalReferencesIndex(schema: string): string {
+  return schema.replace(
+    /\nCREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references\b[^;]*;\n/gu,
+    "",
+  );
+}
+
 export function withLegacyAgentStorageSchema(schema: string, version = 21): string {
-  let historicalSchema = withoutSessionEntrySnapshotsSchema(schema);
+  let historicalSchema = withoutAgentOptionalReferencesIndex(
+    withoutSessionEntrySnapshotsSchema(schema),
+  );
   for (const [table, legacySchema] of Object.entries(LEGACY_STORAGE_TABLES)) {
     historicalSchema = historicalSchema.replace(
       extractSqliteTableSchema(historicalSchema, table),

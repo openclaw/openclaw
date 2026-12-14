@@ -421,6 +421,7 @@ describe("sidebar attention source publication", () => {
     );
     localStorage.setItem(deferredKey, "23");
     store = activate(harness);
+    await vi.dynamicImportSettled();
 
     await waitForFast(() => {
       expect(request).toHaveBeenCalledWith("cron.acknowledgeFailure", {
@@ -472,6 +473,7 @@ describe("sidebar attention source publication", () => {
     localStorage.setItem(key, JSON.stringify({ cronFailed: ["deleted-legacy", "retry"] }));
     localStorage.setItem(deferredKey, "17");
     store = activate(harness);
+    await vi.dynamicImportSettled();
 
     await waitForFast(() => expect(localStorage.getItem(deferredKey)).toBeNull());
     expect(loadDismissals(key).cronFailed).toEqual(["retry"]);
@@ -505,6 +507,7 @@ describe("sidebar attention source publication", () => {
     localStorage.setItem(key, JSON.stringify({ cronFailed: [id] }));
     localStorage.setItem(deferredKey, "17");
     store = activate(harness);
+    await vi.dynamicImportSettled();
 
     await waitForFast(() =>
       expect(request).toHaveBeenCalledWith("cron.acknowledgeFailure", { id, failedAtMs: 17 }),
