@@ -442,13 +442,21 @@ function selectMemoryReport(
       ? lastRun
       : undefined);
   let unconfirmed = false;
-  const answer = parseScribeResult(messages, (sent, reply) => {
-    const belongs =
-      reportOwner(reply)?.startsWith(key) ??
-      (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
-    unconfirmed ||= belongs === undefined;
-    return belongs === true;
-  });
+  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
+  const setup = messages[latest];
+  const metadata = isRecord(setup) ? setup["__openclaw"] : undefined;
+  const answer = {
+    memorySources: previousMemorySources(
+      isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
+    ),
+    ...parseScribeResult(messages, (sent, reply) => {
+      const belongs =
+        reportOwner(reply)?.startsWith(key) ??
+        (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
+      unconfirmed ||= belongs === undefined;
+      return belongs === true;
+    }),
+  };
   const { index, result } = answer;
   if (!result) {
     return {
@@ -457,7 +465,6 @@ function selectMemoryReport(
       needsOlder: canReadOlder && (visible || !unconfirmed),
     };
   }
-  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
   const at = messageTime(messages[index]);
   const stoppedRetry = history.pendingInputs?.items.some(
     (item) =>
@@ -602,11 +609,7 @@ export async function loadScribes(
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (scribe.id === "memory" && session) {
-        const sent = messages[sentIndex];
-        const metadata = isRecord(sent) ? sent["__openclaw"] : undefined;
-        snapshot.memorySources = previousMemorySources(
-          isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
-        );
+        snapshot.memorySources = imported?.memorySources ?? [];
       }
       if (feature && verifiesSaves(result)) {
         const history = run?.run;

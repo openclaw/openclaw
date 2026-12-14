@@ -201,6 +201,32 @@ function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["mem
 }
 
 export class StorageIngestion extends StorageLifecycle {
+  async memoryImportPending(access: VaultAccess) {
+    access.assertCurrent();
+    if (access.scope.visibility !== "private") {
+      throw blocked();
+    }
+    await this.initialize(access);
+    if (this.history(access, { limit: 1 }).mutations[0]?.state === "accepted") {
+      return true;
+    }
+    // A published group can contain only part of a row. Its terminal request
+    // may publish in a later group, even after other writes in this vault.
+    return this.store.withDatabase((db) =>
+      Boolean(
+        db
+          .prepare(`SELECT 1 FROM claim_publications_v1 c,
+          json_each(c.plan, '$.memoryImportRows') r
+        WHERE c.scope=? AND c.ordinal=0 AND json_extract(c.plan, '$.agentId')=?
+          AND json_extract(r.value, '$.partial')=1
+          AND NOT EXISTS (SELECT 1 FROM mutations m WHERE m.scope=c.scope
+            AND m.request=json_extract(r.value, '$.requestId') AND m.state='published')
+        LIMIT 1`)
+          .get(scopeKey(access.scope), access.agentId),
+      ),
+    );
+  }
+
   async resumeMemoryImport(access: VaultAccess) {
     access.assertCurrent();
     if (access.scope.visibility !== "private" || !this.config.writesEnabled) {

@@ -74,6 +74,7 @@ export const operations = {
       memoryImportRows?: Parameters<Storage["createClaims"]>[3];
     },
   ) => s.createClaims(input.values, a, input.actor, input.memoryImportRows),
+  memoryImportPending: (s: Storage, a: Access) => s.memoryImportPending(a),
   resumeMemoryImport: (s: Storage, a: Access) => s.resumeMemoryImport(a),
   createRelationship: (
     s: Storage,

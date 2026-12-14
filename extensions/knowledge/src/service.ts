@@ -507,8 +507,7 @@ export function createKnowledgeService(
                 };
               }
               if (!savedMemories && tool.toolBindings?.knowledge_memory_import_lancedb) {
-                const history = await runtime.client.call("history", access, { limit: 1 });
-                savedMemories = history.mutations[0]?.state === "accepted";
+                savedMemories = await runtime.client.call("memoryImportPending", access);
               }
               const files: Array<{ path: string; sha256?: string }> = [];
               if (requestedFiles) {

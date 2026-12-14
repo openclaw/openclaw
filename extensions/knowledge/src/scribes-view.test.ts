@@ -826,6 +826,7 @@ it.each([
             __openclaw: { knowledgeMemorySources: setup.options.sources },
           },
           statusLine("failed", "Store was not writable"),
+          userText("What went wrong?"),
         ],
       },
     });

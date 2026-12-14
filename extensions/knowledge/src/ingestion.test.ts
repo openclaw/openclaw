@@ -625,6 +625,17 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "
         lanceDbStatus: "failed",
       });
       expect((await f.service.records_detail({}, f.owner)).total).toBe(2);
+      await expect(run()).resolves.toMatchObject({
+        completed: [],
+        saved: 0,
+        lanceDbStatus: "failed",
+      });
+      expect(await check()).toBe(true);
+      read.mockResolvedValue({ entries });
+      await expect(run()).resolves.toMatchObject({ completed: ["lancedb"], saved: 2 });
+      expect(await check()).toBe(false);
+      await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: 2 });
+      expect((await f.service.records_detail({}, f.owner)).total).toBe(4);
       return;
     }
     if (unrelated) {

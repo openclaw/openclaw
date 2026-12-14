@@ -496,11 +496,8 @@ export async function importLanceDbMemories(
     { signal },
   );
   const recovered = new Set<string>();
-  const unfinished = new Set<string>();
   for (const row of resumed) {
-    if (row.partial) {
-      unfinished.add(row.requestId);
-    } else {
+    if (!row.partial) {
       recovered.add(row.requestId);
       await record(row, false);
     }
@@ -521,15 +518,18 @@ export async function importLanceDbMemories(
         { signal },
       );
     }
-    for (const row of fresh) {
-      unfinished.delete(row.requestId);
-    }
     cursor = page.nextCursor;
     if (cursor === undefined) {
       break;
     }
   }
-  if (unfinished.size) {
+  if (
+    await runtime.enqueue(
+      access.assertCurrent,
+      () => runtime.client.call("memoryImportPending", access),
+      { signal },
+    )
+  ) {
     return { completed: [], saved, alreadyKnown, lanceDbStatus: "failed" as const };
   }
   return { completed: ["lancedb"], saved, alreadyKnown };
