@@ -112,7 +112,7 @@ extension OpenClawChatViewModel {
 struct ChatMentionPickerList: View {
     let viewModel: OpenClawChatViewModel
     @ScaledMetric(relativeTo: .body) private var scaledRowHeight: CGFloat = 44
-    /// How far down the screen the card ends, which is the space left above the composer.
+    /// How far down the screen the card ends, from the top of the screen.
     @State private var spaceAbove: CGFloat = .infinity
     /// Edges with more people past them; only those fade.
     @State private var hiddenEdges: Edge.Set = []
@@ -125,7 +125,7 @@ struct ChatMentionPickerList: View {
         max(44, self.scaledRowHeight)
     }
 
-    /// Three and a half rows, but never more than half of the space above the composer.
+    /// Three and a half rows, but never more than half of the screen above the composer.
     private var limit: CGFloat {
         min(self.rowHeight * Self.visibleRows + Self.verticalPadding * 2, self.spaceAbove / 2)
     }
@@ -154,6 +154,7 @@ struct ChatMentionPickerList: View {
                     if geometry.visibleRect.maxY < geometry.contentSize.height - 1 { edges.insert(.bottom) }
                     return edges
                 } action: { _, edges in self.hiddenEdges = edges }
+                .onDisappear { self.hiddenEdges = [] }
                 .mask { self.fade }
                 .frame(height: min(height, self.limit))
                 .chatComposerSuggestionSurface()
