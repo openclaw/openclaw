@@ -170,7 +170,15 @@ async function persistRunningSessions(
               continue;
             }
             const savedSession = { session, sessionKey, sessionId: entry.sessionId };
-            if (!session.needsResume) {
+            const completedSettleWait =
+              session.parked &&
+              !session.interruptedOperation &&
+              !session.sourceRunId &&
+              entry.status === "done" &&
+              !entry.lifecycleRunId &&
+              entry.lastRunId?.startsWith("announce:requester-settle:") &&
+              (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId);
+            if (!session.needsResume || completedSettleWait) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,
