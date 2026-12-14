@@ -364,6 +364,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 argv,
                 argv0: input.argv0,
                 exactEnv: input.exactEnv,
+                sandboxTransport:
+                  external && input.executionIntent === "agent-tool" ? true : undefined,
                 windowsVerbatimArguments: input.windowsVerbatimArguments,
                 input: input.input,
                 prepareInput: input.prepareInput,

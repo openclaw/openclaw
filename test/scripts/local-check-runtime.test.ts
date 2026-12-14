@@ -221,6 +221,33 @@ it("throttles bounded CI admission with unknown available memory", () => {
   expect(result.args).toContain("--threads=1");
 });
 
+it("defaults only serialized npm preflight core lint on roomy CI hosts", () => {
+  const core = ["--tsconfig", "config/tsconfig/oxlint.core.json"];
+  const preflight = { OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE: "1" };
+  const roomy = {
+    logicalCpuCount: 8,
+    totalMemoryBytes: 31 * GIB,
+    memoryCapacityBytes: 31 * GIB,
+    memoryLimitBytes: null,
+  };
+  const defaulted = bounded(core, preflight, roomy);
+  expect(defaulted.args).toContain("--threads=2");
+  expect(defaulted.env).toMatchObject({ GOMAXPROCS: "4", GOMEMLIMIT: "8GiB" });
+
+  const constrained = bounded(core, preflight, { memoryLimitBytes: null });
+  expect(constrained.args).toContain("--threads=1");
+  expect(constrained.env).toMatchObject(throttledGoEnv);
+
+  const tighter = { GOMAXPROCS: "1", GOGC: "20", GOMEMLIMIT: "2GiB" };
+  const tuned = bounded([...core, "--threads=1"], { ...preflight, ...tighter }, roomy);
+  expect(tuned.args.filter((arg) => arg.startsWith("--threads"))).toEqual(["--threads=1"]);
+  expect(tuned.env).toMatchObject(tighter);
+
+  const extension = bounded(extensions, preflight, roomy);
+  expect(extension.args).not.toContain("--threads=2");
+  expect(extension.env).toMatchObject(noGoEnv);
+});
+
 it("keeps prep and oxlint resource policies separate", () => {
   const cwd = createTempDir("openclaw-oxlint-go-limit-");
   // Keep artifact ownership inside this fixture when its temp directory has a checkout ancestor.
