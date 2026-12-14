@@ -26,6 +26,7 @@ import {
 } from "./dreaming-ingestion-state.js";
 import type {
   DreamingPhasePreparation,
+  DreamingRecallEntry,
   DreamingPhaseRunParams,
   LightDreamingConfig,
   RemDreamingConfig,
@@ -819,6 +820,10 @@ function entryAverageScore(entry: ShortTermRecallEntry): number {
   return signalCount > 0 ? Math.max(0, Math.min(1, entry.totalScore / signalCount)) : 0;
 }
 
+function formatRecallEvidence(entry: DreamingRecallEntry): string {
+  return `${entry.citationPath ?? entry.path}:${entry.startLine}-${entry.endLine}`;
+}
+
 function buildLightDreamingBody(entries: ShortTermRecallEntry[]): string[] {
   if (entries.length === 0) {
     return ["- No notable updates."];
@@ -826,7 +831,7 @@ function buildLightDreamingBody(entries: ShortTermRecallEntry[]): string[] {
   return entries.flatMap((entry) => [
     `- Candidate: ${entry.snippet || "(no snippet captured)"}`,
     `  - confidence: ${entryAverageScore(entry).toFixed(2)}`,
-    `  - evidence: ${entry.path}:${entry.startLine}-${entry.endLine}`,
+    `  - evidence: ${formatRecallEvidence(entry)}`,
     `  - recalls: ${entry.recallCount}`,
     `  - status: staged`,
   ]);
@@ -860,7 +865,7 @@ function selectRemCandidateTruths(entries: ShortTermRecallEntry[], limit: number
       key: entry.key,
       snippet: entry.snippet || "(no snippet captured)",
       confidence: calculateCandidateTruthConfidence(entry),
-      evidence: `${entry.path}:${entry.startLine}-${entry.endLine}`,
+      evidence: formatRecallEvidence(entry),
     }))
     .filter((entry) => entry.confidence >= 0.45)
     .toSorted((a, b) => b.confidence - a.confidence || a.snippet.localeCompare(b.snippet))
@@ -880,7 +885,7 @@ function buildRemReflections(
       }
       const stat = tagStats.get(tag) ?? { count: 0, evidence: new Set<string>() };
       stat.count += 1;
-      stat.evidence.add(`${entry.path}:${entry.startLine}-${entry.endLine}`);
+      stat.evidence.add(formatRecallEvidence(entry));
       tagStats.set(tag, stat);
     }
   }

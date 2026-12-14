@@ -24,6 +24,8 @@ export type PreparedDreamNarrative = {
   timezone?: string;
 };
 
+export type DreamingRecallEntry = ShortTermRecallEntry & { citationPath?: string };
+
 export type LightDreamingConfig = ReturnType<typeof resolveMemoryLightDreamingConfig>;
 export type RemDreamingConfig = ReturnType<typeof resolveMemoryRemDreamingConfig>;
 export type DreamingSweepParams = {
@@ -39,7 +41,7 @@ export type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDrea
   DreamingSweepParams & {
     sourceFiles: {
       readText: (file: string) => Promise<string | undefined>;
-      select: (entries: ShortTermRecallEntry[]) => Promise<ShortTermRecallEntry[]>;
+      select: (entries: ShortTermRecallEntry[]) => Promise<DreamingRecallEntry[]>;
     };
     config: TConfig;
     nowMs: number;

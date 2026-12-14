@@ -13,6 +13,7 @@ import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import { writeDailyDreamingPhaseBlock, writeSeparateDreamingReport } from "./dreaming-markdown.js";
 import type {
   DreamingPhasePreparation,
+  DreamingRecallEntry,
   DreamingPhaseRunParams,
   DreamingSweepParams,
   LightDreamingConfig,
@@ -113,7 +114,7 @@ export function createDreamingSourceFiles({
     return readText(file, true);
   }
   async function select(entries: ShortTermRecallEntry[]) {
-    const selected: ShortTermRecallEntry[] = [];
+    const selected: DreamingRecallEntry[] = [];
     for (const entry of entries) {
       for (const [index, file] of resolveShortTermSourcePathCandidates(
         workspaceDir,
@@ -141,7 +142,7 @@ export function createDreamingSourceFiles({
         }
         selected.push({
           ...entry,
-          path: path.relative(workspaceDir, file).replaceAll(path.sep, "/"),
+          citationPath: path.relative(workspaceDir, file).replaceAll(path.sep, "/"),
         });
         break;
       }

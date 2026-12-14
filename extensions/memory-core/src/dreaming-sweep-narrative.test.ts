@@ -464,6 +464,19 @@ describe("dreaming sweep diary publication", () => {
     expect(report).not.toContain(`memory/${source}:2-2`);
   });
 
+  it("keeps distinct saved paths when their citations resolve to the same note", async () => {
+    const sweep = await createSweep({ empty: true });
+    const alias = "2026-03-01.md";
+    const source = `memory/${alias}`;
+    await fs.writeFile(path.join(sweep.workspaceDir, alias), Buffer.of(0x93));
+    await fs.writeFile(path.join(sweep.workspaceDir, source), FRAGMENT);
+    await recall(sweep.workspaceDir, alias, FRAGMENT);
+    await recall(sweep.workspaceDir, source, FRAGMENT);
+    expectHandled(await sweep.run(), "degraded");
+    const report = await sweep.readReport("light");
+    expect(report.split(`evidence: ${source}:1-1`)).toHaveLength(3);
+  });
+
   it("skips malformed notes before limits and retries corrected copies", async () => {
     const sweep = await createSweep({ promote: true, inline: true, limit: 1 });
     const dir = path.join(sweep.workspaceDir, "memory");
