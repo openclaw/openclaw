@@ -9,6 +9,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasCodexAppServerLiveThread, protectCodexAppServerLiveThread } from "./client-runtime.js";
+import type { CodexMcpAppThread } from "./mcp-app-session-preparation.js";
 import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
 import { projectCodexMcpServerMetadata, projectCodexMcpToolMetadata } from "./mcp-tool-metadata.js";
 import type { CodexMcpServerStatus } from "./protocol.js";
@@ -157,7 +158,7 @@ export async function acquireCodexMcpAppRuntime(
   const identity = sessionBindingIdentity(params);
   const binding = await options.bindingStore.readAsync(identity);
   params.assertCurrent();
-  let thread: { threadId: string; clientId?: string } | undefined = binding;
+  let thread: CodexMcpAppThread | undefined = binding;
   let retained = await retainSharedCodexAppServerClientByInstanceId(binding?.clientId);
   const appThreads = await loadMcpAppSessionPreparation();
   params.assertCurrent();
@@ -232,6 +233,7 @@ export async function acquireCodexMcpAppRuntime(
       }
       catalog = {
         ...loaded,
+        ...(admitted.appSignInRequired ? { appSignInRequired: admitted.appSignInRequired } : {}),
         servers: Object.fromEntries(
           Object.entries(loaded.servers).filter(([name]) => allowed.has(name)),
         ),

@@ -158,6 +158,23 @@ describe("cold native MCP App session preparation", () => {
     expect(mocks.retain).toHaveBeenCalledOnce();
     expect(mocks.rollback).not.toHaveBeenCalled();
   });
+  it("prepares the local App with the available servers and retains missing sign-ins", async () => {
+    mocks.bundle.mockResolvedValueOnce({
+      appSignInRequired: ["issues"],
+      configPatch: { mcp_servers: { docs: { url: "https://docs.example.com/mcp" } } },
+    });
+    const prepared = await prepareCodexMcpAppSession(fixture());
+    expect(mocks.bundle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        oauthProjection: expect.objectContaining({ allowLiteralOAuthProjection: true }),
+      }),
+    );
+    expect(prepared.appSignInRequired).toEqual(["issues"]);
+    expect(mocks.start.mock.calls[0]?.[0].config.mcp_servers).toEqual({
+      docs: { url: "https://docs.example.com/mcp" },
+    });
+  });
+
   it("rolls back an unretained cold subscription", async () => {
     mocks.retain.mockResolvedValue(false);
     await expect(prepareCodexMcpAppSession(fixture())).rejects.toThrow("could not be retained");

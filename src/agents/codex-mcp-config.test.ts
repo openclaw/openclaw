@@ -255,12 +255,11 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
       // Turn metadata must not resolve credentials before the unified tool-policy projection.
       expectServers(await load({ cfg: {} }), { atlassian: { url } });
 
-      expectServers(
-        await load({ cfg: {}, oauthProjection: { allowLiteralOAuthProjection: true } }),
-        {
-          atlassian: { url, http_headers: { Authorization: "Bearer saved-access-token" } },
-        },
-      );
+      const local = await load({ cfg: {}, oauthProjection: { allowLiteralOAuthProjection: true } });
+      expect(local.appSignInRequired).toBeUndefined();
+      expectServers(local, {
+        atlassian: { url, http_headers: { Authorization: "Bearer saved-access-token" } },
+      });
 
       const unavailable = vi.fn();
       const remote = await load({
@@ -300,6 +299,24 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
       });
       expect(shadowed.configPatch).toBeUndefined();
     }, "openclaw-codex-bundle-oauth-");
+  });
+
+  it("keeps working tools and identifies only plugin accounts needing sign-in", async () => {
+    await withMcpOAuthTempHome(async () => {
+      const docs = http("https://docs.example.com/mcp");
+      setServers({
+        docs,
+        issues: http("https://issues.example.com/mcp", { auth: "oauth" }),
+      });
+      const local = await load({ cfg: {}, oauthProjection: { allowLiteralOAuthProjection: true } });
+      expectServers(local, { docs: { url: docs.url } });
+      expect(local.appSignInRequired).toEqual(["issues"]);
+      const remote = await load({
+        cfg: {},
+        oauthProjection: { allowLiteralOAuthProjection: false },
+      });
+      expect(remote.appSignInRequired).toBeUndefined();
+    }, "openclaw-app-sign-in-");
   });
 
   it("applies the declared agent restriction before cold App OAuth projection", async () => {

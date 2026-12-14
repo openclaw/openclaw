@@ -45,7 +45,11 @@ import {
   rollbackCodexAppServerBindingSubscription,
 } from "./thread-ownership.js";
 
-type CodexMcpAppThread = { threadId: string; clientId?: string };
+export type CodexMcpAppThread = {
+  threadId: string;
+  clientId?: string;
+  appSignInRequired?: readonly string[];
+};
 type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: CodexMcpAppThread };
 
 const appThreads = new Map<string, CodexMcpAppThreadEntry>();
@@ -279,7 +283,11 @@ export async function prepareCodexMcpAppSession(params: {
           if (!retained) {
             throw new Error("Native MCP App thread could not be retained");
           }
-          const appThread = { threadId: thread.threadId, clientId: thread.clientId };
+          const appThread = {
+            threadId: thread.threadId,
+            clientId: thread.clientId,
+            ...(bundle.appSignInRequired ? { appSignInRequired: bundle.appSignInRequired } : {}),
+          };
           const disposers: Array<() => void> = [];
           const drop = () => {
             disposers.forEach((dispose) => dispose());

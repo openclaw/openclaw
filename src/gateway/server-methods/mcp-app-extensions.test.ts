@@ -164,6 +164,27 @@ describe("registered MCP App extensions", () => {
     );
     expect(mocks.call).not.toHaveBeenCalled();
   });
+  it("shows sign-in recovery only when opening the disconnected App", async () => {
+    catalog.appSignInRequired = ["issues"];
+    const launch = (serverName: string) =>
+      invoke("mcp.app.launch", { serverName, toolName: "show", entrypointType: "global" });
+    expect(await launch("issues")).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("start a new chat") }),
+    );
+    expect(await launch("unknown")).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: "MCP App tool is unavailable or denied" }),
+    );
+    expect(mocks.call).not.toHaveBeenCalled();
+    expect(await launch("demo")).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({ viewId: "mcp-app-demo" }),
+    );
+  });
+
   it("calls the entrypoint exactly once and seeds the view with that result", async () => {
     const respond = await invoke("mcp.app.launch", {
       serverName: "demo",

@@ -165,7 +165,7 @@ async function launch(
     }
   }
 }
-function handler<T>(
+function handler<T extends { sessionKey: string; serverName?: string }>(
   schema: z.ZodType<T>,
   operation: (active: Prepared, params: T) => unknown,
   disabledResult?: McpAppDiscoverResult,
@@ -181,6 +181,15 @@ function handler<T>(
       }
       await runWithSessionMcpRequestSignal(options.signal, async () => {
         active = await prepareMcpAppExtensionRuntime(options);
+        if (
+          params.serverName &&
+          !Object.hasOwn(active.catalog.servers, params.serverName) &&
+          active.catalog.appSignInRequired?.includes(params.serverName)
+        ) {
+          throw new Error(
+            "This App needs a connection. In OpenClaw Settings, open the plugin and select Connect. Then start a new chat and open the App again.",
+          );
+        }
         const result = await operation(active, params);
         active.assertCurrent();
         options.respond(true, result);

@@ -60,6 +60,7 @@ export type McpToolCatalog = {
   tools: McpCatalogTool[];
   policyTools?: McpCatalogTool[];
   sessionDeniedTools?: McpCatalogTool[];
+  appSignInRequired?: readonly string[];
   diagnostics?: readonly McpToolCatalogDiagnostic[];
 };
 

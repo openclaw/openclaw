@@ -71,6 +71,10 @@ For example, the official basic React demo can be configured as:
 }
 ```
 
+## Connect a plugin App
+
+For plugin Apps that need sign-in, open the plugin in OpenClaw Settings and select **Connect**. If the chat already tried to open the App before you connected, start a new chat and open it there. Reopening the panel in the same chat can reuse the previous connection state.
+
 ## Plugin extensions
 
 The Control UI also recognizes [OpenAI MCP Plugin Extensions](https://developers.openai.com/plugins/build/extensions). These extend the same MCP Apps host; they do not install a second plugin runtime or grant access to ChatGPT accounts. Connect the plugin's MCP server and enable Apps using the setting above. Existing server enablement, session tool access, and account permissions still apply.
