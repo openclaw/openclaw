@@ -211,6 +211,32 @@ Active FD7 lifetimes still retain their anchors. It grants no installation,
 refresh, recovery, or cleanup authority. Scope the variable to the command;
 later invocations without it collect normally. No persistent setting is written.
 
+### Inspect one anchor's ledger references
+
+From a trusted tooling checkout, run:
+
+```bash
+node scripts/pr-lib/cache-lifetime.mjs inspect-anchor "$anchor_path" "$device" "$inode"
+```
+
+Supply a normalized absolute path and the decimal device and inode from the
+anchor's directory identity. The command also accepts an absent leaf with the
+previously observed device and inode, provided its parent still exists. It
+checks both the literal path and the supplied device/inode pair against anchor
+references in holds, pending lifetimes, operation lifetimes, and dependency
+transitions. Shared cache paths are outside the scope of this inspection.
+
+Success prints one versioned JSON receipt with the anchor's observed presence,
+the cache and ledger identities, and one boolean per table under `references`.
+The command takes the native metadata mutex briefly and refuses a busy mutex
+even if its owner has exited. A missing parent, changed directory identity,
+missing or incompatible ledger, or any journal sidecar causes a nonzero exit
+without a receipt. The inspection creates no ledger and changes no rows.
+
+The receipt describes one point in time. Cleanup still requires separate
+holder checks, an owner-approved removal path, and current evidence at the time
+of that operation.
+
 ## Qualify the workspace before review
 
 Before the first `review-init`, run:

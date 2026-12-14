@@ -3,12 +3,16 @@ import childProcess, { spawnSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -45,6 +49,64 @@ function run(args, env, options = {}) {
 
 function succeeded(result) {
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+}
+
+async function inspectionFixture(t, initialize = true) {
+  const f = fixture(t);
+  const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+  const database = join(cache, "lifetime.sqlite");
+  const path = join(f.root, "anchor");
+  mkdirSync(path, { mode: 0o700 });
+  const { dev, ino } = lstatSync(path, { bigint: true });
+  if (initialize) {
+    const { withDependencyCacheLock } = await import(pathToFileURL(owner));
+    withDependencyCacheLock(cache, () => {});
+  }
+  return { ...f, cache, database, anchor: { path, dev: String(dev), ino: String(ino) } };
+}
+
+function inspect(f, path = f.anchor.path, dev = f.anchor.dev, ino = f.anchor.ino) {
+  return run([owner, "inspect-anchor", path, dev, ino], f.env);
+}
+
+function refused(result, reason) {
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, reason);
+}
+
+function editInspectionLedger(f, edit) {
+  const db = new DatabaseSync(f.database);
+  try {
+    edit(db);
+  } finally {
+    db.close();
+  }
+}
+
+function seedInspectionReferences(f, [hold, pending, operation, transition]) {
+  const entry = "a".repeat(64);
+  const stage = join(f.cache, "install-1-synthetic");
+  const lease = join(f.cache, "lease-synthetic");
+  editInspectionLedger(f, (db) => {
+    db.exec(
+      "DELETE FROM holds; DELETE FROM pending_lifetimes; DELETE FROM operation_lifetimes; DELETE FROM dependency_transitions;",
+    );
+    db.prepare("INSERT OR IGNORE INTO installations VALUES (?, '1', '1', '1', '16832', 0, 0)").run(
+      entry,
+    );
+    db.prepare("INSERT INTO holds VALUES (?, ?, ?, ?, '1', '16832')").run(entry, ...hold);
+    db.prepare("INSERT INTO pending_lifetimes VALUES (?, ?, ?, '1', '16832', ?, 1, 0)").run(
+      ...pending,
+      lease,
+    );
+    db.prepare(
+      "INSERT INTO operation_lifetimes VALUES (?, ?, ?, '1', '16832', ?, '1', '1', '1', '33152', 1)",
+    ).run(...operation, lease);
+    db.prepare(
+      "INSERT INTO dependency_transitions VALUES (?, ?, 'install', ?, ?, ?, ?, ?, '1', '16832')",
+    ).run(stage, entry, ...transition, f.anchor.dev, f.anchor.ino);
+  });
 }
 
 async function operation() {
@@ -193,6 +255,177 @@ await import(${JSON.stringify(pathToFileURL(materializer).href)});
 if (process.argv[2] === "operation") {
   await operation();
 } else {
+  test(
+    "exact anchor inspection matches path or device and inode across all lifetime tables",
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const f = await inspectionFixture(t);
+      const { path, dev, ino } = f.anchor;
+      const otherPath = join(f.root, "unrelated");
+      const otherDev = String(BigInt(dev) + 1n);
+      const unrelated = [otherPath, otherDev, ino];
+      const pathOnly = [path, otherDev, ino];
+      const inodeOnly = [otherPath, dev, ino];
+      for (const [present, hold, pending, operation, transition] of [
+        [true, unrelated, unrelated, unrelated, unrelated],
+        [true, pathOnly, unrelated, inodeOnly, unrelated],
+        [true, unrelated, pathOnly, unrelated, inodeOnly],
+        [true, inodeOnly, unrelated, pathOnly, unrelated],
+        [false, unrelated, inodeOnly, unrelated, pathOnly],
+        [false, unrelated, unrelated, unrelated, unrelated],
+      ]) {
+        if (!present) rmSync(path, { recursive: true, force: true });
+        seedInspectionReferences(f, [hold, pending, operation, transition]);
+        const bytes = readFileSync(f.database);
+        const result = inspect(f);
+        succeeded(result);
+        const receipt = JSON.parse(result.stdout);
+        assert.equal(receipt.version, 1);
+        assert.deepEqual(receipt.anchor, f.anchor);
+        assert.equal(receipt.anchorPresent, present);
+        assert.equal(receipt.cache.path, f.cache);
+        assert.equal(receipt.ledger.path, f.database);
+        assert.deepEqual(receipt.references, {
+          holds: hold !== unrelated,
+          pending_lifetimes: pending !== unrelated,
+          operation_lifetimes: operation !== unrelated,
+          dependency_transitions: transition !== unrelated,
+        });
+        assert.deepEqual(readFileSync(f.database), bytes);
+        assert.deepEqual(readdirSync(f.cache), ["lifetime.sqlite"]);
+      }
+    },
+  );
+
+  test(
+    "exact anchor inspection leaves live and stale native metadata locks in place",
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const f = await inspectionFixture(t);
+      const lock = join(f.cache, ".metadata-lock");
+      const { withDependencyCacheLock } = await import(pathToFileURL(owner));
+      withDependencyCacheLock(f.cache, ({ owner }) => {
+        const before = readdirSync(lock);
+        refused(inspect(f), /metadata is busy/);
+        assert.deepEqual(readdirSync(lock), before);
+        assert.equal(existsSync(owner), true);
+      });
+      const exited = run(["-e", ""], f.env);
+      succeeded(exited);
+      const stale = join(lock, `owner-${exited.pid}-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`);
+      mkdirSync(stale, { recursive: true, mode: 0o700 });
+      refused(inspect(f), /metadata is busy/);
+      assert.equal(existsSync(stale), true);
+    },
+  );
+
+  test(
+    "exact anchor inspection refuses missing, changed or journaled ledger state",
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const f = await inspectionFixture(t, false);
+      refused(inspect(f), /ENOENT/);
+      assert.equal(existsSync(f.cache), false);
+      mkdirSync(f.cache, { recursive: true, mode: 0o700 });
+      refused(inspect(f), /ledger is missing/);
+      assert.deepEqual(readdirSync(f.cache), []);
+
+      rmSync(f.cache, { recursive: true });
+      const { withDependencyCacheLock } = await import(pathToFileURL(owner));
+      withDependencyCacheLock(f.cache, () => {});
+      for (const suffix of ["-journal", "-wal", "-shm", "-unknown"]) {
+        const sidecar = f.database + suffix;
+        writeFileSync(sidecar, "sentinel", { mode: 0o600 });
+        refused(inspect(f), /sidecar-free/);
+        assert.equal(readFileSync(sidecar, "utf8"), "sentinel");
+        rmSync(sidecar);
+      }
+      editInspectionLedger(f, (db) => db.exec("PRAGMA journal_mode=WAL"));
+      const walBytes = readFileSync(f.database);
+      refused(inspect(f), /rollback-journal SQLite header/);
+      assert.deepEqual(readdirSync(f.cache), ["lifetime.sqlite"]);
+      assert.deepEqual(readFileSync(f.database), walBytes);
+
+      editInspectionLedger(f, (db) =>
+        db.exec("PRAGMA journal_mode=DELETE; DROP TABLE operation_lifetimes"),
+      );
+      refused(inspect(f), /ledger schema differs/);
+      editInspectionLedger(f, (db) => db.exec("UPDATE owner SET db_ino = '0'"));
+      refused(inspect(f), /ledger owner differs/);
+      assert.deepEqual(readdirSync(f.cache), ["lifetime.sqlite"]);
+    },
+  );
+
+  test(
+    "exact anchor inspection rejects malformed input and replacement directories",
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const f = await inspectionFixture(t);
+      const { path } = f.anchor;
+      refused(inspect(f, "relative"), /normalized absolute anchor path/);
+      refused(inspect(f, path, "01"), /decimal device\/inode/);
+      refused(inspect(f, join(f.cache, "absent")), /outside the dependency cache/);
+      const cacheAlias = join(f.root, "cache-alias");
+      symlinkSync(f.cache, cacheAlias);
+      refused(inspect(f, join(cacheAlias, "absent")), /outside the dependency cache/);
+      const cacheCaseAlias = join(f.cache, "..", "V3");
+      if (existsSync(cacheCaseAlias)) {
+        refused(inspect(f, join(cacheCaseAlias, "absent")), /outside the dependency cache/);
+      }
+      const cacheVolumeAlias = join("/System/Volumes/Data", f.cache);
+      if (process.platform === "darwin" && existsSync(cacheVolumeAlias)) {
+        const { dev, ino } = lstatSync(f.cache, { bigint: true });
+        const alias = lstatSync(cacheVolumeAlias, { bigint: true });
+        if (alias.dev === dev && alias.ino === ino) {
+          refused(inspect(f, join(cacheVolumeAlias, "absent")), /outside the dependency cache/);
+        }
+      }
+      const original = join(f.root, "original");
+      renameSync(path, original);
+      symlinkSync(original, path);
+      refused(inspect(f), /directory identity differs/);
+      rmSync(path);
+      mkdirSync(path, { mode: 0o700 });
+      refused(inspect(f), /directory identity differs/);
+      assert.deepEqual(readdirSync(f.cache), ["lifetime.sqlite"]);
+    },
+  );
+
+  test(
+    "exact anchor inspection refuses a directory that disappears while taking the mutex",
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const f = await inspectionFixture(t);
+      const preload = `
+      import childProcess from "node:child_process";
+      import { renameSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const spawn = childProcess.spawnSync;
+      childProcess.spawnSync = (...args) => {
+        const result = spawn(...args);
+        renameSync(${JSON.stringify(f.anchor.path)}, ${JSON.stringify(join(f.root, "moved"))});
+        return result;
+      };
+      syncBuiltinESMExports();
+    `;
+      const result = run(
+        [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          owner,
+          "inspect-anchor",
+          f.anchor.path,
+          f.anchor.dev,
+          f.anchor.ino,
+        ],
+        f.env,
+      );
+      refused(result, /directory identity changed/);
+      assert.equal(existsSync(f.anchor.path), false);
+      assert.deepEqual(readdirSync(f.cache), ["lifetime.sqlite"]);
+    },
+  );
+
   test("sweep defers before cache discovery; CLI does not swallow invalid flags", (t) => {
     for (const value of [undefined, "1", "", "0", "true"]) {
       const f = fixture(t, value);
