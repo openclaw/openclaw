@@ -427,6 +427,27 @@ describe("Template draft reviewed publication", () => {
     expect(error?.message).toContain(remedy);
   });
 
+  it("identifies conflicting script folders during draft review", async () => {
+    const { workspaceDir, draft } = await publicationFixture();
+    await writeFile(
+      draft.path,
+      JSON.stringify({
+        ...proposal,
+        manifest: proposal.manifest.replace(
+          "---\nCompare",
+          "workspace:\n  files: [{source: a.py, path: Tools/a.py}, {source: b.py, path: tools/b.py}]\n---\nCompare",
+        ),
+        files: [
+          { path: "a.py", content: "print(1)" },
+          { path: "b.py", content: "print(2)" },
+        ],
+      }),
+    );
+    const [ok, , error] = await requestDraft("review", workspaceDir, { draftId: draft.draftId });
+    expect(ok).toBe(false);
+    expect(error?.message).toContain("Tools/ and tools/ conflict. Use the same folder spelling");
+  });
+
   it("publishes exactly the reviewed selections under the personal publisher", async () => {
     const fixture = await publicationFixture("@maker/public-researcher");
     const { workspaceDir, draft, uploads } = fixture;

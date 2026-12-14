@@ -53,6 +53,7 @@ export async function separatePublicTemplateScripts(
     );
   }
   const removed = new Set<string>();
+  const publishedPaths = new Map<string, string>();
   const occupiedPath = async (destination: string) => {
     let prefix = "";
     for (const part of destination.split("/")) {
@@ -140,26 +141,45 @@ export async function separatePublicTemplateScripts(
     if (destination === source && !owned(source)) {
       return true;
     }
+    const parts = target.split("/");
     if (purpose === "publish") {
-      removed.add(source);
-    } else if (kind === "skill") {
-      withheldSkillSources.push(source);
-    }
-    if (
-      target.split("/").length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
-      (purpose === "import" && (owned(destination) || (await occupiedPath(destination))))
-    ) {
-      if (purpose === "publish") {
+      if (parts.length > MAX_TEMPLATE_DIRECTORY_DEPTH) {
         throw new TemplateProjectError(
           "project_invalid",
           `Shorten the path to ${target}. Move the script closer to the top of its folder.`,
         );
       }
-      ambiguous.add(portableTemplatePathKey(target));
-      return true;
-    }
-    if (purpose === "import" && !relocated.size) {
-      originalScripts = await readScripts();
+      let prefix = "";
+      for (const part of parts) {
+        prefix += part;
+        const key = portableTemplatePathKey(prefix);
+        const previous = publishedPaths.get(key);
+        const entry = prefix === target ? prefix : prefix + "/";
+        if (previous && (previous !== entry || entry === target)) {
+          throw new TemplateProjectError(
+            "project_invalid",
+            `The script paths ${previous} and ${entry} conflict. Use the same folder spelling and a unique name for each file.`,
+          );
+        }
+        publishedPaths.set(key, entry);
+        prefix = entry;
+      }
+      removed.add(source);
+    } else {
+      if (kind === "skill") {
+        withheldSkillSources.push(source);
+      }
+      if (
+        owned(destination) ||
+        parts.length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
+        (await occupiedPath(destination))
+      ) {
+        ambiguous.add(portableTemplatePathKey(target));
+        return true;
+      }
+      if (!relocated.size) {
+        originalScripts = await readScripts();
+      }
     }
     await root.create(destination, buffer, {
       mkdir: true,
