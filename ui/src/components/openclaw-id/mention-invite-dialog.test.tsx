@@ -492,7 +492,15 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   update.click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Lookup interrupted again"));
   expect(document.activeElement).toBe(update);
+  const lookup = Promise.withResolvers<typeof dana>();
+  resolvePerson.mockImplementationOnce(() => lookup.promise);
   update.click();
+  await vi.waitFor(() => expect(update.getAttribute("aria-disabled")).toBe("true"));
+  await vi.waitFor(() => expect(copy()).not.toBeNull());
+  peopleChanged({});
+  await vi.waitFor(() => expect(copy()).toBeNull());
+  await vi.waitFor(() => expect(copy()).not.toBeNull());
+  lookup.reject(new Error("Outdated lookup"));
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(button("Close")?.matches(":focus")).toBe(true);
   expect(authority).toHaveLength(3);

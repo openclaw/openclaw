@@ -105,6 +105,7 @@ export function showMentionInviteDialog(params: {
         () => link()?.invites,
       );
       let peopleCurrent: (() => boolean) | undefined;
+      let personLookup: (() => boolean) | undefined;
       const canManage = () => ownerBrowser() && !peopleState();
       const ready = () => ownerBrowser() === true && created()?.invite.publication === "ready";
       const shareable = () => ready() && !peopleState() && peopleCurrent?.() && !inviteLink.ended();
@@ -185,7 +186,9 @@ export function showMentionInviteDialog(params: {
           peopleCurrent = isCurrent;
           if (invite?.publication === "ready" && (resume || made?.lookup)) {
             setCreated({ invite, lookup: "refreshing" });
-            await retainInvite(invite, isCurrent);
+            if (resume || !personLookup) {
+              void refreshPerson(invite, isCurrent);
+            }
           } else if (resume && !invite) {
             emailInput?.focus();
           }
@@ -235,6 +238,23 @@ export function showMentionInviteDialog(params: {
         }
         if (isCurrent()) {
           setCreated({ invite, person, lookup: lookupError });
+        }
+      };
+      const refreshPerson = async (invite: CreatedInvite, isCurrent: () => boolean) => {
+        personLookup = isCurrent;
+        try {
+          await retainInvite(invite, isCurrent);
+        } catch (failure) {
+          if (isCurrent()) {
+            setPeopleState(peopleError(failure, "refresh", host.redact));
+          }
+        }
+        if (personLookup !== isCurrent) {
+          return;
+        }
+        personLookup = undefined;
+        if (peopleCurrent !== isCurrent && peopleCurrent?.()) {
+          void refreshPerson(invite, peopleCurrent);
         }
       };
       const finishAttempt = () => {
