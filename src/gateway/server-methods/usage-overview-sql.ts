@@ -28,8 +28,9 @@ import type {
 } from "../../shared/usage-types.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { SessionActorProfileIdentity } from "../session-identity-projection.js";
+import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
 import { runUsageAgentTasks } from "./usage-session-loading.js";
-import { projectUsageCreator } from "./usage-session-selection.js";
+import { projectUsageCreator, type UsageSessionSelection } from "./usage-session-selection.js";
 
 type AgentOverview = Extract<UsageOverviewSqlLoad, { report: unknown }> & { agentId: string };
 
@@ -114,6 +115,69 @@ export async function loadUsageOverviewSqlAgents(params: {
     }
     return agents;
   });
+}
+
+export function selectUsageOverviewSqlSessions(params: {
+  agents: readonly AgentOverview[];
+  grouping: "instance" | "family";
+  keeps: (agentId: string, sessionKey: string) => boolean;
+}): UsageSessionSelection[] {
+  const selected: UsageSessionSelection[] = [];
+  for (const { agentId, report } of params.agents) {
+    const files = new Map(report.page.map((row) => [row.sessionId, row.sessionFile]));
+    for (const row of report.page) {
+      if (!params.keeps(agentId, row.sessionKey)) {
+        continue;
+      }
+      const owned = report.entries[row.sessionKey];
+      if (!owned) {
+        const instance = { sessionId: row.sessionId, sessionFile: row.sessionFile };
+        selected.push({
+          key: row.sessionKey,
+          agentId,
+          ...instance,
+          instances: [instance],
+          updatedAt: row.mtimeMs,
+          scope: "instance",
+          creatorEntry: row.historyOwnerKey
+            ? report.entries[row.historyOwnerKey]?.entry
+            : undefined,
+        });
+        continue;
+      }
+      const { entry, sessionFile } = owned;
+      const current = { sessionId: entry.sessionId, sessionFile };
+      const base = {
+        key: row.sessionKey,
+        agentId,
+        ...current,
+        label: resolveGatewaySessionDisplayName(row.sessionKey, entry),
+        updatedAt: entry.updatedAt ?? row.mtimeMs,
+        storeEntry: entry,
+        contextWeight: entry.systemPromptReport,
+      };
+      const includedSessionIds = report.families?.[row.sessionKey];
+      selected.push(
+        params.grouping === "family" && includedSessionIds
+          ? {
+              ...base,
+              instances: includedSessionIds.flatMap((sessionId) => {
+                if (sessionId === entry.sessionId) {
+                  return [current];
+                }
+                const file = files.get(sessionId);
+                return file ? [{ sessionId, sessionFile: file }] : [];
+              }),
+              scope: "family",
+              sessionFamilyKey: entry.usageFamilyKey ?? row.sessionKey,
+              currentSessionId: entry.sessionId,
+              includedSessionIds,
+            }
+          : { ...base, instances: [current] },
+      );
+    }
+  }
+  return selected.toSorted((left, right) => right.updatedAt - left.updatedAt);
 }
 
 const totalsOf = (

@@ -153,17 +153,6 @@ export async function selectUsageSessions(params: {
   startMs: number;
   endMs: number;
   visibilityFilter?: UsageSessionVisibility;
-  page?: {
-    sessions: Array<{
-      agentId: string;
-      sessionId: string;
-      mtime: number;
-      key: string;
-      sessionFile?: string;
-    }>;
-    keys: ReadonlySet<string>;
-    historyElsewhere: ReadonlySet<string>;
-  };
 }): Promise<UsageSessionSelection[]> {
   const {
     config,
@@ -182,7 +171,7 @@ export async function selectUsageSessions(params: {
   const selection = prepareSessionRowSelection(
     projection,
     effectiveAgentId ? { agentId: effectiveAgentId } : {},
-    { metadataPrepared: true, ...(params.page ? { candidateKeys: params.page.keys } : {}) },
+    { metadataPrepared: true },
   );
   const store: Record<string, SessionEntry> = {};
   const targetsBySessionKey = new Map<string, UsageSessionTarget>();
@@ -190,7 +179,7 @@ export async function selectUsageSessions(params: {
     store[key] = entry;
     targetsBySessionKey.set(key, selection.getTarget(key)!);
   }
-  for (const target of params.page ? [] : listMemorySessionStoreTargets()) {
+  for (const target of listMemorySessionStoreTargets()) {
     if (effectiveAgentId && target.agentId !== effectiveAgentId) {
       continue;
     }
@@ -213,26 +202,8 @@ export async function selectUsageSessions(params: {
     scopedStore,
     targetsBySessionKey,
   );
-  const discoveredSessions = params.page
-    ? params.page.sessions.flatMap(({ key, ...session }) => {
-        if (session.sessionFile) {
-          return [{ ...session, sessionFile: session.sessionFile }];
-        }
-        const target = targetsBySessionKey.get(key);
-        return target
-          ? [
-              {
-                ...session,
-                sessionFile: formatSqliteSessionFileMarker({
-                  agentId: session.agentId,
-                  sessionId: session.sessionId,
-                  storePath: target.storeTarget.storePath,
-                }),
-              },
-            ]
-          : [];
-      })
-    : !specificKey || groupingMode === "family"
+  const discoveredSessions =
+    !specificKey || groupingMode === "family"
       ? await discoverAllSessionsForUsage({
           config,
           ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
@@ -265,9 +236,8 @@ export async function selectUsageSessions(params: {
     ].filter(
       (id) =>
         id === base.sessionId ||
-        (familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
-          base.sessionId &&
-          !params.page?.historyElsewhere.has(`${base.key}\0${id}`)),
+        familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
+          base.sessionId,
     );
     return {
       ...base,
