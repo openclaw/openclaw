@@ -243,8 +243,11 @@ describe("Windows junction release-slot resolution", () => {
     fs.mkdirSync(legacyDir, { recursive: true });
     const legacySlot = path.join(legacyDir, "openclaw");
     fs.symlinkSync(slot, legacySlot, "junction");
-    const deniedSlot = path.join(prefix, "denied");
-    fs.symlinkSync(releaseRoot, deniedSlot, "junction");
+    const deniedPrefix = path.join(fs.realpathSync.native(dir), "denied-install");
+    const deniedRelease = path.join(deniedPrefix, "releases", "2026.12.1", "openclaw");
+    fs.mkdirSync(deniedRelease, { recursive: true });
+    const deniedSlot = path.join(deniedPrefix, "openclaw");
+    fs.symlinkSync(deniedRelease, deniedSlot, "junction");
 
     const blockedSlots = new Set([slot, legacySlot]);
     const checkBlocked = <T extends fs.PathLike>(t: T): T => {

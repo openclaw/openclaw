@@ -714,6 +714,7 @@ describe("resident update launcher", () => {
       "console.log('OLD_ARGV1 ' + process.argv[1]); ready();",
     );
     const realPrefix = await fs.realpath(prefix);
+    await switchLink("releases/old/openclaw", realPrefix);
     const slot = path.join(realPrefix, "openclaw");
     const oldEntry = path.join(realPrefix, "releases", "old", "openclaw", "dist", "entry.js");
     await fs.writeFile(
