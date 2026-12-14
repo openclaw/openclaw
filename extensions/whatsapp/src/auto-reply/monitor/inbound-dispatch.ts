@@ -46,7 +46,7 @@ import {
 import { markWhatsAppVisibleDeliveryError } from "../util.js";
 import { resolveWebMonitorConfigSnapshot } from "./config.js";
 import { formatGroupMembers } from "./group-members.js";
-import type { GroupHistoryEntry } from "./inbound-context.js";
+import { renderGroupHistoryBody, type GroupHistoryEntry } from "./inbound-context.js";
 import type {
   ChannelReplyOnModelSelected,
   WhatsAppDispatchPipeline,
@@ -207,7 +207,7 @@ export async function prepareWhatsAppInboundContext(params: {
       ? buildInboundHistoryFromEntries({
           entries: (params.groupHistory ?? []).map((entry) => ({
             sender: entry.sender,
-            body: entry.body,
+            body: renderGroupHistoryBody(entry),
             timestamp: entry.timestamp,
             messageId: entry.id,
             media: entry.media,
