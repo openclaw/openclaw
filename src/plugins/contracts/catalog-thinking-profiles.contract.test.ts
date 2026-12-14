@@ -70,10 +70,6 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "off",
   },
-  "upstage/solar-pro-4-contributor": {
-    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-    defaultLevel: "off",
-  },
   "upstage/solar-mini-4-5": {
     levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "off",

@@ -17,6 +17,7 @@ export default defineSingleProviderPluginEntry({
     docsPath: "/providers/upstage",
     manifestAuth: {
       defaultModel: UPSTAGE_DEFAULT_MODEL_REF,
+      preserveExistingPrimary: true,
       applyConfig: applyUpstageConnectionConfig,
       noteTitle: "Upstage",
       noteMessage: "Manage API keys at https://console.upstage.ai/api-keys",

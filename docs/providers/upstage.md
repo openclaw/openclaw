@@ -17,7 +17,7 @@ plugin for that endpoint.
 | API        | OpenAI-compatible Chat Completions (`openai-completions`)     |
 | Base URL   | `https://api.upstage.ai/v1`                                   |
 | Default    | `upstage/solar-pro-4`                                         |
-| Models     | `solar-pro-4`, `solar-pro-4-contributor`, `solar-mini-4-5`   |
+| Models     | `solar-pro-4`, `solar-mini-4-5`                              |
 | Context    | 524,288 tokens                                                |
 | Max output | 131,072 tokens                                                |
 | Input      | Text                                                          |
@@ -55,6 +55,10 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 Onboarding adds the hosted catalog and selects `upstage/solar-pro-4` when no
 primary model is already configured.
 
+Credential setup stores only the connection and does not copy manifest catalog
+rows into saved config. With `models.mode: "replace"`, add explicit Upstage
+model rows under `models.providers.upstage.models`.
+
 ### Non-interactive setup
 
 ```bash
@@ -69,15 +73,19 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 | Model ref                        | Input | Context | Max output | Notes                                  |
 | -------------------------------- | ----- | ------- | ---------- | -------------------------------------- |
 | `upstage/solar-pro-4`            | text  | 524,288 | 131,072    | Default flagship model                 |
-| `upstage/solar-pro-4-contributor`| text  | 524,288 | 131,072    | 70% off list; prompts are stored       |
 | `upstage/solar-mini-4-5`         | text  | 524,288 | 131,072    | Compact, cost-efficient model          |
 
 Upstage also serves dated snapshots such as `solar-pro-4-260806` and
 `solar-mini-4-5-261203`. To pin a snapshot, add a custom model row for it under
 `models.providers.upstage.models`.
 
-`solar-pro-4-contributor` requires an organization owner to enable Contributor
-models in the Upstage Console before calls succeed.
+Contributor mode (`solar-pro-4-contributor`, 70% off list) is intentionally not
+included in the built-in catalog. Upstage stores full requests and responses
+from that alias for up to one year and uses them for diagnostics, evaluation,
+and training (PII is masked). If you accept those terms and your organization
+owner has enabled Contributor models in the Upstage Console, you can add a
+custom model row for `solar-pro-4-contributor` under
+`models.providers.upstage.models`.
 
 ## Reasoning behavior
 
@@ -92,7 +100,6 @@ field, which OpenClaw displays as thinking.
 The built-in catalog uses Upstage's list prices in USD per million tokens:
 
 - Solar Pro 4: $0.30 input, $0.06 cached input, $1.20 output.
-- Solar Pro 4 Contributor: $0.09 input, $0.018 cached input, $0.36 output.
 - Solar Mini 4.5: $0.10 input, $0.01 cached input, $0.40 output.
 
 Promotional discounts may change effective billing; the

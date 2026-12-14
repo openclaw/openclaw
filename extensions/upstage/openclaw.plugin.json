@@ -55,42 +55,6 @@
             }
           },
           {
-            "id": "solar-pro-4-contributor",
-            "name": "Solar Pro 4 Contributor",
-            "reasoning": true,
-            "input": ["text"],
-            "contextWindow": 524288,
-            "maxTokens": 131072,
-            "cost": {
-              "input": 0.09,
-              "output": 0.36,
-              "cacheRead": 0.018,
-              "cacheWrite": 0
-            },
-            "compat": {
-              "supportsStore": false,
-              "supportsDeveloperRole": false,
-              "supportsReasoningEffort": true,
-              "supportedReasoningEfforts": [
-                "none",
-                "minimal",
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ],
-              "reasoningEffortMap": {
-                "off": "none"
-              },
-              "supportsUsageInStreaming": true,
-              "supportsJsonSchemaResponseFormat": true,
-              "maxTokensField": "max_tokens",
-              "thinkingLevels": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-              "defaultThinkingLevel": "off"
-            }
-          },
-          {
             "id": "solar-mini-4-5",
             "name": "Solar Mini 4.5",
             "reasoning": true,
