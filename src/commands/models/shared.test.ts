@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatCliCommand } from "../../cli/command-format.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { formatCliFailureLines } from "../../cli/failure-output.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -136,7 +137,7 @@ describe("models/shared", () => {
 
       expect(failure).toBeInstanceOf(ExpectedCliError);
       expect(formatCliFailureLines({ title: "Command failed.", error: failure })).toEqual([
-        `Unknown agent id "${displayedAgentId}". Use "openclaw agents list" to see configured agents.`,
+        `Unknown agent id "${displayedAgentId}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
       ]);
     }
   });
