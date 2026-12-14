@@ -2626,7 +2626,20 @@ it("closes A15 ledger findings: holds surviving-child 23-token legacy scalar whe
              sessionId: "sess-a15-" + name, lifecycleRevision: "rev-a15-1", updatedAt: 1000,
              continuationChainId: "orig-chain-a15", continuationChainCount: 1, continuationChainTokens: 30,
            });
-           await enqueuePendingDelegate(rKey, { task: "hop-2-a15-" + name, createdAt: 1000, chainTokensFold: 23 });
+           await enqueuePendingDelegate(rKey, {
+             task: "hop-2-a15-" + name,
+             createdAt: 1000,
+             chainTokensFold: 23,
+             ...(recordedChainId
+               ? {
+                   chainTokensFoldOrigin: {
+                     sessionId: "sess-a15-" + name,
+                     lifecycleRevision: "rev-a15-1",
+                     chainId: recordedChainId,
+                   },
+                 }
+               : {}),
+           });
            const claimed = await consumePendingDelegates(rKey);
            const childRunId = claimed[0].spawnAttempt.childRunId;
            subagentRuns.set(childRunId, {
@@ -2718,6 +2731,185 @@ it("closes A15 ledger findings: holds surviving-child 23-token legacy scalar whe
         updatedAtUnchanged: false,
         claimStatus: "succeeded",
         preservedScalar: null,
+        paidCohorts: 1,
+      },
+    });
+  }));
+
+it("closes Cael/Elliott scalar-origin ruling: child chain B never authorizes chain A or legacy scalar, pre-payment swap claims zero cohorts, and proven chainTokensFoldOrigin pays once", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const { listContinuationFoldCohorts } = await imp("src/auto-reply/continuation/custody/custody-store.js");
+         const { payContinuationFoldCohorts } = await imp("src/auto-reply/continuation/delegate-fold-payment.ts");
+         const { subagentRuns } = await imp("src/agents/subagents/registry/subagent-registry-memory.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         async function runCaelCut(name, opts) {
+           const rKey = "agent:main:dashboard:cael-" + name;
+           const cKey = "agent:main:subagent:cael-" + name + "-child";
+           replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+             sessionId: "sess-" + name, lifecycleRevision: "rev-1", updatedAt: 1000,
+             continuationChainId: "chain-A", continuationChainCount: 1, continuationChainTokens: 30,
+           });
+           await enqueuePendingDelegate(rKey, {
+             task: "hop-2-" + name,
+             createdAt: 1000,
+             chainTokensFold: 23,
+             ...(opts.scalarOrigin ? { chainTokensFoldOrigin: opts.scalarOrigin } : {}),
+           });
+           const claimed = await consumePendingDelegates(rKey);
+           const childRunId = claimed[0].spawnAttempt.childRunId;
+           // Requester switches to opts.liveChain (e.g. chain-B) with SAME sessionId + lifecycleRevision,
+           // and child registers on opts.childChain (e.g. chain-B).
+           replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+             sessionId: "sess-" + name,
+             lifecycleRevision: "rev-1",
+             updatedAt: opts.liveUpdatedAt,
+             continuationChainId: opts.liveChain,
+             continuationChainCount: opts.liveCount,
+             continuationChainTokens: opts.liveTokens,
+           });
+           subagentRuns.set(childRunId, {
+             runId: childRunId,
+             childSessionKey: cKey,
+             childAgentId: "main",
+             requesterSessionKey: rKey,
+             requesterDisplayKey: rKey,
+             completionRequesterSessionId: "sess-" + name,
+             completionRequesterLifecycleRevision: "rev-1",
+             completionRequesterContinuationChainId: opts.childChain,
+             task: "[continuation:chain-hop:2] hop-2-" + name,
+             cleanup: "keep",
+             createdAt: 1001,
+             execution: { status: "running", startedAt: 1001 },
+           });
+           await recoverPendingContinuationDelegates({ cfg, sessionKeys: [rKey] });
+           await recoverPendingContinuationDelegates({ cfg, sessionKeys: [rKey] });
+           const after = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest" });
+           const rec = await getDelegateRecord(claimed[0].flowId);
+           const cohorts = (await listContinuationFoldCohorts({ ownerSessionKey: rKey, states: ["paid", "held", "unpaid", "paying"] }))
+             .filter((c) => c.ownerSessionKey === rKey);
+           return {
+             tokens: after?.continuationChainTokens ?? null,
+             count: after?.continuationChainCount ?? null,
+             receipts: after?.continuationChainFoldReceipts?.length ?? 0,
+             updatedAtUnchanged: after?.updatedAt === opts.liveUpdatedAt,
+             claimStatus: rec?.status ?? null,
+             preservedScalar: rec ? JSON.parse(rec.stateJson).chainTokensFold ?? null : null,
+             totalCohorts: cohorts.length,
+             paidCohorts: cohorts.filter((c) => c.state === "paid").length,
+           };
+         }
+
+         // 1a) Cael decisive cut (legacy scalar, no origin): annotated on A, requester -> B, child registered on B.
+         const legacyChildB = await runCaelCut("legacy-child-b", {
+           liveChain: "chain-B", liveCount: 0, liveTokens: 0, liveUpdatedAt: 1797280000000,
+           childChain: "chain-B",
+         });
+         // 1b) Cael decisive cut (explicit origin=chain-A): requester -> B, child registered on B.
+         const originAChildB = await runCaelCut("origin-a-child-b", {
+           scalarOrigin: { sessionId: "sess-origin-a-child-b", lifecycleRevision: "rev-1", chainId: "chain-A" },
+           liveChain: "chain-B", liveCount: 0, liveTokens: 0, liveUpdatedAt: 1797280001000,
+           childChain: "chain-B",
+         });
+         // 2) Elliott pre-payment swap witness: chain swaps to chain-B immediately before payContinuationFoldCohorts -> 0 cohorts claimed!
+         const swapKey = "agent:main:dashboard:elliott-prepay-swap";
+         const swapUpdatedAt = 1797280002000;
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: swapKey }, {
+           sessionId: "sess-swap", lifecycleRevision: "rev-1", updatedAt: swapUpdatedAt,
+           continuationChainId: "chain-B", continuationChainCount: 0, continuationChainTokens: 0,
+         });
+         await enqueuePendingDelegate(swapKey, {
+           task: "hop-2-swap", createdAt: 1000, chainTokensFold: 23,
+           chainTokensFoldOrigin: { sessionId: "sess-swap", lifecycleRevision: "rev-1", chainId: "chain-A" },
+         });
+         const swapClaimed = await consumePendingDelegates(swapKey);
+         const swapPay = await payContinuationFoldCohorts({
+           scope: { agentId: "main", sessionKey: swapKey, storePath },
+           recordIds: [swapClaimed[0].flowId],
+           expectedTarget: { sessionId: "sess-swap", lifecycleRevision: "rev-1", chainId: "chain-A" },
+         });
+         const swapAfter = loadSessionEntry({ sessionKey: swapKey, storePath, readConsistency: "latest" });
+         const swapCohorts = (await listContinuationFoldCohorts({ ownerSessionKey: swapKey, states: ["paid", "held", "unpaid", "paying"] }))
+           .filter((c) => c.ownerSessionKey === swapKey);
+
+         // 3) Proven-origin positive control: durable chainTokensFoldOrigin matches live chain-A -> pays 23 once (30->53), no duplicate on replay.
+         const provenOrigin = await runCaelCut("proven-origin", {
+           scalarOrigin: { sessionId: "sess-proven-origin", lifecycleRevision: "rev-1", chainId: "chain-A" },
+           liveChain: "chain-A", liveCount: 1, liveTokens: 30, liveUpdatedAt: 1797280003000,
+           childChain: "chain-A",
+         });
+
+         console.log("CAEL_RESULT=" + JSON.stringify({
+           legacyChildB,
+           originAChildB,
+           prePaySwap: {
+             addedTokens: swapPay.addedTokens,
+             totalCohorts: swapCohorts.length,
+             tokens: swapAfter?.continuationChainTokens ?? null,
+             updatedAtUnchanged: swapAfter?.updatedAt === swapUpdatedAt,
+           },
+           provenOrigin,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("CAEL_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("CAEL_RESULT=".length))).toEqual({
+      legacyChildB: {
+        tokens: 0,
+        count: 0,
+        receipts: 0,
+        updatedAtUnchanged: true,
+        claimStatus: "running",
+        preservedScalar: 23,
+        totalCohorts: 0,
+        paidCohorts: 0,
+      },
+      originAChildB: {
+        tokens: 0,
+        count: 0,
+        receipts: 0,
+        updatedAtUnchanged: true,
+        claimStatus: "running",
+        preservedScalar: 23,
+        totalCohorts: 0,
+        paidCohorts: 0,
+      },
+      prePaySwap: {
+        addedTokens: 0,
+        totalCohorts: 0,
+        tokens: 0,
+        updatedAtUnchanged: true,
+      },
+      provenOrigin: {
+        tokens: 53,
+        count: 2,
+        receipts: 1,
+        updatedAtUnchanged: false,
+        claimStatus: "succeeded",
+        preservedScalar: null,
+        totalCohorts: 1,
         paidCohorts: 1,
       },
     });

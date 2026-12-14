@@ -241,23 +241,17 @@ export async function dispatchToolDelegates(
       !(claimedAccepted.delegate.foldCohorts?.length ?? 0);
     let matchesCurrentRequester: boolean;
     if (hasLegacyScalar) {
-      const target =
-        acceptedRun?.completionRequesterSessionId &&
-        acceptedRun.completionRequesterLifecycleRevision &&
-        acceptedRun.completionRequesterContinuationChainId
-          ? {
-              sessionId: acceptedRun.completionRequesterSessionId,
-              lifecycleRevision: acceptedRun.completionRequesterLifecycleRevision,
-              chainId: acceptedRun.completionRequesterContinuationChainId,
-            }
-          : undefined;
+      // A child's registration chain is NOT provenance for an earlier scalar annotation.
+      // Only a durable annotation-time origin recorded WITH the scalar may authorize payment;
+      // legacy scalars without chainTokensFoldOrigin are always held for attended disposition.
+      const scalarOrigin = claimedAccepted.delegate.chainTokensFoldOrigin;
       matchesCurrentRequester = Boolean(
-        target &&
+        scalarOrigin &&
         liveOwnerEntryForRecovery &&
-        matchesContinuationRequesterIncarnation(liveOwnerEntryForRecovery, target),
+        matchesContinuationRequesterIncarnation(liveOwnerEntryForRecovery, scalarOrigin),
       );
-      if (matchesCurrentRequester && target) {
-        recoveryExpectedPaymentTarget = target;
+      if (matchesCurrentRequester && scalarOrigin) {
+        recoveryExpectedPaymentTarget = scalarOrigin;
       }
     } else {
       matchesCurrentRequester = Boolean(

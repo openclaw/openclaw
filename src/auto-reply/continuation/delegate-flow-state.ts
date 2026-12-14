@@ -119,6 +119,13 @@ const PendingDelegateStateSchema = z
     releasedAt: z.number().int().nonnegative().optional(),
     childSessionKey: z.string().min(1).optional(),
     chainTokensFold: z.number().int().nonnegative().optional(),
+    chainTokensFoldOrigin: z
+      .object({
+        sessionId: z.string().min(1),
+        lifecycleRevision: z.string().min(1),
+        chainId: z.string().min(1),
+      })
+      .optional(),
     persistedChainState: z
       .object({
         currentChainCount: z.number().int().nonnegative(),
@@ -269,6 +276,9 @@ export function encodeDelegateState(
     ...(delegate.model ? { model: delegate.model } : {}),
     ...(delegate.chainTokensFold !== undefined
       ? { chainTokensFold: delegate.chainTokensFold }
+      : {}),
+    ...(delegate.chainTokensFoldOrigin
+      ? { chainTokensFoldOrigin: delegate.chainTokensFoldOrigin }
       : {}),
     ...(delegate.persistedChainState ? { persistedChainState: delegate.persistedChainState } : {}),
     ...(delegate.persistedChainStateKind

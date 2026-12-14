@@ -94,6 +94,12 @@ export type PendingContinuationDelegate = {
    * the child entry never received the run cost.
    */
   chainTokensFold?: number;
+  /** Durable annotation-time requester origin for a scalar chainTokensFold (never inferred from a later child). */
+  chainTokensFoldOrigin?: {
+    sessionId: string;
+    lifecycleRevision: string;
+    chainId: string;
+  };
   /** Runtime-only bound unpaid cohorts at this delegate's custody revision; never persisted in state_json. */
   foldCohorts?: readonly { cohortId: string; amount: number }[];
   /**

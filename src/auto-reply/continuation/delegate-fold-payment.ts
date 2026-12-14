@@ -518,6 +518,14 @@ export async function payContinuationFoldCohorts(params: {
       `[continuation:fold-read-failed] session=${scope.sessionKey} error=${formatErrorMessage(error)}: proceeding with caller-supplied target identity`,
     );
   }
+  if (
+    params.expectedTarget &&
+    params.recordIds?.length &&
+    !params.cohortIds?.length &&
+    (!currentEntry || !targetMatchesEntry(currentEntry, params.expectedTarget))
+  ) {
+    return NO_PAYMENT;
+  }
   const targetSessionId = params.expectedTarget?.sessionId ?? currentEntry?.sessionId;
   const targetChainId = params.expectedTarget
     ? params.expectedTarget.chainId
