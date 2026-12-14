@@ -6,6 +6,7 @@ export function observePeople(
   read: (isCurrent: () => boolean) => Promise<void>,
   isConnected = () => host.connection.connected,
   onInvalidate?: () => void,
+  activity: "refresh" | "ignore" = "refresh",
 ) {
   let disposed = false;
   let connected = isConnected();
@@ -49,7 +50,7 @@ export function observePeople(
       return;
     }
     const activityOnly = isRecord(payload) && payload.activityOnly === true;
-    if (activityOnly && timer !== undefined) {
+    if (activityOnly && (activity === "ignore" || timer !== undefined)) {
       return;
     }
     if (!activityOnly && onInvalidate) {
