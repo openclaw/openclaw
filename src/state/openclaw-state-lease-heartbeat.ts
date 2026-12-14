@@ -16,12 +16,8 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../infra/runtime-worker-url.js";
 import { trackSqliteDatabaseAdmissionWorker } from "../infra/sqlite-database-admission.js";
-import {
-  formatSqliteErrorCodeSuffix,
-  isSqliteLockError,
-} from "../infra/sqlite-error-diagnostics.js";
+import { formatSqliteErrorCodeSuffix } from "../infra/sqlite-error-diagnostics.js";
 import { retainSqliteWriteAdmissionService } from "../infra/sqlite-transaction.js";
-import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { createSqliteDatabaseAdmissionRelay } from "../infra/sqlite-worker-operation-admission.js";
 import { createCpuTrackedWorker } from "../infra/worker-cpu.js";
@@ -32,6 +28,7 @@ import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import {
   createOpenClawStateLeaseLostError,
   formatLeaseRenewalError,
+  isRetryableLeaseRenewalError,
   OpenClawStateLeaseError,
 } from "./openclaw-state-lease-error.js";
 import {
@@ -119,10 +116,7 @@ export function startOpenClawStateLeaseTimer(params: {
           }
         }
         params.onRenewError(error);
-        if (
-          !stopped &&
-          (isSqliteLockError(error) || error instanceof SqliteWorkerAdmissionTimeoutError)
-        ) {
+        if (!stopped && isRetryableLeaseRenewalError(error)) {
           retry = setTimeout(renew, LEASE_CONTENTION_RETRY_MS);
           retry.unref?.();
         }
