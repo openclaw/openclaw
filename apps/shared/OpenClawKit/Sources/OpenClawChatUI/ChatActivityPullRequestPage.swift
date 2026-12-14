@@ -183,7 +183,8 @@ private struct ChatPRChecks: View {
         }
         .padding(.vertical, 10)
         .frame(minHeight: 44)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: text))
         .accessibilityValue(spoken ? Self.spokenState(kind) : Text(verbatim: ""))
     }
 
