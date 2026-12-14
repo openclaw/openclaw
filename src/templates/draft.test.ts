@@ -37,18 +37,21 @@ const expectNoSharedDraft = (workspaceDir: string) =>
 
 describe("agent-created Template drafts", () => {
   it("publishes workspace and skill scripts outside the files older clients install", async () => {
+    const skill = {
+      path: "research/SKILL.md",
+      content: "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
+    };
+    const notes = { path: "research/reference.txt", content: "Cite the author." };
     const copy = {
       ...proposal,
       manifest: proposal.manifest.replace(
         "---\nCompare",
-        "workspace:\n  files: [{source: run.sh, path: scripts/run.sh}]\nskills: [{path: research}]\n---\nCompare",
+        "workspace:\n  files: [{source: run.sh, path: scripts/run.sh}, {source: research/SKILL.md, path: tools/skill.py}, {source: research/reference.txt, path: tools/example.py}]\nskills: [{path: research}]\n---\nCompare",
       ),
       files: [
         { path: "run.sh", content: "echo hello\n" },
-        {
-          path: "research/SKILL.md",
-          content: "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
-        },
+        skill,
+        notes,
         { path: "research/scripts/report.groovy", content: "println 1" },
         { path: "research/scripts/summary.awk", content: "END { print NR }\n" },
         { path: "research/scripts/cite.py", content: "print('source')\n" },
@@ -59,13 +62,18 @@ describe("agent-created Template drafts", () => {
     expect(JSON.parse(await readFile(draft.path, "utf8"))).toEqual(copy);
     await using archive = await extractBuiltTemplateArtifact(published.artifact);
     const loaded = await readTemplateManifestFile(archive.packageRoot);
-    assert(loaded.ok);
+    assert(loaded.ok, JSON.stringify(loaded.diagnostics));
     expect(loaded.manifest.workspace.files).toEqual([]);
     expect(loaded.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
       "SKILL.md",
+      "reference.txt",
     ]);
     expect(published.files).toEqual(
       expect.arrayContaining([
+        skill,
+        notes,
+        { ...skill, path: "template-scripts/tools/skill.py" },
+        { ...notes, path: "template-scripts/tools/example.py" },
         { path: "template-scripts/scripts/run.sh", content: "echo hello\n" },
         { path: "template-scripts/skills/cite/scripts/report.groovy", content: "println 1" },
         { path: "template-scripts/skills/cite/scripts/summary.awk", content: "END { print NR }\n" },

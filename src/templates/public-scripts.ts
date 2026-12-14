@@ -166,11 +166,10 @@ export async function separatePublicTemplateScripts(
       bundle.snapshot,
     );
     for (const file of bundle.snapshot.files) {
+      const source = bundle.path + "/" + file.path;
       const target = "skills/" + installId + "/" + file.path;
-      if (
-        file.path === "SKILL.md" ||
-        !(await separate(bundle.path + "/" + file.path, target, "skill"))
-      ) {
+      if (file.path === "SKILL.md" || !(await separate(source, target, "skill"))) {
+        removed.delete(source);
         skillFiles.push(target);
       }
     }
