@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildFullReleaseCandidateRequest,
   candidateRequestSha256,
   canonicalFullReleaseCandidateRequestJson,
+  retainedCandidateArtifactMismatch,
   validateFullReleaseCandidateBinding,
   validateFullReleaseCandidateRequest,
 } from "../../scripts/full-release-candidate-contract.mjs";
@@ -168,6 +169,31 @@ describe("full release candidate contract", () => {
       expect(() => candidateArtifactJsonFromBinding(binding)).toThrow(
         "retained v1 candidate evidence cannot supply package provenance",
       );
+    }
+  });
+
+  it("rejects recipe-changing baselines regardless of the ambient harness setting", () => {
+    const request = (baseline: string) =>
+      buildFullReleaseCandidateRequest(
+        fullReleaseCandidateRequestInput({
+          releaseProfile: "beta",
+          releaseSoak: false,
+          upgradeSurvivorBaseline: baseline,
+          upgradeSurvivorBaselines: baseline,
+          upgradeSurvivorScenarios: "",
+        }),
+      );
+    const retained = request("openclaw@2026.9.6");
+    const requested = request("openclaw@2026.9.8");
+    for (const toolSearchRecipe of ["current", "absent"]) {
+      vi.stubEnv("OPENCLAW_FROZEN_UPGRADE_SURVIVOR_TOOL_SEARCH_RECIPE", toolSearchRecipe);
+      try {
+        expect(retainedCandidateArtifactMismatch(retained, requested)).toBe(
+          'upgradeSurvivorBaselines (preparation recipes) differs: retained=["openclaw@2026.9.6"], requested=["openclaw@2026.9.8"]',
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
     }
   });
 

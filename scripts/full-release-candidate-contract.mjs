@@ -340,6 +340,7 @@ function baselinePreparationRecipes(request) {
                   resolveUpgradeSurvivorConfigStepsForBaseline(
                     scenario,
                     baseline.slice("openclaw@".length),
+                    { toolSearchRecipe: "current", restartAuth: false },
                   ),
                 ),
               ),

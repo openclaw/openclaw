@@ -27,6 +27,12 @@ type ConfigStep = {
   prepublishPluginPackages?: string[];
 };
 
+type ConfigRecipePolicy = {
+  updateChannel?: string;
+  toolSearchRecipe: string;
+  restartAuth: boolean;
+};
+
 type UpgradeSurvivorCommandParams = {
   comSpec?: string;
   env?: NodeJS.ProcessEnv;
@@ -211,17 +217,25 @@ const validateStep: ConfigStep = {
 const connectionOnlySharedIntents = new Set(["gateway"]);
 const connectionOnlyScenarios = new Set(["mobile-pairing-reconnect", "watchos-direct-node"]);
 
-export function resolveUpgradeSurvivorConfigSteps(
-  scenario = "base",
+function harnessRecipePolicy(
   configuredUpdateChannel = process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_CHANNEL,
+): ConfigRecipePolicy {
+  return {
+    updateChannel: configuredUpdateChannel,
+    toolSearchRecipe: process.env.OPENCLAW_FROZEN_UPGRADE_SURVIVOR_TOOL_SEARCH_RECIPE ?? "current",
+    restartAuth: process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth",
+  };
+}
+
+function recipeStepsForPolicy(
+  scenario: string,
+  { updateChannel: configuredUpdateChannel, toolSearchRecipe, restartAuth }: ConfigRecipePolicy,
 ): ConfigStep[] {
   const updateChannel =
     configuredUpdateChannel || (scenario === "prerelease-plugin-registry" ? "beta" : "stable");
   if (updateChannel !== "stable" && updateChannel !== "beta") {
     throw new Error(`invalid upgrade survivor update channel: ${updateChannel}`);
   }
-  const toolSearchRecipe =
-    process.env.OPENCLAW_FROZEN_UPGRADE_SURVIVOR_TOOL_SEARCH_RECIPE ?? "current";
   if (toolSearchRecipe !== "current" && toolSearchRecipe !== "absent") {
     throw new Error(`invalid selected Tool Search recipe: ${toolSearchRecipe}`);
   }
@@ -256,8 +270,7 @@ export function resolveUpgradeSurvivorConfigSteps(
     },
     ...sharedSteps,
     ...resolveScenarioConfigSteps(scenario),
-    ...(scenario === "base" &&
-    process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth"
+    ...(scenario === "base" && restartAuth
       ? [
           {
             id: "restart-auth-dm-scope",
@@ -268,6 +281,13 @@ export function resolveUpgradeSurvivorConfigSteps(
       : []),
     validateStep,
   ];
+}
+
+export function resolveUpgradeSurvivorConfigSteps(
+  scenario = "base",
+  configuredUpdateChannel?: string,
+): ConfigStep[] {
+  return recipeStepsForPolicy(scenario, harnessRecipePolicy(configuredUpdateChannel));
 }
 
 function adaptStepForBaseline(step: ConfigStep, baselineVersion: string | null): ConfigStep {
@@ -427,13 +447,10 @@ function* adaptRecipeForBaseline(
 export function resolveUpgradeSurvivorConfigStepsForBaseline(
   scenario = "base",
   baselineVersion: string | null = null,
+  policy = harnessRecipePolicy(),
 ): ConfigStep[] {
   return [
-    ...adaptRecipeForBaseline(
-      resolveUpgradeSurvivorConfigSteps(scenario),
-      baselineVersion,
-      scenario,
-    ),
+    ...adaptRecipeForBaseline(recipeStepsForPolicy(scenario, policy), baselineVersion, scenario),
   ];
 }
 
