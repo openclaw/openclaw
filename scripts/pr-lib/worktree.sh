@@ -13,9 +13,11 @@ unset PR_REPOSITORY_URL PR_REPOSITORY_SELECTOR PR_REPOSITORY_HOST
 repo_root() {
   # The entrypoint freezes this identity before a linked wrapper can delete
   # its source directory. Post-removal checks must use the same owner.
+  # Bash 5.1/5.2 reuse the pre-trap status for bare return inside EXIT traps.
+  # Preserve the actual lookup/output status so lock teardown can finish.
   if [ -n "${canonical_repo_root:-}" ]; then
     printf '%s\n' "$canonical_repo_root"
-    return
+    return "$?"
   fi
   # Resolve canonical repository root from git common-dir so wrappers work
   # the same from main checkout or any linked worktree.
@@ -25,7 +27,7 @@ repo_root() {
 
   if common_git_dir=$(pr_git -C "$base_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
     (cd "$(dirname "$common_git_dir")" && pwd)
-    return
+    return "$?"
   fi
 
   # Fallback for environments where git common-dir is unavailable.
@@ -319,6 +321,28 @@ review_transition_recover() {
   node "$(dirname "${BASH_SOURCE[0]}")/review-transition-recovery.mjs" \
     "$pr" "$plan" "$seal" "$(repo_root)" "$PR_OPERATION_LOCK_REF" "$PR_OPERATION_LOCK_OWNER_OID" \
     "$PR_WORKFLOW_SOURCE_REVISION" "$PR_WORKFLOW_BINDING_OID"
+}
+
+recover_missing_worktree() {
+  local mode="$1" pr="$2" plan="$3" seal="$4" root state
+  # Containment-only entry must not replay a transition, fetch, or replace refs.
+  enter_worktree "$pr" false true || return 1
+  root=$(repo_root) || return 1
+  state=$(pr_worktree_state "$PWD" "" entry) || return 1
+  merge_outcome_load_local "$pr" || return 1
+  # Native cleanup runs after the completion comment, before phase complete.
+  [ -n "$MERGE_OUTCOME_OID" ] && printf '%s\n' "$MERGE_OUTCOME_RECORD" |
+    jq -e '.version == 1 and (.phase == "merged" or .phase == "commented" or .phase == "complete") and .accepted == true' >/dev/null || {
+      echo "Worktree recovery requires a validated accepted merge outcome." >&2
+      return 1
+    }
+  mark_pr_operation_side_effects_started || return 1
+  # Do not retain a shell cwd in the damaged checkout during holder admission.
+  cd "$root" || return 1
+  node "$(dirname "${BASH_SOURCE[0]}")/worktree-recovery.mjs" \
+    "$mode" "$pr" "$plan" "$seal" "$root" "$PR_OPERATION_LOCK_REF" \
+    "$PR_OPERATION_LOCK_OWNER_OID" "$PR_WORKFLOW_SOURCE_REVISION" \
+    "$PR_WORKFLOW_BINDING_OID" "$MERGE_OUTCOME_OID" "$state"
 }
 
 checkout_pr_worktree_target() {

@@ -423,10 +423,14 @@ describe("CI check failure collection", () => {
     expect(result.status, result.stderr).toBe(1);
     for (const runtime of ["node", "bun"]) {
       expect(result.stdout.split(`ENV OPENCLAW_VITEST_RUNTIME=${runtime}\n`)).toHaveLength(3);
+      expect(result.stdout).toContain(
+        `::group::${runtime}-shutdown\nENV OPENCLAW_VITEST_RUNTIME=${runtime}\nENV OPENCLAW_VITEST_WORKER_CACHE=1\n`,
+      );
       for (const label of ["shutdown", "lint-suppressions"]) {
         expect(result.stdout).toContain(`::group::${runtime}-${label}`);
       }
     }
+    expect(result.stdout.match(/^ENV OPENCLAW_VITEST_WORKER_CACHE=1$/gm)).toHaveLength(2);
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(4);
     for (const file of [
       "src/cli/gateway-cli/run-loop.direct-stop-active-work.process.test.ts",
@@ -908,19 +912,13 @@ describe("built artifact proof upload", () => {
 });
 
 describe("workflow fixture reads", () => {
-  it("keeps nested fixture mutations local to each read", () => {
+  it("isolates nested mutations and observes changed source on reread", () => {
     const file = path.join(temporary.make("openclaw-workflow-read-"), "action.yml");
     writeFileSync(file, "runs:\n  steps:\n    - run: original\n");
     const fixture = readWorkflow(file);
     fixture.runs.steps[0].run = "mutated";
     fixture.runs.steps.push({ run: "extra" });
     expect(readWorkflow(file)).toEqual({ runs: { steps: [{ run: "original" }] } });
-  });
-
-  it("observes changed source at a previously read path", () => {
-    const file = path.join(temporary.make("openclaw-workflow-read-"), "action.yml");
-    writeFileSync(file, "name: before\n");
-    expect(readWorkflow(file)).toEqual({ name: "before" });
     writeFileSync(file, "name: after\n");
     expect(readWorkflow(file)).toEqual({ name: "after" });
   });

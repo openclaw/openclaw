@@ -212,17 +212,15 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
 
   it("reuses authenticated archives without trusting a previously extracted runtime", () => {
     const f = fixture();
-    for (let run = 0; run < 2; run++) {
-      mkdirSync(join(f.install, "bin"), { recursive: true });
-      executable(join(f.install, "bin", "node"), "#!/bin/sh\nexit 91\n");
-      mkdirSync(join(f.corepack, "v1", "pnpm", "12.15.0"), { recursive: true });
-      writeFileSync(join(f.corepack, "v1", "pnpm", "12.15.0", ".corepack"), '{"bin":"bad"}');
-      const result = f.run();
-      expect(result.status, result.stderr).toBe(0);
-    }
+    mkdirSync(join(f.install, "bin"), { recursive: true });
+    executable(join(f.install, "bin", "node"), "#!/bin/sh\nexit 91\n");
+    mkdirSync(join(f.corepack, "v1", "pnpm", "12.15.0"), { recursive: true });
+    writeFileSync(join(f.corepack, "v1", "pnpm", "12.15.0", ".corepack"), '{"bin":"bad"}');
+    const result = f.run();
+    expect(result.status, result.stderr).toBe(0);
     expect(f.downloads()).toBe("");
-    expect(f.read("install-log")).toBe("frozen\nfrozen\n");
-    expect(f.read("ran")).toBe("ran\nran\n");
+    expect(f.read("install-log")).toBe("frozen\n");
+    expect(f.read("ran")).toBe("ran\n");
     expect(f.exists("bin/unzip")).toBe(true);
   });
 

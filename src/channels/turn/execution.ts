@@ -54,6 +54,7 @@ function clearPendingHistoryAfterTurn(params?: ChannelTurnHistoryFinalizeOptions
     historyMap: params.historyMap,
     historyKey: params.historyKey,
     limit: params.limit,
+    capturedEntries: params.capturedEntries,
   });
 }
 
