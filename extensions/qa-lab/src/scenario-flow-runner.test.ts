@@ -547,14 +547,17 @@ describe("scenario-flow-runner", () => {
     expect(hasContinued()).toBe(false);
   });
 
-  it("rejects a write between the absence check and continue", async () => {
-    const { result } = runGoalFlow({
-      artifactAt: 995,
-      artifactChangedAt: 1010,
-      sessionCompletedAt: 1020,
-    });
-    await expect(result).rejects.toThrow("goal published the artifact before continue arrived");
-  });
+  it.each([995, 1000])(
+    "rejects a write at %i that does not provably follow continue at 1000",
+    async (artifactAt) => {
+      const { result } = runGoalFlow({
+        artifactAt,
+        artifactChangedAt: 1010,
+        sessionCompletedAt: 1020,
+      });
+      await expect(result).rejects.toThrow("goal artifact write did not follow continue");
+    },
+  );
 
   it("rejects DONE and a correct artifact when the staged goal is still active", async () => {
     await expect(runGoalFlow().result).rejects.toThrow("goal lacks recorded completion");

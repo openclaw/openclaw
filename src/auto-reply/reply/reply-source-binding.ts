@@ -20,6 +20,10 @@ import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js"
 import { isActiveRunSafeCommandTurn, resolveTextCommand } from "../commands-registry.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
+import {
+  isModelIndependentDirectiveCommand,
+  resolveReplyDirectiveCommand,
+} from "./directive-handling.parse.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -83,13 +87,19 @@ export async function prepareReplySourceInput(
     if (!commandTurn.authorized) {
       return false;
     }
+    const parsed = resolveTextCommand(commandTurn.body ?? "", cfg);
+    const args = parsed?.args ?? "";
+    const directive =
+      commandTurn.kind === "text-slash" && resolveReplyDirectiveCommand(parsed?.command.key);
+    if (directive && !isModelIndependentDirectiveCommand(directive, args)) {
+      return false;
+    }
     if (isActiveRunSafeCommandTurn({ commandTurn, cfg, provider: ctx.Provider ?? ctx.Surface })) {
       return "concurrent";
     }
-    const parsed = resolveTextCommand(commandTurn.body ?? "", cfg);
     const modelIndependent = parsed?.command.modelIndependent;
-    const args = parsed?.args ?? "";
-    return modelIndependent === "always" ||
+    return directive ||
+      modelIndependent === "always" ||
       (modelIndependent === "no-args" && !args) ||
       (typeof modelIndependent === "function" && modelIndependent(args))
       ? "serialized"

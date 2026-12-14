@@ -295,8 +295,8 @@ flow:
           value:
             expr: firstDoneFile?.stat ?? artifactStat
         - assert:
-            expr: publication.mtimeMs >= continueInbound.timestamp
-            message: goal published the artifact before continue arrived
+            expr: publication.mtimeMs > continueInbound.timestamp
+            message: goal artifact write did not follow continue
         - set: publishedAt
           value:
             expr: Math.max(publication.mtimeMs, publication.ctimeMs)
