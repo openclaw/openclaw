@@ -615,7 +615,11 @@ describe("gateway lock namespaces", () => {
         ...createLockPayload({ configPath: paths.configPath, startTime: 1 }),
         machineIdentity: "a".repeat(64),
         pid: 2_147_483_647,
-        processNamespace: { ...namespace, pidNsInode: "foreign-namespace" },
+        processNamespace: {
+          ...namespace,
+          host: "foreign-heartbeat-holder",
+          pidNsInode: "foreign-namespace",
+        },
       });
       for (const file of [paths.ownerLockPath, paths.stateLockPath]) {
         fsSync.mkdirSync(path.dirname(file), { recursive: true });
@@ -665,6 +669,11 @@ describe("gateway lock namespaces", () => {
           startup,
           "Gateway startup settled before waiting for the owner heartbeat",
         );
+        expect(onWait).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "waiting for the previous Gateway to stop (last heartbeat 0s ago)",
+          ),
+        );
         await vi.advanceTimersByTimeAsync(85_000);
         expect(completed).toBe(false);
         expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(payload);
@@ -681,11 +690,6 @@ describe("gateway lock namespaces", () => {
         }
         gateway = outcome.lock;
         expect(gateway).not.toBeNull();
-        expect(onWait).toHaveBeenCalledWith(
-          expect.stringContaining(
-            "waiting for the previous Gateway to stop (last heartbeat 0s ago)",
-          ),
-        );
         expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).not.toBe(payload);
       } finally {
         clearInterval(renew);
