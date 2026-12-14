@@ -4,7 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { gatewayServiceCommandUsesRoot } from "../cli/update-cli/update-command-service-plan.js";
-import { findPinnedGatewayReleaseEntry, summarizeGatewayServiceLayout } from "./service-layout.js";
+import {
+  findPinnedGatewayReleaseEntry,
+  resolveGatewayServicePackage,
+  summarizeGatewayServiceLayout,
+} from "./service-layout.js";
 import { standaloneManifestFixture } from "./standalone-manifest.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -45,7 +49,7 @@ describe("summarizeGatewayServiceLayout", () => {
         programArguments: ["node", path.join(root, "openclaw-launcher.mjs"), "gateway"],
       };
       await expect(
-        summarizeGatewayServiceLayout(command, () => {
+        resolveGatewayServicePackage(command, () => {
           if (link.mock.calls.some(([file]) => file === slot)) {
             throw new Error("expired");
           }
@@ -64,7 +68,7 @@ describe("summarizeGatewayServiceLayout", () => {
       const slot = vi.spyOn(fsSync, "lstatSync");
       const command = { programArguments: ["node", path.join(root, entry), "gateway"] };
       await expect(
-        summarizeGatewayServiceLayout(command, () => {
+        resolveGatewayServicePackage(command, () => {
           if (
             resolved.mock.calls.some(([file]) => file === root) ||
             slot.mock.calls.some(([file]) => file === path.join(root, "openclaw"))

@@ -63,6 +63,7 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 it("stops comparing installation paths after the account lookup expires", async () => {
+  const account = vi.spyOn(os, "userInfo");
   const resolve = vi.spyOn(fsSync.realpathSync, "native");
   const checkDeadline = () => {
     if (resolve.mock.calls.length) {
@@ -70,10 +71,9 @@ it("stops comparing installation paths after the account lookup expires", async 
     }
     return 100;
   };
-  await expect(findInstalledSystemdGatewayScope({ HOME }, { checkDeadline })).rejects.toThrow(
-    "expired",
-  );
+  await expect(findInstalledSystemdGatewayScope({}, { checkDeadline })).rejects.toThrow("expired");
   expect(resolve).toHaveBeenCalledTimes(1);
+  expect(account).toHaveBeenCalledTimes(1);
 });
 
 it("stops unit discovery after an expired user probe", async () => {

@@ -8,11 +8,12 @@ import { formatServiceLabel } from "../daemon/runtime-format.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
   inspectGatewayServiceInstallationDrift,
+  resolveGatewayServicePackage,
   summarizeGatewayServiceLayout,
   type GatewayServiceLayoutSummary,
 } from "../daemon/service-layout.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
-import type { GatewayServiceLoadState } from "../daemon/service-types.js";
+import type { GatewayServiceLoadState, SystemdServiceReadTarget } from "../daemon/service-types.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
@@ -268,19 +269,25 @@ export async function reportStatusScanFailureUnlessInterrupted(
       checkDeadline(),
     );
     const serviceDeadline = Math.min(deadline, performance.now() + timeoutMs);
+    let target: SystemdServiceReadTarget | undefined;
     const command = await resolveGatewayService().readCommand(process.env, {
       timeoutMs,
       checkDeadline: () => checkDeadline(serviceDeadline),
+      onCommandInspection: (inspection) => {
+        if (inspection.kind === "present") {
+          target = inspection.systemdReadTarget;
+        }
+      },
       ...(process.platform === "win32" ? { requireLoaded: true } : {}),
     });
     if (!command) {
       return undefined;
     }
     checkDeadline(serviceDeadline);
-    const layout = await summarizeGatewayServiceLayout(command, checkDeadline);
+    const layout = await resolveGatewayServicePackage(command, checkDeadline);
     checkDeadline();
     const drift = await inspectGatewayServiceInstallationDrift(layout, activeRoot, checkDeadline);
-    return drift && { command, drift };
+    return drift && { command, drift, target };
   };
   try {
     const result = await withCommandProcessScope(
@@ -288,14 +295,16 @@ export async function reportStatusScanFailureUnlessInterrupted(
       signal,
     );
     if (result && result !== ABSOLUTE_DEADLINE_EXPIRED) {
-      const env = mergeGatewayServiceEnv(process.env, result.command);
+      const env = mergeGatewayServiceEnv(process.env, result.command, result.target);
       checkDeadline();
       const warning = formatGatewayServiceInstallationDrift(result.drift, env, {
         command: result.command,
         checkDeadline,
       });
       checkDeadline();
-      runtime.error(sanitizeTerminalText(warning));
+      const message = sanitizeTerminalText(warning);
+      checkDeadline();
+      runtime.error(message);
     }
   } catch {}
   throw error;

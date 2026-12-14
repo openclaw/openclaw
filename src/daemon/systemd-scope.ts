@@ -31,7 +31,7 @@ import {
   SystemdInspectionTimeout,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
-import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
+import { resolveServiceEntrypointIndex, resolveGatewayServicePackage } from "./service-layout.js";
 import type {
   GatewayServiceCommandConfig,
   GatewayServiceEnv,
@@ -328,7 +328,7 @@ async function inspectSystemdGatewayCommandLayout(
 ): Promise<string> {
   if (
     !command.knownLauncher ||
-    !(await summarizeGatewayServiceLayout(command, checkDeadline))?.packageRoot
+    !(await resolveGatewayServicePackage(command, checkDeadline))?.packageRoot
   ) {
     throw new Error("Systemd Gateway launcher identity is unknown. Set OPENCLAW_SYSTEMD_UNIT.");
   }

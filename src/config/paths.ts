@@ -94,7 +94,9 @@ export function isDefaultInstallIdentity(
 ): boolean {
   const normalize = (candidate: string) => {
     checkDeadline?.();
-    return normalizePathForComparison(candidate);
+    const resolved = normalizePathForComparison(candidate);
+    checkDeadline?.();
+    return resolved;
   };
   const accountHome = normalize(resolveRequiredHomeDir({}, homedir));
   if (

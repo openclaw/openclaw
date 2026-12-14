@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import * as terminal from "../../packages/terminal-core/src/safe-text.js";
 import { formatGatewayServiceInstallationDrift } from "../cli/daemon-cli/shared.js";
 import { inspectGatewayServiceInstallationDrift } from "../daemon/service-layout.js";
+import type { GatewayServiceReadOptions } from "../daemon/service-types.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as manifest from "../infra/package-json.js";
 import * as paths from "../infra/path-existence.js";
@@ -83,9 +85,16 @@ it.each([
     if (unavailable) {
       mocks.readCommand.mockRejectedValue(new Error("native service inspection unavailable"));
     } else {
-      mocks.readCommand.mockResolvedValue({
-        programArguments: [],
-        environment: { OPENCLAW_GATEWAY_PORT: "19876" },
+      mocks.readCommand.mockImplementation(async (_, options: GatewayServiceReadOptions) => {
+        options.onCommandInspection?.({
+          kind: "present",
+          systemdReadTarget: {
+            scope: "system",
+            unitName: "selected.service",
+            unitPath: "/etc/systemd/system/selected.service",
+          },
+        });
+        return { programArguments: [], environment: { OPENCLAW_GATEWAY_PORT: "19876" } };
       });
     }
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
@@ -106,7 +115,10 @@ it.each([
     } else {
       expect(formatGatewayServiceInstallationDrift).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ OPENCLAW_GATEWAY_PORT: "19876" }),
+        expect.objectContaining({
+          OPENCLAW_GATEWAY_PORT: "19876",
+          OPENCLAW_SYSTEMD_UNIT: "selected.service",
+        }),
         expect.anything(),
       );
       expect(runtime.error).toHaveBeenCalledExactlyOnceWith(installationDrift);
@@ -114,8 +126,8 @@ it.each([
   },
 );
 
-it.each(["service", "layout", "drift"])(
-  "stops after a late %s read even before the timer runs",
+it.each(["service", "layout", "drift", "sanitization"])(
+  "stops after late %s even before the timer runs",
   async (stage) => {
     using clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const original = new Error("Offline maintenance");
@@ -125,7 +137,8 @@ it.each(["service", "layout", "drift"])(
         clock.mockReturnValue(5000);
       }
       return {
-        programArguments: stage === "drift" ? [] : ["node", "/service/index.js", "gateway"],
+        programArguments:
+          stage === "service" || stage === "layout" ? ["node", "/service/index.js", "gateway"] : [],
       };
     });
     using lookup = vi.spyOn(manifest, "readPackageName").mockResolvedValue(null);
@@ -133,7 +146,13 @@ it.each(["service", "layout", "drift"])(
       clock.mockReturnValue(900);
       return path;
     });
-    if (stage === "drift") {
+    using sanitize = vi.spyOn(terminal, "sanitizeTerminalText");
+    if (stage === "sanitization") {
+      sanitize.mockImplementationOnce((text) => {
+        clock.mockReturnValue(900);
+        return text;
+      });
+    } else if (stage === "drift") {
       vi.mocked(inspectGatewayServiceInstallationDrift).mockImplementationOnce(async () => {
         clock.mockReturnValue(900);
         return { activeRoot: "/active", serviceRoot: "/service" };
@@ -144,8 +163,12 @@ it.each(["service", "layout", "drift"])(
     await expect(statusCommand({ deep: true, timeoutMs }, runtime)).rejects.toBe(original);
     expect(realpath).toHaveBeenCalledTimes(stage === "layout" ? 1 : 0);
     expect(lookup).not.toHaveBeenCalled();
-    expect(inspectGatewayServiceInstallationDrift).toHaveBeenCalledTimes(stage === "drift" ? 1 : 0);
-    expect(formatGatewayServiceInstallationDrift).not.toHaveBeenCalled();
+    expect(inspectGatewayServiceInstallationDrift).toHaveBeenCalledTimes(
+      stage === "drift" || stage === "sanitization" ? 1 : 0,
+    );
+    expect(formatGatewayServiceInstallationDrift).toHaveBeenCalledTimes(
+      stage === "sanitization" ? 1 : 0,
+    );
     expect(runtime.error).not.toHaveBeenCalled();
   },
 );

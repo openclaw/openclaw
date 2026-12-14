@@ -542,7 +542,11 @@ async function readSystemdServiceCommand(
         locationOnly,
         expectedServiceAccount,
       );
-      opts?.onCommandInspection?.({ kind: command || content !== null ? "present" : "absent" });
+      opts?.onCommandInspection?.(
+        command || content !== null
+          ? { kind: "present", systemdReadTarget: target }
+          : { kind: "absent" },
+      );
       return command;
     }
     let execStart = "";
