@@ -704,9 +704,11 @@ not replace substantive CI runs. Newer running, failed, or canceled runs still
 take precedence, and skipped release-gate dispatches still block approval. The
 existing CI job retains its check with the same name.
 GitHub requires both the check and the commit status when both share a required
-context. Missing approval, failed CI, or policy evaluation errors fail the review
-status. Missing, running, or unreadable CI evidence leaves it pending and keeps
-merging blocked. CI completion automatically evaluates it again. An unfinished run-list entry is refreshed by
+context. Missing approval, failed CI, and non-recoverable evaluation errors fail
+the review status. Missing or running CI leaves it pending and keeps merging
+blocked. Attempt-job, exact-run, and fallback read failures use the pending
+recovery described below; workflow-run discovery retains its existing error
+handling. CI completion automatically evaluates it again. An unfinished run-list entry is refreshed by
 exact run ID before waiting, so delayed list updates do not hide a completed
 attempt. Approval comments do not rerun the test suite.
 
@@ -829,8 +831,9 @@ successfully. An incomplete list, an unreadable historical job, an unrelated job
 or a same-named commit status cannot authorize success. The review rereads the
 CI run before publishing its result.
 
-A newer completed attempt or unavailable fallback evidence restarts the complete
-evaluation within the existing three-restart budget. Exhaustion leaves the
+A newer completed attempt is re-evaluated once from fresh run metadata. Repeated
+changes, inconsistent identities, or unavailable exact-run/fallback evidence
+restart the complete evaluation within the existing three-restart budget. Exhaustion leaves the
 required gate pending and fails the evaluation job, so a scheduled pass does not
 advance the reconciliation anchor past unresolved evidence. For pull-request CI
 runs, later scheduled passes can retry within the existing twelve-hour completion

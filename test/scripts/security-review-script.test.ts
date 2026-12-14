@@ -1641,6 +1641,36 @@ describe("combined security review entry point", () => {
     }
   });
 
+  it.each([false, true])(
+    "remembers newer native gate attempts across recovery, metadata settles=%s",
+    (ready) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [jobsPath]: { responses: [{ httpError: 400 }, jobs] },
+        [checksPath]: { total_count: 2, check_runs: [check, secondCheck] },
+        [gatePath]: gate,
+        [secondGatePath]: { ...secondGate, status: "in_progress", conclusion: null },
+        [`GET ${actions}/runs/10`]: { responses: [run, run, ready ? current : run] },
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(result, ready ? "success" : "pending", ready ? 0 : 1);
+      expect(result.combined).not.toContain("failure");
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      if (ready) {
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(verified).toBeGreaterThan(-1);
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.combined).not.toContain("success");
+      }
+    },
+  );
+
   it("keeps normal read retries before verifying the gate after all job page sizes fail", () => {
     const result = evaluate({
       [jobsPath]: { httpError: 502 },

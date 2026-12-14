@@ -132,10 +132,17 @@ async function ciGatePassedFromChecks(api, root, run) {
       job.head_sha !== run.head_sha ||
       job.name !== name ||
       !Number.isSafeInteger(job.run_attempt) ||
-      job.run_attempt <= 0 ||
-      job.run_attempt > run.run_attempt
+      job.run_attempt <= 0
     ) {
       throw new Error("CI returned an unrelated gate job.");
+    }
+    if (job.run_attempt > run.run_attempt) {
+      observeCiRun({
+        id: job.run_id,
+        run_number: run.run_number,
+        run_attempt: job.run_attempt,
+      });
+      throw new GitHubCiEvidenceError("A newer CI attempt was observed in gate evidence.");
     }
     if (job.run_attempt === run.run_attempt) {
       gates.push(job);
