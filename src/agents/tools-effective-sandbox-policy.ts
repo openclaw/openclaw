@@ -4,7 +4,7 @@ import {
   readSessionWorkerPlacementAsync,
   type SessionWorkerPlacementContext,
 } from "../gateway/worker-environments/session-placement-lifecycle.js";
-import { isActiveRemoteExecPlacementForSession } from "../gateway/worker-environments/worker-turn-sandbox.js";
+import { isActiveSandboxPlacementForSession } from "../gateway/worker-environments/worker-turn-sandbox.js";
 import { resolvePreparedSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 
@@ -32,5 +32,5 @@ export async function resolveSessionToolPreviewSandboxPolicy(params: {
         sessionId: params.sessionEntry?.sessionId,
       })
     : undefined;
-  return isActiveRemoteExecPlacementForSession(placement, params) ? sandbox.toolPolicy : undefined;
+  return isActiveSandboxPlacementForSession(placement, params) ? sandbox.toolPolicy : undefined;
 }

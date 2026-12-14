@@ -287,6 +287,43 @@ it("releases managed workspace admission while the helper waits for exchange com
   expect(retained).toBe(0);
 });
 
+it("runs plugin commands through the shell runner on a backend without a local process", async () => {
+  const fixture = sandboxFixture();
+  const backend = fixture.sandbox.backend!;
+  backend.buildExecSpec = async () => ({
+    argv: [],
+    env: {},
+    stdinMode: "pipe-open",
+    launch: async () => {
+      throw new Error("plugin commands must not spawn an interactive process");
+    },
+  });
+  const runShell = vi.mocked(backend.runShellCommand);
+  runShell.mockResolvedValueOnce({
+    stdout: Buffer.from("remote-out"),
+    stderr: Buffer.from("remote-err"),
+    code: 4,
+  });
+  const capability = preparePluginToolExecutionCapabilities({ sandbox: fixture.sandbox })(() => {});
+
+  await expect(
+    capability.sandbox!.run({ argv: ["helper", "literal; argument"], input: "request" }),
+  ).resolves.toEqual({ stdout: "remote-out", stderr: "remote-err", code: 4 });
+  expect(runShell).toHaveBeenCalledWith(
+    expect.objectContaining({
+      script: 'exec "$@"',
+      args: ["helper", "literal; argument"],
+      stdin: "request",
+      allowFailure: true,
+    }),
+  );
+  expect(run).not.toHaveBeenCalled();
+  expect(fixture.terminate).not.toHaveBeenCalled();
+  expect(fixture.finalize).toHaveBeenCalledWith(
+    expect.objectContaining({ status: "completed", exitCode: 4 }),
+  );
+});
+
 it("selects the permitted default before execution", async () => {
   const execution = modelExecution(["default"]);
   expect(execution.cliEntryPath).toBe(path.resolve(import.meta.dirname, "../../openclaw.mjs"));

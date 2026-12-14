@@ -112,48 +112,29 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
         "The worker's workspace result is pending. Retry after it is saved or recovered.",
       );
     }
-    let result: SessionsProcessesListResult | SessionsProcessesStopResult;
-    if (owner && owner.state !== "local" && owner.state !== "reclaimed") {
-      if (
-        owner.state !== "active" ||
-        owner.executionMode !== "worker-turn" ||
-        !context.workerEnvironmentService?.observeProcesses
-      ) {
-        throw new Error(
-          "This session's remote process owner is unavailable. Reconnect its worker and retry.",
-        );
-      }
-      const observed = await context.workerEnvironmentService.observeProcesses(
-        {
-          environmentId: owner.environmentId,
-          ownerEpoch: owner.activeOwnerEpoch,
-          sessionId,
-          placementGeneration: owner.generation,
-          operation,
-        },
-        assertCurrent,
-        options.signal,
+    if (
+      owner &&
+      owner.state !== "local" &&
+      owner.state !== "reclaimed" &&
+      (owner.state !== "active" || owner.executionMode !== "worker-turn")
+    ) {
+      throw new Error(
+        "This session's remote process owner is unavailable. Reconnect its worker and retry.",
       );
-      assertCurrent();
-      if ("requesters" in observed) {
-        throw new Error("Unexpected private worker process response");
-      }
-      result = observed;
-    } else {
-      const canonicalKey = resolveSessionStoreKey({
-        cfg: context.getRuntimeConfig(),
-        sessionKey: selected.key,
-        storeAgentId: selected.agentId,
-      });
-      const scope = {
-        scopeKeys: [canonicalKey, selected.key, sessionId],
-        agentId: selected.agentId,
-      };
-      result =
-        operation.action === "list"
-          ? { sessionId, ...readBackgroundProcesses(scope) }
-          : stopBackgroundProcess(scope, operation);
     }
+    const canonicalKey = resolveSessionStoreKey({
+      cfg: context.getRuntimeConfig(),
+      sessionKey: selected.key,
+      storeAgentId: selected.agentId,
+    });
+    const scope = {
+      scopeKeys: [canonicalKey, selected.key, sessionId],
+      agentId: selected.agentId,
+    };
+    let result: SessionsProcessesListResult | SessionsProcessesStopResult =
+      operation.action === "list"
+        ? { sessionId, ...readBackgroundProcesses(scope) }
+        : stopBackgroundProcess(scope, operation);
     const stopParams = { key: selected.key, agentId: selected.agentId };
     const stopScope = authorizeOperatorScopesForMethod(
       "sessions.processes.stop",

@@ -240,7 +240,27 @@ export function preparePluginToolExecutionCapabilities(params: {
                 }
               });
               if (spec.launch) {
-                throw new Error("This sandbox backend does not support plugin commands.");
+                await spec.prepareCurrent?.();
+                assertCurrent();
+                spec.assertCurrent?.();
+                const remote = await backend.runShellCommand({
+                  script: 'exec "$@"',
+                  args: argv,
+                  ...(input !== undefined ? { stdin: input } : {}),
+                  allowFailure: true,
+                  signal: combined,
+                });
+                exitCode = remote.code;
+                completed = remote.stdout.length + remote.stderr.length <= maxOutputBytes;
+                assertCurrent();
+                if (!completed) {
+                  throw new Error("Sandbox command did not complete (output-limit).");
+                }
+                return {
+                  stdout: remote.stdout.toString("utf8"),
+                  stderr: remote.stderr.toString("utf8"),
+                  code: remote.code,
+                };
               }
               if (input !== undefined && spec.stdinMode !== "pipe-open") {
                 throw new Error("This sandbox backend does not support piped command input.");

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDispatchEnvironmentFixtures } from "./placement-dispatch-test-fixtures.js";
-import { createRemoteExecPlacementSandbox } from "./placement-sandbox.js";
+import { createPlacementSandbox } from "./placement-sandbox.js";
 import { activePlacement } from "./placement-suite.test-support.js";
 import type { WorkerEnvironmentService } from "./service.js";
 
@@ -44,10 +44,10 @@ function nodeEnvironment() {
 }
 
 function sandboxFor(
-  environments: Parameters<typeof createRemoteExecPlacementSandbox>[0]["environments"],
+  environments: Parameters<typeof createPlacementSandbox>[0]["environments"],
   placement = remoteExecPlacement(),
 ) {
-  return createRemoteExecPlacementSandbox({
+  return createPlacementSandbox({
     environments,
     placement,
     workspaceDir: "/local/managed-worktree",
@@ -79,54 +79,57 @@ it("binds the exact SSH managed worktree and placement generation into the runti
   }
 });
 
-it("attaches the node sandbox backend and filesystem bridge to a POSIX paired-node worktree", async () => {
-  const placement = remoteExecPlacement();
-  const environment = nodeEnvironment();
+it.each([
+  { platform: "POSIX", nodeWorkspaceDir: remoteWorkspaceDir },
+  {
+    platform: "Windows",
+    nodeWorkspaceDir: String.raw`C:\Users\Node\.openclaw\node-host\workspaces\session-1`,
+  },
+])(
+  "binds an exact $platform paired-node worktree without inventing an SSH backend or filesystem bridge",
+  async ({ nodeWorkspaceDir }) => {
+    const placement = { ...remoteExecPlacement(), remoteWorkspaceDir: nodeWorkspaceDir };
+    const environment = nodeEnvironment();
+    const resolveSshIdentity = vi.fn();
+
+    const sandbox = await sandboxFor({ get: () => environment, resolveSshIdentity }, placement);
+
+    expect(sandbox).toMatchObject({
+      enabled: true,
+      placementExecutionMode: "remote-exec",
+      placementNodeId: "paired-node-1",
+      placementEnvironmentId: environmentId,
+      placementSessionId: "session-1",
+      placementOwnerEpoch: 7,
+      backendId: "node",
+      runtimeId: "remote-exec:worker:environment-1:7:11",
+      workspaceDir: "/local/managed-worktree",
+      containerWorkdir: nodeWorkspaceDir,
+    });
+    expect([sandbox.backend, sandbox.fsBridge]).toEqual([undefined, undefined]);
+    expect(resolveSshIdentity).not.toHaveBeenCalled();
+  },
+);
+
+it("attaches the node sandbox backend and filesystem bridge to an OpenClaw device placement", async () => {
+  const placement = { ...remoteExecPlacement(), executionMode: "worker-turn" as const };
   const openNodeSandboxProcess = vi.fn<WorkerEnvironmentService["openNodeSandboxProcess"]>();
-  const resolveSshIdentity = vi.fn();
 
   const sandbox = await sandboxFor(
-    { get: () => environment, resolveSshIdentity, openNodeSandboxProcess },
+    { get: () => nodeEnvironment(), openNodeSandboxProcess },
     placement,
   );
 
   expect(sandbox).toMatchObject({
-    enabled: true,
-    placementExecutionMode: "remote-exec",
-    placementNodeId: "paired-node-1",
-    placementEnvironmentId: environmentId,
-    placementSessionId: "session-1",
-    placementOwnerEpoch: 7,
+    placementExecutionMode: "worker-turn",
     backendId: "node",
-    runtimeId: "remote-exec:worker:environment-1:7:11",
-    workspaceDir: "/local/managed-worktree",
+    placementNodeId: "paired-node-1",
+    runtimeId: "worker-turn:worker:environment-1:7:11",
     containerWorkdir: remoteWorkspaceDir,
-    backend: {
-      id: "node",
-      configLabel: "paired-node-1",
-      workdir: remoteWorkspaceDir,
-      workdirRoots: [remoteWorkspaceDir],
-    },
+    backend: { id: "node", configLabel: "paired-node-1", workdirRoots: [remoteWorkspaceDir] },
   });
   expect(sandbox.fsBridge).toBeDefined();
   expect(openNodeSandboxProcess).not.toHaveBeenCalled();
-  expect(resolveSshIdentity).not.toHaveBeenCalled();
-});
-
-it("keeps a Windows paired-node worktree on its node identity without a POSIX shell backend", async () => {
-  const nodeWorkspaceDir = String.raw`C:\Users\Node\.openclaw\node-host\workspaces\session-1`;
-  const placement = { ...remoteExecPlacement(), remoteWorkspaceDir: nodeWorkspaceDir };
-  const environment = nodeEnvironment();
-  const openNodeSandboxProcess = vi.fn<WorkerEnvironmentService["openNodeSandboxProcess"]>();
-
-  const sandbox = await sandboxFor({ get: () => environment, openNodeSandboxProcess }, placement);
-
-  expect(sandbox).toMatchObject({
-    backendId: "node",
-    placementNodeId: "paired-node-1",
-    containerWorkdir: nodeWorkspaceDir,
-  });
-  expect([sandbox.backend, sandbox.fsBridge]).toEqual([undefined, undefined]);
 });
 
 it.each([

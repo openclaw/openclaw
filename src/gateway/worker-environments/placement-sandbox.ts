@@ -13,13 +13,13 @@ import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { resolveWorkerSshSandboxSettings } from "./ssh.js";
 
-type ActiveRemoteExecPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
+type ActivePlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 
 type PlacementSandboxEnvironmentService = Pick<WorkerEnvironmentService, "get"> &
   Partial<Pick<WorkerEnvironmentService, "resolveSshIdentity" | "openNodeSandboxProcess">>;
 
-type RemoteExecPlacementSandbox = SandboxContext & {
-  placementExecutionMode: "remote-exec";
+type PlacementSandbox = SandboxContext & {
+  placementExecutionMode: ActivePlacement["executionMode"];
 } & (
     | {
         backendId: "node";
@@ -54,17 +54,14 @@ function requireRemoteWorkspaceDir(value: string, nodeCarrier: boolean): string 
   return value;
 }
 
-export async function createRemoteExecPlacementSandbox(params: {
+export async function createPlacementSandbox(params: {
   config?: OpenClawConfig;
   environments: PlacementSandboxEnvironmentService;
   workspaceDir: string;
-  placement: ActiveRemoteExecPlacement;
+  placement: ActivePlacement;
   assertCurrent?: () => void;
-}): Promise<RemoteExecPlacementSandbox> {
+}): Promise<PlacementSandbox> {
   const { placement } = params;
-  if (placement.executionMode !== "remote-exec") {
-    throw new Error(`Cloud placement ${placement.sessionId} is not a remote-exec placement`);
-  }
   const environment = params.environments.get(placement.environmentId);
   if (
     !isWorkerEnvironmentAttachedTo(environment, placement) ||
@@ -97,7 +94,7 @@ export async function createRemoteExecPlacementSandbox(params: {
     Boolean(environment.nodeDeviceId),
   );
   const runtimeId = [
-    "remote-exec",
+    placement.executionMode,
     environment.environmentId,
     environment.ownerEpoch,
     placement.generation,
@@ -106,7 +103,7 @@ export async function createRemoteExecPlacementSandbox(params: {
   const { binds: _ignoredBinds, ...docker } = base.docker;
   const common = {
     enabled: true,
-    placementExecutionMode: "remote-exec" as const,
+    placementExecutionMode: placement.executionMode,
     sessionKey: placement.sessionKey,
     workspaceDir: params.workspaceDir,
     agentWorkspaceDir: params.workspaceDir,
@@ -137,9 +134,7 @@ export async function createRemoteExecPlacementSandbox(params: {
     workspaceDir: params.workspaceDir,
     agentWorkspaceDir: params.workspaceDir,
   };
-  const withFsBridge = (
-    sandbox: RemoteExecPlacementSandbox & { backend: SandboxBackendHandle },
-  ) => {
+  const withFsBridge = (sandbox: PlacementSandbox & { backend: SandboxBackendHandle }) => {
     sandbox.fsBridge =
       sandbox.backend.createFsBridge?.({ sandbox }) ?? createSandboxFsBridge({ sandbox });
     return sandbox;
@@ -154,9 +149,12 @@ export async function createRemoteExecPlacementSandbox(params: {
       placementSessionId: placement.sessionId,
       placementOwnerEpoch: environment.ownerEpoch,
     };
-    if (!path.posix.isAbsolute(remoteWorkspaceDir)) {
+    if (placement.executionMode === "remote-exec") {
       assertCurrentEnvironment();
       return nodePlacement;
+    }
+    if (!path.posix.isAbsolute(remoteWorkspaceDir)) {
+      throw new Error("OpenClaw sessions on a device need a POSIX managed workspace");
     }
     const assertRuntimeCurrent = () => {
       params.assertCurrent?.();
@@ -165,7 +163,7 @@ export async function createRemoteExecPlacementSandbox(params: {
     assertRuntimeCurrent();
     const openNodeSandboxProcess = params.environments.openNodeSandboxProcess;
     if (!openNodeSandboxProcess) {
-      throw new Error("Remote-exec node sandbox transport is unavailable");
+      throw new Error("Device node sandbox transport is unavailable");
     }
     const binding = {
       environmentId: environment.environmentId,

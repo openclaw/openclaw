@@ -171,7 +171,7 @@ async function startPairedNodeSandbox(options: { timeoutSec?: number } = {}) {
   });
   const transport = getNodeWorkerSupervisorTransport(registry);
   const node = await transport.getCurrentNode(nodeConnection.nodeId);
-  const openDuplex = transport.openDuplex;
+  const openDuplex = transport.openDuplex?.bind(transport);
   if (!node || !openDuplex) {
     throw new Error("paired node proof is unavailable");
   }
@@ -234,7 +234,7 @@ async function startPairedNodeSandbox(options: { timeoutSec?: number } = {}) {
     openWith,
     exec,
     processTool,
-    settled: async () => await Promise.all([...tasks]),
+    settled: async () => await Promise.all(tasks),
   };
 }
 

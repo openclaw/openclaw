@@ -271,14 +271,13 @@ it.each(["current", "revoked"] as const)(
     await fixture.seedActivePlacement("remote-exec");
     const loadStarted = createDeferredCore();
     const releaseLoad = createDeferredCore();
-    const createSandbox =
-      vi.fn<typeof import("./placement-sandbox.js").createRemoteExecPlacementSandbox>();
+    const createSandbox = vi.fn<typeof import("./placement-sandbox.js").createPlacementSandbox>();
     vi.doMock("./placement-sandbox.js", async (importOriginal) => {
       loadStarted.resolve();
       await releaseLoad.promise;
       const actual = await importOriginal<typeof import("./placement-sandbox.js")>();
-      createSandbox.mockImplementation(actual.createRemoteExecPlacementSandbox);
-      return { ...actual, createRemoteExecPlacementSandbox: createSandbox };
+      createSandbox.mockImplementation(actual.createPlacementSandbox);
+      return { ...actual, createPlacementSandbox: createSandbox };
     });
     const environment = {
       ...fixture.attachedEnvironment(),

@@ -56,7 +56,7 @@ export async function runNodeWorkerSandboxExec(params: {
   let run: ManagedRun | undefined;
   const pendingInput: NodeWorkerSandboxExecInputMessage[] = [];
   let unsubscribe = () => {};
-  let outputFailure: unknown;
+  let outputFailure: Error | undefined;
   let sending = Promise.resolve();
   let pendingOutputBytes = 0;
   const onAbort = () => run?.cancel("manual-cancel");
@@ -93,7 +93,7 @@ export async function runNodeWorkerSandboxExec(params: {
             );
           })
           .catch((error: unknown) => {
-            outputFailure ??= error;
+            outputFailure ??= error instanceof Error ? error : new Error(String(error));
             run?.cancel("manual-cancel");
           })
           .finally(() => {

@@ -10,13 +10,12 @@ import type { WorkerTurnLauncherOptions } from "./worker-turn-launcher.types.js"
 
 const loadPlacementSandbox = createLazyRuntimeModule(() => import("./placement-sandbox.js"));
 
-export function isActiveRemoteExecPlacementForSession(
+export function isActiveSandboxPlacementForSession(
   placement: WorkerSessionPlacementRecord | undefined,
   session: Pick<SessionPlacementSandboxParams, "agentId" | "sessionKey">,
 ): placement is Extract<WorkerSessionPlacementRecord, { state: "active" }> {
   return (
     placement?.state === "active" &&
-    placement.executionMode === "remote-exec" &&
     placement.agentId === session.agentId &&
     placement.sessionKey === session.sessionKey
   );
@@ -37,7 +36,7 @@ export async function prepareWorkerTurnSandbox(
     return { sandbox, assertCurrent, [Symbol.dispose]: () => lifetime.dispose() };
   };
   const placement = prepared.placement;
-  if (!isActiveRemoteExecPlacementForSession(placement, params)) {
+  if (!isActiveSandboxPlacementForSession(placement, params)) {
     return retain(null);
   }
   const workspace = await options.resolveWorkspace({
@@ -46,9 +45,9 @@ export async function prepareWorkerTurnSandbox(
     sessionKey: placement.sessionKey,
   });
   prepared.assertCurrent();
-  const { createRemoteExecPlacementSandbox } = await loadPlacementSandbox();
+  const { createPlacementSandbox } = await loadPlacementSandbox();
   prepared.assertCurrent();
-  const sandbox = await createRemoteExecPlacementSandbox({
+  const sandbox = await createPlacementSandbox({
     config: params.config,
     environments: options.environments,
     workspaceDir: workspace.kind === "local" ? workspace.path : placement.remoteWorkspaceDir,

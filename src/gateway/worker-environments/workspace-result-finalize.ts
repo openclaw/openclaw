@@ -24,6 +24,7 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import type { PreparedWorkerComputer } from "./computer-transport.js";
+import { workerInferencePlacement } from "./inference-placement.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
@@ -424,6 +425,11 @@ export async function executeRemoteExecTurn(params: {
   ) {
     throw new Error("Active remote-exec placement does not match its attached environment");
   }
+  if (workerInferencePlacement(environment) === "worker") {
+    throw new Error(
+      'Worker-local inference is no longer available for OpenClaw sessions. Set this profile\'s settings.inference to "gateway", then retry.',
+    );
+  }
   params.assertRunCurrent?.();
   const tunnel = await waitForTurnOperation({
     start: () =>
@@ -514,7 +520,7 @@ export async function executeRemoteExecTurn(params: {
             request.workspace.ownerEpoch !== params.placement.activeOwnerEpoch ||
             request.workspace.workspaceDir !== params.placement.remoteWorkspaceDir ||
             placement?.state !== "active" ||
-            placement.executionMode !== "remote-exec" ||
+            placement.executionMode !== params.placement.executionMode ||
             placement.generation !== params.turnClaim.placementGeneration ||
             placement.sessionKey !== params.placement.sessionKey ||
             placement.agentId !== params.placement.agentId ||

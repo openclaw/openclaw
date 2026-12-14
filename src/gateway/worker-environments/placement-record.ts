@@ -85,12 +85,12 @@ export function sameWorkerSessionTurnClaim(
 }
 
 export function placementTurnOwner(placement: {
-  executionMode: WorkerPlacementExecutionMode;
   environmentId: string;
   activeOwnerEpoch: number;
+  turnClaim?: PersistedTurnClaim | null;
 }): WorkerSessionTurnOwner {
   return {
-    kind: placement.executionMode === "remote-exec" ? "local" : "worker",
+    kind: placement.turnClaim?.owner === "worker" ? "worker" : "local",
     environmentId: placement.environmentId,
     ownerEpoch: placement.activeOwnerEpoch,
   };
@@ -419,10 +419,8 @@ export function assertRecordShape(
     record.state !== "local" &&
     record.state !== "requested" &&
     record.state !== "failed" &&
-    !(
-      record.executionMode === "remote-exec" &&
-      (record.state === "active" || record.state === "draining")
-    )
+    record.state !== "active" &&
+    record.state !== "draining"
   ) {
     throw new Error("Local turn claim requires local, dispatch-barrier, or failed placement");
   }
@@ -463,17 +461,11 @@ export function isCurrentPlacementTurnClaim(
   }
   if (record.state === "active" || record.state === "draining") {
     return (
-      record.executionMode === "remote-exec" &&
       claim.owner.environmentId === record.environmentId &&
       claim.owner.ownerEpoch === record.activeOwnerEpoch
     );
   }
-  if (
-    record.state === "failed" &&
-    record.executionMode === "remote-exec" &&
-    record.environmentId &&
-    record.activeOwnerEpoch !== null
-  ) {
+  if (record.state === "failed" && record.environmentId && record.activeOwnerEpoch !== null) {
     return (
       claim.owner.environmentId === record.environmentId &&
       claim.owner.ownerEpoch === record.activeOwnerEpoch

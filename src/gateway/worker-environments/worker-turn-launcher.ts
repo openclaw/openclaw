@@ -17,7 +17,7 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { StaleWorkerBuildError } from "./admission.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
-import { isCurrentPlacementTurnClaim, sameWorkerSessionTurnClaim } from "./placement-record.js";
+import { isCurrentPlacementTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementRecord, WorkerSessionTurnClaim } from "./placement-store.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 import { ActiveTurnClaimError } from "./placement-turn-claims.js";
@@ -51,16 +51,13 @@ import {
   type ActiveWorkerPlacement,
 } from "./worker-turn-failure.js";
 import type { WorkerTurnLauncherOptions } from "./worker-turn-launcher.types.js";
-import * as workerTurnOwner from "./worker-turn-run-owner.js";
 import { prepareWorkerTurnSandbox } from "./worker-turn-sandbox.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
-const loadWorkerTurnExecution = createLazyRuntimeModule(() => import("./worker-turn-execution.js"));
 const loadRemoteExecTurn = createLazyRuntimeModule(() => import("./workspace-result-finalize.js"));
 const loadRetainedWorkerTurn = createLazyRuntimeModule(() => import("./worker-turn-retained.js"));
 
 export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLauncherOptions) {
-  const activeWorkerTurns = new Map<string, workerTurnOwner.ActiveWorkerTurn>();
   const requiredAdmission = createRequiredWorkerTurnAdmission(options);
   const provider: SessionPlacementAdmissionProvider & {
     prepareSandbox(params: SessionPlacementSandboxParams): Promise<PreparedSessionPlacementSandbox>;
@@ -71,19 +68,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
       resolveWorkerPlacementRuntimeOverride(options.placements, identity),
     assertCompactionSuccessorAllowed: ({ currentTarget }) =>
       assertWorkerPlacementCompactionAllowed(options.placements.get(currentTarget.sessionId)),
-    async recoverTerminalTurn(session, assertCurrent) {
-      const active = activeWorkerTurns.get(session.sessionId);
-      return active &&
-        (!session.sessionKey || active.sessionKey === session.sessionKey) &&
-        (!session.operation || active.operation === session.operation)
-        ? await active.recoverTerminal?.(() => {
-            assertCurrent?.();
-            if (activeWorkerTurns.get(session.sessionId) !== active) {
-              throw new Error("Terminal worker recovery lost its active run owner");
-            }
-          })
-        : undefined;
-    },
     prepareSandbox: (params) => prepareWorkerTurnSandbox(options, params),
     executeLocalTurn: (claim, runLocal, assertCurrent) => {
       requiredAdmission.assertLocalAllowed();
@@ -109,8 +93,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           provider.executeTurn,
         );
       }
-      const previous = activeWorkerTurns.get(claim.sessionId);
-      const reply = await workerTurnOwner.prepareWorkerTurnReplyDelivery(previous, inputTurn);
       const releaseExecution = inputTurn.replyOperation?.retainExecution();
       let releaseUnstartedProbe = inputTurn.releaseUnstartedProbe;
       const runLocal = () => {
@@ -198,7 +180,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           let turnClaim: WorkerSessionTurnClaim;
           let recoveredAdmission = false;
           let admissionReported = false;
-          let userMessagePersisted = inputTurn.suppressNextUserMessagePersistence === true;
           let preparedResultPending: boolean | undefined = Boolean(
             prepared.pendingResult &&
             (prepared.pendingResult.runId !== claim.runId || !current.turnClaim),
@@ -208,7 +189,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             if (routablePlacement.state === "local") {
               return await runLocalTurn();
             }
-            let turn = inputTurn;
+            const turn = inputTurn;
             assertAdmissionCurrent();
             if (
               ["requested", "provisioning", "syncing", "starting"].includes(routablePlacement.state)
@@ -309,7 +290,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 );
               }
             };
-            const remoteExec = placement.executionMode === "remote-exec";
             let admitted: Awaited<ReturnType<typeof claimWorkerTurn>>;
             try {
               admitted = await claimWorkerTurn({
@@ -319,20 +299,13 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 placement,
                 runId: claim.runId,
                 assertCurrent: assertClaimCurrent,
-                isCancellationRequested: (activeClaim) => {
-                  const active = activeWorkerTurns.get(activeClaim.sessionId);
-                  return Boolean(
-                    active?.signal?.aborted &&
-                    sameWorkerSessionTurnClaim(active.claim, activeClaim),
-                  );
-                },
+                isCancellationRequested: () => false,
                 ...(turn.abortSignal ? { signal: turn.abortSignal } : {}),
               });
             } catch (error) {
               const refreshing = error instanceof WorkerRuntimeRefreshPendingError;
               if (!refreshing) {
                 if (
-                  !remoteExec ||
                   !(error instanceof ActiveTurnClaimError) ||
                   !(await hasWorkerResultToSettle(
                     options.placements,
@@ -366,33 +339,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             }
             placement = admitted.placement;
             turnClaim = admitted.turnClaim;
-            let activeWorkerTurn: workerTurnOwner.ActiveWorkerTurn | undefined;
             let handedOff = false;
-            let terminalReceiptRequired = false;
-            let terminalAtMs: number | undefined;
             let workspaceResolutionFailed = false;
             try {
-              if (!remoteExec) {
-                activeWorkerTurn = await workerTurnOwner.createWorkerTurnRunOwner({
-                  placements: options.placements,
-                  claim: turnClaim,
-                  sessionKey: placement.sessionKey,
-                  turn,
-                  isReplyDelivered: reply.isDelivered,
-                  assertCurrent: assertAdmissionCurrent,
-                });
-                activeWorkerTurn.signal.throwIfAborted();
-                turn = {
-                  ...turn,
-                  abortSignal: activeWorkerTurn.signal,
-                  ...(userMessagePersisted ? { suppressNextUserMessagePersistence: true } : {}),
-                  onUserMessagePersisted: (message) => {
-                    userMessagePersisted = true;
-                    inputTurn.onUserMessagePersisted?.(message);
-                  },
-                };
-                activeWorkerTurns.set(turnClaim.sessionId, activeWorkerTurn);
-              }
               using placementReadCleanup = new DisposableStack();
               const placementRead = await options.placements.prepareSessionPlacement(
                 turnClaim.sessionId,
@@ -418,11 +367,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 composeSessionSourceAssertion([assertAdmissionCurrent], readPreparedPlacement),
               );
               assertPreparationCurrent();
-              if (!remoteExec && !admissionReported) {
-                onAdmitted?.();
-                admissionReported = true;
-              }
-              assertPreparationCurrent();
               let workspace: WorkerSessionWorkspace;
               try {
                 workspace = await raceNodeWorkerOperation(
@@ -435,35 +379,22 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 throw error;
               }
               placement = assertPreparationCurrent();
-              const execute = remoteExec
-                ? (await raceNodeWorkerOperation(loadRemoteExecTurn(), turn.abortSignal))
-                    .executeRemoteExecTurn
-                : (await raceNodeWorkerOperation(loadWorkerTurnExecution(), turn.abortSignal))
-                    .executeWorkerTurn;
+              const { executeRemoteExecTurn } = await raceNodeWorkerOperation(
+                loadRemoteExecTurn(),
+                turn.abortSignal,
+              );
               const { withWorkerTurnTranscriptDatabase } =
                 await import("./worker-turn-transcript-target.js");
               assertPreparationCurrent();
               const executionOptions = {
                 environments: options.environments,
-                onHandoff: (custody?: { requiresTerminalReceipt: true }) => {
+                onHandoff: () => {
                   handedOff = true;
-                  if (!remoteExec) {
-                    releaseUnstartedProbe = undefined;
-                  }
-                  terminalReceiptRequired = custody?.requiresTerminalReceipt === true;
-                  activeWorkerTurn?.beginExecution();
                   if (!admissionReported) {
                     onAdmitted?.();
                     admissionReported = true;
                   }
                 },
-                onTerminal: () => {
-                  terminalAtMs = Date.now();
-                },
-                onReply: reply.deliver,
-                ...(activeWorkerTurn
-                  ? { bindToolAuthorityRoute: activeWorkerTurn.bindToolAuthorityRoute }
-                  : {}),
                 placement,
                 placements: options.placements,
                 workspace,
@@ -473,7 +404,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 turn,
                 turnClaim,
                 runLocal,
-                assertRunCurrent: remoteExec ? assertCurrent : assertPreparationCurrent,
+                assertRunCurrent: assertCurrent,
               };
               return await withWorkerTurnTranscriptDatabase(
                 turn,
@@ -482,7 +413,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   prepareAuthority: () => options.placements.prepareTurnClaimAuthority(turnClaim),
                   signal: turn.abortSignal,
                 },
-                () => execute(executionOptions),
+                () => executeRemoteExecTurn(executionOptions),
               );
             } catch (error) {
               if (!handedOff && error instanceof WorkerRunnerUnavailableError) {
@@ -627,15 +558,10 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 error,
                 assertCurrent,
                 turn.abortSignal,
-                handedOff && !remoteExec ? options.persistAbandonedPartial : undefined,
               );
               if (
                 error instanceof WorkerRunnerCapacityError ||
                 (error instanceof WorkerRunnerUnavailableError && !handedOff) ||
-                (!remoteExec &&
-                  handedOff &&
-                  turn.abortSignal?.aborted &&
-                  (!terminalReceiptRequired || terminalAtMs !== undefined)) ||
                 (error instanceof WorkerWorkspaceReconciliationError && !handedOff) ||
                 (error instanceof WorkerTurnExecutionError &&
                   options.placements.validateTurnClaim(turnClaim))
@@ -645,7 +571,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               }
               const settledPlacement = await options.placements.getAsync(turnClaim.sessionId);
               if (
-                (remoteExec || error instanceof WorkerTurnExecutionError) &&
                 settledPlacement?.state === "active" &&
                 settledPlacement.environmentId === placement.environmentId &&
                 settledPlacement.activeOwnerEpoch === placement.activeOwnerEpoch &&
@@ -654,35 +579,17 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 throw error;
               }
               if (handedOff) {
-                const terminalOwner = activeWorkerTurn;
                 await failHandedOffTurn({
                   environments: options.environments,
                   placements: options.placements,
                   placement,
                   turnClaim,
                   error,
-                  terminal:
-                    terminalOwner && terminalAtMs !== undefined
-                      ? {
-                          observedAtMs: terminalAtMs,
-                          registerRecovery: (recover) => {
-                            terminalOwner.recoverTerminal = recover;
-                          },
-                        }
-                      : undefined,
                 });
               } else {
                 await releaseClaimIfOwned(options.placements, turnClaim);
               }
               throw error;
-            } finally {
-              activeWorkerTurn?.dispose();
-              if (
-                activeWorkerTurn &&
-                activeWorkerTurns.get(turnClaim.sessionId) === activeWorkerTurn
-              ) {
-                activeWorkerTurns.delete(turnClaim.sessionId);
-              }
             }
           }
         },
@@ -692,7 +599,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           throw error;
         })
         .finally(() => releaseExecution?.());
-      return await reply.wait(execution);
+      return await execution;
     },
   };
   return provider;

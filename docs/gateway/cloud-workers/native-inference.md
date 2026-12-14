@@ -9,6 +9,12 @@ read_when:
 
 # Worker-local inference
 
+<Warning>
+OpenClaw sessions now run every turn on the Gateway, so a profile with
+`settings.inference: "worker"` refuses new OpenClaw turns. Set it to
+`"gateway"` to keep using the device.
+</Warning>
+
 Worker turns normally proxy model requests through the Gateway. A configured
 paired-device profile can instead select **worker inference**, using the
 same admission, turn claims, local coding tools, transcript commits, live events,
