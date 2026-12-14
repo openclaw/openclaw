@@ -1,8 +1,8 @@
 #!/bin/bash
-# Shared by both installer profiles; only function definitions belong here.
+
 
 can_refresh_stopped_gateway() {
-    # Check mode parses the private install option without running the service installer.
+
     if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
         return 0
     fi
@@ -17,8 +17,8 @@ validate_git_checkout() {
         installer_error "Git install dir exists but is not a git repo: ${repo_dir}. Choose the checkout root containing .git or a new empty directory, then retry."
         return 1
     fi
-    # Git accepts directories and linked-worktree gitfiles. Explicit metadata
-    # prevents an incomplete checkout from borrowing an enclosing repo's HEAD.
+
+
     if git --git-dir="$repo_dir/.git" --work-tree="$repo_dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
         return 0
     fi
@@ -55,7 +55,7 @@ download_file() {
                 -o "$output" "$url"
             return
         fi
-        # Bound connection and transfer stalls without a total download duration.
+
         curl -fsSL --proto '=https' --tlsv1.2 \
             --connect-timeout "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
             --speed-limit 1 --speed-time "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
@@ -302,8 +302,8 @@ run_pnpm() (
         shift 2
     fi
     cd "$repo_dir" || return 1
-    # Pin nested commands and inherited roots only for this child. Corepack's
-    # cold-cache prompt would otherwise wait invisibly in the version probe.
+
+
     env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 PATH="${PNPM_CMD[0]%/*}:$PATH" \
       NPM_CONFIG_WORKSPACE_DIR="$PWD" npm_config_workspace_dir="$PWD" \
       PNPM_CONFIG_LOCKFILE_DIR="$PWD" pnpm_config_lockfile_dir="$PWD" \
@@ -318,8 +318,8 @@ should_prefer_offline_pnpm_install() {
     [[ -z "$configured" || "$configured" == "undefined" || "$configured" == "null" ]]
 }
 
-# Use the configuration scope of the global install, including trusted user and
-# environment settings, without letting the caller's project select a registry.
+
+
 installer_npm_view() {
     installer_npm view "$@" --global --no-json
 }
@@ -327,7 +327,7 @@ installer_npm_view() {
 is_published_npm_version() {
     local value="${1:-}"
     [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]] || return 1
-    # npm parses these suffixes as local files even after "openclaw@".
+
     [[ ! "$(to_lowercase_ascii "$value")" =~ \.(tgz|tar|tar\.gz)$ ]]
 }
 
@@ -383,9 +383,9 @@ probe_git_remote_ref() {
         else
             probe_status=$?
         fi
-        # Exit 2 means an absent ref, not a failed connection or authentication.
+
         (( probe_status != 2 )) || return 2
-        # Git errors can include credential-bearing URLs or HTTP trace headers.
+
         printf '%s\n' "$diagnostic" | sed -E \
             -e 's#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+#[redacted-url]#g' \
             -e 's/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]):.*/\1: [redacted]/g' \
@@ -410,8 +410,8 @@ checkout_git_openclaw_ref() {
 
     [[ -n "$ref" ]] || return 0
 
-    # Full commit IDs pin source bytes, even when a remote ref has the same name.
-    # Bundled/existing checkouts already have the object and need no remote lookup.
+
+
     if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
         if ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "$ref" 2>/dev/null; then
             if ! installer_step "Fetching requested commit" git -C "$repo_dir" fetch --no-tags origin "$ref"; then
@@ -434,7 +434,11 @@ checkout_git_openclaw_ref() {
         fi
         installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
         local checkout_args=(main)
-        [[ -z "$branch_worktree" ]] || checkout_args=(--detach refs/heads/main)
+        if [[ -n "$branch_worktree" ]]; then
+            checkout_args=(--detach refs/heads/main)
+        elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
+            checkout_args=(-b main refs/remotes/origin/main)
+        fi
         installer_step "Checking out main" git -C "$repo_dir" checkout "${checkout_args[@]}"
         if [[ "$GIT_UPDATE" == "1" ]]; then
             if ! original_head="$(git -C "$repo_dir" rev-parse --verify HEAD 2>/dev/null)" ||
@@ -455,8 +459,8 @@ checkout_git_openclaw_ref() {
         return 0
     fi
 
-    # Normalized release selectors prefer immutable tags. A same-name branch
-    # remains a fallback for operator-supplied v-prefixed branch names.
+
+
     if [[ "$ref" == v[0-9]* ]]; then
         namespaces=(tags heads)
     fi
@@ -472,8 +476,8 @@ checkout_git_openclaw_ref() {
             else
                 local tag_depth="" tag_commit=""
                 tag_commit="$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/${ref}" '$2 == ref { direct=$1 } $2 == ref"^{}" { peeled=$1 } END { print peeled ? peeled : direct }')"
-                # Depth can shorten existing history. Only bound new tag commits;
-                # the peeled advertisement also handles annotated tags we lack locally.
+
+
                 if [[ "$(git -C "$repo_dir" rev-parse --is-shallow-repository)" == true ]] &&
                     ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "${tag_commit}^{commit}" 2>/dev/null; then
                     tag_depth="--depth=1"
@@ -571,7 +575,7 @@ publish_git_clone_staging() {
             entries+=("$name")
         fi
     done < <(find "$source" -mindepth 1 -maxdepth 1 -print)
-    # .git moves last, so an interrupted publish never looks like a complete checkout.
+
     [[ -n "$git_entry" ]] && entries+=("$git_entry")
     if (( ${#entries[@]} > 0 )); then
         for name in "${entries[@]}"; do
@@ -622,7 +626,7 @@ clone_git_checkout_transactionally() {
         return "$clone_status"
     fi
 
-    # Git installs provision Node after checkout, so publication must not need it.
+
     if ! publish_git_clone_staging "$staging_dir" "$repo_dir" "$preserve_repo_dir"; then
         installer_clone_error "$repo_dir"
     fi
@@ -640,7 +644,7 @@ repo_pnpm_spec() {
 }
 
 to_lowercase_ascii() {
-    # macOS still ships Bash 3.2, so avoid `${value,,}` here.
+
     printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]'
 }
 

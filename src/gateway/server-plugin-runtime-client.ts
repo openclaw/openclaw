@@ -1,4 +1,3 @@
-// Internal client metadata for trusted in-process plugin runtime calls.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
@@ -171,7 +170,6 @@ export function mergePluginRuntimeClientInternal(
   return {
     ...client,
     ...(scopes ? { connect: { ...client.connect, scopes } } : {}),
-    // Profile publication replaces this prepared projection on the transport owner.
     get preparedSessionProfile() {
       return client.preparedSessionProfile;
     },
@@ -208,9 +206,6 @@ export function resolvePluginSubagentToolsAlsoAllow(params: {
     throw new Error("toolsAlsoAllow requires plugin identity for subagent runs.");
   }
   const registry = getActivePluginRegistry();
-  // A catalog id is the plugin's own only when the catalog marks it plugin-built (as `browser` and
-  // `skill_workshop`) and its manifest declares it. Every other catalog id is a core tool a plugin
-  // may not hand a subagent run, since the grant widens the session's tool profile.
   const declaredTools = new Set(
     (registry?.plugins.find((plugin) => plugin.id === pluginId)?.contracts?.tools ?? []).map(
       (name) => normalizeToolPolicyName(name),
@@ -236,7 +231,6 @@ export function resolvePluginSubagentToolsAlsoAllow(params: {
   }
   return { pluginId, toolNames: requested };
 }
-/** Transfer bounded cleanup without retaining the finished operator invocation. */
 export function runWithOperatorToolGatewayCleanupContext<T>(run: () => T): T {
   const authority = readOperatorToolGatewayAuthority();
   if (!authority) {
@@ -244,8 +238,6 @@ export function runWithOperatorToolGatewayCleanupContext<T>(run: () => T): T {
   }
   authority.signal.throwIfAborted();
   const scope = getPluginRuntimeGatewayRequestScope();
-  // Retain the effective actor and scopes after releasing the invocation;
-  // profile attribution alone does not establish authority.
   const client = createSyntheticPluginRuntimeClient({
     authenticatedUserProfile: authority.authenticatedUserProfile,
     scopes: [...authority.scopes],

@@ -55,8 +55,6 @@ function readCanonicalTableDefinition(sql: string, tableName: string) {
     return undefined;
   }
   const definition = parseSqliteTableDefinition(sql, tableName);
-  // table_info omits generated columns and preserves identifier spelling.
-  // Noncanonical identifiers and unsupported constraint names keep native inspection.
   return [...definition.columns.values()].every((column) => {
     const token = readSqlToken(column, 0);
     return token?.keyword !== "CONSTRAINT" && /^[a-z_][a-z0-9_]*$/u.test(token?.raw ?? "");
@@ -77,7 +75,6 @@ export function readTableColumns(db: EngineConnection, tableName: string): Set<s
   if (isPostgresSqlConnection(db)) {
     const facts = getPostgresPhysicalFacts(db);
     if (!facts) {
-      // A migration or an in-flight peer publication may not have reusable facts.
       // sqlite-allow-raw: Schema inspection uses this transaction's actual catalog.
       const rows = db
         .prepare(`SELECT a.attname AS name FROM pg_catalog.pg_attribute a
@@ -132,7 +129,6 @@ export function readTableColumns(db: EngineConnection, tableName: string): Set<s
   return readLiveSqliteTableColumns(db, tableName);
 }
 
-/** Inspect only failed queries; native unavailability must not become a schema refusal. */
 export function classifySqliteTableReadError(
   db: EngineConnection,
   tableName: string,
@@ -147,16 +143,13 @@ export function classifySqliteTableReadError(
   }
   try {
     const existing = readTableColumns(db, tableName);
-    // An authorizer can suppress PRAGMA results; empty inspection proves no column absence.
     if (existing.size > 0 && columnNames.some((column) => !existing.has(column))) {
       return new SqliteSchemaMismatchError(
         `SQLite table ${tableName} is missing required columns; run openclaw doctor --fix to repair it.`,
         { cause: error },
       );
     }
-  } catch {
-    // Failed diagnosis cannot replace the original native read failure.
-  }
+  } catch {}
   return error;
 }
 
@@ -242,7 +235,6 @@ export function ensureColumn(db: EngineConnection, tableName: string, columnSql:
   if (!columnName || !tableExists(db, tableName) || tableHasColumn(db, tableName, columnName)) {
     return false;
   }
-  // State migrations are additive here; destructive or shape-changing repairs belong in doctor.
   try {
     db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnSql};`);
     return true;
@@ -265,7 +257,6 @@ export function ensureColumn(db: EngineConnection, tableName: string, columnSql:
   }
 }
 
-/** Missing runtime tables are empty only before state grows beyond checkpoint bootstrap. */
 export function hasOpenClawStateTablesBeyondStartupCheckpoint(db: EngineConnection): boolean {
   if (isPostgresSqlConnection(db)) {
     return true;

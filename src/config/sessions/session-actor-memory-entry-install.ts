@@ -12,7 +12,6 @@ import { preserveCreationStamp } from "./session-entry-provenance.js";
 import { resolveSessionWindowCreatedAt } from "./session-window-created-at.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Apply logical-node preservation before selecting the actor's transcript window. */
 export function installSessionActorMemoryEntry(
   state: SessionActorMemoryState,
   entry: SessionEntry,
@@ -54,7 +53,6 @@ export function installSessionActorMemoryEntry(
   } else {
     delete next.profileInvolvement;
   }
-  // Authenticated sources follow this logical node like durable writes; a new node starts without.
   const operatorSources = Object.hasOwn(entry, "operatorSources")
     ? entry.operatorSources
     : previous?.operatorSources;
@@ -63,7 +61,6 @@ export function installSessionActorMemoryEntry(
   } else {
     delete next.operatorSources;
   }
-  // Publication never follows a copied transcript; only its lifecycle owner may select an audience.
   delete next.publicShare;
   delete next.pendingShellCalls;
   if (previous && !sameWindow) {

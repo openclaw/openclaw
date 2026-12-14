@@ -62,7 +62,6 @@ class EngineWorkerStore<
       store = await this.current();
       captured = deserialize(payload);
     }
-    // Never replay a command: a failed worker may have committed before losing its reply.
     return observeDatabaseRequest(this.input ? "postgres" : "sqlite", () =>
       store.execute(captured, options),
     );
@@ -85,7 +84,6 @@ export async function openEngineWorkerStore<Operations extends SqliteWorkerOpera
   options: EngineStoreOptions,
   input: DatabaseEngineInput,
 ): Promise<SqliteWorkerStore<Operations>> {
-  // Explicit family input can precede the process's configured engine selection.
   if (input) {
     getPostgresPool();
   }
@@ -100,7 +98,6 @@ export async function openEngineWorkerStore<Operations extends SqliteWorkerOpera
   return new EngineWorkerStore(captured, input, store);
 }
 
-/** The selected adapter owns the host admission envelope, not a store facade. */
 export async function runEngineStoreOperation<Operations extends SqliteWorkerOperations, T>(
   store: SqliteWorkerStore<Operations>,
   input: DatabaseEngineInput,

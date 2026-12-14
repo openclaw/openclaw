@@ -353,6 +353,11 @@ extension EnvironmentValues {
 /// through the environment, so a health flip or a source-context refresh updates those leaves and
 /// never changes a row's inputs. Equal per owner: the getters read observable state when a leaf
 /// calls them from its body, so each leaf observes only what it reads.
+typealias ChatImageDisplay = @MainActor @Sendable (
+    String,
+    OpenClawChatImageVariant,
+    @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async -> Bool
+
 struct ChatGatewayResources: Equatable {
     let owner: ObjectIdentifier
     /// Media artifacts and widget resources resolve only over a healthy connection.
@@ -370,6 +375,8 @@ struct ChatGatewayResources: Equatable {
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
 
+    var displayImage: ChatImageDisplay?
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
     }
@@ -382,11 +389,7 @@ private struct ChatUserBubbleSurface: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if let peer {
-            OpenClawChatParticipantColors.bubble(hue: peer.hue, scheme: self.colorScheme)
-        } else {
-            OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent)
-        }
+        OpenClawChatTheme.userBubbleSurface(in: self.colorScheme, accent: self.accent, author: self.peer)
     }
 }
 
@@ -589,31 +592,22 @@ enum ChatUserMessageDisclosurePolicy {
     static let collapsedCharacterLimit = 700
 
     static func collapsedPreview(_ text: String) -> String? {
-        var end = Self.stringIndex(atUTF16Offset: min(text.utf16.count, Self.collapsedCharacterLimit), in: text)
-        var lineCount = 1
-        for index in text.indices where index < end {
-            let character = text[index]
-            guard character == "\n" || character == "\r\n" else { continue }
-            if lineCount == Self.collapsedLineLimit {
-                end = index
-                break
+        let units = text.utf16
+        var end = units.startIndex
+        var lines = 1
+        for _ in 0..<Self.collapsedCharacterLimit {
+            guard end < units.endIndex else { return nil }
+            if units[end] == 0x0A {
+                if lines == Self.collapsedLineLimit { break }
+                lines += 1
             }
-            lineCount += 1
+            units.formIndex(after: &end)
         }
         guard end < text.endIndex else { return nil }
-        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func stringIndex(atUTF16Offset offset: Int, in text: String) -> String.Index {
-        var safeOffset = offset
-        while safeOffset > 0 {
-            let utf16Index = text.utf16.index(text.utf16.startIndex, offsetBy: safeOffset)
-            if let index = String.Index(utf16Index, within: text) {
-                return index
-            }
-            safeOffset -= 1
+        while String.Index(end, within: text) == nil {
+            units.formIndex(before: &end)
         }
-        return text.startIndex
+        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -1102,7 +1096,9 @@ extension ChatMessageBubble {
             ForEach(rows.indices, id: \.self) { row in
                 HStack(spacing: gap) {
                     ForEach(rows[row].indices, id: \.self) { index in
-                        self.userAttachmentRow(rows[row][index], tileSide: side)
+                        let photo = rows[row][index]
+                        self.userAttachmentRow(photo, tileSide: side)
+                            .id(ChatUserImageSource.pageID(photo))
                     }
                 }
             }

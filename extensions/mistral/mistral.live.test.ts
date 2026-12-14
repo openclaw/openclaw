@@ -1,4 +1,3 @@
-// Mistral tests cover mistral plugin behavior.
 import {
   normalizeTranscriptForMatch,
   runRealtimeSttLiveTest,
@@ -39,7 +38,6 @@ describeLive("mistral plugin live", () => {
   }, 90_000);
 
   it("streams realtime STT through the registered transcription provider", async () => {
-    // The live key comes from the environment; no saved key is consulted.
     const provider = buildMistralRealtimeTranscriptionProvider({
       createRealtimeTranscriptionWebSocketSession,
       isProviderAuthProfileConfiguredAsync: async () => false,

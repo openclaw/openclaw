@@ -136,28 +136,20 @@ export async function registerAttachCli(program: Command) {
             defaultRuntime.exit(1);
             return;
           }
-          // A grant response can arrive after CLI cancellation. Its custody is
-          // already ours, so unwind through revocation before creating anything.
           signal?.throwIfAborted();
           const config = writeClaudeMcpConfig(grant.mcpConfig);
           cleanupConfig = config.cleanup;
           const claudeArgs = ["--strict-mcp-config", "--mcp-config", config.path];
 
           if (opts.printConfig) {
-            defaultRuntime.log(
-              JSON.stringify(
-                {
-                  sessionKey: grant.sessionKey,
-                  expiresAt,
-                  env: grant.env,
-                  configPath: config.path,
-                  launch: [opts.bin, ...claudeArgs],
-                },
-                null,
-                2,
-              ),
-            );
-            defaultRuntime.log(
+            defaultRuntime.writeJson({
+              sessionKey: grant.sessionKey,
+              expiresAt,
+              env: grant.env,
+              configPath: config.path,
+              launch: [opts.bin, ...claudeArgs],
+            });
+            defaultRuntime.writeStdout(
               `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.`,
             );
             keepGrant = true;
@@ -177,8 +169,6 @@ export async function registerAttachCli(program: Command) {
           const onError = (error: Error) => {
             childError ??= error;
           };
-          // The child shares the foreground terminal group and receives Ctrl+C
-          // itself. Keep the parent alive to revoke its grant, without sending twice.
           const onSigint = () => {};
           const onSigterm = () => {
             if (!childClosed) {
@@ -193,7 +183,6 @@ export async function registerAttachCli(program: Command) {
             process.off("SIGINT", onSigint);
             process.off("SIGTERM", onSigterm);
           };
-          // Node emits close after exit or spawn error and after owned stdio closes.
           const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
             (resolve) => {
               child.once("close", (code, exitSignal) => {

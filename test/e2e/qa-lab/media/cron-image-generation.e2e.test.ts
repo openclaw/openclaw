@@ -87,7 +87,6 @@ describe("cron image generation", () => {
 
     expect(run, gateway.readLogsSince(logMark)).toMatchObject({ status: "ok" });
     expect(imageProvider.requests()).toBe(1);
-    // The run itself receives the finished image as its tool result.
     const requests = await readMockRequests(mock.baseUrl);
     expect(
       requests.some(

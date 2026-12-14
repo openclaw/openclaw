@@ -47,9 +47,29 @@ import { adoptStartedChatRun, reconcileChatRunLifecycle } from "./run-lifecycle.
 beforeEach(installModelPickerLayout);
 
 describe("chat account selection", () => {
+  function account(
+    authProfileId: string,
+    label: string,
+    selected = false,
+  ): UsersListModelAccountsResult["accounts"][number] {
+    return { authProfileId, provider: "openai", label, authType: "oauth", selected };
+  }
+
+  function inventory(
+    accounts: UsersListModelAccountsResult["accounts"],
+    links: UsersListModelAccountsResult["links"] = [],
+  ): UsersListModelAccountsResult {
+    return { profileId: "owner", links, accounts };
+  }
+
   function mountAccountControl(
     request: GatewayRequestHandler,
-    selection: ChatAccountSelection | null,
+    selection: ChatAccountSelection | null = {
+      kind: "personal",
+      label: "Personal workspace",
+      authProfileId: "openai:personal",
+      source: "user",
+    },
     modelAuthStatusResult?: ModelAuthStatusResult,
   ) {
     const container = document.body.appendChild(document.createElement("div"));
@@ -107,39 +127,23 @@ describe("chat account selection", () => {
   }
 
   it("keeps the current chat choice separate from a saved default for new chats", async () => {
-    const request = vi.fn().mockResolvedValue({
-      profileId: "owner",
-      links: [{ provider: "openai", authProfileId: "openai:work", updatedAt: 1 }],
-      accounts: [
-        {
-          authProfileId: "openai:personal",
-          provider: "openai",
-          label: "Personal workspace",
-          authType: "oauth",
-          selected: false,
-        },
-        {
-          authProfileId: "openai:work",
-          provider: "openai",
-          label: "Work workspace",
-          authType: "oauth",
-          selected: true,
-        },
-        {
-          authProfileId: "anthropic:personal",
-          provider: "anthropic",
-          label: "Claude account",
-          authType: "token",
-          selected: true,
-        },
-      ],
-    } satisfies UsersListModelAccountsResult);
-    const view = mountAccountControl(request, {
-      kind: "personal",
-      label: "Personal workspace",
-      authProfileId: "openai:personal",
-      source: "user",
-    });
+    const request = vi.fn().mockResolvedValue(
+      inventory(
+        [
+          account("openai:personal", "Personal workspace"),
+          account("openai:work", "Work workspace", true),
+          {
+            authProfileId: "anthropic:personal",
+            provider: "anthropic",
+            label: "Claude account",
+            authType: "token",
+            selected: true,
+          },
+        ],
+        [{ provider: "openai", authProfileId: "openai:work", updatedAt: 1 }],
+      ),
+    );
+    const view = mountAccountControl(request);
     expect(request).not.toHaveBeenCalled();
     expect(
       view.container
@@ -181,25 +185,8 @@ describe("chat account selection", () => {
     const request = vi
       .fn()
       .mockRejectedValueOnce(new Error("inventory offline"))
-      .mockResolvedValueOnce({
-        profileId: "owner",
-        links: [],
-        accounts: [
-          {
-            authProfileId: "openai:work",
-            provider: "openai",
-            label: "Work workspace",
-            authType: "oauth",
-            selected: true,
-          },
-        ],
-      } satisfies UsersListModelAccountsResult);
-    const view = mountAccountControl(request, {
-      kind: "personal",
-      label: "Personal workspace",
-      authProfileId: "openai:personal",
-      source: "user",
-    });
+      .mockResolvedValueOnce(inventory([account("openai:work", "Work workspace", true)]));
+    const view = mountAccountControl(request);
     view.open();
     await vi.waitFor(() =>
       expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
@@ -220,19 +207,7 @@ describe("chat account selection", () => {
   });
 
   it("shows account names and emails without provider usage", async () => {
-    const request = vi.fn().mockResolvedValue({
-      profileId: "owner",
-      links: [],
-      accounts: [
-        {
-          provider: "openai",
-          authProfileId: "openai:work",
-          label: "Work",
-          authType: "oauth",
-          selected: false,
-        },
-      ],
-    } satisfies UsersListModelAccountsResult);
+    const request = vi.fn().mockResolvedValue(inventory([account("openai:work", "Work")]));
     const view = mountAccountControl(
       request,
       {
@@ -303,19 +278,7 @@ describe("chat account selection", () => {
     });
     view.open();
     view.retire();
-    pending.resolve({
-      profileId: "owner",
-      links: [],
-      accounts: [
-        {
-          authProfileId: "openai:old",
-          provider: "openai",
-          label: "Old connection account",
-          authType: "oauth",
-          selected: false,
-        },
-      ],
-    });
+    pending.resolve(inventory([account("openai:old", "Old connection account")]));
     await pending.promise;
     flush();
     expect(view.container.textContent).not.toContain("Old connection account");
@@ -351,7 +314,6 @@ describe("chat pane composer controls", () => {
     flush();
 
     const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]");
-    // Beside the OpenAI mark the visible name drops "GPT"; the accessible name stays full.
     expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
     expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
       "5.6 Sol",
@@ -466,6 +428,7 @@ describe("chat pane composer controls", () => {
   );
 
   it("patches a rootless session, clears to default, and locks full access", async () => {
+    await import("./components/chat-permission-picker-content.tsx");
     const container = document.createElement("div");
     document.body.append(container);
     const selectedSession: GatewaySessionRow = {
@@ -831,7 +794,6 @@ describe("chat pane model controls", () => {
       },
     ];
     observe("next-run", "fallback", 10);
-    // A delayed event can carry the latest session projection but an older emitter ID.
     observe("replacement-run", "fallback", 10);
     expect(draw()).toContain("Primary");
     adoptStartedChatRun(state, "next-run", 11);

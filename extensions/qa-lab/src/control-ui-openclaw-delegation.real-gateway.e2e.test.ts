@@ -77,7 +77,6 @@ function observeEvents(page: Page, gatewayUrl: string, sessionKey: string, activ
     if (new URL(socket.url()).origin !== new URL(gatewayUrl).origin) {
       return;
     }
-    // Reload overlaps sockets; the approval case observes only the replacement connection.
     activeUiSocket = socket;
     socket.on("framereceived", ({ payload }) => {
       if (activeOnly && socket !== activeUiSocket) {
@@ -280,7 +279,31 @@ suite.define(() => {
           observer.observe(document.body, { childList: true, subtree: true });
         });
 
-        await approvalCard.getByRole("button", { name: "Allow once" }).click();
+        expect(
+          await approvalCard.getByRole("button", { name: /^(Allow once|Always allow)$/u }).count(),
+        ).toBe(0);
+        const approvalId = await approvalCard.getAttribute("data-approval-id");
+        const reviewLink = approvalCard.getByRole("link", { name: "Review change", exact: true });
+        const reviewUrl = await reviewLink.evaluate((link: HTMLAnchorElement) => link.href);
+        const reviewPage = await page.context().newPage();
+        try {
+          await authenticateControlUi(reviewPage, gateway);
+          await reviewPage.goto(reviewUrl);
+          const evidence = reviewPage.locator("[data-system-agent-evidence]");
+          await evidence.waitFor();
+          const description = await evidence.textContent();
+          expect(description).toMatch(/^set config logging\.level to "info"(?:\n|$)/u);
+          expect(await gateway.call("openclaw.approval.list", {})).toEqual([
+            expect.objectContaining({
+              id: approvalId,
+              request: expect.objectContaining({ description }),
+            }),
+          ]);
+          await reviewPage.getByRole("button", { name: "Allow once", exact: true }).click();
+          await reviewPage.getByRole("heading", { name: "Approved here", exact: true }).waitFor();
+        } finally {
+          await reviewPage.close();
+        }
         await expect.poll(() => approvalCard.count()).toBe(0);
         await expect.poll(finals, { timeout: 60_000 }).toBe(1);
         expect(eventSequence).toEqual([
@@ -337,7 +360,6 @@ const fullAccessSuite = createControlUiE2eSuite({
   resources: {
     retainedState: () => fullAccessRuntime?.gateway.tempRoot,
     run: async (signal) => {
-      // Suite logs span both cases; per-case artifact directories rotate before each test.
       fullAccessProofDir = fullAccessSuite.artifactDir;
       signal.throwIfAborted();
       fullAccessRuntime = await startGateway(fullAccessOwner, fullAccessSuite.server.baseUrl);
@@ -359,7 +381,6 @@ fullAccessSuite.define(() => {
           const proofDir = fullAccessSuite.artifactDir;
           const gateway = fullAccessRuntime.gateway;
           if (fullAccessGatewayUsed) {
-            // The previous turn finished; reset only its persisted logging change.
             const current = await gateway.call("config.get", {});
             if (!isRecord(current) || typeof current.hash !== "string") {
               throw new Error("Gateway did not return a config revision");
@@ -420,13 +441,11 @@ fullAccessSuite.define(() => {
             if (typeof finalEntryId !== "string") {
               throw new Error("chat.history returned no persisted assistant entry id");
             }
-            // History replaces the live final and its work-group key. Expand the persisted row.
             await page.locator(`.chat-bubble[data-entry-id="${finalEntryId}"]`).waitFor();
             const appliedResult = await expandResult(page, true);
             await appliedResult.scrollIntoViewIfNeeded();
             expect(await page.locator(".chat-inline-approval [data-approval-id]").count()).toBe(0);
             await captureControlUi(page, proofDir, "02-applied.png");
-            // Keep public proof independent of runtime tokens, paths, model metadata, and run ids.
             await writeControlUiVerdict(proofDir, {
               mode,
               initialLoggingLevel: "debug",
@@ -443,7 +462,6 @@ fullAccessSuite.define(() => {
           if (completed && !context.signal.aborted) {
             return;
           }
-          // Failed or cancelled cases close admission before another case can reuse state.
           await stopFullAccess(`Full Access cleanup failed (${mode})`);
         },
       });

@@ -21,6 +21,7 @@ import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
+import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
 import {
   buildCompactionActivityItem,
   buildLiveCompactionActivity,
@@ -49,6 +50,7 @@ import {
   attachCanvasToTurn,
   canvasAssistantItemKey,
   collectCanvasTurns,
+  omitOwnedCanvasPreviews,
   reconcileLiveCanvasPreviews,
 } from "./chat-thread-canvas.ts";
 import { groupChatDisplayItems, prepareChatStreamOnset } from "./chat-thread-display.ts";
@@ -123,9 +125,6 @@ export function buildChatItems(
     if (progress) {
       return progress;
     }
-    // A run that handed off has ended, but its live rows stay until the next
-    // run starts. The status that follows must not take that run's identity or
-    // count from its first tool call.
     const handedOff = props.runId ? undefined : pendingSessionsYield(props.messages)?.runId;
     progress = resolveWorkingProgress(
       props.sessionKey,
@@ -138,19 +137,16 @@ export function buildChatItems(
     );
     return progress;
   };
-  // Retention and live status share the same explicit or inferred run ownership.
   const activeCommentaryRunId =
     mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
       ? normalizeOptionalString(resolveProgress().runId)
       : undefined;
-  const history = displayChatHistory(props);
+  const history = facts?.history ?? displayChatHistory(props);
   if (facts) {
     facts.history = history;
   }
   const matchSource = props.searchOpen ? props.searchQuery?.matches : undefined;
   const searchFiltering = Boolean(matchSource);
-  // Canvas lookahead and row filtering share one result per source in this build.
-  // Derived inline/canvas messages have their own identity and search text.
   const searchMatches = searchFiltering ? new Map<unknown, boolean>() : undefined;
   const matchesSearch = (message: unknown) => {
     if (!searchMatches || !matchSource) {
@@ -224,9 +220,10 @@ export function buildChatItems(
     }
     const fallback = readModelFallbackNotice(msg);
     if (fallback) {
-      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}`;
+      const speed =
+        fallback.phase === "restored" ? fallbackSpeedLabel(fallback.requestedFastMode) : undefined;
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${speed ?? ""}`;
       if (transition === lastModelTransition) {
-        // Preserve separate command rows without repeating their intervening status.
         items.push(buildActivityBoundary(item));
         continue;
       }
@@ -241,13 +238,17 @@ export function buildChatItems(
             : "chat.composer.modelFallbackEvent",
           { from: fallback.fromModel, to: fallback.toModel },
         ),
-        ...(fallback.reason
-          ? {
-              description: t("chat.composer.fallbackReason", {
-                reason: fallback.reason.replace(/_/g, " "),
-              }),
-            }
-          : {}),
+        description:
+          [
+            speed,
+            fallback.reason
+              ? t("chat.composer.fallbackReason", {
+                  reason: fallback.reason.replace(/_/g, " "),
+                })
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · ") || undefined,
         timestamp: rawMessageTimestamp(msg) ?? Date.now(),
       });
       continue;
@@ -311,14 +312,25 @@ export function buildChatItems(
         }
       }
     }
-    const matchingCanvas =
+    let matchingCanvas =
       persistedCanvasSource &&
       canvasTurns[i]!.previews.find(({ preview }) =>
         canvasPreviewsMatch(preview, persistedCanvasSource.preview),
       );
+    const appViewId = persistedCanvasSource?.preview.mcpApp?.viewId;
+    if (
+      appViewId &&
+      matchingCanvas?.preview.mcpApp?.viewId === appViewId &&
+      matchingCanvas.index > i &&
+      !searchFiltering
+    ) {
+      matchingCanvas.item.message = omitOwnedCanvasPreviews(
+        matchingCanvas.item.message,
+        (preview) => preview.viewId === appViewId,
+      );
+      matchingCanvas = undefined;
+    }
     if (persistedCanvasSource && matchingCanvas) {
-      // Enrich the owned display row, including a later assistant shortcode,
-      // without changing transcript input or introducing a second widget card.
       matchingCanvas.item.message = appendCanvasBlockToAssistantMessage(
         matchingCanvas.item.message,
         persistedCanvasSource.preview,
@@ -347,13 +359,11 @@ export function buildChatItems(
       !(raw.role === "assistant" && extractTextCached(msg)?.trim()) &&
       !hasHandoffToolCall(msg) &&
       !actionRequiredInMessage(msg) &&
-      // A resumed run's first row keeps its Resumed rule; its hidden tools render nothing.
       !readProjectedContinuation(msg);
     if (!hideTool && (hasRenderableNormalizedMessage(msg, normalized) || role === "assistant")) {
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    // The result's visible output follows its tool, even when the tool itself is hidden.
     for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
       facts?.firsts.set(inline.key, msg);
       hideSearchMiss(inline.message, inline.key);
@@ -361,7 +371,6 @@ export function buildChatItems(
     }
   }
   let streamOnset: Extract<ChatItem, { kind: "stream" }> | undefined;
-  // History probes must not adopt inputs, resolve timing, or retire live progress.
   if (mode === "history") {
     const hidden = hiddenKeys.size > 0 ? hiddenKeys : undefined;
     return groupChatDisplayItems(props, placeAutomationCardsAtTurnEnd(items), hidden, facts);
@@ -396,6 +405,9 @@ export function buildChatItems(
   const boundToPendingInputs = (
     bounds: TurnInsertionBounds | null | undefined,
   ): TurnInsertionBounds | undefined => {
+    if (pendingKeys.size === 0) {
+      return bounds ?? undefined;
+    }
     const { minimum, maximum } = insertionIndexesForBounds(items, bounds ?? undefined);
     const pending = items.find(
       (item, index) => index >= minimum && index < maximum && pendingKeys.has(item.key),
@@ -426,8 +438,6 @@ export function buildChatItems(
     const inputKey =
       preview.preview.render === "input" ? preview.preview.viewId : preview.preview.inputViewId;
     if (inputKey && !searchFiltering) {
-      // The pending tool can still be introduced by the live tail. After its
-      // result arrives, place the widget with the call rather than later prose.
       const widget: ChatProjection = {
         item: {
           kind: "message",
@@ -457,8 +467,6 @@ export function buildChatItems(
   for (const tool of toolItems) {
     toolLookup.add(tool.runId, tool.callId, tool.projection);
   }
-  // Empty user rows may have disappeared since canvas placement. Preserve the
-  // earlier current-turn fallback, but resolve exact bounds over rendered rows.
   let projectionRunBounds: ReturnType<typeof createRunTurnLookup> | undefined;
   const resolveProjectionBounds = (
     runId: unknown,
@@ -471,7 +479,6 @@ export function buildChatItems(
         afterUserSendId,
       ),
     );
-  // Keep itemless progress separate without duplicating an already recorded completion.
   if (
     liveCompaction &&
     !hasPersistedCompaction &&
@@ -516,7 +523,6 @@ export function buildChatItems(
     projections,
     resolveProjectionBounds,
   );
-  // Durable invocation order wins over browser and Gateway timestamps.
   const recordedToolKey =
     completedWidgets.length > 0 || keyedSegments.some((segment) => segment.toolCallId)
       ? createRecordedToolKeyLookup(historyItems)
@@ -574,8 +580,6 @@ export function buildChatItems(
     }
   }
 
-  // Resolved questions and live notices arrive outside chat.history. Use its reset
-  // marker to keep them scoped to the current transcript, including on recovery.
   const resetAt = latestResetAt;
   const questionPrompts =
     resetAt === undefined
@@ -598,8 +602,6 @@ export function buildChatItems(
         continue;
       }
       const receipt = reasoning.receipt;
-      // Provider timestamps may precede the first token. The receipt keeps
-      // a stream-mode preview before its exact durable tool/answer row.
       const persisted = receipt?.persisted
         ? historyItems.find(({ message }) => {
             const identity = readChatThreadMessageIdentity(message);
@@ -621,16 +623,12 @@ export function buildChatItems(
     }
   }
 
-  // Unowned projections keep their user-turn floor despite clock skew;
-  // identified live tools stay in the canonical invocation's interval.
   applyPersistedToolInvocationBounds(
     items,
     toolItems.map((tool) => tool.projection),
   );
   for (const tool of toolItems) {
     const views = pluginInlineViewItems(tool.projection.item, inlineInvocations);
-    // Timestamp insertion is stable on ties. Queue each view beside its own tool,
-    // rather than after every simultaneous invocation.
     let index =
       props.showToolCalls && views.length
         ? projections.indexOf(tool.projection) + 1
@@ -651,7 +649,6 @@ export function buildChatItems(
       const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
       const index = items.findIndex((item) => item.key === invocationKey);
       if (index >= minimum && index < maximum) {
-        // The live frame may precede the saved row's timestamp, but not its prose.
         bounds = { ...bounds, afterKey: invocationKey };
       }
     }
@@ -659,17 +656,12 @@ export function buildChatItems(
   }
   insertChatItemsByTimestamp(items, projections);
 
-  // The active claw is telemetry, not a placeholder: it stays through visible
-  // assistant text and tool cards until the run settles. The initial-load
-  // skeleton still owns an otherwise empty thread, but not an active stream.
   const hasContentBeforeProgress = items.length > 0;
   if (facts) {
     facts.hasContentBeforeProgress = hasContentBeforeProgress;
   }
   const initialHistoryLoad =
     props.stream === null && props.loading === true && !hasContentBeforeProgress;
-  // A non-null empty stream is the acknowledgement bridge before runWorking
-  // catches up.
   const hasEmptyLiveStream = props.stream !== null && props.stream.trim().length === 0;
   const showWorkingIndicator =
     !props.runFinalizing &&
@@ -697,7 +689,6 @@ export function buildChatItems(
   ) {
     const liveProgress = resolveProgress();
     const liveRunId = props.runId ?? props.reasoning?.runId ?? liveProgress.runId;
-    // Unsaved answer text follows accepted steers at the run's live tail.
     appendActiveRunItem(items, activeTurnBounds, {
       kind: "stream",
       key: liveProgress.key,
@@ -723,7 +714,6 @@ export function buildChatItems(
       startedAt: workingProgress.startedAt,
       ...optionalRunIdentity(workingRunId),
     };
-    // A cached onset uses the indicator slot; with widgets there, rebuild on the first token.
     if (
       facts &&
       !activeReasoning &&
@@ -735,8 +725,6 @@ export function buildChatItems(
     }
     appendActiveRunItem(items, activeTurnBounds, indicator);
   } else if (props.subagentWait && !initialHistoryLoad) {
-    // The handoff ended the parent's run, not its work. Carrying that run's
-    // identity keeps the claw in the same frame instead of opening another row.
     appendActiveRunItem(items, activeTurnBounds, {
       kind: "reading-indicator",
       key: `waiting-subagents:${props.sessionKey}`,
@@ -745,9 +733,6 @@ export function buildChatItems(
       runId: props.subagentWait.runId,
     });
   }
-  // Place output against the complete transcript before search hides any rows.
-  // Pending/local inputs contribute people and turn boundaries just like history;
-  // queued future inputs must remain after the live output they do not own.
   const hidden = hiddenKeys.size > 0 ? hiddenKeys : undefined;
   items = placeAutomationCardsAtTurnEnd(reconcileLiveCanvasPreviews(items, hiddenKeys));
   return groupChatDisplayItems(props, items, hidden, facts, streamOnset);

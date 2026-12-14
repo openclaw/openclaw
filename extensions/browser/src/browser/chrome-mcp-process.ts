@@ -1,4 +1,3 @@
-// Tracks and terminates the exact subprocess tree owned by a Chrome MCP session.
 import fs from "node:fs/promises";
 import { setTimeout as sleepTimeout } from "node:timers/promises";
 import type { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -34,15 +33,23 @@ async function listChromeMcpLinuxProcesses(): Promise<ChromeMcpProcessSnapshot[]
     .filter((name) => /^\d+$/.test(name))
     .map((name) => Number.parseInt(name, 10));
   const rows: ChromeMcpProcessSnapshot[] = [];
+  const buffer = Buffer.allocUnsafe(4096);
   for (const pid of pids) {
     try {
-      const row = parseChromeMcpLinuxStat(pid, await fs.readFile(`/proc/${pid}/stat`, "utf8"));
+      const file = await fs.open(`/proc/${pid}/stat`, "r");
+      let row: ChromeMcpProcessSnapshot | null = null;
+      try {
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+        if (bytesRead < buffer.length) {
+          row = parseChromeMcpLinuxStat(pid, buffer.toString("utf8", 0, bytesRead));
+        }
+      } finally {
+        await file.close();
+      }
       if (row) {
         rows.push(row);
       }
-    } catch {
-      // Exited or inaccessible processes are absent from this snapshot.
-    }
+    } catch {}
   }
   return rows;
 }
@@ -98,8 +105,6 @@ async function listChromeMcpPlatformProcesses(): Promise<ChromeMcpProcessSnapsho
     if (windows) {
       return parseChromeMcpDelimitedProcessList(stdout, platform);
     }
-    // lstart is a fixed 24-byte C-locale field. Command shares the same row so
-    // PID reuse within its one-second resolution cannot match another executable.
     return parseChromeMcpUnixProcessList(stdout, platform);
   } catch (err) {
     throw new ChromeMcpProcessSnapshotError(
@@ -161,7 +166,6 @@ export async function refreshChromeMcpCleanupProcess(session: ChromeMcpSession):
       return;
     }
     const snapshots = await listChromeMcpPlatformProcesses();
-    // A catalog reply can start a final census while transport cleanup is already waiting for exit.
     if (session.processCleanup?.status === "closed") {
       return;
     }
@@ -192,7 +196,6 @@ export async function refreshChromeMcpCleanupProcess(session: ChromeMcpSession):
   try {
     await refresh;
   } catch (err) {
-    // Capture can fail during start, before cleanup runs or the SDK loses its PID.
     if (session.processCleanup?.status !== "closed") {
       const target = cleanupTarget(state);
       session.processCleanup = { status: "uncertain", ...(target ? { target } : {}) };
@@ -228,8 +231,6 @@ async function terminateChromeMcpProcessTree(
 
   const targets = [...target.descendants.toReversed(), target.root];
   let surviving = await currentChromeMcpProcesses(targets);
-  // A fresh absence proof ends cleanup; snapshots from before awaited shutdown
-  // must never authorize signals against a recycled PID.
   if (surviving.length === 0) {
     return;
   }
@@ -237,12 +238,10 @@ async function terminateChromeMcpProcessTree(
   const windows = process.platform === "win32";
   for (const secondPass of [false, true]) {
     if (windows) {
-      // Taskkill the root tree first, then any retained descendants it missed.
       const candidates = secondPass
         ? surviving.filter(({ pid }) => pid !== target.root.pid)
         : surviving.filter(({ pid }) => pid === target.root.pid).slice(0, 1);
       for (const owned of candidates) {
-        // An earlier awaited taskkill can recycle the next descendant's PID.
         if (secondPass && (await currentChromeMcpProcesses([owned])).length === 0) {
           continue;
         }
@@ -256,9 +255,7 @@ async function terminateChromeMcpProcessTree(
       for (const owned of surviving) {
         try {
           process.kill(owned.pid, secondPass ? "SIGKILL" : "SIGTERM");
-        } catch {
-          // An owned process can exit after its identity was revalidated.
-        }
+        } catch {}
       }
     }
     await sleepTimeout(CHROME_MCP_PROCESS_EXIT_GRACE_MS);
@@ -292,8 +289,6 @@ export async function closeChromeMcpSessionHandle(session: ChromeMcpSession): Pr
   if (terminateFirst) {
     await attempt(async () => await terminateChromeMcpProcessTree(target));
   }
-  // MCP SDK owns the exact spawned ChildProcess; always close it even when
-  // descendant discovery or platform tree cleanup fails.
   await attempt(async () => await session.closeTransport());
   if (!terminateFirst) {
     await attempt(async () => await terminateChromeMcpProcessTree(target));

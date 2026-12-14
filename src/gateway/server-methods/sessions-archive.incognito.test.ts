@@ -38,7 +38,6 @@ beforeAll(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
   setRuntimeConfigSnapshot(cfg);
   storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env });
-  // The Gateway admits shared lifecycle state before serving an actor's human turn.
   await readAgentDeletionJournalStatusInWorker("main");
 });
 beforeEach(() => {

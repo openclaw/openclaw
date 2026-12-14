@@ -1,4 +1,3 @@
-// Mattermost tests cover interactions plugin behavior.
 import { createHmac } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import {
@@ -99,8 +98,6 @@ function verifyInteractionToken(
   return generateInteractionToken(context, accountId) === token;
 }
 
-// ── HMAC token management ────────────────────────────────────────────
-
 describe("setInteractionSecret / getInteractionSecret", () => {
   beforeEach(() => {
     setInteractionSecret("default", "test-bot-token");
@@ -119,8 +116,6 @@ describe("setInteractionSecret / getInteractionSecret", () => {
     );
   });
 });
-
-// ── Token generation / verification ──────────────────────────────────
 
 describe("generateInteractionToken / verifyInteractionToken", () => {
   beforeEach(() => {
@@ -220,8 +215,6 @@ describe("resolveInteractionCallbackUrl", () => {
     expect(url).toBe("http://[::1]:9999/mattermost/interactions/acct");
   });
 });
-
-// ── buildButtonProps attachments ────────────────────────────────────
 
 describe("buildButtonProps attachments", () => {
   beforeEach(() => {
@@ -671,8 +664,6 @@ describe("createMattermostInteractionHandler", () => {
 });
 
 describe("createMattermostInteractionHandler body limits", () => {
-  // The 10s read deadline makes the sibling 408 case too slow to drive here; slash-http
-  // and Synology Chat cover that half of the same branch.
   it("delivers 413 for an over-limit callback body and then closes the connection", async () => {
     const handleInteraction = vi.fn();
     const handler = createMattermostInteractionHandler({
@@ -686,7 +677,6 @@ describe("createMattermostInteractionHandler body limits", () => {
     try {
       const port = await listenOnLoopback(server);
 
-      // Declared and sent in one write: the shape whose rejection used to race the flush.
       const result = await postRawWebhook({
         url: `http://127.0.0.1:${port}/mattermost/interactions`,
         body: "x".repeat(64 * 1024 + 1),

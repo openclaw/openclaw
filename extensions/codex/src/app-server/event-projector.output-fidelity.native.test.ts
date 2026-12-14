@@ -17,7 +17,6 @@ import {
 vi.unmock("node:child_process");
 afterEach(() => vi.unstubAllEnvs());
 
-// Codex truncates history separately from raw events; compare the next HTTP request.
 it(
   "preserves the complete native exec response through the next provider request",
   { timeout: 75_000 },
@@ -83,7 +82,6 @@ it(
       nativeProviderConfig(
         "output-fidelity-fixture",
         port,
-        // Output fidelity, not sandboxing; preserve the explicit history budget.
         [
           'sandbox_mode="danger-full-access"',
           "allow_login_shell=false",
@@ -144,7 +142,6 @@ it(
       ),
       "native command execution",
     );
-    // Late-subscriber completion aggregates can be null; compare buffered output below.
     expect(command).toMatchObject({ status: "completed", exitCode: 0 });
     expect(output).toContain("Process exited with code 0\n");
     expect(output).toContain("Output:\n");
@@ -159,7 +156,6 @@ it(
       ),
       "result in actual next provider request",
     );
-    // Equality applies to exec_command at this budget, not all history truncation.
     expect(nextResult.output).toBe(output);
   },
 );

@@ -188,7 +188,10 @@ it("rejects queueing when detached admission is already closed", async () => {
     { deviceId: "closed-admission-device", role: "operator" },
     () => true,
   );
-  const commitGuard = resolveCronMutationCommitGuard(null, context, undefined, {
+  const commitGuard = resolveCronMutationCommitGuard({
+    req: { type: "req", id: "closed-admission", method: "cron.run" },
+    client: null,
+    context,
     hasCurrentClientAuthority: caller.isCurrent,
   });
   const completion = createCronMutationCompletion("cron.run");
@@ -463,7 +466,6 @@ it.each(["removed", "disabled"] as const)(
         }).entries,
         expected,
       );
-      // Terminal history can precede the separate execution-receipt write.
       await vi.waitFor(() => {
         expect(latestRunReceipt(state.deps.storePath, job.id)).toEqual({
           status: "error",
@@ -521,7 +523,6 @@ it("#102238 waits for a disabled run to abort before a re-enabled timer tick", a
   const firstAbortSignal = await firstRunStarted.promise;
   expect(isCronJobActive(job.id)).toBe(true);
 
-  // The early manual run is still active when its separate scheduled occurrence becomes due.
   now = scheduledAt;
   await update(state, job.id, { enabled: false });
   expect(firstAbortSignal.aborted).toBe(true);

@@ -41,6 +41,8 @@ type ThreadRoutes = {
 };
 
 type Owner = {
+  assertCurrent: () => void;
+  isMemoryConfigured: () => boolean;
   closed: boolean;
   memoryConfigured: boolean;
   routes: Map<string, Promise<CodexInferenceProxy>>;
@@ -52,7 +54,6 @@ type Owner = {
   authRoute?: "apiKey" | "chatgpt";
   oauth?: CodexResponsesOAuth;
 };
-// Shared clients survive duplicate module loads; their inference ownership must too.
 const owners = defineCodexBuildState(
   "openclaw.codexAppServerInferenceOwners",
   () => new WeakMap<CodexAppServerClient, Owner>(),
@@ -60,7 +61,6 @@ const owners = defineCodexBuildState(
 const MAX_ROUTES = 8;
 const MAX_THREADS = 256;
 
-/** Only managed native stdio startup calls this; locality or metadata cannot opt a client in. */
 export function ownCodexInferenceClient(
   client: CodexAppServerClient,
   startOptions: Pick<CodexAppServerStartOptions, "env" | "clearEnv"> = {},
@@ -69,8 +69,6 @@ export function ownCodexInferenceClient(
   if (owners.has(client)) {
     return;
   }
-  // The native transport owns custom trust roots and per-process proxy choices.
-  // Leave those profiles native until the relay can preserve the same transport.
   if (!supportsInferenceEnvironment(resolveCodexAppServerSpawnEnv(startOptions))) {
     if (oauth) {
       throw new Error(
@@ -80,6 +78,12 @@ export function ownCodexInferenceClient(
     return;
   }
   const owner: Owner = {
+    assertCurrent: () => {
+      if (owner.closed || owners.get(client) !== owner) {
+        throw new Error("Codex inference route ownership changed; reconnect before retrying");
+      }
+    },
+    isMemoryConfigured: () => owner.memoryConfigured,
     closed: false,
     memoryConfigured: false,
     routes: new Map(),
@@ -102,7 +106,6 @@ export function ownCodexInferenceClient(
   };
   client.addCloseHandler(close);
   client.addNotificationHandler((notification) => {
-    // Unsubscribe releases the subscription, but native configuration stays loaded until teardown.
     if (
       (notification.method === "thread/closed" ||
         notification.method === "thread/archived" ||
@@ -122,7 +125,6 @@ export function ownCodexInferenceClient(
         : mode === "chatgpt" || mode === "chatgptAuthTokens"
           ? "chatgpt"
           : undefined;
-    // Token rotation on the same native route is transparent. Account-mode changes are not.
     if (route !== owner.authRoute) {
       close();
     }
@@ -133,7 +135,6 @@ async function prepareCodexInferenceRoute(params: {
   client: CodexAppServerClient;
   cwd: string;
   modelProvider?: string;
-  /** Exact model for a bounded private native request. */
   boundedModel?: string;
   config?: JsonObject;
   effectiveConfig?: CodexConfigReadResponse;
@@ -148,11 +149,7 @@ async function prepareCodexInferenceRoute(params: {
   if (!owner) {
     return undefined;
   }
-  const assertClient = () => {
-    if (owner.closed || owners.get(client) !== owner) {
-      throw new Error("Codex inference route ownership changed; reconnect before retrying");
-    }
-  };
+  const assertClient = owner.assertCurrent;
   const assertCurrent = () => {
     assertClient();
     params.signal?.throwIfAborted();
@@ -214,16 +211,12 @@ async function prepareCodexInferenceRoute(params: {
         hasProviderAws(snapshot.config, provider) ||
         (wireApi != null && wireApi !== "responses")))
   ) {
-    // Native built-ins ignore ordinary provider overrides; SigV4 also signs the URL/body.
     return unsupported();
   }
-  // Native system-proxy routing owns its transport, including loopback bypass.
-  // Leave that profile intact instead of proxying its private inference IPC.
   const systemProxy = feature("respect_system_proxy");
   if (systemProxy === true) {
     return unsupported();
   }
-  // Pinned native merges built-ins first: model_providers.openai never replaces OpenAI.
   const configured = customProvider
     ? providerField("base_url")
     : (params.config?.openai_base_url ?? snapshot.config.openai_base_url);
@@ -236,7 +229,6 @@ async function prepareCodexInferenceRoute(params: {
   ) {
     return unsupported();
   }
-  // The relay preserves the selected Responses provider, including its auth and query fields.
   if (configured) {
     let target: URL;
     try {
@@ -290,8 +282,6 @@ async function prepareCodexInferenceRoute(params: {
   if (!customProvider && type !== "apiKey" && type !== "chatgpt") {
     return unsupported();
   }
-  // Pinned native ModelProviderInfo::to_api_provider uses these defaults only without an override.
-  // chatgpt_base_url owns other native services; it is not the model-provider base URL.
   const target = new URL(
     configured ||
       (type === "apiKey" ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api/codex"),
@@ -301,7 +291,6 @@ async function prepareCodexInferenceRoute(params: {
   if (isBlockedHostnameOrIp(target.hostname)) {
     return unsupported();
   }
-  // Native 0.154 also recognizes Azure by URL substrings; loopback must preserve that fact.
   const nativeBaseUrl = typeof configured === "string" ? configured.toLowerCase() : target.href;
   const preserveAzureUrlFeatures =
     (typeof nativeProviderName === "string" && nativeProviderName.toLowerCase() === "azure") ||
@@ -335,8 +324,6 @@ async function prepareCodexInferenceRoute(params: {
     if (type === "apiKey" || type === "chatgpt") {
       owner.authRoute = type;
     }
-    // A configured native startup service may outlive the foreground that created its thread.
-    // generate_memories controls new thread recording, not processing of eligible prior history.
     owner.memoryConfigured ||= memoryFeature === true;
     let pending = owner.routes.get(key);
     if (!pending) {
@@ -376,7 +363,7 @@ async function prepareCodexInferenceRoute(params: {
                   provider,
                   modelPolicyEnforced,
                   assertCurrent: assertClient,
-                  memoryConfigured: () => owner.memoryConfigured,
+                  memoryConfigured: owner.isMemoryConfigured,
                   captureModelSource: native.codexNativeSubagentMonitorRuntime.captureModelSource,
                   resolveModelThreadId:
                     native.codexNativeSubagentMonitorRuntime.resolveModelThreadId,
@@ -384,10 +371,8 @@ async function prepareCodexInferenceRoute(params: {
           });
         },
       );
-      // Keep a failed route failed for this physical client; never fall back to unmodified inference.
       owner.routes.set(key, pending);
     }
-    // The admission publishes only the pending route, never awaits its startup.
     return { pending };
   };
   const prepared = params.authority
@@ -409,7 +394,6 @@ async function prepareCodexInferenceRoute(params: {
   return params.authority ? await params.authority.withCurrent(publish) : publish();
 }
 
-/** Prepare a managed thread without changing an attached or unsupported native profile. */
 export async function prepareCodexInferenceThreadConfig(params: {
   client: CodexAppServerClient;
   binding: CodexAppServerThreadBinding | undefined;
@@ -417,14 +401,10 @@ export async function prepareCodexInferenceThreadConfig(params: {
   cwd: string;
   config?: JsonObject;
   modelProvider?: string;
-  /** Exact model for a bounded private native request. */
   boundedModel?: string;
   effectiveConfig?: CodexConfigReadResponse;
-  /** Captured from the issuing host, never from native request metadata. */
   operatorBacked?: boolean;
-  /** Parent context still uses this transport when optional native model hooks are unavailable. */
   modelPolicyEnforced?: boolean;
-  /** The run's own prompt-cache key; its digest routes ChatGPT's cache (inference-proxy-http). */
   cacheKey?: string;
   signal?: AbortSignal;
   assertCurrent: () => void;
@@ -451,7 +431,6 @@ export async function prepareCodexInferenceThreadConfig(params: {
     if (owner.oauth) {
       throw new Error("ChatGPT subscription sharing cannot attach to a native Codex thread.");
     }
-    // An attachment cannot confer ownership; an already-owned route can remain in use.
     if (!retained) {
       return undefined;
     }
@@ -504,8 +483,6 @@ export async function prepareCodexInferenceThreadConfig(params: {
     return { route, config: withProviderBaseUrl(params.config, provider, baseUrl) };
   }
   const providers = new Map(retained?.providers ?? [[provider, route]]);
-  // Restoring native work can select any stored provider from this parent configuration.
-  // Reuse one config/account view; only URLs are projected, never credentials or query fields.
   for (const candidate of configuredProviders(effectiveConfig.config, params.config)) {
     if (providers.has(candidate)) {
       continue;
@@ -534,7 +511,6 @@ function responsesOAuthProvider(route: CodexInferenceProxy): JsonObject {
   };
 }
 
-/** Validate the exact private handle and unchanged upstream, not a localhost string exception. */
 export function assertCodexInferenceRouteConfig(
   client: CodexAppServerClient,
   route: CodexInferenceProxy | undefined,
@@ -636,7 +612,6 @@ export function bindCodexInferenceThread(
     }
   };
   assertCurrent();
-  // Older native children retain their configuration snapshot even if the parent later changes.
   const qualification = owner.handles.get(route)?.modelPolicyEnforced
     ? Object.freeze({
         assertCurrent,
@@ -674,7 +649,6 @@ export function getCodexInferenceThread(
   return owner?.threads.get(threadId)?.route;
 }
 
-/** Configuration provenance for native restore admission, independent of the input's source. */
 export function getCodexInferenceThreadQualification(
   client: CodexAppServerClient,
   threadId: string,

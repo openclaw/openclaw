@@ -119,6 +119,13 @@ it("publishes and explicitly clears the background-process wait independently of
   expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
 });
 
+it("publishes and clears the prompt cache expiry", () => {
+  expectBoth(wire(snapshot({ promptCacheExpiresAt: 1_800_000 })), {
+    promptCacheExpiresAt: 1_800_000,
+  });
+  expectBoth(wire(snapshot({})), { promptCacheExpiresAt: null });
+});
+
 it.each([false, true])("publishes and clears yielded waits (lifecycle=%s)", (lifecycle) => {
   expectBoth(
     wire(snapshot({ yieldWaitReasons: ["children", "background-command"] }, { lifecycle })),

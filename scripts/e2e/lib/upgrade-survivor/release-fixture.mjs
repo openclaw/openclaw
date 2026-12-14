@@ -1,4 +1,3 @@
-// Build a disposable successor from the same source as the packed PR head.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -109,7 +108,6 @@ patch(
   `, ${previous.schema - 1}].includes(`,
   `, ${previous.schema - 1}, ${previous.schema}].includes(`,
 );
-// The agent migration adds only a feature-local table and keeps its reader floor.
 patch(
   "src/state/openclaw-schema-versions.ts",
   `export const OPENCLAW_AGENT_SCHEMA_VERSION = ${previous.agentSchema};`,
@@ -122,20 +120,19 @@ patch(
 );
 patch(
   "src/infra/database-engine/agent-port-descriptor.ts",
-  `, ${previous.agentSchema - 1}].includes(`,
-  `, ${previous.agentSchema - 1}, ${previous.agentSchema}].includes(`,
+  `, ${previous.agentSchema - 1},\n      ].includes(`,
+  `, ${previous.agentSchema - 1}, ${previous.agentSchema},\n      ].includes(`,
 );
 patch(
   "src/state/openclaw-agent-db-session-migrations.ts",
-  "    migrateSessionArchiveUndoMarker(db);\n  }\n}",
-  `    migrateSessionArchiveUndoMarker(db);
-  }
-  if (crossesVersion(${agentSchema})) {
+  "}\n\nfunction migrateSessionArchiveUndoMarker(",
+  `  if (crossesVersion(${agentSchema})) {
     db.exec("CREATE TABLE IF NOT EXISTS fixture_agent_addition (id INTEGER PRIMARY KEY) STRICT");
   }
-}`,
+}
+
+function migrateSessionArchiveUndoMarker(`,
 );
-// State preparation has committed; the candidate has not opened its listener.
 patch(
   "src/gateway/server-start.ts",
   "    const transport = await createGatewayHttpTransport({",

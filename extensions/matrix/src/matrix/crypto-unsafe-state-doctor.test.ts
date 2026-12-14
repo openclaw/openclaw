@@ -141,7 +141,6 @@ it("does not report an armed marker while its crypto owner is live", async () =>
 it("refuses recovery while a live owner holds the crypto store", async () => {
   await fs.writeFile(markerPath, "unsafe\n");
   const owner = await acquireMatrixCryptoStoreOwnership(snapshotPath).catch(() => null);
-  // The normal owner correctly refuses an existing marker; use the Doctor lock itself.
   expect(owner).toBeNull();
   await writeSnapshot();
   const { withMatrixCryptoStoreRecoveryLock } = await import("./sdk/crypto-store-ownership.js");
