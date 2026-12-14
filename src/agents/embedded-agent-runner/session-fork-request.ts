@@ -8,6 +8,7 @@ import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
 import {
   indexSessionTools,
+  isUnverifiedMcpName,
   sameToolParameters,
   sessionToolMcpIdentity,
   type SessionToolDefinition,
@@ -200,7 +201,11 @@ export function listSessionForkTools(
   return [
     ...pin.tools.map(({ mcpIdentity, ...definition }) => {
       const tool = built.get(mcpIdentity ?? definition.name);
-      if (!tool || (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)) {
+      if (
+        !tool ||
+        isUnverifiedMcpName(definition.name, mcpIdentity) ||
+        (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)
+      ) {
         return gateAgentToolExecution(
           {
             ...definition,
@@ -225,7 +230,9 @@ export function listSessionForkTools(
         return false;
       }
       const identity = sessionToolMcpIdentity(tool);
-      return identity === null || (!pinned.has(identity) && !unresolved?.has(tool.name));
+      return identity === null
+        ? !(unresolved?.has(tool.name) && isUnverifiedMcpName(tool.name))
+        : !pinned.has(identity) && !unresolved?.has(tool.name);
     }),
   ];
 }

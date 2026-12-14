@@ -4,12 +4,17 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { retainOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import { getAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 
 export type SessionToolDefinition = Pick<AnyAgentTool, "name" | "description" | "parameters"> & {
   mcpIdentity?: string | null;
 };
+
+export function isUnverifiedMcpName(name: string, identity?: string | null): boolean {
+  return identity === undefined && name.includes(TOOL_NAME_SEPARATOR);
+}
 
 export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string | null {
   const mcp = getPluginToolMeta(tool)?.mcp;

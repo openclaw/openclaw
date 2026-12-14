@@ -27,6 +27,7 @@ import {
 } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { jsonResult, type AnyAgentTool } from "../../tools/common.js";
+import { listSessionForkTools } from "../session-fork-request.js";
 import {
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
@@ -391,15 +392,20 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   toolPolicy =
     mode.endsWith("-policy") && mode !== "legacy-direct-policy" ? "changed-policy" : toolPolicy;
   requesterMcpListingKey = mode.endsWith("-requester") ? "another-requester" : undefined;
-  if (mode === "verified-direct-requester") {
+  if (mode === "verified-direct-requester" || mode === "legacy-direct") {
     const pin = pinInput();
     const tools = [tool(alias)];
+    const prior = readSessionPinnedTools(pin);
     const [shadow] = prepareSessionToolSurface({
       ...pin,
       tools,
       legacyRefusalAliases: readSessionToolReservations(pin, tools),
     });
     expect((await shadow!.execute("ordinary", {})).details).toMatchObject({ gated: true });
+    if (legacy) {
+      const [fork] = listSessionForkTools({ prefix: "Saved", tools: [...prior!] }, tools);
+      expect((await fork!.execute("fork", {})).details).toMatchObject({ gated: true });
+    }
   }
   for (const [tools, originalAvailable] of [
     ...(mode.includes("-offline") ? [[[], false] as const] : []),
@@ -474,6 +480,37 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         }
       },
     });
+  }
+});
+
+it("keeps old requester aliases private unless they collide with a live tool", async () => {
+  const manager = SessionManager.inMemory();
+  const tools = buildBundleMcpToolsFromCatalog({
+    catalog: fixtureCatalog("weather", [{ toolName: "probe" }]),
+    createExecute: () => async () => jsonResult("ok"),
+  });
+  const seen = new Set<string>();
+  for (const requesterMcpListingKey of ["alice", "bob", "alice", "bob"]) {
+    const pin = {
+      entries: manager.getBranch(),
+      routeKey: "weather",
+      toolPolicy: "active",
+      requesterMcpListingKey,
+      state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+    };
+    const listed = prepareSessionToolSurface({
+      ...pin,
+      tools,
+      legacyRefusalAliases: readSessionToolReservations(pin, tools),
+    });
+    expect(listed).toHaveLength(seen.size ? 2 : 1);
+    const live = listed.find((item) => item.execute === tools[0]!.execute)!;
+    expect(seen.has(live.name)).toBe(false);
+    seen.add(live.name);
+    prepareSessionSystemPrompt({ ...pin, systemPrompt: "Saved" }).commit();
+    await persistSessionSystemPrompt(pin.state, (type, data) =>
+      manager.appendCustomEntryAsync(type, data),
+    );
   }
 });
 

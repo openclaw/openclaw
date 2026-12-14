@@ -39,6 +39,7 @@ import {
 import {
   describeSessionToolDefinition,
   indexSessionTools,
+  isUnverifiedMcpName,
   sameToolParameters,
   sessionToolMcpIdentity,
 } from "./session-tool-definition.js";
@@ -330,8 +331,9 @@ export function readSessionToolReservations(
     for (const tool of tools) {
       if (
         bindings.has(tool.name) &&
-        getPluginToolMeta(tool)?.mcp &&
-        bindings.get(tool.name) !== sessionToolMcpIdentity(tool)
+        (isUnverifiedMcpName(tool.name, bindings.get(tool.name)) ||
+          (getPluginToolMeta(tool)?.mcp &&
+            bindings.get(tool.name) !== sessionToolMcpIdentity(tool)))
       ) {
         (reserved ??= new Set()).add(tool.name);
       }
@@ -499,7 +501,7 @@ export function prepareSessionToolSurface(
     if (!pinned && bindings) {
       pinned = [];
       for (const [name, identity] of bindings) {
-        if (identity === undefined) {
+        if (identity === undefined || (identity === reservedMcpIdentity && !built.has(name))) {
           continue;
         }
         const current = built.get(identity);
@@ -516,10 +518,9 @@ export function prepareSessionToolSurface(
           return definition;
         }
         const current = built.get(definition.name);
-        if (current) {
-          return describeSessionToolDefinition(current);
-        }
-        return unavailable(definition.name);
+        return current && !isUnverifiedMcpName(definition.name)
+          ? describeSessionToolDefinition(current)
+          : unavailable(definition.name);
       });
     } else {
       pinned = pinned?.map((definition) => recovered?.get(definition.name) ?? definition) ?? [];
