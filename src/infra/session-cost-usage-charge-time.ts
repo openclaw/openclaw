@@ -3,7 +3,7 @@ import { carriesCompactionSummaryUsage } from "../sessions/compaction-attempt-re
 
 type Charge = { supersedes: string | undefined; time: number | undefined };
 
-export function isCompactionChargeRecord(record: Record<string, unknown>): boolean {
+function isCompactionChargeRecord(record: Record<string, unknown>): boolean {
   return record.compactionCharge === true || carriesCompactionSummaryUsage(record);
 }
 

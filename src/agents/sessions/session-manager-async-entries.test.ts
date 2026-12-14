@@ -251,7 +251,7 @@ it("bills only the first compaction appended under one summary's usage", async (
         return [first, second] as const;
       },
     );
-    const late = await expectDefined(deferred);
+    const late = await expectDefined(deferred, "Expected deferred compaction");
     expect(manager.getEntry(billed)).toMatchObject({ usage, provider: "anthropic" });
     for (const id of [nested, late]) {
       expect(manager.getEntry(id)).not.toHaveProperty("usage");

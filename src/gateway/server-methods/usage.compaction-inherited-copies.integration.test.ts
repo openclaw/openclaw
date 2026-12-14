@@ -1,5 +1,6 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
@@ -152,7 +153,10 @@ async function withCompactedSession(
     };
 
     const manager = await SessionManager.openAsync(scope);
-    const userId = await manager.appendMessageAsync(makeUserMessage("first", at));
+    const userId = expectDefined(
+      await manager.appendMessageAsync(makeUserMessage("first", at)),
+      "first user message",
+    );
     const appendReceipt = () =>
       manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
         usage: usageMessage(50, at + 500, 0.05).usage,
@@ -162,7 +166,10 @@ async function withCompactedSession(
     if (receipt === "before-reply") {
       await appendReceipt();
     }
-    const replyId = await manager.appendMessageAsync(usageMessage(100, at + 1_000));
+    const replyId = expectDefined(
+      await manager.appendMessageAsync(usageMessage(100, at + 1_000)),
+      "priced reply",
+    );
     await withSessionCompactionEntryUsage(
       manager,
       {
@@ -260,9 +267,11 @@ function selectorTotals(events: unknown[]) {
   try {
     const selection = createSqliteUsageSelection(database);
     events.forEach((event, index) => selection.append(index + 1, event));
-    return selection
-      .select("rollup")
-      .entries.reduce((sum, entry) => sum + (entry.usage?.total ?? 0), 0);
+    let total = 0;
+    for (const entry of selection.select("rollup").entries) {
+      total += entry.usage?.total ?? 0;
+    }
+    return total;
   } finally {
     database.close();
   }

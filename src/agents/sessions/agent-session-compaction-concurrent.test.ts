@@ -13,6 +13,7 @@ import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../sessions/compaction-attempt-receipt.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createRequestBoundaryCompaction } from "../embedded-agent-runner/run/request-boundary-compaction.js";
@@ -133,7 +134,18 @@ it.each([
       await settled;
 
       if (change !== "append") {
-        expect(await loadTranscriptEvents(scope)).toEqual(before);
+        expect(await loadTranscriptEvents(scope)).toEqual([
+          ...before,
+          expect.objectContaining({
+            type: "custom",
+            customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+            data: expect.objectContaining({
+              provider: testModel.provider,
+              model: testModel.id,
+              usage: expect.objectContaining({ input: 1, output: 1 }),
+            }),
+          }),
+        ]);
         expect(requests).toHaveLength(1);
         return;
       }

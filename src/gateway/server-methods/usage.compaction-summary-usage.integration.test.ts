@@ -1,4 +1,5 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
@@ -144,7 +145,10 @@ async function withCompactedSession(
     };
 
     const manager = await SessionManager.openAsync(scope);
-    const userId = await manager.appendMessageAsync(makeUserMessage("first", at));
+    const userId = expectDefined(
+      await manager.appendMessageAsync(makeUserMessage("first", at)),
+      "first user message",
+    );
     const appendReceipt = () =>
       manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
         usage: usageMessage(50, at + 500, 0.05).usage,
@@ -154,7 +158,10 @@ async function withCompactedSession(
     if (receipt === "before-reply") {
       await appendReceipt();
     }
-    const replyId = await manager.appendMessageAsync(usageMessage(100, at + 1_000));
+    const replyId = expectDefined(
+      await manager.appendMessageAsync(usageMessage(100, at + 1_000)),
+      "priced reply",
+    );
     await withSessionCompactionEntryUsage(
       manager,
       {
@@ -256,7 +263,9 @@ it("bills rewritten summary charges on their original day across midnight", asyn
   const charged = Date.UTC(2026, 11, 10, 23, 30);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(charged);
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   await withCompactedSession(
     "compaction-summary-midnight",
     async ({ manager, scope, daily, recount }) => {
@@ -269,7 +278,7 @@ it("bills rewritten summary charges on their original day across midnight", asyn
         const reply = current
           .getBranch()
           .find((entry) => entry.type === "message" && entry.message.role === "assistant");
-        assert(reply?.type === "message");
+        assert(reply?.type === "message" && reply.message.role === "assistant");
         const result = await rewriteTranscriptEntriesInSessionManager({
           sessionManager: current,
           replacements: [
