@@ -332,7 +332,8 @@ it("reports a normally exited review command as a result, not a stopped command"
     delivery: { status: "delivered", deliveredAt: Date.now() + 1_000 },
   });
   const report = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
-  const [stopped, results] = report?.split("Commands that exited before the task ended") ?? [];
+  const [stopped, results] = report?.split("Commands that exited") ?? [];
+  expect(report).not.toContain("exited before the task ended");
   expect(stopped).toContain("same-millisecond (ran 0s, exited, code 0)");
   expect(stopped).toMatch(/cancelled-review-command \(ran [1-9][^,]*, stopped\)/);
   expect(results).toMatch(/^- review-command /m);

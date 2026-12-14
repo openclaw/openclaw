@@ -393,9 +393,9 @@ after `sessions_yield`. It comes from OpenClaw's process records, not the child'
   (`stopped`), is still in progress (`stopping`), or could not be confirmed
   (`stop not confirmed`). If the command exited naturally before the notice
   was built, it shows the exit result instead of claiming a stop.
-- Commands that exited before the task ended but whose result the child never
-  received (never polled or logged, and its exit notice never reached a turn):
-  the label and exit code.
+- Commands that exited without the child receiving their result (never polled or
+  logged, and their exit notice never reached a turn): the label and exit code.
+  This includes commands that exit during descendant review.
 
 Each list shows at most five commands and says how many more were left out. The
 section is left out when there is nothing to report. It is read when the

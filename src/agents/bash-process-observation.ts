@@ -188,7 +188,7 @@ export function describeEndedTaskCommands(
       },
     ),
     ...section(
-      "Commands that exited before the task ended; the worker never received the result:",
+      "Commands that exited; the worker never received the result:",
       unread,
       renderExecExitLabel,
     ),
