@@ -21,7 +21,7 @@ export function buildAssistantOutputDirectivesSection(params: {
           "- No legacy `MEDIA:` here. Explicit native reply: `replyTo`.",
         ]
       : [
-          "- Attach media with `MEDIA:<path-or-url>` or a Markdown file link alone on its own line, one per item; file links inside prose stay citations.",
+          "- Attach media with `MEDIA:<path-or-url>` on its own line per item, or with Markdown file links on a line holding nothing else; file links inside prose stay citations.",
           ...(params.runtimeChannel === "webchat" && params.messageToolAvailable
             ? [
                 "- Publish a finished local HTML report here with `message(action=send, media=<path>)`, omitting target. Read permission still applies, and `MEDIA:` does not publish arbitrary HTML.",

@@ -922,6 +922,12 @@ describe("explicit Markdown file attachments", () => {
     });
   });
 
+  it.each(["\n", "\r\n", "\r"])("lifts a standalone link after a %j line break", (newline) => {
+    expect(
+      splitMediaFromOutput(`Export ready${newline}[Download](file:///workspace/export.csv)`),
+    ).toMatchObject({ text: "Export ready", mediaUrls: ["file:///workspace/export.csv"] });
+  });
+
   it("lifts a standalone linked HTML page so the attachment policy decides", () => {
     expect(
       splitMediaFromOutput("Report:\n[report](file:///tmp/openclaw/report.html#summary)").mediaUrls,

@@ -3,13 +3,22 @@ import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-s
 import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link-spans.js";
 import { splitMediaOutput } from "./parse-output.js";
 
+function lineStartBefore(text: string, offset: number) {
+  return Math.max(text.lastIndexOf("\n", offset - 1), text.lastIndexOf("\r", offset - 1)) + 1;
+}
+
+function lineEndAfter(text: string, offset: number) {
+  const lineBreak = /[\r\n]/g;
+  lineBreak.lastIndex = offset;
+  return lineBreak.exec(text)?.index ?? text.length;
+}
+
 function scanFileLinks(text: string, keepFileLink?: (destination: string) => boolean) {
   const links = findMarkdownFileLinkSpans(text);
   const spans: Array<(typeof links)[number] & { fileLink: true; keep: boolean }> = [];
   let index = 0;
   while (index < links.length) {
-    const lineStart =
-      text.lastIndexOf("\n", expectDefined(links[index], "file link").start - 1) + 1;
+    const lineStart = lineStartBefore(text, expectDefined(links[index], "file link").start);
     const group: typeof links = [];
     let lineEnd = text.length;
     let cursor = lineStart;
@@ -21,8 +30,7 @@ function scanFileLinks(text: string, keepFileLink?: (destination: string) => boo
       }
       standalone &&= !text.slice(cursor, link.start).trim();
       cursor = link.end;
-      const newline = text.indexOf("\n", link.end);
-      lineEnd = newline === -1 ? text.length : newline;
+      lineEnd = lineEndAfter(text, link.end);
       group.push(link);
     }
     standalone &&= !text.slice(cursor, lineEnd).trim();

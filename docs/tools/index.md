@@ -180,8 +180,8 @@ for the agent's `message` tool; CLI `message read --json` remains unchanged.
 Completion and settle turns with a source-bound `message` grant may send text,
 `media`, or `attachments`, including media-only replies, the optional `caption`,
 and file metadata (`filename`, `contentType`, or `mimeType`).
-`MEDIA:` directives, Markdown file links alone on their own line such as
-`[Download](file:///workspace/report.zip)` (or a `sandbox:/` path link), and remote
+`MEDIA:` directives, Markdown file links on a line that holds only file links (such
+as `[Download](file:///workspace/report.zip)`, or a `sandbox:/` path link), and remote
 Markdown images use the normal outbound media policy. Those file links become
 attachments, not browser-local download URLs. A file link inside a sentence, list
 item, or heading is a citation: it stays in the text with its label and nothing is
