@@ -8,6 +8,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import * as clipboard from "../../lib/clipboard.ts";
 import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
@@ -116,13 +117,14 @@ it.each([true, false])(
         unsubscribeMessages: vi.fn(),
       }),
     });
+    let current = true;
     const observer = observeMovedTurn(
       pane.context,
       state,
       source,
       "inventory",
       "main",
-      () => true,
+      () => current,
       () => ({
         key: source.sessionKey,
         sessionId: source.sessionId,
@@ -133,7 +135,6 @@ it.each([true, false])(
         lastRunId: "inventory",
       }),
     );
-    onTestFinished(observer.stop);
     await vi.waitFor(() =>
       expect(state.followedTurn?.merge([])[0]).toMatchObject({
         role: "user",
@@ -144,6 +145,9 @@ it.each([true, false])(
     expect(projected.slice(1)).toEqual(active ? tail : []);
     expect(persistedMessageEntryId(projected[0])).toBeNull();
     expect(persistedMessageEntryId(message)).toBe("source-only");
+    current = false;
+    observer.stop();
+    expect(state.followedTurn).toBeNull();
   },
 );
 
@@ -342,6 +346,21 @@ describe("chat pane header state", () => {
     extra: Partial<GatewaySessionRow> = {},
   ): GatewaySessionRow => ({ key, kind: "direct", updatedAt: 0, ...extra });
   const workspaceSession = sessionRow();
+
+  it.each([false, true])("scopes a move error (replaced=%s)", async (replaced) => {
+    const { pane, state } = createTestChatPane({ sessions: createSessionCapabilityFixture() });
+    state.currentSessionId = "source";
+    state.sessionsResult = sessionsResult([sessionRow(state.sessionKey, { sessionId: "source" })]);
+    const load = vi.spyOn(chunkImports, "retryControlUiImport");
+    onTestFinished(() => load.mockRestore());
+    load.mockRejectedValueOnce(new Error("Move unavailable"));
+    const pending = pane.forkConversation(undefined, "workflow");
+    if (replaced) {
+      state.currentSessionId = "replacement";
+    }
+    expect(await pending).toBe("failed");
+    expect(state.chatError).toBe(replaced ? null : "Move unavailable");
+  });
 
   it("aborts a stale header delete confirm and shows a retry notice when the connection is replaced while it is open", async () => {
     const restoreDialogPolyfill = installDialogPolyfill();

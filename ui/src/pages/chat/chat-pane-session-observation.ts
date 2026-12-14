@@ -459,6 +459,11 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               );
             }
           },
+          (error: unknown) => {
+            if (current()) {
+              this.publishHeaderError(error);
+            }
+          },
         );
       }
       refresh.refresh();

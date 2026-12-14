@@ -277,5 +277,11 @@ export function observeMovedTurn(
     };
   };
   refresh();
-  return { refresh, stop };
+  return {
+    refresh,
+    stop() {
+      stop();
+      state.followedTurn = null;
+    },
+  };
 }

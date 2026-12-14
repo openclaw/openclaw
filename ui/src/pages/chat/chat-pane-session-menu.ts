@@ -230,13 +230,22 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       state.currentSessionId === sessionId &&
       areUiSessionKeysEquivalent(state.sessionKey, row.key) &&
       resolveChatAgentId(state) === agentId;
-    const { runHeaderSessionMutation } = await retryControlUiImport(
-      () => import("./chat-pane-session-menu-actions.ts"),
-    );
+    let actions;
+    try {
+      actions = await retryControlUiImport(() => import("./chat-pane-session-menu-actions.ts"));
+    } catch (error) {
+      if (!backgroundRunId) {
+        throw error;
+      }
+      if (isCurrent()) {
+        this.publishHeaderError(error, owner);
+      }
+      return "failed";
+    }
     if (!isCurrent()) {
       return "cancelled";
     }
-    const result = await runHeaderSessionMutation(
+    const result = await actions.runHeaderSessionMutation(
       this,
       { kind: "fork", title, backgroundRunId },
       { ...row },
