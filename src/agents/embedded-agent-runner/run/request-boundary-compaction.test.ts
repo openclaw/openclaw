@@ -791,16 +791,36 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  const google = {
+    ...model,
+    api: "google-generative-ai",
+    provider: "google",
+    id: "gemini-2.5-pro",
+    reasoning: true,
+  };
+  const native = { ...model, api: "ollama", provider: "ollama", maxTokens: 1_200 };
+  const googleOptions = {
+    maxTokens: 1_200,
+    reasoning: "low",
+    thinkingBudgets: { low: 1_024 },
+  } as const;
   it.each([
-    { carrier: false, defer: true },
-    { carrier: true, defer: true },
-    { carrier: false, defer: true, googleLimit: 1_800 },
-    { carrier: false, defer: false, googleLimit: 3_000 },
-    { carrier: false, defer: false, nativeLimit: 3_000 },
-    { carrier: false, defer: false, nativeLimit: null },
-  ])(
+    [model, { maxTokens: 512 }, true, false],
+    [model, { maxTokens: 512 }, true, true],
+    [{ ...google, maxTokens: 1_800 }, googleOptions, true, false, "provider"],
+    [{ ...google, maxTokens: 3_000 }, googleOptions, false, false, "provider"],
+    [{ ...native, compactionOutputTokens: 3_000 }, {}, false, false, "provider"],
+    [{ ...native, compactionOutputTokens: null }, {}, false, false, "provider"],
+    [
+      { ...model, api: "openai-chatgpt-responses", provider: "openai", maxTokens: 3_000 },
+      { maxTokens: 256 },
+      false,
+      false,
+      "openclaw-native-codex-responses",
+    ],
+  ] as const)(
     "defers once across rebuilt attempt boundaries only with room for the reply %#",
-    async ({ carrier, defer, googleLimit, nativeLimit }) => {
+    async (selected, options, defer, carrier, streamStrategy?: string) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -819,32 +839,12 @@ describe("warm text compaction at the request boundary", () => {
         content: "context",
         timestamp: 2,
       };
-      const registered = googleLimit !== undefined || nativeLimit !== undefined;
-      const selected =
-        googleLimit !== undefined
-          ? {
-              ...model,
-              api: "google-generative-ai",
-              provider: "google",
-              id: "gemini-2.5-pro",
-              reasoning: true,
-              maxTokens: googleLimit,
-            }
-          : nativeLimit !== undefined
-            ? {
-                ...model,
-                api: "ollama",
-                provider: "ollama",
-                maxTokens: 1_200,
-                compactionOutputTokens: nativeLimit,
-              }
-            : model;
       const send = () => {
         const messages = carrier ? [result, context] : [result];
         return createRequestBoundaryCompaction({
           session: f.session,
           runId: "pr205959-check-" + String(carrier),
-          streamStrategy: registered ? "provider" : undefined,
+          streamStrategy,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => true,
@@ -852,19 +852,11 @@ describe("warm text compaction at the request boundary", () => {
           assertActive: () => {},
           withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
           onCompacted: () => {},
-        })(
-          f.session.agent.streamFn,
-          selected,
-          { messages },
-          googleLimit !== undefined
-            ? { maxTokens: 1_200, reasoning: "low", thinkingBudgets: { low: 1_024 } }
-            : { maxTokens: registered ? undefined : 512 },
-          {
-            requestIndex: 1,
-            messageCount: messages.length,
-            contextTokens: registered ? 6_100 : 6_988,
-          },
-        );
+        })(f.session.agent.streamFn, selected, { messages }, options, {
+          requestIndex: 1,
+          messageCount: messages.length,
+          contextTokens: streamStrategy ? 6_100 : 6_988,
+        });
       };
       await expect(send()).resolves.toBeUndefined();
       if (defer) {

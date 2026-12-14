@@ -1,8 +1,5 @@
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import {
-  resolveCompletionTokenReservation,
-  resolveRequestOutputTokens,
-} from "@openclaw/ai/transports";
+import { resolveRequestOutputTokens } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
@@ -427,12 +424,7 @@ export function createRequestBoundaryCompaction(params: {
     const maxOutputTokens =
       reservation === null
         ? (model.contextWindow ?? params.contextTokenBudget)
-        : (reservation ??
-          resolveCompletionTokenReservation(
-            model,
-            options?.thinkingBudgets ? model.maxTokens : (requestedMaxTokens ?? model.maxTokens),
-            options?.reasoning,
-          ));
+        : (reservation ?? Math.max(model.maxTokens, requestedMaxTokens ?? 0));
     if (
       !failed &&
       afterToolResult &&
