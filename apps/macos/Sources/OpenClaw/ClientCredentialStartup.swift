@@ -85,6 +85,11 @@ enum ClientCredentialStartup {
         guard result.success, !result.timedOut, result.exitCode == 0 else {
             let detail = [result.preflightError, result.stderr, result.errorMessage]
                 .compactMap { $0?.nonEmpty }.first ?? "Credential preparation did not complete."
+            if !result.timedOut, result.preflightError?.nonEmpty == nil,
+               result.exitCode == Self.maintenanceBlockedExitCode
+            {
+                throw MaintenanceBlockedError(detail: String(detail.suffix(4000)))
+            }
             if !result.timedOut, let mismatch = NewerStateSchemaError(diagnostic: detail) {
                 throw mismatch
             }
@@ -103,6 +108,16 @@ enum ClientCredentialStartup {
                     code: .busy)
             }
             throw OpenClawNativeStateError("Could not prepare local client credentials. " + detail.suffix(4000))
+        }
+    }
+
+    static let maintenanceBlockedExitCode = 75
+
+    struct MaintenanceBlockedError: LocalizedError {
+        let detail: String
+
+        var errorDescription: String? {
+            "Could not prepare local client credentials. " + self.detail
         }
     }
 

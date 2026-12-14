@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +31,7 @@ import {
 } from "../infra/device-identity.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
+import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import {
   acquireGatewayStateOwner,
   GatewayStateOwnerContentionError,
@@ -38,6 +40,7 @@ import { readStartupMigrationWarning } from "../infra/state-migrations.messages.
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { stateV24Schema } from "../state/openclaw-historical-imports.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -49,6 +52,7 @@ import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import * as doctorMaintenance from "./doctor-maintenance.js";
 import {
+  ClientCredentialMaintenanceBlockedError,
   prepareLegacyMacIdentityCredentials,
   prepareStartupClientCredentials,
 } from "./startup-client-credentials.js";
@@ -595,6 +599,55 @@ describe("automatic client credential preparation", () => {
     } finally {
       serving.release();
     }
+  });
+
+  it.each(["gateway", "agent-embedded"] as const)(
+    "reports blocked required maintenance while %s owns shared state",
+    async (role) => {
+      const fixture = await bootstrap();
+      changeRecordedFile(fixture.env, "ino");
+      const before = fs.readFileSync(fixture.local);
+      const owner = acquireGatewayStateOwner({
+        databasePath: fixture.shared,
+        payload: {
+          pid: process.pid,
+          processNamespace: readGatewayLockProcessNamespace(),
+          role,
+          createdAt: new Date().toISOString(),
+          configPath: fixture.env.OPENCLAW_CONFIG_PATH,
+          stateDir: fixture.root,
+        },
+      });
+      try {
+        await expect(fixture.prepare()).rejects.toBeInstanceOf(
+          ClientCredentialMaintenanceBlockedError,
+        );
+        expect(fs.readFileSync(fixture.local)).toEqual(before);
+      } finally {
+        owner.release();
+      }
+    },
+  );
+
+  it("reports a live legacy Gateway lock as blocked maintenance", async () => {
+    const fixture = await bootstrap();
+    changeRecordedFile(fixture.env, "ino");
+    vi.spyOn(os, "tmpdir").mockReturnValue(fixture.root);
+    const uid = process.getuid?.();
+    const lockDir = path.join(fixture.root, uid === undefined ? "openclaw" : `openclaw-${uid}`);
+    fs.mkdirSync(lockDir, { recursive: true });
+    const { configLockPath } = resolveGatewayLockPaths(fixture.env, lockDir);
+    fs.writeFileSync(
+      configLockPath,
+      JSON.stringify({
+        pid: process.pid,
+        processNamespace: readGatewayLockProcessNamespace(),
+        startTime: getFileLockProcessStartTime(process.pid),
+        createdAt: new Date().toISOString(),
+        configPath: fixture.env.OPENCLAW_CONFIG_PATH,
+      }),
+    );
+    await expect(fixture.prepare()).rejects.toBeInstanceOf(ClientCredentialMaintenanceBlockedError);
   });
 
   it.each([

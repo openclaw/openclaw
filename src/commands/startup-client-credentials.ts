@@ -142,6 +142,15 @@ async function prepareNativeStartupRuntimePins(
   await withDaemonRuntimePinMigration(env, () => undefined, stateEngine);
 }
 
+export const CLIENT_CREDENTIAL_MAINTENANCE_BLOCKED_EXIT_CODE = 75;
+
+export class ClientCredentialMaintenanceBlockedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ClientCredentialMaintenanceBlockedError";
+  }
+}
+
 async function readCredentialConfig(env: NodeJS.ProcessEnv, nativeStartup = false) {
   const { createConfigIO } = await import("../config/io.js");
   const snapshot = await createConfigIO({
@@ -281,12 +290,16 @@ export async function prepareStartupClientCredentials(
       const [
         { collectNestedErrorCandidates },
         { GatewayStateOwnerContentionError },
+        { GatewayLockError },
+        { StartupMaintenanceRequiredError },
         { DoctorMaintenanceRefusalError },
         { hasCommandProcessCleanupError },
         { resolveCommandProcessSignal },
       ] = await Promise.all([
         import("../infra/error-graph-internal.js"),
         import("../infra/gateway-state-owner.js"),
+        import("../infra/gateway-lock.js"),
+        import("../infra/startup-maintenance-required.js"),
         import("../infra/update-doctor-result.js"),
         import("../process/exec-result.js"),
         import("../process/exec-spawn.js"),
@@ -308,6 +321,19 @@ export async function prepareStartupClientCredentials(
           );
         }
         return;
+      }
+      if (
+        !causes.some(
+          (cause) =>
+            cause instanceof AggregateError || cause instanceof StartupMaintenanceRequiredError,
+        ) &&
+        !hasCommandProcessCleanupError(error) &&
+        causes.some(
+          (cause) =>
+            cause instanceof GatewayStateOwnerContentionError || cause instanceof GatewayLockError,
+        )
+      ) {
+        throw new ClientCredentialMaintenanceBlockedError(error);
       }
       throw error;
     }
