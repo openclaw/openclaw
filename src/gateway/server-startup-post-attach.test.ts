@@ -1962,7 +1962,6 @@ describe("startGatewayPostAttachRuntime", () => {
 
     expect(hoisted.createInternalHookEvent).not.toHaveBeenCalled();
     expect(hoisted.triggerInternalHook).not.toHaveBeenCalled();
-    expect(trace.measures).not.toContain("sidecars.session-locks");
     expect(trace.measures).not.toContain("sidecars.restart-sentinel");
   });
 

@@ -475,6 +475,20 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it.each([null, maya.id])("scrolls from the bottom edge with person filter %s", (personId) =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1200, height: 600 } },
+      async ({ page }) => {
+        await openProfile(page, personId, "dark");
+        const feed = page.locator(".activity-feed__main");
+        const { width, height } = page.viewportSize()!;
+        await page.mouse.move(width / 2, height - 1);
+        await page.mouse.wheel(0, 160);
+        await expect.poll(() => feed.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      },
+    ),
+  );
+
   it("shows Activity as a title, the search row and Running and Recent groups", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
