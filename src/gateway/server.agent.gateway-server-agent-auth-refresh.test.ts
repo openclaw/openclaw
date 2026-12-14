@@ -279,14 +279,14 @@ test("re-admits a worktree run whose runtime was replaced during workspace prepa
   const before = await prepareAuthDispatchAgents(affectedAgentId);
   expect(before.runtime).toBeDefined();
   const handlerHelpers = await import("./agent-turn/agent-handler-helpers.js");
-  using _worktree = vi
+  using worktreeSpy = vi
     .spyOn(handlerHelpers, "canPrepareAgentSessionWorktree")
     .mockReturnValue(true);
   const workspace = await import("./server-methods/session-create-project.js");
   const worktreeDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-worktree-run-"));
   const preparing = createDeferred();
   const prepared = createDeferred();
-  using _prepare = vi
+  using prepareSpy = vi
     .spyOn(workspace, "prepareSessionWorkspaceForRun")
     .mockImplementation(async ({ entry }) => {
       // The run executes in its new worktree, so it cannot borrow the dispatch snapshot.
@@ -310,6 +310,8 @@ test("re-admits a worktree run whose runtime was replaced during workspace prepa
     prepared.resolve();
 
     await expectStatus(rpc.final, "ok");
+    expect(worktreeSpy).toHaveBeenCalled();
+    expect(prepareSpy).toHaveBeenCalledOnce();
     expect(after?.config.messages?.responsePrefix).toBe("reloaded");
     expectRuntime(runId, after);
   } finally {
