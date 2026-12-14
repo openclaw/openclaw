@@ -13,6 +13,7 @@ export type PluginUninstallOptions = {
   /** @deprecated Use keepFiles. */
   keepConfig?: boolean;
   force?: boolean;
+  approvedPluginId?: string;
   dryRun?: boolean;
   invalidateRuntimeCache?: boolean;
   beforePersistentApply?: () => void;
@@ -65,6 +66,7 @@ export async function runPluginUninstallCommand(
       pluginId: targetPluginId,
       keepFiles,
       caller: "cli",
+      exactOnly: opts.approvedPluginId !== undefined,
       beforePersistentApply: () => {
         assertCurrent();
         opts.beforePersistentApply?.();
@@ -96,14 +98,39 @@ export async function runPluginUninstallCommand(
     }
     return result.ok;
   };
-  const execute = (targetPluginId: string, skipPreview: boolean) =>
-    runWithLocalPluginState("uninstall", (assertCurrent) =>
+  const execute = async (targetPluginId: string, skipPreview: boolean) => {
+    if (gateway) {
+      const result = await gateway<{ pluginId: string; removed: string[]; warnings?: string[] }>(
+        "plugins.uninstall",
+        {
+          pluginId: targetPluginId,
+          keepFiles,
+          ...(opts.approvedPluginId !== undefined ? { exactOnly: true } : {}),
+        },
+      );
+      for (const warning of result.warnings ?? []) {
+        runtime.log(theme.warn(terminalText`${warning}`));
+      }
+      runtime.log(
+        terminalText`Uninstalled plugin "${result.pluginId}". Removed: ${result.removed.join(", ") || "nothing"}.`,
+      );
+      return true;
+    }
+    return runWithLocalPluginState("uninstall", (assertCurrent) =>
       withPluginLifecycleLease({}, () => executeLocal(targetPluginId, skipPreview, assertCurrent)),
     );
+  };
   if (opts.keepConfig) {
     runtime.log(theme.warn("`--keep-config` is deprecated, use `--keep-files`."));
   }
   const [onlyId] = ids;
+  if (opts.approvedPluginId !== undefined) {
+    if (ids.length !== 1 || !onlyId || onlyId !== opts.approvedPluginId || opts.dryRun) {
+      throw new Error("Expected a single approved plugin uninstall target.");
+    }
+    await execute(onlyId, false);
+    return;
+  }
   if (ids.length === 1 && onlyId && opts.force && !opts.dryRun && !gateway) {
     await execute(onlyId, false);
     return;
@@ -151,18 +178,7 @@ export async function runPluginUninstallCommand(
         return;
       }
     }
-    if (gateway) {
-      const result = await gateway<{ pluginId: string; removed: string[]; warnings?: string[] }>(
-        "plugins.uninstall",
-        { pluginId: preview.pluginId, keepFiles },
-      );
-      for (const warning of result.warnings ?? []) {
-        runtime.log(theme.warn(terminalText`${warning}`));
-      }
-      runtime.log(
-        terminalText`Uninstalled plugin "${result.pluginId}". Removed: ${result.removed.join(", ") || "nothing"}.`,
-      );
-    } else if (!(await execute(preview.pluginId, true))) {
+    if (!(await execute(preview.pluginId, true))) {
       return;
     }
   }
