@@ -79,6 +79,7 @@ it.for([
   { name: "storm-only", args: ["--refused-call-storm-preset", "workboard-forbidden"] },
 ])(
   "enrolls Workboard through measurement fixture preparation for $name",
+  { timeout: 60_000 },
   async ({ args }, { signal }) => {
     const stateDir = path.join(temporary.make("team-shape-sre-plugins-"), "state");
     const { env } = await generateTeamShapeFixture(
@@ -123,7 +124,6 @@ it.for([
     expect(measured.plugins.allow).toEqual(expect.arrayContaining(["openai", "workboard"]));
     expect(measured.plugins.entries.workboard.enabled).toBe(true);
   },
-  60_000,
 );
 
 it("rejects unsafe ports and refuses to overwrite existing state", async () => {

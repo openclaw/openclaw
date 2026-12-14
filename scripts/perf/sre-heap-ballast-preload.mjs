@@ -4,6 +4,7 @@ import { installPreloadEvidence } from "./sre-preload-evidence.mjs";
 import { requireDedicatedHeapBoundary } from "./team-shape-heap-containment.ts";
 
 const CHUNK_ELEMENTS = 128 * 1024;
+const PREPARATION_GRANULARITY_BYTES = 64 * 1024;
 const YOUNG_RESERVE_BYTES = 256 * 1024 * 1024;
 if (isMainThread) {
   const chunks = [];
@@ -38,8 +39,14 @@ if (isMainThread) {
           "heap-limit needs a larger V8 heap to reach 80% while preserving the young-generation reserve",
         );
       }
-      while (getHeapStatistics().used_heap_size + CHUNK_ELEMENTS * 16 < goalBytes) {
-        chunks.push(Array(CHUNK_ELEMENTS).fill(0.5));
+      let usedHeapBytes = before.used_heap_size;
+      while (usedHeapBytes + PREPARATION_GRANULARITY_BYTES < goalBytes) {
+        const elements = Math.min(CHUNK_ELEMENTS, Math.floor((goalBytes - usedHeapBytes) / 16));
+        const chunk = [0.5];
+        chunk.length = elements;
+        chunk.fill(0.5);
+        chunks.push(chunk);
+        usedHeapBytes = getHeapStatistics().used_heap_size;
       }
       const after = getHeapStatistics();
       if (

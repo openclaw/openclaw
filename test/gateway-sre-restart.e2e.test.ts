@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { expect, it } from "vitest";
 import { judgeUsabilityTargets } from "../scripts/perf/team-shape-usability-targets.ts";
+import type { GatewayShutdownStatus } from "../src/gateway/server-public.js";
 import { connectRestartClient, restartResumeEnv } from "./gateway-restart.test-support.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
@@ -32,15 +33,31 @@ it.runIf(process.platform === "linux")(
           { env: instance.env, deviceIdentity: null },
           signal,
         );
-        const status = await client.request<{
-          shutdownBudget?: { timeoutMs?: number; activeWork?: { rootRequests?: number } };
-        }>("status", {});
-        const deadlineMs = status.shutdownBudget?.timeoutMs;
+        let idleBudget: GatewayShutdownStatus | undefined;
+        await expect
+          .poll(
+            async () => {
+              const status = await client!.request<{ shutdownBudget?: GatewayShutdownStatus }>(
+                "status",
+                { includeChannelSummary: false },
+              );
+              idleBudget = status.shutdownBudget;
+              return idleBudget?.activeWork;
+            },
+            { timeout: 30_000, interval: 250 },
+          )
+          .toEqual({
+            rootRequests: 0,
+            cronRuns: 0,
+            sessionMutations: 0,
+            terminalPersistence: 0,
+            lifecycleWrites: 0,
+          });
+        const deadlineMs = idleBudget?.timeoutMs;
         expect(typeof deadlineMs).toBe("number");
         if (typeof deadlineMs !== "number" || !Number.isFinite(deadlineMs) || deadlineMs <= 0) {
           throw new Error("Gateway did not report its shutdown deadline");
         }
-        expect(status.shutdownBudget?.activeWork?.rootRequests).toBe(0);
         const child = instance.child;
         if (!child?.pid) {
           throw new Error("Owned Gateway is not running");
@@ -88,6 +105,7 @@ it.runIf(process.platform === "linux")(
         return {
           initialPid,
           restartedPid: instance.child?.pid,
+          idleWork: idleBudget?.activeWork,
           restart,
           target,
           restartedHealthy: true,
