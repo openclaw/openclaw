@@ -49,6 +49,14 @@ const loadPlanUsage = createLazyRuntimeSurface(
   (runtime) => runtime.fetchGooglePlanUsage,
 );
 
+function usesVertexStream(model: { api: string; provider: string; baseUrl?: string }) {
+  return (
+    model.api === "google-vertex" ||
+    (model.api === "google-generative-ai" &&
+      (model.provider === "google-vertex" || isGoogleVertexBaseUrl(model.baseUrl)))
+  );
+}
+
 export function buildGoogleProvider(): ProviderPlugin {
   return {
     ...googleProviderDiscovery,
@@ -179,12 +187,20 @@ export function buildGoogleProvider(): ProviderPlugin {
         : undefined;
     },
     supportsSystemPromptCacheBoundary: true,
+    async resolveRequestOutputTokens(model, options) {
+      if (model.api !== "google-generative-ai" || usesVertexStream(model) || !options.maxTokens) {
+        return undefined;
+      }
+      const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
+        await import("openclaw/plugin-sdk/provider-transport-runtime");
+      return buildGoogleGenerationConfig(
+        model,
+        buildGoogleSimpleThinking(model, options),
+        options.maxTokens,
+      ).maxOutputTokens;
+    },
     createStreamFn: ({ model }) => {
-      if (
-        model.api === "google-vertex" ||
-        (model.api === "google-generative-ai" &&
-          (model.provider === "google-vertex" || isGoogleVertexBaseUrl(model.baseUrl)))
-      ) {
+      if (usesVertexStream(model)) {
         return async (...args) => (await loadVertexStream())(...args);
       }
       if (model.api === "google-generative-ai") {

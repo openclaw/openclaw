@@ -64,16 +64,6 @@ type OutputReservation = (
   options: OutputOptions,
 ) => number | undefined | Promise<number | undefined>;
 
-const reserveGenerateContent: OutputReservation = async (model, options) => {
-  if (!options.maxTokens || !model.reasoning) {
-    return options.maxTokens;
-  }
-  const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
-    await import("../providers/google-shared.js");
-  const thinking = buildGoogleSimpleThinking(model, options);
-  return buildGoogleGenerationConfig(model, thinking, options.maxTokens).maxOutputTokens;
-};
-
 const reserveResponses: OutputReservation = (model, options) =>
   sanitizeOpenAICodexResponsesParams(model, {
     max_output_tokens: resolveResponsesMaxTokens(model, options),
@@ -118,23 +108,28 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
       },
     },
   ],
-  [
-    "google-generative-ai",
-    {
-      create: createProviderOwnedGoogleTransportStreamFn,
-      reserveOutput: reserveGenerateContent,
-    },
-  ],
+  ["google-generative-ai", { create: createProviderOwnedGoogleTransportStreamFn }],
 ]);
 
-export const resolveRequestOutputTokens: OutputReservation = (model, options) =>
-  TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput?.(model, options);
+type TransportStream = StreamFn & { resolveOutputTokens?: OutputReservation };
 
 function createSupportedTransportStreamFn(
   model: Model,
   ctx?: ProviderTransportStreamContext,
-): StreamFn | undefined {
-  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create(model, ctx);
+): TransportStream | undefined {
+  const dispatch = TRANSPORT_STREAM_FACTORIES.get(model.api);
+  return dispatch && createTransportStream(dispatch, model, ctx);
+}
+
+function createTransportStream(
+  dispatch: TransportDispatch,
+  model: Model,
+  ctx?: ProviderTransportStreamContext,
+): TransportStream | undefined {
+  const stream = dispatch.create(model, ctx);
+  return stream && dispatch.reserveOutput
+    ? Object.assign(stream, { resolveOutputTokens: dispatch.reserveOutput })
+    : stream;
 }
 
 export function resolvePromptCachePrewarmRefusal(
@@ -164,17 +159,17 @@ export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
 export function createTransportAwareStreamFnForModel(
   model: Model,
   ctx?: ProviderTransportStreamContext,
-): StreamFn | undefined {
+): TransportStream | undefined {
   if (!getAiTransportHost().requiresManagedTransport(model)) {
     return undefined;
   }
-  const createStream = TRANSPORT_STREAM_FACTORIES.get(model.api)?.create;
-  if (!createStream) {
+  const dispatch = TRANSPORT_STREAM_FACTORIES.get(model.api);
+  if (!dispatch) {
     throw new Error(
       `Model-provider request.proxy/request.tls/localService is not yet supported for api "${model.api}"`,
     );
   }
-  const streamFn = createStream(model, ctx);
+  const streamFn = createTransportStream(dispatch, model, ctx);
   if (!streamFn) {
     throw new Error(`Managed transport stream is unavailable for api "${model.api}"`);
   }

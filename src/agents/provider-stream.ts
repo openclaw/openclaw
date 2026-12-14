@@ -14,6 +14,7 @@ import {
   getModelProviderRuntimePluginHandle,
   resolveProviderRuntimePluginHandle,
 } from "../plugins/provider-hook-runtime.js";
+import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
 import { resolveProviderStreamFn } from "../plugins/provider-runtime.js";
 import type { ProviderPrepareExtraParamsContext } from "../plugins/provider-runtime.types.js";
 import { configureAiTransportRuntimeHost } from "./ai-transport-runtime-host.js";
@@ -25,6 +26,10 @@ import {
 } from "./provider-secret-egress.js";
 import type { StreamFn } from "./runtime/index.js";
 
+export type RegisteredProviderStream = StreamFn & {
+  resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
+};
+
 export function registerProviderStreamForModel<TApi extends Api>(params: {
   model: Model<TApi>;
   cfg?: OpenClawConfig;
@@ -35,7 +40,7 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   wrapProviderStream?: boolean;
   auth?: ProviderPrepareExtraParamsContext["auth"];
   apiRegistry?: ApiRegistry;
-}): StreamFn | undefined {
+}): RegisteredProviderStream | undefined {
   configureAiTransportRuntimeHost();
   const apiRegistry = params.apiRegistry ?? getModelLlmRuntime(params.model)?.registry;
   const runtimeHandle =
@@ -124,7 +129,12 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }
-  return preparedStreamFn;
+  const resolveOutputTokens = transportFallback
+    ? transportFallback.resolveOutputTokens
+    : runtimeHandle?.plugin?.resolveRequestOutputTokens;
+  return resolveOutputTokens
+    ? Object.assign(preparedStreamFn, { resolveOutputTokens })
+    : preparedStreamFn;
 }
 
 function wrapPluginProviderStream(streamFn: StreamFn): StreamFn {

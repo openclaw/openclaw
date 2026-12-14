@@ -1,6 +1,6 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { resolveRequestOutputTokens } from "@openclaw/ai/transports";
+import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
 import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
@@ -22,7 +22,10 @@ import {
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
-import { registerSingleProviderPlugin } from "../../../test-utils/plugin-registration.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
@@ -286,14 +289,21 @@ const isSummaryRequest = (payload: Payload) =>
     CHECKPOINT_INSTRUCTION_MARKER,
   );
 
-async function outputResolver(provider?: string | null) {
+async function outputResolver(selected: Model, provider?: string | null) {
   if (!provider) {
-    return provider === null ? undefined : resolveRequestOutputTokens;
+    return provider === null
+      ? undefined
+      : createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens;
   }
   const entry = await loadBundledPluginFacade<{
-    default: Parameters<typeof registerSingleProviderPlugin>[0];
+    default: Parameters<typeof registerProviderPlugin>[0]["plugin"];
   }>({ pluginId: provider, artifactBasename: "index.js" });
-  return (await registerSingleProviderPlugin(entry.default)).resolveRequestOutputTokens;
+  const { providers } = await registerProviderPlugin({
+    plugin: entry.default,
+    id: provider,
+    name: provider,
+  });
+  return requireRegisteredProvider(providers, provider).resolveRequestOutputTokens;
 }
 
 async function fixture(
@@ -383,7 +393,7 @@ async function fixture(
           session,
           engineRequest: options.engineRequest,
           maxOutputTokens: options.maxOutputTokens,
-          resolveOutputTokens: await outputResolver(options.outputProvider),
+          resolveOutputTokens: await outputResolver(activeModel, options.outputProvider),
           contextTokenBudget,
           reserveTokens: contextTokenBudget / 4,
           isToolBoundarySafe: () => options.toolSafe ?? true,
@@ -528,7 +538,15 @@ describe("warm text compaction at the request boundary", () => {
     ["openai-completions", "local", 1_200, undefined, undefined, 1, { nativeLimit: 3_000 }],
     ["openai-responses", "local", 3_000, undefined, undefined, 1],
     ["openai-responses", "local", 1_200, undefined, undefined, 0],
-    ["google-generative-ai", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
+    [
+      "google-generative-ai",
+      "gemini-2.5-pro",
+      1_200,
+      undefined,
+      undefined,
+      1,
+      { provider: "google" },
+    ],
     ["ollama", "local", 1_200, 3_000, 1_024, 1, { provider: "ollama" }],
     ["ollama", "local", 3_000, 1_200, 1_024, 0, { provider: "ollama", nativeLimit: 3_000 }],
     ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
@@ -545,8 +563,8 @@ describe("warm text compaction at the request boundary", () => {
     ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 1, pluginStream],
     ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 1_024, 1],
     ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 256, 0],
-    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, undefined, 1],
-    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, undefined, 1, { provider: "google" }],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0, { provider: "google" }],
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 1, pluginStream],
   ] as const)(
     "reserves the reply on %s/%s (%i to %s, thinking budget %s) case %#",
@@ -798,6 +816,7 @@ describe("warm text compaction at the request boundary", () => {
     ...model,
     api: "google-generative-ai",
     provider: "google",
+    baseUrl: "https://generativelanguage.googleapis.com",
     id: "gemini-2.5-pro",
     reasoning: true,
   };
@@ -817,8 +836,15 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     [model, { maxTokens: 512 }, true, false],
     [model, { maxTokens: 512 }, true, true],
-    [{ ...google, maxTokens: 1_800 }, googleOptions, true, false, null],
-    [{ ...google, maxTokens: 3_000 }, googleOptions, false, false, null],
+    [
+      { ...google, maxTokens: 3_000 },
+      { maxTokens: 1_200, reasoning: "off" },
+      true,
+      false,
+      "google",
+    ],
+    [{ ...google, maxTokens: 1_800 }, googleOptions, true, false, "google"],
+    [{ ...google, maxTokens: 3_000 }, googleOptions, false, false, "google"],
     [{ ...native, params: { num_predict: 3_000 } }, {}, false, false, "ollama"],
     [{ ...native, params: { num_predict: -1 } }, {}, false, false, "ollama"],
     [converse, { maxTokens: 1_200, reasoning: "off" }, true, false, "amazon-bedrock"],
@@ -851,7 +877,7 @@ describe("warm text compaction at the request boundary", () => {
         content: "context",
         timestamp: 2,
       };
-      const resolveOutputTokens = await outputResolver(outputProvider);
+      const resolveOutputTokens = await outputResolver(selected, outputProvider);
       const send = () => {
         const messages = carrier ? [result, context] : [result];
         return createRequestBoundaryCompaction({
