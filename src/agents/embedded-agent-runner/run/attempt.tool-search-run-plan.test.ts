@@ -235,6 +235,10 @@ async function plan(
 const mcpPinModes = [
   "default",
   "verified-direct-policy",
+  "verified-direct-offline-policy",
+  "verified-direct-inventory",
+  "verified-direct-route",
+  "verified-direct-requester",
   "verified-search-policy",
   "selectors",
   "suffix",
@@ -251,12 +255,9 @@ const mcpPinModes = [
 it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
   const legacy = mode.startsWith("legacy");
+  const scopeChanged = mode.endsWith("-route") || mode.endsWith("-requester");
   const offlineRebuild = mode === "legacy-direct-offline-policy";
-  const rebuilt =
-    offlineRebuild ||
-    mode.endsWith("-route") ||
-    mode === "legacy-policy" ||
-    mode === "legacy-requester";
+  const rebuilt = offlineRebuild || scopeChanged || mode === "legacy-policy";
   const direct = mode.includes("-direct");
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
@@ -293,7 +294,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   let entries: SessionEntry[] = [];
   let routeKey = "mcp-alias-pin";
   let toolPolicy = "same-policy";
-  let requesterMcpListingKey = mode === "legacy-requester" ? "original-requester" : undefined;
+  let requesterMcpListingKey = mode.endsWith("-requester") ? "original-requester" : undefined;
   const pinInput = () => ({
     entries,
     routeKey,
@@ -306,7 +307,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
     live: Set<string>,
     originalAvailable: boolean,
   ) => {
-    const available = originalAvailable && !legacy;
+    const available = originalAvailable && !legacy && !scopeChanged;
     calls.length = 0;
     const dispatch = (id: string) => ({
       ...makeCall("dispatch_action", id),
@@ -317,7 +318,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       streamFn: wrapStreamFnTrimToolCallNames(
         createTurnSequenceStream([
           ...Array.from({ length: directCalls }, (_, i) => [makeCall(alias, `direct-${i}`)]),
-          ...(direct && legacy && listed.length > 1 ? [[makeCall(alias + "-2", "current")]] : []),
+          ...(direct && (legacy || scopeChanged) && listed.length > 1
+            ? [[makeCall(alias + "-2", "current")]]
+            : []),
           ...(mode === "suffix" || direct
             ? []
             : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
@@ -386,13 +389,13 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   });
   routeKey = mode.endsWith("-route") ? "changed-route" : routeKey;
   toolPolicy =
-    offlineRebuild || mode === "legacy-policy" || mode.startsWith("verified-")
-      ? "changed-policy"
-      : toolPolicy;
-  requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
+    mode.endsWith("-policy") && mode !== "legacy-direct-policy" ? "changed-policy" : toolPolicy;
+  requesterMcpListingKey = mode.endsWith("-requester") ? "another-requester" : undefined;
   for (const [tools, originalAvailable] of [
-    ...(mode.startsWith("legacy-direct-offline") ? [[[], false] as const] : []),
-    ...(direct && legacy && (!rebuilt || offlineRebuild) ? [[initial, true] as const] : []),
+    ...(mode.includes("-offline") ? [[[], false] as const] : []),
+    ...(direct && ((legacy && !rebuilt) || mode.endsWith("-offline-policy"))
+      ? [[initial, true] as const]
+      : []),
     [both, true],
     [buildMcp("weather-probe"), false],
   ] as const) {
@@ -438,6 +441,12 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
             catalog.toolSearchRunPlan.liveAllowedToolNames,
             originalAvailable,
           );
+        }
+        if (mode === "verified-direct-inventory" && tools === both) {
+          const replacement = listed.find((item) => item.name !== alias);
+          expect(replacement).toBeDefined();
+          await replacement!.execute("replacement", {});
+          expect(calls).toEqual(["weather.probe", "weather-probe"]);
         }
         if (legacy || mode.startsWith("verified-")) {
           prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();

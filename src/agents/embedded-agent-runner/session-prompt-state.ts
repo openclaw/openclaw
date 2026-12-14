@@ -297,9 +297,7 @@ function savedSessionToolBindings(params: SavedToolScope) {
   if (!pin || pin.historyId !== resolvePromptHistoryId(params)) {
     return undefined;
   }
-  const refresh = pin.toolPolicy !== params.toolPolicy;
   const sameScope =
-    refresh &&
     sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
     (params.requesterMcpListingKey === undefined ||
       params.requesterMcpListingKey === pin.requesterMcpListingKey);
@@ -308,10 +306,11 @@ function savedSessionToolBindings(params: SavedToolScope) {
     (bindings ??= new Map()).set(name, undefined);
   }
   for (const { name, mcpIdentity } of pin.tools) {
-    if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
-      (bindings ??= new Map()).set(name, undefined);
-    } else if (refresh && mcpIdentity !== null) {
-      (bindings ??= new Map()).set(name, sameScope ? mcpIdentity : undefined);
+    if (mcpIdentity !== null) {
+      (bindings ??= new Map()).set(
+        name,
+        sameScope && mcpIdentity !== unavailableIdentity ? mcpIdentity : undefined,
+      );
     }
   }
   return bindings;
@@ -438,11 +437,25 @@ export function prepareSessionToolSurface(
   const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
   let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
   const built = indexSessionTools(params.tools);
+  const pending = pinned && known?.unresolvedToolNames && new Set(known.unresolvedToolNames);
+  let recovered: Map<string, ToolDefinition> | undefined;
   const reported = params.sessionId
     ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
     : new Set<string>();
   for (const pin of pinned ?? []) {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
+    if (
+      tool &&
+      pin.mcpIdentity &&
+      pending?.has(pin.name) &&
+      pin.mcpIdentity === sessionToolMcpIdentity(tool)
+    ) {
+      (recovered ??= new Map()).set(pin.name, {
+        ...describeSessionToolDefinition(tool),
+        name: pin.name,
+      });
+      continue;
+    }
     if (!tool || pin.name === "computer" || reported.has(pin.name)) {
       continue;
     }
@@ -473,8 +486,9 @@ export function prepareSessionToolSurface(
       }
     }
   }
-  if (!pinned || additions || legacy) {
+  if (!pinned || additions || legacy || recovered) {
     const bindings = savedSessionToolBindings(params);
+    const rebuilding = !pinned || legacy;
     const unavailable = (name: string): ToolDefinition => ({
       name,
       description: "This saved tool name is no longer available. Choose a current tool.",
@@ -492,8 +506,8 @@ export function prepareSessionToolSurface(
         if (current) {
           pinned.push({ ...describeSessionToolDefinition(current), name });
           (rebound ??= new Set()).add(current);
-        } else if (built.has(name)) {
-          pinned.push(unavailable(name));
+        } else {
+          pinned.push({ ...unavailable(name), mcpIdentity: identity });
         }
       }
     } else if (legacy && pinned) {
@@ -510,7 +524,7 @@ export function prepareSessionToolSurface(
           : { ...definition, mcpIdentity: unavailableIdentity };
       });
     } else {
-      pinned = pinned ? [...pinned] : [];
+      pinned = pinned?.map((definition) => recovered?.get(definition.name) ?? definition) ?? [];
     }
     const reserved = new Set(pinned.map((tool) => tool.name));
     for (const name of params.legacyRefusalAliases ?? []) {
@@ -520,7 +534,7 @@ export function prepareSessionToolSurface(
       }
     }
     let occupied: Set<string> | undefined;
-    for (const tool of additions ?? params.tools) {
+    for (const tool of rebuilding ? params.tools : (additions ?? [])) {
       if (rebound?.has(tool)) {
         continue;
       }
@@ -545,7 +559,15 @@ export function prepareSessionToolSurface(
       }
     }
     if (bindings) {
-      for (const { name } of pinned) {
+      for (const { name, mcpIdentity } of pinned) {
+        if (
+          mcpIdentity &&
+          bindings.get(name) === mcpIdentity &&
+          !built.has(mcpIdentity) &&
+          (pending?.has(name) || rebuilding)
+        ) {
+          continue;
+        }
         bindings.delete(name);
       }
     }

@@ -210,7 +210,8 @@ export function listSessionForkTools(
           `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
         );
       }
-      return sameToolParameters(definition.parameters, tool.parameters)
+      return !unresolved?.has(definition.name) &&
+        sameToolParameters(definition.parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
             ...definition,
