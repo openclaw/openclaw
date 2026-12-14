@@ -458,7 +458,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
     await plan({
       ...options,
       uncompactedTools: [...tools],
-      exerciseLiveCatalog: async (catalog) => {
+      exerciseLiveCatalog: async (catalog, inventory) => {
         if (direct) {
           expect(catalog.toolSearch.catalogRegistered).toBe(false);
         }
@@ -489,6 +489,11 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         }
         if (legacy || mode.startsWith("verified-")) {
           await savePin(manager, pin);
+        }
+        if (offline) {
+          inventory.push(...initial);
+          catalog.refreshTools(() => {});
+          await assertCalls(list(), catalog, true);
         }
         if (legacy && !offline) {
           expect(

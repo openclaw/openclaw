@@ -115,9 +115,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolsEnabled,
     } = preparedToolBase;
     const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
-    if (refreshListing && catalogRef?.current && readToolPin) {
-      catalogRef.sessionPinnedToolNames =
-        restorePinPlacement(currentTools).names ?? catalogRef.sessionPinnedToolNames;
+    if (refreshListing && readToolPin) {
+      const { names } = restorePinPlacement(currentTools);
+      if (catalogRef && names) {
+        catalogRef.sessionPinnedToolNames = names;
+      }
     }
     const uncompactedEffectiveTools =
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
