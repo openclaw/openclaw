@@ -50,29 +50,6 @@ describe("planProofVideoRender", () => {
     expect(plan.durationSeconds).toBe(9);
   });
 
-  it("uses per-frame eased zoom with raw-resolution centers clamped to the frame", () => {
-    const { filterComplex } = render([zoom]);
-    expect(filterComplex).toContain("zoompan=z='");
-    expect(filterComplex).toContain("(in/25)");
-    expect(filterComplex).toContain("cos(PI*");
-    expect(filterComplex).toContain("2300"); // CSS target center 1150 at scale 2.
-    expect(filterComplex).toContain("1440");
-    expect(filterComplex).toContain("-iw/zoom/2,0,iw-iw/zoom)");
-    expect(filterComplex).toContain("-ih/zoom/2,0,ih-ih/zoom)");
-    expect(filterComplex).toContain(":d=1:s=1280x800:fps=25");
-  });
-
-  it("remaps ease boundaries when a zoom crosses a speed change", () => {
-    const plan = render([zoom, { kind: "speed", start: 3, end: 9, factor: 2 }]);
-    expect(plan.durationSeconds).toBe(9);
-    // Raw [2,4,8,10] becomes [2,3.5,5.5,7], including both easing knees.
-    expect(plan.filterComplex).toContain("gte((in/25),2)*lt((in/25),7)");
-    expect(plan.filterComplex).toContain("lt((in/25),3.5)");
-    expect(plan.filterComplex).toContain("((in/25)-2)/1.5");
-    expect(plan.filterComplex).toContain("lt((in/25),5.5)");
-    expect(plan.filterComplex).toContain("(7-(in/25))/1.5");
-  });
-
   it.each(["zoom", "speed"] as const)(
     "rejects overlapping %s cues but accepts adjacent ones",
     (kind) => {

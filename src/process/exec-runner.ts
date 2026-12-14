@@ -277,7 +277,9 @@ async function runCommandWithOutputEncoding(
     (child && (child.pid === undefined || readsProcessStartTimeAsync)
       ? waitForCommandSpawn(child, Boolean(killProcessTree))
       : undefined);
+  const directChild = nodeChild !== undefined && !(nodeChild instanceof BrokerChild);
   let waitingForSpawn = startupReady !== undefined;
+  let sawDirectChildOutput = false;
   const startupCanceled = createDeferredCore<Exclude<CommandTerminationReason, "exit">>();
   let inputReleased = guardedInput ? false : undefined;
   const failedProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain") => {
@@ -385,7 +387,8 @@ async function runCommandWithOutputEncoding(
     }
     eofGraceTimer?.clear();
     termination = reason;
-    if (waitingForSpawn && !stdinFile) {
+    const joinRunningChild = reason === "signal" && sawDirectChildOutput && !guardedInput;
+    if (waitingForSpawn && !stdinFile && !joinRunningChild) {
       startupCanceled.resolve(reason);
     }
     if (childExitState) {
@@ -539,6 +542,9 @@ async function runCommandWithOutputEncoding(
       streams[stream]?.on("data", (chunk: Buffer | string) => {
         if (!acceptingOutput) {
           return;
+        }
+        if (directChild) {
+          sawDirectChildOutput = true;
         }
         release?.onData();
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);

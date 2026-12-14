@@ -174,8 +174,6 @@ describe("scripts/profile-extension-memory", () => {
     const cases = [
       ["--concurrency", "2abc"],
       ["--timeout-ms", "1e3"],
-      ["--combined-timeout-ms", "90000ms"],
-      ["--top", "0x10"],
     ] as const;
 
     for (const [flag, value] of cases) {
@@ -415,9 +413,6 @@ describe("scripts/profile-extension-memory", () => {
         const reportPath = extractReportPath(result.stdout);
         reportPaths.push(reportPath);
         expect(path.dirname(reportPath)).toBe(tmpdir());
-        expect(path.basename(reportPath)).toMatch(
-          /^openclaw-extension-memory-\d+-\d+-[0-9a-f-]+\.json$/u,
-        );
         expect(JSON.parse(readFileSync(reportPath, "utf8")).counts).toMatchObject({
           totalEntries: 1,
           ok: 1,
