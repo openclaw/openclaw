@@ -1,6 +1,6 @@
-import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
 
-type CreatorUsage = NonNullable<SessionsUsageResult["aggregates"]["byCreator"]>[number];
+type CreatorUsage = NonNullable<ActivityUsageResult["aggregates"]["byCreator"]>[number];
 
 export type PersonUsageDay = {
   date: string;
@@ -43,7 +43,7 @@ export function periodDates(days: number, now: number): string[] {
 }
 
 export function findPersonUsage(
-  result: SessionsUsageResult,
+  result: ActivityUsageResult,
   personId: string,
   dates: readonly string[],
 ): { creator: CreatorUsage | undefined } | null {

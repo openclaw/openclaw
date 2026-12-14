@@ -279,7 +279,7 @@ describe("scheduled session prompts", () => {
           sessionKey: prepared.sessionKey,
           notices: await prepareAutomationSystemEvents(
             prepared.sessionKey,
-            prepared.job.id,
+            prepared.job,
             prepared.job.state.runningAtMs,
           ),
           scratch: {

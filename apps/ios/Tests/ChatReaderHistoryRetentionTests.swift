@@ -105,6 +105,53 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         }
     }
 
+    func testClosingTranscriptReleasesTheReaderAndItsModel() async throws {
+        weak var retiredReader: ChatReadingPosition?
+        weak var retiredModel: OpenClawChatViewModel?
+        func closeTranscript() async throws {
+            let model = OpenClawChatViewModel(
+                sessionKey: "main",
+                transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+            retiredModel = model
+            defer { model.detachTransport() }
+            model.replaceMessages([.init(
+                role: "user",
+                content: [.init(type: "text", text: "Show the walking route")],
+                timestamp: 1)])
+            let host = UIHostingController(rootView: OpenClawChatView(
+                viewModel: model, loadsOnAppear: false, showsComposer: false))
+            let scene = try XCTUnwrap(
+                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    .first { $0.activationState == .foregroundActive })
+            let previous = scene.windows.first(where: \.isKeyWindow)
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previous?.makeKeyAndVisible()
+            }
+            func reader(in view: UIView) -> ChatReadingPosition? {
+                if let marker = view as? ChatReadingPosition.Marker, marker.window != nil { return marker.owner }
+                return view.subviews.lazy.compactMap { reader(in: $0) }.first
+            }
+            for _ in 0..<50 where retiredReader == nil {
+                try await Task.sleep(for: .milliseconds(20))
+                host.view.layoutIfNeeded()
+                retiredReader = reader(in: host.view)
+            }
+            XCTAssertNotNil(retiredReader, "The transcript must mount a reading marker before closing")
+        }
+
+        try await closeTranscript()
+        for _ in 0..<100 where retiredReader != nil || retiredModel != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(retiredReader)
+        XCTAssertNil(retiredModel)
+    }
+
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [

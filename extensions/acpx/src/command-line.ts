@@ -1,4 +1,5 @@
 import type { AcpAgentRegistry } from "acpx/runtime";
+import { getRootOptionAwareCommandPath } from "openclaw/plugin-sdk/cli-argv";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_ACP_PACKAGE } from "./codex-adapter.js";
 
@@ -150,10 +151,12 @@ export function isOpenClawBridgeCommand(command: AcpxAgentCommand | undefined): 
     basename(executable) !== "openclaw" &&
     (executable === process.execPath || /^(?:node|bun)(?:\.exe)?$/i.test(basename(executable)));
   const scriptName = basename(runtime ? (args[0] ?? "") : executable);
-  return (
-    (runtime ? /^openclaw(?:\.[cm]?js)?$/i.test(scriptName) : scriptName === "openclaw") &&
-    args[runtime ? 1 : 0] === "acp"
-  );
+  if (!(runtime ? /^openclaw(?:\.[cm]?js)?$/i.test(scriptName) : scriptName === "openclaw")) {
+    return false;
+  }
+  // The CLI strips root options such as `--profile` before dispatching `acp`.
+  const cliArgs = runtime ? args.slice(1) : args;
+  return getRootOptionAwareCommandPath([executable, scriptName, ...cliArgs], 1)[0] === "acp";
 }
 
 export function isCodexAcpCommand(command: AcpxAgentCommand | undefined): boolean {

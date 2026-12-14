@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const helper = path.resolve(".github/actions/setup-node-env/dependency-fingerprint.mjs");
@@ -46,11 +47,9 @@ it("fingerprints dependency install inputs without ordinary script churn", () =>
   expect(() => fingerprint(false)).toThrow(/unaudited install lifecycle scripts/);
   writeOther();
   for (const [lock, included] of [
-    // pnpm 12 separates the package-manager environment from workspace importers.
     ["---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n---\n" + frozenLock, false],
     [lockWith("\n        version: link:other"), true],
     [lockWith(" {specifier: file:other, version: file:other}"), true],
-    // Shapes outside the dependency-free reader retain conservative coverage.
     ["importers: {'.': {}}\n", true],
     ["importers:\n  '.': {}\n", true],
   ] as const) {
@@ -128,7 +127,6 @@ it("preserves sparse-index install inputs without materializing them", () => {
   expect(fingerprint()).not.toBe(staged);
   remove("packages/worker/package.json");
   expect(fingerprint()).toBe(staged);
-  // Cone mode retains root files; omit them explicitly.
   for (const file of [".npmrc", "pnpm-workspace.yaml", ".pnpmfile.cjs", "pnpm-lock.yaml"]) {
     git(["update-index", "--skip-worktree", file]);
     remove(file);
@@ -195,11 +193,7 @@ function createFingerprintFixture() {
       input,
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     }).trim();
-  const write = (file: string, contents: string) => {
-    const absolute = path.join(root, file);
-    mkdirSync(path.dirname(absolute), { recursive: true });
-    writeFileSync(absolute, contents);
-  };
+  const { write } = fixtureFiles(root);
   const git = (args: string[], input?: string) => run("git", args, input);
   git(["init", "-q"]);
   return {

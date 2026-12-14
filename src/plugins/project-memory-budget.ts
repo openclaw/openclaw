@@ -4,6 +4,10 @@ export const KNOWLEDGE_INDEX_REGISTRATION_ID = "standing-memory-index";
 export class ProjectMemoryBudget {
   private remainingMs = PROJECT_MEMORY_BUDGET_MS;
 
+  get exhausted(): boolean {
+    return this.remainingMs < 1;
+  }
+
   async run<T>(work: (remainingMs: number) => Promise<T>): Promise<T> {
     const start = performance.now();
     try {
