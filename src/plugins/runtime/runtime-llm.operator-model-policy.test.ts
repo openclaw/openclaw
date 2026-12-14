@@ -878,34 +878,44 @@ it.each(["loading", "provider"] as const)(
       signal.throwIfAborted();
       entered.resolve(signal);
       await new Promise<void>((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        signal.addEventListener(
+          "abort",
+          () =>
+            reject(
+              signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason)),
+            ),
+          { once: true },
+        );
       });
       return preparedModel();
     });
-    const pending = withPluginRuntimeGatewayRequestScope({ pluginId: "knowledge" }, () =>
-      withSessionActionModelScope(
-        { pluginId: "knowledge", target, captureOperator: async () => ({ authority }) },
-        () =>
-          createRuntimeLlmFacade(() => cfg).complete({
-            agentId: "work",
-            messages: [],
-            signal: teardown.signal,
-          }),
-      ),
+    const pending = withPluginRuntimeGatewayRequestScope(
+      { pluginId: "knowledge", isWebchatConnect: () => false },
+      () =>
+        withSessionActionModelScope(
+          { pluginId: "knowledge", target, captureOperator: async () => ({ authority }) },
+          () =>
+            createRuntimeLlmFacade(() => cfg).complete({
+              agentId: "work",
+              messages: [],
+              signal: teardown.signal,
+            }),
+        ),
     );
     void pending.catch(() => {});
     try {
       await waitForWork(loaded.promise, pending);
       const signal = phase === "provider" ? await entered.promise : undefined;
-      const requester = (identity: { initiatingPersonalOperator?: AdmittedRunOperatorAuthority }) =>
-        identity.initiatingPersonalOperator?.profileId === authority.profileId;
+      const matchesRequester = (identity: {
+        initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+      }) => identity.initiatingPersonalOperator?.profileId === authority.profileId;
       captureExecRequestCancellation(
         { ...target, sessionId: "other-incarnation" },
-        requester,
+        matchesRequester,
       ).cancel();
       captureExecRequestCancellation(target, () => false).cancel();
       expect(signal?.aborted ?? false).toBe(false);
-      const stop = captureExecRequestCancellation(target, requester);
+      const stop = captureExecRequestCancellation(target, matchesRequester);
       expect(stop.cancel()).toBe(true);
       resume.resolve();
       await stop.settle();

@@ -20,6 +20,7 @@ import {
 import { READ_SCOPE, WRITE_SCOPE, type OperatorScope } from "../operator-scopes.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import * as sessionSharing from "../session-sharing-preparation.js";
 import { pluginHostHookHandlers } from "./plugin-host-hooks.js";
 import type { GatewayClient } from "./types.js";
 
@@ -39,6 +40,26 @@ describe("plugin host hook registry ownership", () => {
     async (method, scope, hasTarget) => {
       const pluginId = "local-host-hooks";
       const getRuntimeConfig = vi.fn(() => ({ agents: { entries: { main: {} } } }));
+      const physical = {
+        agentId: "main",
+        canonicalKey: "agent:main:main",
+        storePath: "plugin-registry/sessions.json",
+      };
+      vi.spyOn(sessionSharing, "prepareSessionMutationFacts").mockResolvedValue({
+        storageTarget: physical,
+        bindCreation: vi.fn(),
+        prepareRead: () => undefined,
+        readCurrent: () => ({
+          target: {
+            ...physical,
+            storeKey: physical.canonicalKey,
+            storeKeys: [physical.canonicalKey],
+            entry: { sessionId: "registry-session", updatedAt: 0 },
+          },
+          membership: new Set<string>(),
+        }),
+        release: vi.fn(),
+      });
       let shared = false,
         granted = true;
       const settled = Promise.withResolvers<void>();
@@ -131,6 +152,7 @@ describe("plugin host hook registry ownership", () => {
           context,
         });
         expect(respond.mock.calls).toHaveLength(1);
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
         settled.resolve();
         if (method === "plugins.sessionAction") {
           expect(await activeAfterSettlement).toBe(false);
