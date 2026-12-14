@@ -10,6 +10,7 @@ import type { WebPushSnapshot } from "../../app/web-push.ts";
 import "../../lib/toast-host.tsx";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { NotificationAgentsRow } from "./notification-agents.tsx";
 import { NotificationsSection } from "./notifications-section.tsx";
 
 const userPreferences = {
@@ -532,6 +533,58 @@ it("keeps inheritance, all agents, and a nonempty specific selection distinct", 
   expect(
     view.getAllByRole("button", { name: "Choose notification agents" })[1]!.textContent,
   ).toContain("Account default: Research");
+});
+
+it("reuses selection membership across searches and allows replacement at the raw ID limit", () => {
+  const retained = Array.from({ length: 127 }, () => "unlisted");
+  const ids = ["research", ...retained];
+  const readFirst = vi.fn(() => "research");
+  Object.defineProperty(ids, 0, { get: readFirst });
+  const [disabled, setDisabled] = createSignal(false);
+  const save = vi.fn();
+  const view = mountSolid(() => (
+    <NotificationAgentsRow
+      setting="notifications.account.agents"
+      agentCatalog={catalog}
+      agentIds={ids}
+      disabled={disabled()}
+      onChange={save}
+    />
+  ));
+  view.getByRole("button", { name: "Choose notification agents" }).click();
+  flush();
+  expect(readFirst).toHaveBeenCalled();
+  readFirst.mockClear();
+  const search = view.getByRole("searchbox") as HTMLInputElement;
+  const filter = (value: string) => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+  };
+  filter("support");
+  expect(view.queryByRole("checkbox", { name: /unlisted/ })).toBeNull();
+  filter("");
+  expect(view.getByRole("checkbox", { name: /unlisted/ })).toHaveProperty("checked", true);
+  expect(readFirst).not.toHaveBeenCalled();
+  const research = view.getByRole("checkbox", { name: "Research research" });
+  const support = view.getByRole("checkbox", { name: "Support support-eu" });
+  expect(research).toHaveProperty("checked", true);
+  expect(support).toHaveProperty("disabled", true);
+  setDisabled(true);
+  flush();
+  expect(research).toHaveProperty("disabled", true);
+  setDisabled(false);
+  flush();
+  expect(research).toHaveProperty("disabled", false);
+  research.click();
+  flush();
+  expect(support).toHaveProperty("disabled", false);
+  support.click();
+  flush();
+  expect(research).toHaveProperty("disabled", true);
+  expect(support).toHaveProperty("checked", true);
+  view.getByRole("button", { name: "Save" }).click();
+  expect(save).toHaveBeenCalledWith([...retained, "support-eu"]);
 });
 
 it("retains unresolved saved agents through catalog refresh and submission", async () => {
