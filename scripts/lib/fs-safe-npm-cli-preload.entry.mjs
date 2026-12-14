@@ -12,6 +12,4 @@ try {
     fs.writeFileSync(1, NPM_CLI_REPORT + JSON.stringify(cli) + "\n");
     process.exit(0);
   }
-} catch {
-  // The selected manager may invoke another process before reaching npm.
-}
+} catch {}

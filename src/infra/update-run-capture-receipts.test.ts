@@ -119,7 +119,6 @@ it("retains named risk through 10.2/10.3-compatible compaction and reopen", () =
   addDiagnostics(input, 120, "finalize:fixture", "diagnostic ".repeat(45));
   persist(input);
   const row = storedRow();
-  // Shipped readers reject new recovery fields; this fixture uses one historical reason.
   const shippedVerification = z.object({
     recovery: z.strictObject({
       serviceRestartSafe: z.literal(false),

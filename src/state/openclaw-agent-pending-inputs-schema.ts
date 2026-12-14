@@ -10,7 +10,6 @@ import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-s
 export const SESSION_PENDING_INPUTS_TABLE = "session_pending_inputs";
 export const SESSION_INPUT_COMPLETIONS_TABLE = "session_input_completions";
 
-/** Historical recovery envelopes are evidence, not permission to replay imported input. */
 export function interruptHistoricalPendingInputs(
   db: EngineConnection,
   previousVersion: number,
@@ -27,8 +26,7 @@ export function interruptHistoricalPendingInputs(
 const ensurePendingTable = createSqliteSchemaEnsurer(
   () =>
     extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, SESSION_PENDING_INPUTS_TABLE, {
-      endMarker: "-- Processing completion",
-      includeEndMarker: false,
+      endMarker: "ON session_pending_inputs(session_key, session_id, seq DESC);",
       errorMessage: "OpenClaw pending-input schema marker is missing.",
     }),
   {
@@ -37,12 +35,10 @@ const ensurePendingTable = createSqliteSchemaEnsurer(
   },
 );
 
-/** Read-only callers consume the schema owner's presence facts without installing anything. */
 export function hasSessionPendingInputsSchema(db: EngineConnection): boolean {
   return tableExists(db, SESSION_PENDING_INPUTS_TABLE);
 }
 
-/** Install canonical first-use storage and its optional consumption tracking column. */
 export function ensureSessionPendingInputsSchema(db: EngineConnection): void {
   if (isPostgresSqlConnection(db)) {
     return;
@@ -55,7 +51,6 @@ export function ensureSessionPendingInputsSchema(db: EngineConnection): void {
   }
 }
 
-/** Completion tracking is opt-in; ordinary input admission does not create this table. */
 const ensureInputCompletionsTable = createSqliteSchemaEnsurer(
   () =>
     extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, SESSION_INPUT_COMPLETIONS_TABLE, {

@@ -10,8 +10,6 @@ import * as runQueue from "./run-queue.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-recovery-settlement-" });
 
-// Three native startups dominate; CI Bun takes 5.5-6.6 s and slow runners passed 10 s.
-// The default test deadline applies, as in scheduler-native-loss.test.ts.
 it.for(["replacement-loss", "stop-during-launch"] as const)(
   "keeps accepted replacement work under custody: %s",
   async (outcome, { signal }) => {
@@ -37,7 +35,6 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
     });
     const runSessionEvent = vi.fn(async () => {
       if (outcome === "stop-during-launch") {
-        // The real launch is registered, but its startup caller is still held below.
         expect(startupReturned).toBe(false);
         cron.stop();
         stoppedDrain = state.schedulerDrain;
@@ -67,14 +64,12 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
         ? vi.spyOn(runQueue, "launchCronRunQueueResult").mockImplementation(async (...args) => {
             await launchResult(...args);
             if (args[1].launches.length > 0) {
-              // Hold only the return boundary, never native dispatch or run execution.
               await finishStartup.promise;
               startupReturned = true;
             }
           })
         : undefined;
     const workers: Worker[] = [];
-    // Observe real scheduler dispatch; keep native execution and admission intact.
     // oxlint-disable-next-line typescript/unbound-method -- Preserve the real Worker receiver.
     const postMessage = Worker.prototype.postMessage;
     const capture = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
@@ -91,7 +86,6 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
     });
     try {
       await cron.start();
-      // Keep this slot live, rather than a downtime miss that startup deliberately defers.
       cron.pauseScheduling();
       const job = await cron.add({
         name: "recovered-long-running-job",
@@ -118,10 +112,7 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
         expect(completed).toBe(true);
         expect(runSessionEvent).toHaveBeenCalledOnce();
       } else {
-        // Startup has committed and launched real work. Losing the replacement must not
-        // stop timer recovery until that potentially long-running work completes.
         await workers[1]!.terminate();
-        // Native startup shares the test deadline; a separate probe timeout rejects healthy recovery.
         await withinTest(reconnectedAgain.promise, signal);
         expect(workers).toHaveLength(3);
         expect(reconnects).toBe(2);

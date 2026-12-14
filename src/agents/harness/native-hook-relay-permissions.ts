@@ -103,8 +103,6 @@ export function setNativeHookRelayPreToolUseApproval(params: {
       pendingPreToolUseApprovals.delete(oldestKey);
     }
   }
-  // Publish/detach before notifying: cancellation callbacks may replace or
-  // retire this relay synchronously, and their successor must remain authoritative.
   if (previousApproval) {
     cancelDeferredPluginToolApproval(previousApproval.deferredApproval);
   }
@@ -123,8 +121,6 @@ export function detachNativeHookRelayApprovalState(relayId: string): () => void 
     }
   }
   const permissionApprovals = detachNativeHookRelayPermissionState(relayId);
-  // Detach every old entry before any callback can register a same-id successor.
-  // Completion finalizers still compare object identity before deleting entries.
   return () => {
     for (const approval of preToolUseApprovals) {
       cancelDeferredPluginToolApproval(approval.deferredApproval);
@@ -198,8 +194,6 @@ export async function runNativeHookRelayPermissionRequest(params: {
   const mcpToolName = params.invocation.toolName?.startsWith("mcp__")
     ? params.invocation.toolName
     : undefined;
-  // Native MCP names can be hashed or trimmed. Only Codex knows the exact server;
-  // defer so full posture cannot bypass plugin-app policy before elicitation.
   if (mcpToolName && params.registration.deferMcpToolApprovals) {
     return codexResponses.renderNoopResponse();
   }
@@ -218,7 +212,6 @@ export async function runNativeHookRelayPermissionRequest(params: {
   };
   const mcpServerName = /^mcp__(.+?)__/.exec(request.toolName)?.[1];
   const mutableFileBinding = await prepareNativeHookMutableFileBinding(request);
-  // File preparation yields; a disconnected callback must not create a new approval.
   params.registration.assertActive?.();
   if (!mutableFileBinding.ok) {
     return codexResponses.renderPermissionDecisionResponse("deny", mutableFileBinding.message);
@@ -255,8 +248,6 @@ export async function runNativeHookRelayPermissionRequest(params: {
     });
     params.registration.assertActive?.();
     if ((decision === "allow" || decision === "allow-always") && mutableFileBinding.binding) {
-      // PermissionRequest is OpenClaw's last boundary before the native runtime
-      // owns spawn; recheck after the wait before returning its allow response.
       const current = await revalidateSystemRunMutableFileBinding({
         binding: mutableFileBinding.binding,
         cwd: request.cwd,
@@ -290,8 +281,6 @@ export async function runNativeHookRelayPermissionRequest(params: {
       `native hook permission approval failed; deferring to provider approval path: ${String(error)}`,
     );
   }
-  // A PermissionRequest no-op is not an allow decision. Codex interprets it as
-  // "no hook decision" and falls through to its normal guardian/user approval path.
   return codexResponses.renderNoopResponse();
 }
 
@@ -339,10 +328,6 @@ async function waitForNativeHookRelayPermissionApproval(params: {
   try {
     return await racePromiseWithAbortSignal(approval.promise, params.registration.signal);
   } finally {
-    // A duplicate callback owns its wait, not the shared approval request.
-    // Only the admitted host can retract an accepted Gateway approval. Public
-    // callers keep dedup until decision/expiry so a retry with the same call id
-    // rejoins that prompt.
     approval.waiters--;
     if (
       approval.cancelWhenUnobserved &&
@@ -363,9 +348,6 @@ function nativeHookRelayPermissionApprovalKey(params: {
   return JSON.stringify([
     params.registration.relayId,
     params.registration.runId,
-    // Codex PermissionRequest carries no tool_use_id (its hook input has no
-    // per-call field). Without a call id, equal content is another call, not a
-    // duplicate callback: give it its own slot so one allow-once releases one call.
     params.request.toolCallId ?? [randomUUID()],
     permissionRequestContentFingerprint(params.request),
     params.binding ? permissionRequestBindingFingerprint(params.binding) : "no-file-binding",
@@ -405,8 +387,6 @@ function nativeHookRelayPermissionAllowAlwaysKey(params: {
   request: NativeHookRelayPermissionApprovalRequest;
   binding?: SystemRunMutableFileBinding;
 }): string {
-  // MCP consent covers the tool; executable/file grants must remain input- and
-  // content-bound so approving one invocation cannot authorize another program.
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -468,7 +448,6 @@ function rememberNativeHookRelayPermissionAllowAlways(
   now = Date.now(),
 ): void {
   pruneNativeHookRelayPermissionAllowAlways(now);
-  // MCP grants end with their relay registration, not a wall-clock timeout.
   const expiresAtMs = params.mcpTool
     ? undefined
     : resolveExpiresAtMsFromDurationMs(PERMISSION_ALLOW_ALWAYS_TTL_MS, { nowMs: now });
@@ -477,6 +456,35 @@ function rememberNativeHookRelayPermissionAllowAlways(
   }
   permissionAllowAlwaysApprovals.set(params.key, { relayId: params.relayId, expiresAtMs });
   pruneMapToMaxSize(permissionAllowAlwaysApprovals, MAX_PERMISSION_ALLOW_ALWAYS_ENTRIES);
+}
+
+export function hasHostPermissionAllowAlways(scope: readonly unknown[]): boolean {
+  return hasNativeHookRelayPermissionAllowAlways(hostPermissionAllowAlwaysKey(scope));
+}
+
+export function rememberHostPermissionAllowAlways(params: {
+  scopeId: string;
+  scope: readonly unknown[];
+}): void {
+  rememberNativeHookRelayPermissionAllowAlways({
+    key: hostPermissionAllowAlwaysKey(params.scope),
+    relayId: params.scopeId,
+    mcpTool: false,
+  });
+}
+
+export function forgetHostPermissionAllowAlways(scopeId: string): void {
+  for (const [key, entry] of permissionAllowAlwaysApprovals) {
+    if (entry.relayId === scopeId) {
+      permissionAllowAlwaysApprovals.delete(key);
+    }
+  }
+}
+
+function hostPermissionAllowAlwaysKey(scope: readonly unknown[]): string {
+  return createHash("sha256")
+    .update(JSON.stringify(["host", ...scope]))
+    .digest("hex");
 }
 
 export function pruneNativeHookRelayPermissionAllowAlways(now = Date.now()): void {
@@ -562,8 +570,6 @@ async function requestNativeHookRelayPermissionApproval(
       timeoutMs,
       approvalHost,
     });
-    // Bind the verdict to the request that parked this call. A stale or
-    // misrouted reply must never release a different tool gate.
     if (!waitResult || waitResult.id !== approvalId) {
       return "defer";
     }

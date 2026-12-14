@@ -179,11 +179,6 @@ function buildGatewayRecoveryProjection(params: {
   };
 }
 
-/**
- * Ensure the gateway service matches the onboarding decision: prompt/decide
- * whether to install the daemon, then install/restart/reinstall it. Shared by
- * the classic wizard finalize and the bootstrap onboarding flow.
- */
 export async function ensureGatewayServiceForOnboarding(params: {
   flow: WizardFlow;
   opts: Pick<OnboardOptions, "installDaemon" | "daemonRuntime">;
@@ -191,7 +186,6 @@ export async function ensureGatewayServiceForOnboarding(params: {
   settings: Pick<GatewayWizardSettings, "port">;
   prompter: WizardPrompter;
   runtime: RuntimeEnv;
-  /** Resume interrupted setup without restarting an already-running Gateway. */
   loadedAction?: "restart" | "resume";
 }): Promise<{ gateway: GatewayServiceSetupOutcome; containerWithoutUserSystemd: boolean }> {
   const { flow, opts, nextConfig, settings, prompter, runtime } = params;
@@ -222,7 +216,6 @@ export async function ensureGatewayServiceForOnboarding(params: {
     );
   }
 
-  // Foreground setup must not enable lingering as a side effect of skipping the service.
   if (process.platform === "linux" && systemdAvailable && opts.installDaemon !== false) {
     const { ensureSystemdUserLingerInteractive } = await import("../commands/systemd-linger.js");
     await ensureSystemdUserLingerInteractive({
@@ -335,7 +328,6 @@ export async function ensureGatewayServiceForOnboarding(params: {
         progress.stop(restartDoneMessage);
       }
     } else if (action === "reinstall") {
-      // Preserve the old definition so the install owner can replace or restore it.
       shouldInstall = true;
     }
   }
@@ -346,8 +338,6 @@ export async function ensureGatewayServiceForOnboarding(params: {
     const installWarnings: Array<{ message: string; title?: string }> = [];
     const flushInstallWarnings = async () => {
       let warning: (typeof installWarnings)[number] | undefined;
-      // Remove before awaiting so a rejected note is not replayed when the
-      // outer catch drains warnings that remain in the planner's queue.
       while ((warning = installWarnings.shift()) !== undefined) {
         await prompter.note(warning.message, warning.title);
       }
@@ -436,8 +426,6 @@ export async function finalizeSetupWizard(
 ): Promise<{ launchedTui: boolean }> {
   const { flow, opts, baseConfig, nextConfig, settings, prompter, runtime } = options;
   let gatewayProbe: { ok: boolean; detail?: string } = { ok: true };
-  // Reachability and health are separate facts: a reachable gateway can still
-  // fail its health check, and the outro must not report plain success then.
   let gatewayHealthCheckFailed = false;
   let resolvedGatewayPassword = "";
   let sessionGateway: OnboardingGatewayProcess | undefined;
@@ -503,9 +491,6 @@ export async function finalizeSetupWizard(
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
         password: probePassword,
       };
-      // Nothing started (declined or failed install): probe once. A reused running
-      // Gateway keeps a bounded wait because the config just written can make it
-      // reload; started Gateways use the full startup timing.
       const readiness =
         gateway.status === "failed" || (gateway.status === "skipped" && !sessionGateway)
           ? probeGatewayReachable(probeOptions)
@@ -544,7 +529,6 @@ export async function finalizeSetupWizard(
               json: false,
               timeoutMs: 10_000,
               config: healthConfig,
-              // Keep derived credentials on the Gateway configured by this setup run.
               localPortOverride: settings.port,
               token: settings.authMode === "token" ? settings.gatewayToken : undefined,
               password: probePassword,
@@ -553,8 +537,6 @@ export async function finalizeSetupWizard(
           );
         } catch (err) {
           gatewayHealthCheckFailed = true;
-          // A trapped ExitError means healthCommand already printed its own
-          // reachable-gateway diagnostic; re-formatting it would only add noise.
           if (!(err instanceof ExitError)) {
             runtime.error(formatHealthCheckFailure(err));
           }
@@ -615,7 +597,6 @@ export async function finalizeSetupWizard(
     }
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
-    // --skip-ui retains its clean informational URL; interactive links require served HTML.
     let dashboardReady = controlUiEnabled && opts.skipUi === true;
     if (!opts.skipUi && controlUiEnabled && gatewayProbe.ok) {
       let progress: ReturnType<WizardPrompter["progress"]> | undefined;
@@ -674,8 +655,6 @@ export async function finalizeSetupWizard(
       .then(() => true)
       .catch(() => false);
     const agentDir = resolveDefaultAgentDir(nextConfig);
-    // Seed only when the selected route is proven ready. Unknown or incompatible
-    // route facts must not turn the onboarding greeting into a guaranteed failure.
     const [
       { resolveDefaultModelAuthStatus, resolveDefaultModelCatalogFacts },
       { loadPreparedModelCatalogSnapshot },
@@ -690,8 +669,6 @@ export async function finalizeSetupWizard(
       if (!(error instanceof PreparedModelCatalogConfigReplacedError)) {
         throw error;
       }
-      // Finalization precedes the deferred Gateway restart, so the active owner
-      // may still represent the previous config. Never reuse its facts for nextConfig.
       return undefined;
     });
     const modelCatalogFacts = modelCatalog
@@ -754,8 +731,6 @@ export async function finalizeSetupWizard(
       }
 
       if (gatewayProbe.ok) {
-        // Shared tokens conflict with trusted-proxy auth; do not suggest
-        // generating one when a different mode is configured.
         const usesSharedToken = settings.authMode === "token";
         const notes = [
           ...(usesSharedToken
@@ -814,8 +789,6 @@ export async function finalizeSetupWizard(
           "",
         ];
       } else if (webSearchEnabled !== false && entry.requiresCredential === false) {
-        // Keyless providers (e.g. Parallel Search (Free), DuckDuckGo, Ollama) need
-        // no API key — report ready rather than the credential-required warning.
         webSearchLines = [
           t("wizard.finalize.webSearchKeyFree"),
           "",
@@ -848,8 +821,6 @@ export async function finalizeSetupWizard(
         ];
       }
     } else {
-      // Legacy configs may have a working key (e.g. apiKey or BRAVE_API_KEY) without
-      // an explicit provider. Runtime auto-detects these, so avoid saying "skipped".
       const { hasExistingKey, hasKeyInEnv } = await import("../flows/search-setup.js");
       const legacyDetected = configuredSearchProviders.find(
         (e) => hasExistingKey(nextConfig, e.id) || hasKeyInEnv(e),
@@ -924,8 +895,6 @@ export async function finalizeSetupWizard(
             ? {
                 config: nextConfig,
                 boundGateway: {
-                  // Proxy mode accepts the local password only over loopback,
-                  // so terminal handoff must not use an advertised interface.
                   url: usesLocalPassword
                     ? resolveLocalControlUiProbeLinks({
                         bind: nextConfig.gateway?.bind ?? "loopback",

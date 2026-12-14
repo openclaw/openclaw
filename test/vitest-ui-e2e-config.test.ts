@@ -34,10 +34,11 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
       "chat-attachment-reconnect",
+      "control-ui-plugin-cookie",
       "required-human-action",
       "model-provider-remove-offline",
       "model-setup-agent",
@@ -50,6 +51,7 @@ const sharedSerialGatewayFiles = [
   "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-widget-runtime-error-wake.real-gateway.e2e.test.ts",
   "ui/src/e2e/slack-inline-identity.e2e.test.ts",
 ];
 const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecycle.real-gateway
@@ -57,6 +59,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   chat-completed-assistant.real-gateway chat-daybreak.real-gateway chat-html-csp.real-gateway
   chat-session-companion-private.real-gateway config-form.real-gateway quiet-automations.real-gateway
   chat-agent-avatar.real-gateway chat-composer-websearch-kill-switch.real-gateway
+  chat-context-ring.real-gateway
   chat-flow.catalog-bootstrap chat-loading-performance.real-gateway chat-project-media.real-gateway
   chat-managed-media-order.real-gateway chat-session-diff-folding.real-gateway
   chat-tts-supplement.real-gateway
@@ -236,9 +239,6 @@ function probeOwnership(
     export default instrument(config);
   `,
   );
-  // Native discovery/setup owns selection; stub only the expensive resource and admission calls.
-  // The admission owner's separate tests exercise real freshness checks and teardown fingerprints.
-  // No browser tests run; selected specifications still decide which projects acquire resources.
   const result = spawnNodeEvalSync(
     `
     import fs from "node:fs";
@@ -323,8 +323,6 @@ function probeOwnership(
       timeout: DEFAULT_VITEST_TEST_TIMEOUT_MS,
       env: {
         ...process.env,
-        // Discovery runs no tests; keep scheduling stable across subprocesses
-        // instead of comparing different snapshots of the host's current load.
         CI: "1",
         OPENCLAW_VITEST_INCLUDE_FILE: "",
         OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: options.skipRealGateway ? "1" : "",
@@ -424,7 +422,6 @@ describe("Control UI E2E resource ownership", () => {
     expect(result.files).toContainEqual(
       expect.objectContaining({ file: "ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts", phase: 1 }),
     );
-    // These HTTP/plugin fixtures share the invocation's native worker build.
     const workerBorrowers = new Set([
       "extensions/team-reports/browser/avatar.e2e.test.ts",
       "extensions/team-reports/browser/navigation.e2e.test.ts",
@@ -555,7 +552,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(65);
+      expect(parallel).toHaveLength(66);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

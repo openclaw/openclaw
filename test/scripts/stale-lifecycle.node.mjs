@@ -761,7 +761,6 @@ describe("Barnacle unified lifecycle", () => {
               if (mutation === "remove") {
                 h.state.comments.pop();
               } else {
-                // Same-second edit-and-restore leaves exact REST body/timestamps.
                 h.state.edits.push({
                   nodeId: receipt.node_id,
                   editedAt: at,
@@ -1012,8 +1011,6 @@ describe("Barnacle unified lifecycle", () => {
               lookup++;
             }
             const result = await list(params);
-            // The closure's initial snapshot already reads comments. Change
-            // only the publisher's second page, after its former admission.
             if (params.page === 2 && lookup === (surface === "reply" ? 1 : 2)) {
               changed = true;
               if (["no-stale", "bad-barnacle"].includes(change)) {
@@ -1123,7 +1120,6 @@ describe("Barnacle unified lifecycle", () => {
 });
 
 describe("Barnacle PR inactivity", () => {
-  // Keep these REST contract values independent of the production event set.
   for (const event of [
     "renamed",
     "reopened",
@@ -1671,7 +1667,6 @@ describe("Barnacle PR inactivity", () => {
           nodeId = content.node_id;
           (surface === "comment" ? seed.comments : seed.reviewComments).push(content);
         }
-        // A subsequent bot edit must not hide an earlier human edit.
         if (humanEdit) {
           seed.edits.push({ nodeId, editedAt: "2026-10-13T10:00:00Z", editor: human });
         }
@@ -1929,7 +1924,6 @@ describe("Barnacle PR inactivity", () => {
         );
         assert.deepEqual(h.writes, ["close-comment"]);
         assert.equal(h.state.pr.state, "open");
-        // A new scan can admit a replacement or create a fresh receipt safely.
         await runStaleLifecycle({ ...h.options, dryRun: false });
         assert.deepEqual(
           h.writes,

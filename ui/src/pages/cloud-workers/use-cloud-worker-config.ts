@@ -36,7 +36,6 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     },
     invalidateRequests: () => {
       retirePresentation();
-      // A transport blip retires pending feedback, not the settled outcome beside a draft.
       save.update({ busy: false });
     },
   });
@@ -56,7 +55,6 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
   });
   const presentationLifetime = createMemo(() => {
     revision();
-    // Capability changes retire presentation even without a transport epoch change.
     void gateway.snapshot;
     return lifetime;
   });
@@ -103,7 +101,6 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
         canDispatch: () =>
           isCurrent() && canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin"),
       });
-      // Keep synchronous write admission ahead of its optimistic presentation.
       await Promise.resolve();
       return presentSave(current, pending);
     },

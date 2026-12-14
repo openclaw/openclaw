@@ -55,8 +55,6 @@ afterEach(() => {
   }
 });
 
-// Keep the RPC, profile/session admission, dispatch, intent, and allocation owners real.
-// Only installation artifacts, provider allocation, and remote worker I/O are synthetic.
 it.each([
   "allowed",
   "legacy writer",
@@ -177,7 +175,6 @@ it.each([
           },
         },
       });
-      // A pass-through observation verifies setup authority without replacing the owner.
       const createEnvironment = vi.spyOn(environmentService, "createWithRequest");
       const harness: Awaited<ReturnType<typeof createHarness>> = await createHarness(
         database,
@@ -252,8 +249,6 @@ it.each([
             "dispatch never reached preparation",
           );
           expect(allocate).not.toHaveBeenCalled();
-          // Revoke only the role's profile grant; connection scopes, session ownership,
-          // provider settings, and the synthetic node's transport authority stay valid.
           cfg = {
             ...cfg,
             gateway: {
@@ -292,7 +287,6 @@ it.each([
             }
           }
         } else {
-          // Cleanup after an unauthorized allocation is too late: no provider effect is allowed.
           expect(allocate).not.toHaveBeenCalled();
           expect(destroy).not.toHaveBeenCalled();
           expect(respond).toHaveBeenCalledWith(

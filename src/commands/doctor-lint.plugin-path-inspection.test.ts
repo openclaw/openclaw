@@ -171,7 +171,6 @@ it.skipIf(process.platform === "win32").each(blockedPaths)(
     if (block === "world-writable") {
       fs.chmodSync(pluginPath, 0o777);
     } else {
-      // Keep unrelated secure-temp authority real while observing a foreign-owned plugin.
       const pluginRealPath = fs.realpathSync(pluginPath);
       const stat = pluginCacheFiles.pluginCacheStatSync;
       vi.spyOn(pluginCacheFiles, "pluginCacheStatSync").mockImplementation((...args) => {

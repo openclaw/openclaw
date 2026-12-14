@@ -347,7 +347,6 @@ it("rejects late self-followup delivery after the accepted session is replaced",
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
           expect(agentCommandMock).toHaveBeenCalledOnce();
-          // Session replacement must not redirect the returned notice or source-channel send.
           expect(delivery).not.toHaveBeenCalled();
         } finally {
           finish.resolve();
@@ -384,7 +383,6 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
       return { payloads: [], meta: { durationMs: 1 } };
     });
     try {
-      // agent.wait needs operator.write, which this guest lacks; the input is already accepted.
       const sent = (await send(undefined, { timeoutSeconds: 30 })) as {
         details: Record<string, unknown>;
       };

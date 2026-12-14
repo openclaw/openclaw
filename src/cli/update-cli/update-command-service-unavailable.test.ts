@@ -46,7 +46,6 @@ function withHostPlatform<T>(run: () => T): T {
   }
 }
 beforeEach(() => {
-  // Service platform mocks retain the host's process identity and namespace.
   vi.spyOn(gatewayNamespace, "readGatewayLockProcessNamespace").mockReturnValue(hostNamespace);
   const classifyNamespace = gatewayLockRecovery.classifyGatewayLockProcessNamespace;
   vi.spyOn(gatewayLockRecovery, "classifyGatewayLockProcessNamespace").mockImplementation(
@@ -206,7 +205,6 @@ describe("package update entry point", () => {
     await writePackageRoot(candidate, "2026.9.2");
     vi.mocked(packageUpdate.stagePackageInstallUpdate).mockResolvedValue(createStage(candidate));
     const inspect = databaseContext.inspectUpdateDatabaseContexts;
-    // Keep native file admission on the host; only service admission observes the selected platform.
     vi.spyOn(databaseContext, "inspectUpdateDatabaseContexts").mockImplementation((params) =>
       withMockedPlatform(platform, () => inspect(params)),
     );

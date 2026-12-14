@@ -50,7 +50,6 @@ it.each(["completed", "error", "blocked", "retired-during-execution", "retired-b
       const replacement = createDiagnosticEmbeddedRunOwner(ref);
       markDiagnosticEmbeddedRunStarted({ ...ref, owner: replacement });
     };
-    // Tools are built before the diagnostic owner is registered in real attempts.
     const tool = wrapToolWithBeforeToolCallHook(
       {
         ...createStubTool("read"),
@@ -70,7 +69,6 @@ it.each(["completed", "error", "blocked", "retired-during-execution", "retired-b
     await vi.advanceTimersByTimeAsync(0);
     await waitForDiagnosticEventsDrained();
 
-    // The issue reported successful execution 76 seconds before the false abort.
     vi.setSystemTime(startedAt + 583_000);
     await tool.execute("read-call", {});
     if (outcome === "retired-before-delivery") {
@@ -178,7 +176,6 @@ it.each(["completed", "killed", "error-result", "thrown", "aborted"])(
     try {
       const execution = tool.execute("exec-call", {}, controller.signal).catch(() => undefined);
       await vi.advanceTimersByTimeAsync(0);
-      // Past the six-minute semantic horizon, inside the open tool's quiet allowance.
       vi.setSystemTime(10 * 60_000);
       expect(operation.watchdog.snapshot().tools).toHaveLength(1);
       expect(operation.watchdog.decide().action).toBe("observe");

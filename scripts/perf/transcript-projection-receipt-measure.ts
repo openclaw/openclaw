@@ -1,11 +1,3 @@
-// Borrowed transcript receipt owner, with real SQLite admission and synthetic metadata.
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-projection-receipt-measure.ts \
-//   --output .local/receipt-candidate --mode timing --rows 0,512,4096 --iterations 2000
-// Add --owner-file .local/buf174/base-scope.ts for the exact baseline owner's source.
-// Repeat in counterbalanced order with --mode allocation; timing excludes sampling.
-// Acceptance: equal projected facts, less allocation, no material untraced CPU regression.
-// Setup is excluded. This measures receipt reads, not Gateway load or transcript decoding.
-// Zero rows is the ordinary compact receipt; nonzero shapes measure metadata capacity cases.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

@@ -122,7 +122,6 @@ export function formatSessionLaunchLimit(
   return undefined;
 }
 
-/** Recorded child actions replace containers; a standalone code operation keeps its purpose. */
 export function toolOperationLabel(
   catalogOperation: (
     card: ToolCard,

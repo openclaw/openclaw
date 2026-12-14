@@ -7,7 +7,6 @@ import { RememberItem } from "./remember-contract.js";
 const prompt = (tools: string[]) =>
   buildKnowledgeMemoryPrompt({ availableTools: new Set(tools) } as never).join("\n");
 
-// Named keys of one object literal in a call shape; "?" marks optional ones.
 function shapeKeys(shape: string) {
   const keys = [...shape.replaceAll(/"[^"]*"/gu, "").matchAll(/(\w+)(\??)(?=\s*[:,}])/gu)];
   return {

@@ -36,7 +36,6 @@ const activity = group(
 const reply = group("reply", "assistant", [{ role: "assistant", content: PROSE, timestamp: 2000 }]);
 const options = { showReasoning: false, isToolMessageExpanded: () => false };
 
-// Shared threads inset the reading column for avatars; direct threads use the whole thread.
 it.each(
   ["direct", "shared"].flatMap((thread) =>
     (["continuation", "standalone"] as const).map((presentation) => ({ thread, presentation })),

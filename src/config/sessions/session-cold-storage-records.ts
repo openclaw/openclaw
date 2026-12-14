@@ -20,7 +20,6 @@ export type SessionColdWriteRecord = SessionColdRecord & {
   preparedPayload?: PreparedTranscriptPayload;
 };
 
-/** Replay payloads without deleting the navigation that still serves cold readers. */
 function createColdEventInserter(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -88,7 +87,6 @@ function createColdEventInserter(
   };
 }
 
-/** Restore canonical archive records or publish their derived navigation under the same owner. */
 export function writeSessionColdRecordsInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   session_id: string,
@@ -139,7 +137,6 @@ export function writeSessionColdRecordsInTransaction(
       renewAgentDatabaseMaintenanceAuthorityIfPresent();
       renewedAt = performance.now();
     }
-    // Keep archive order and immediate foreign keys, including across chunk boundaries.
     if (record.kind !== previousKind) {
       flushRows();
       previousKind = record.kind;
@@ -155,8 +152,6 @@ export function writeSessionColdRecordsInTransaction(
           preparedPayload: record.preparedPayload,
         });
         eventCharacters += record.row.event_json.length;
-        // Bound retained decoded text to about 1 MiB, plus one oversized event.
-        // Smaller payload batches also fit the native statement cache's binding budget.
         if (eventRows.length === 64 || eventCharacters >= 524_288) {
           flushRows();
         }

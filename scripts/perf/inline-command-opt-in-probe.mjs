@@ -1,8 +1,5 @@
-// External qualification observation only; reads the existing owner, never changes its state.
 export function installInlineCommandOptInProbe() {
   "use strict";
-  // Browser evaluation serializes this installer without its module context.
-  // Preserve native undefined callback receivers before forwarding them.
   const NativeWeakMap = window.WeakMap;
   // oxlint-disable-next-line typescript/unbound-method -- Save the native method before instrumentation; each invocation explicitly supplies its original target with .call.
   const nativeAdd = EventTarget.prototype.addEventListener;
@@ -32,8 +29,6 @@ export function installInlineCommandOptInProbe() {
       const source = Function.prototype.toString.call(callback);
       const registrationStack = new Error().stack;
       const chars = source.length + (registrationStack?.length ?? 0);
-      // Overflow invalidates source evidence; never sample callbacks or silently
-      // describe an incomplete buffer as an attributed qualification.
       if (consumerSources.length >= 512 || sourceChars + chars > 1_000_000) {
         consumerIssues.add("consumer-source-buffer-full");
         consumerIds.set(callback, 0);
@@ -48,8 +43,6 @@ export function installInlineCommandOptInProbe() {
       return id;
     } finally {
       if (startAt !== undefined) {
-        // End the measured capture before storing its receipt. This bounded
-        // observation adds overhead; it does not claim collector-free timing.
         const endAt = performance.now();
         if (consumerSourceCaptureSpans.length < 512) {
           consumerSourceCaptureSpans.push({ consumerId: id, startAt, endAt, outcome });
@@ -96,8 +89,6 @@ export function installInlineCommandOptInProbe() {
           : null;
   EventTarget.prototype.addEventListener = function (type, callback, options) {
     const kind = messageKind(this, type);
-    // Current product consumers use function listeners. Object listeners and
-    // onmessage descriptors retain native behavior and are outside this proof.
     if (!kind || typeof callback !== "function") {
       return nativeAdd.call(this, type, callback, options);
     }
@@ -117,8 +108,6 @@ export function installInlineCommandOptInProbe() {
       }
       byCallback.set(callback, wrapped);
     }
-    // Reuse one native identity across capture/once/signal variants. The
-    // browser still owns deduplication and retirement; options are not reread.
     return nativeAdd.call(this, type, wrapped, options);
   };
   EventTarget.prototype.removeEventListener = function (type, callback, options) {
@@ -134,8 +123,6 @@ export function installInlineCommandOptInProbe() {
       return invokeConsumer(id, "animation-frame", callback, this, args);
     });
   };
-  // Solid's scheduled flush runs after the observed dispatch returns. Observe
-  // that callback directly without extending its parent span over microtasks.
   window.queueMicrotask = function (callback) {
     if (typeof callback !== "function" || window.inlineNativeProbe?.active) {
       return nativeMicrotask.call(this, callback);
@@ -263,8 +250,6 @@ export function installInlineCommandOptInProbe() {
     get active() {
       return active;
     },
-    // The existing parsing observer precedes product listeners and pairs the
-    // exact same native Event, rather than guessing from adjacent timestamps.
     listenObserver(target, callback) {
       nativeAdd.call(target, "message", callback);
     },

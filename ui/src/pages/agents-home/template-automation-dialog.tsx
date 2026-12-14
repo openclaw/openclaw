@@ -7,7 +7,6 @@ import type { TemplateCatalogDetail } from "./templates-catalog-client.ts";
 
 type Automation = TemplateCatalogDetail["contents"]["automations"][number];
 
-/** Catalog and chat preview share the row summary and read-only automation dialog. */
 export function createTemplateAutomationDialog() {
   const [selected, select] = createSignal<Automation>();
   const summary = createTemplateAutomationSummary();
@@ -20,7 +19,6 @@ export function createTemplateAutomationDialog() {
           description={summary(item())}
           style={{ "--openclaw-modal-width": "initial" }}
           onModal-cancel={(event: Event) => {
-            // Escape from an automation must leave the containing Template preview open.
             event.stopPropagation();
             close();
           }}

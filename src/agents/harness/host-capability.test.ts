@@ -180,6 +180,7 @@ describe("agent harness host capability", () => {
       expect(readNativeGitHubConfiguration("github.com")).toBe("unconfigured");
       expect(await render("event")).toEqual(initial);
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
       expect(await render("user")).toEqual(initial);
@@ -408,7 +409,6 @@ describe("agent harness host capability", () => {
       approvalMode: "deny" as const,
       ctx: { agentId: "forged" },
     };
-    // Plain-JavaScript plugins can still supply removed policy fields at runtime.
     await host.capabilities.runBeforeToolCall(
       forgedRequest as unknown as Parameters<typeof host.capabilities.runBeforeToolCall>[0],
     );

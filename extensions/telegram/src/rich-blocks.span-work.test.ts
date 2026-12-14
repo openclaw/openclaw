@@ -23,8 +23,6 @@ describe("rich-message span work", () => {
     let endReads = 0;
     let observedSpans = 0;
     const sort = Array.prototype.sort;
-    // Observe the real compositor's range reads without replacing its parser,
-    // span ordering, or output. Sorting itself is outside the sweep budget.
     const observer = vi.spyOn(Array.prototype, "sort").mockImplementation(function (
       this: unknown[],
       compare,

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
-/** Owned row JSON must retain property order as well as values, including on full replies. */
 function sameRowField(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) {
     return true;
@@ -32,7 +31,6 @@ function sameRowField(left: unknown, right: unknown): boolean {
   );
 }
 
-/** Construct optional facts without deleting properties from the published row's V8 shape. */
 export function definedSessionRowFields<T extends Partial<GatewaySessionRow>>(
   fields: T,
   freeze?: { previous: Readonly<GatewaySessionRow> | undefined },
@@ -44,7 +42,6 @@ export function definedSessionRowFields<T extends Partial<GatewaySessionRow>>(
     configurable: true,
     writable: true,
   };
-  // Define properties to retain fast layouts without allocating an entry pair per field.
   for (const field of Object.keys(fields)) {
     const value = Reflect.get(fields, field);
     if (value !== undefined) {
@@ -66,7 +63,6 @@ export function definedSessionRowField<K extends keyof GatewaySessionRow>(
   return value === undefined ? undefined : { [field]: value };
 }
 
-/** Clearing a retained fact requires a new layout; ordinary patches reuse its property order. */
 export function freezeSessionRowPatch(
   previous: Readonly<GatewaySessionRow>,
   patch: Partial<GatewaySessionRow>,
@@ -89,7 +85,6 @@ export function freezeSessionRowPatch(
   return row ? Object.freeze(cleared ? definedSessionRowFields(row) : row) : previous;
 }
 
-/** Previous rows are deeply frozen publications; only new facts need freezing. */
 function freezeRowField(
   value: object,
   previous: Readonly<GatewaySessionRow> | undefined,
@@ -140,7 +135,6 @@ export function sessionRowsRevision(rows: GatewaySessionRow[]): string {
 }
 
 export function captureSessionRowGeneration(rows: GatewaySessionRow[]): SessionRowGeneration {
-  // Float64 preserves integer identities past 2^32 without retaining their row objects.
   const ids = new Float64Array(rows.length);
   for (let index = 0; index < rows.length; index++) {
     ids[index] = sessionRowId(rows[index]!);

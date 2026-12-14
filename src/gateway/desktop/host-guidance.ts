@@ -1,4 +1,3 @@
-/** Platform-specific next steps for preparing a loopback-only host VNC server. */
 const HOST_DESKTOP_GUIDANCE = {
   darwin:
     "Enable System Settings -> General -> Sharing -> Screen Sharing, or run `sudo launchctl enable system/com.apple.screensharing && sudo launchctl kickstart -k system/com.apple.screensharing`.",
@@ -10,7 +9,6 @@ const HOST_DESKTOP_GUIDANCE = {
 
 type HostDesktopPlatform = keyof typeof HOST_DESKTOP_GUIDANCE;
 
-/** Resolves guidance for supported gateway platforms, falling back to Linux-style setup. */
 export function getHostDesktopGuidance(platform: NodeJS.Platform): string {
   return HOST_DESKTOP_GUIDANCE[platform as HostDesktopPlatform] ?? HOST_DESKTOP_GUIDANCE.linux;
 }

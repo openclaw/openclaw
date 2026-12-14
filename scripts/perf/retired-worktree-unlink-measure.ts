@@ -1,13 +1,3 @@
-/**
- * Synthetic filesystem proof of the actual retired-cleanup entrypoint.
- * node --import ./scripts/tsx.mjs scripts/perf/retired-worktree-unlink-measure.ts \
- *   --output <new-directory> [--worker <pinned-baseline-worker.ts>]
- * Run A/A controls then five serial A/B pairs. Real 100 ms waits remain enabled.
- * Acceptance: <=128 entries / <=8 MiB per ordinary burst, >=100 ms between bursts,
- * complete deletion in minutes. One oversized file is an indivisible batch.
- * Counters measure apparent bytes and calls, not btrfs physical delayed refs.
- * CPU/allocation include instrumentation; fixture creation is outside timing.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -54,7 +44,6 @@ for (let index = 0; index < files; index++) {
   fs.writeFileSync(file, content);
   sizes.set(file, fileBytes);
 }
-// A sibling reflink checkout keeps shared extents live during retirement.
 if (values.reflink) {
   execFileSync("cp", ["-a", "--reflink=always", retired, path.join(output, "sibling")]);
   execFileSync("sync", ["-f", retired]);
@@ -100,13 +89,10 @@ const count = (target: fs.PathLike) => {
   bytes += sizes.get(name)!;
   sizes.delete(name);
   if (values["fake-reservations"]) {
-    // Deliberately synthetic: 3 MiB reserved per entry, drained every 30s.
-    // This exercises feedback; it is not a calibrated btrfs cost model.
     simulatedReservation += 3 * 1024 ** 2;
     fs.writeFileSync(values["reservation-counter"]!, String(simulatedReservation));
   }
   if (values["fake-commits"]) {
-    // Below the 40 GiB watermark: one observed 600 ms commit per 8,192 unlinks.
     const commits = Math.floor((entryCount - sizes.size) / 8192);
     fs.writeFileSync(values["reservation-counter"]!, String(39.6 * 1024 ** 3));
     fs.writeFileSync(
@@ -129,7 +115,6 @@ fs.rmdirSync = (target) => {
 fs.rmSync = (target, options) => {
   assert.equal(String(target), retired);
   rm(target, options);
-  // Node's recursive rm bypasses exported unlinkSync: the whole known tree is one burst.
   entries += sizes.size;
   bytes += [...sizes.values()].reduce((sum, size) => sum + size, 0);
   sizes.clear();

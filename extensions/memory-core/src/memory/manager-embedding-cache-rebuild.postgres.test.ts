@@ -10,7 +10,6 @@ import { createPostgresIndexFixture } from "./postgres-index.test-support.js";
 
 const embeddingInputs = vi.hoisted(() => [] as Array<string | EmbeddingInput>);
 
-// Keep file preparation, cache access and publication real; replace only the embedding service.
 vi.mock("./embeddings.js", async (original) => ({
   ...(await original<typeof import("./embeddings.js")>()),
   resolveEmbeddingProviderIndexIdentity: () => ({
@@ -65,7 +64,6 @@ describe("PostgreSQL full memory rebuild at cache capacity", () => {
         assert(result.manager, result.error ?? "Expected memory manager");
         const manager = result.manager;
         assert(typeof manager.sync === "function", "Expected memory indexing support");
-        // Scale the production cache cap without changing the public configuration surface.
         (manager as unknown as { cache: { maxEntries?: number } }).cache.maxEntries = 4;
         await manager.sync({ reason: "cli", force: true });
 
@@ -81,8 +79,6 @@ describe("PostgreSQL full memory rebuild at cache capacity", () => {
           cache: { entries: 4 },
         });
 
-        // The newer superseded cache rows fail the old-unreferenced cutoff. The
-        // first file misses before the serial provider reaches the cached files.
         const missing = "New alpha has no cached embedding.";
         await fs.writeFile(path.join(memory, "a.md"), missing);
         embeddingInputs.length = 0;
@@ -128,7 +124,6 @@ describe("PostgreSQL full memory rebuild at cache capacity", () => {
         assert(result.manager, result.error ?? "Expected memory manager");
         const manager = result.manager;
         assert(typeof manager.sync === "function", "Expected memory indexing support");
-        // Only one of 18 chunks can remain cached: base cannot pass via cache hits.
         (manager as unknown as { cache: { maxEntries?: number } }).cache.maxEntries = 1;
         await manager.sync({ reason: "search-bootstrap" });
         embeddingInputs.length = 0;

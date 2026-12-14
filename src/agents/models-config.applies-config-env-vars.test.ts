@@ -168,7 +168,6 @@ describe("models-config planning", () => {
     const { api: _api, ...withoutApi } = provider({ baseUrl: "https://legacy.example/v1" });
     const plan = await generate({
       cfg: { models: { providers: { valid: provider(), legacy: withoutApi } } },
-      // Rows an older planner wrote for these keys are replaced, even malformed ones.
       existingParsed: {
         providers: {
           legacy: withoutApi,

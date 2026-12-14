@@ -88,7 +88,7 @@ merged `main` PRs cherry-picked before dispatch (pure-data model/catalog
 additions and bundled-runtime bumps require the approved selection scope);
 after dispatch admit only a fix for a required-lane defect unless the operator
 explicitly reopens intake through the
-[owner lifecycle](release-owner.md#prepare-and-admit-hotfixes).
+[owner lifecycle](release-owner.md#prepare-and-admit-backports).
 A second cut (re-basing the candidate on newer
 `main`) requires the approval specified in the parent skill's
 [release authority rules](../SKILL.md#shared-release-boundaries); otherwise cherry-pick
@@ -425,7 +425,7 @@ explicit publisher inputs override them. The candidate helper retains its
 explicit SDK acknowledgement when needed. Optional Windows source tag and
 candidate-approved digests are supplied together or both omitted.
 
-Wait for the parent's `npm-release` environment approval, successful selected
+Approve the parent's `npm-release` gate as soon as it is pending, then wait for successful selected
 plugin npm publication, then core npm, npm postpublish
 verification, Docker publication, dependency/release evidence, and GitHub
 finalization. ClawHub starts at its existing dispatch point in a separate lane;
@@ -509,7 +509,8 @@ Campaign generation belongs to `$openclaw-release-validation` and is not a
 publish blocker. Requested Discord announcements use
 `$release-openclaw-announcement`; requested X posts use `$release-tweets`.
 Existing explicit posting authorization is required. Beta-only requests end
-after verification and any requested announcement.
+after verification, any requested announcement, and the
+[retrospective](retrospective.md) PR.
 
 For a prerelease-to-final version change, use
 [stable-qualified beta to final](../../../../docs/reference/full-release-validation/evidence.md#stable-qualified-beta-to-final):

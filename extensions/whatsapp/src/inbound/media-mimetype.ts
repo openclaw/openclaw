@@ -1,9 +1,5 @@
 import type { proto } from "baileys";
 
-/**
- * Resolve the MIME type for an inbound media message.
- * Falls back to WhatsApp's standard formats when Baileys omits the MIME.
- */
 export function resolveInboundMediaMimetype(message: proto.IMessage): string | undefined {
   const explicit =
     message.imageMessage?.mimetype ??
@@ -16,7 +12,6 @@ export function resolveInboundMediaMimetype(message: proto.IMessage): string | u
   if (explicit) {
     return explicit;
   }
-  // WhatsApp voice messages (PTT) and audio use OGG Opus by default.
   if (message.audioMessage) {
     return "audio/ogg; codecs=opus";
   }

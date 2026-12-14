@@ -25,6 +25,7 @@ import {
 import {
   captureWebchatReplyMediaScope,
   normalizeWebchatReplyMediaPathsForDisplay,
+  prepareWebchatReplyMediaForDisplay,
 } from "./chat-reply-media.js";
 import { buildWebchatAssistantMessageFromReplyPayloads } from "./chat-webchat-media.js";
 
@@ -285,6 +286,45 @@ it("preserves named rejection outcomes and metadata beside trusted local audio",
   ]);
 });
 
+it("saves an embedded audio caption without the rejected file receipt", async () => {
+  const { workspaceDir, cfg } = createMediaTestContext();
+  const pagePath = await writeMedia(path.join(workspaceDir, "hello.html"), "<h1>Hi</h1>\n");
+  const audioPath = path.join(workspaceDir, "voice.mp3");
+  await createAudioFile(audioPath);
+  const scope = await captureWebchatReplyMediaScope({
+    cfg,
+    sessionKey: TEST_SESSION_KEY,
+    agentId: "main",
+    sessionLoadOptions: { agentId: "main" },
+  });
+  onTestFinished(scope.release);
+
+  const prepared = await prepareWebchatReplyMediaForDisplay({
+    scope,
+    inputs: [
+      {
+        kind: "raw",
+        payload: parseReplyDirectives(
+          `Listen, then open [the page](file://${pagePath}).\nMEDIA:${audioPath}`,
+        ),
+      },
+    ],
+  });
+
+  expect(prepared.payloads[0]?.text).toContain("⚠️ hello.html");
+  expect(prepared.mediaMessage?.content).toContainEqual(
+    expect.objectContaining({ attachment: expect.objectContaining({ kind: "audio" }) }),
+  );
+  expect(prepared.mediaMessage?.transcriptText).toBe("Listen, then open .");
+  const saved = prepared.persistedAssistantContent ?? [];
+  expect(saved.filter((block) => block.type === "text")).toEqual([
+    { type: "text", text: "Listen, then open ." },
+  ]);
+  expect(saved).toContainEqual(
+    attachmentError("unsupported-format", "hello.html", "document", "text/html"),
+  );
+});
+
 it("preserves sensitive images without staging", async () => {
   const { stateDir, agentDir, cfg } = createMediaTestContext();
   const source = await writeMedia(
@@ -397,7 +437,6 @@ it.each([
     const originalPayload = structuredClone(payload);
     const preparationErrors: string[] = [];
     const requestedUrls: string[] = [];
-    // Import after graph evaluation; the fetch/store modules participate in a mock cycle.
     const mediaFetch = await import("../../media/fetch.js");
     using saveRemoteMedia = vi.spyOn(mediaFetch, "saveRemoteMedia");
     if (!audio) {

@@ -1,7 +1,6 @@
 const AUDIO_TRANSCRIPT_PREFIX =
   "[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ";
 
-// Authority comes from the message sender, so the label claims no authorship and no trust level.
 export function formatAudioTranscriptForAgent(transcript: string): string {
   return AUDIO_TRANSCRIPT_PREFIX + JSON.stringify(transcript);
 }

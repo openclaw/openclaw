@@ -85,9 +85,6 @@ export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaIm
   };
 }
 
-// Guards for transports that cannot carry attachments (paired-node CLI): only
-// facts that will actually hydrate an image count; described/remote-only facts
-// whose hydration is suppressed must not block text-only prompts.
 export function hasHydratableMediaImages(media?: readonly MediaFact[]): boolean {
   return normalizeMediaFacts(media)
     .map(mediaFactToImageRef)

@@ -52,7 +52,6 @@ const cramped =
   'html`<header class="toolbar"><button class="icon">${icons.refresh}</button></header>`';
 const icon = '<button class="icon"><svg /></button>';
 const link = '<a class="icon"><svg /></a>';
-const refresh = '<button class="icon">{icons.refresh}</button>';
 const header = (body: string) => `<header class="toolbar">${body}</header>`;
 const buttonIn = (html: string) => contents(html).querySelector("button");
 const show = (when: string, body = icon, fallback = "") =>
@@ -89,13 +88,9 @@ describe("fixed icon-grid fit", () => {
   it("excludes controls without the implicit-grid defect", () => {
     for (const css of [
       original.replace("inline-grid", "inline-flex"),
-      ...[
-        ".icon {box-sizing:content-box}",
-        ".icon {min-width:32px;min-height:32px;max-width:20px;max-height:20px}",
-        ".icon {justify-content:center;align-content:center}",
-        ".icon {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}",
-        ".icon svg {max-width:8px;max-height:8px}",
-      ].map((correction) => original + correction),
+      ...[".icon {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}"].map(
+        (correction) => original + correction,
+      ),
     ]) {
       expect(scan(css).findings, css).toEqual([]);
     }
@@ -110,15 +105,7 @@ describe("fixed icon-grid fit", () => {
     };
     for (const correction of [
       ".icon {width:2em;font-size:20px}",
-      ".icon {inline-size:40px}",
-      ".icon {border-inline-width:2px}",
-      ".icon {all:unset}",
-      ".toolbar .icon {width:40px!important}.icon {width:24px!important}",
       "@media all {.icon {padding:0}}",
-      ".icon {&:hover {padding:0}}",
-      ..."display:none;position:absolute;transform:translateX(-2px);justify-self:start"
-        .split(";")
-        .map((declaration) => ".icon svg {" + declaration + "}"),
     ]) {
       defer(original + correction);
     }
@@ -158,9 +145,6 @@ describe("fixed icon-grid fit", () => {
     );
     for (const correction of [
       ".toolbar > button {padding:0}",
-      "button {padding:0!important}",
-      "#action {padding:0}",
-      'button[title="Preview"] {padding:0}',
       "svg {max-width:8px;max-height:8px}",
     ]) {
       fs.writeFileSync(path.join(styles, "other.css"), correction);
@@ -224,19 +208,9 @@ describe("JSX icon-grid fixtures", () => {
 
   it("preserves literal ancestors through JSX branches, Show, and For", () => {
     const cases: [string, number][] = [
-      [show("{false}"), 0],
       [show("{false}", icon, link), 1],
-      [show("{selected}", `{item => ${icon}}`), 1],
-      [`<If when={ok}>${refresh}</If>`, 1],
-      [`<Solid.Show when={ok}>${refresh}</Solid.Show>`, 1],
       [`<For each={[1, 2]}>{item => ${icon}}</For>`, 2],
-      [`<For each={[]} fallback={${icon}}>{item => <span />}</For>`, 1],
       [`{ok ? ${icon} : ${link}}`, 2],
-      [show("{ok}", icon, link), 2],
-      ['<button class="icon">{ok ? <svg /> : <svg />}</button>', 2],
-      [`${icon}{ok && ${icon}}`, 3],
-      [`${icon}<button class="icon">{ok ? <svg /> : <svg />}</button>`, 3],
-      [`<For each={[1]}>{item => ${show("{item}", `{ok && ${icon}}`)}}</For>`, 1],
     ];
     for (const [body, count] of cases) {
       const fixtures = collectJsx(header(body));

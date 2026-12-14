@@ -204,8 +204,6 @@ async function serveArtifact(
       return;
     }
     if (options.resetBeforeHeaders) {
-      // End the connection before headers in every host runtime; the child must
-      // diagnose the peer loss without relying on resetAndDestroy support.
       request.socket.destroy();
       return;
     }
@@ -311,7 +309,6 @@ async function enroll(
   const bin = path.join(home, "bin");
   const proc = path.join(home, "proc");
   fs.mkdirSync(bin, { recursive: true });
-  // Never update the test host\'s certificate store from a generated guest command.
   fs.writeFileSync(path.join(bin, "update-ca-certificates"), "#!/bin/sh\nexit 0\n", {
     mode: 0o700,
   });
@@ -372,7 +369,6 @@ echo 123
   expect(setup.command).not.toContain(nodeBootstrap.token);
   expect(setup.command).not.toContain(setupCode);
   const hooks = path.join(home, "bootstrap-test-hooks.cjs");
-  // Observe real npm launches even when Linux prepends Node's directory to PATH.
   fs.writeFileSync(
     hooks,
     `require("node:timers/promises").setTimeout = async () => {};
@@ -406,7 +402,6 @@ childProcess.spawn = (command, args, options) => {
       ...(desktop ? loginEnvironment : {}),
       ...setup.forwardedEnv,
       ...(options?.credentials ? { CRABBOX_WORKER_BOOTSTRAP_TOKEN: options.credentials } : {}),
-      // Exercise the installer overriding an inherited package-manager default.
       NPM_CONFIG_IGNORE_SCRIPTS: "true",
     },
     detached: true,
@@ -422,7 +417,6 @@ childProcess.spawn = (command, args, options) => {
   const output: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
-  // Replace only OS fixture roots; the generated bootstrap and credential flow execute unchanged.
   child.stdin.end(
     setup.command
       .replaceAll(
@@ -440,7 +434,6 @@ childProcess.spawn = (command, args, options) => {
     clearTimeout(timeout);
     const active = child.exitCode === null && child.signalCode === null;
     if (options?.signal?.aborted && child.pid && active) {
-      // The enrollment shell owns desktop setup; stop its group before releasing the FIFO.
       process.kill(-child.pid, "SIGKILL");
     }
     await closed;
@@ -870,7 +863,6 @@ exit ${testCase.status}`,
         ...runtime.nodeBootstrap,
         ...(mode === "absent" ? {} : { installLock: served.nodeBootstrap }),
       };
-      // Two fresh machines consume the same prepared archive and project lock.
       for (let start = 0; start < (mode === "present" ? 2 : 1); start++) {
         const { home } = testHome();
         const calls = path.join(home, "npm-calls");
@@ -1105,7 +1097,6 @@ exit ${testCase.status}`,
     fs.writeFileSync(path.join(stateDir, "setup-code"), setupCode);
     const scrubTmp = path.join(home, "scrub-tmp");
     fs.mkdirSync(scrubTmp);
-    // Redirect the guest's /tmp before executing the real scrub owner.
     execFileSync("sh", ["-c", SCRUB_WORKER_STATE.replace('"/tmp"', JSON.stringify(scrubTmp))], {
       cwd: home,
       env: { HOME: home, PATH: process.env.PATH, TMPDIR: scrubTmp },
@@ -1318,7 +1309,6 @@ require("node:http").get(${JSON.stringify(postinstall.nodeBootstrap.url)}, (resp
   }, 30_000);
 });
 
-// The remote owner is Linux Bash; macOS's bundled Bash 3 cannot execute mapfile.
 const hasBashMapfile = spawnSync("bash", ["-c", "type mapfile"], { encoding: "utf8" }).status === 0;
 
 describe.runIf(hasBashMapfile)("Crabbox desktop node bootstrap", () => {

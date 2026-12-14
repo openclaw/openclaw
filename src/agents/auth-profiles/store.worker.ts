@@ -74,7 +74,6 @@ function readAuthProfileSource(
           source.identity,
         );
       } finally {
-        // Agent deletion does not broadcast to the state actor's retained native handles.
         closeAuthProfileReadDatabase(source.databasePath);
       }
     }
