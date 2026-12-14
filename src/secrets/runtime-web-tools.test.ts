@@ -1,4 +1,3 @@
-/** Tests web-tool secret metadata resolution from config and plugins. */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -201,7 +200,6 @@ function explicitArtifactCalls(
   source: { mock: { calls: [BundledExplicitWebProviderParams][] } },
   fixtureEnv: NodeJS.ProcessEnv = {},
 ) {
-  // Assertion failures must never print credentials inherited from process.env.
   return source.mock.calls.map(([params]) => ({
     onlyPluginIds: params.onlyPluginIds,
     env: Object.fromEntries(Object.keys(fixtureEnv).map((key) => [key, params.env?.[key]])),
@@ -214,7 +212,6 @@ describe("runtime web tools resolution", () => {
     secretResolve = await import("./resolve.js");
     ({ createResolverContext } = await import("./runtime-shared.js"));
     ({ resolveRuntimeWebTools } = await import("./runtime-web-tools.js"));
-    // The managed-index branch lazily loads this stable runtime once per process.
     await import("./runtime-web-tools-fallback.runtime.js");
   });
 

@@ -3,7 +3,6 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { getContextEngineRegistration } from "../context-engine/registry.js";
 import { withEnv } from "../test-utils/env.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { channelFixtureSource } from "./loader-fixture-builders.test-support.js";
 import { loadOpenClawPlugins } from "./loader.js";
@@ -481,6 +480,29 @@ describe("loadOpenClawPlugins", () => {
     expectRegistryErrorDiagnostic({ registry, pluginId: id, message: error });
     expect(errors).toEqual([
       `[plugins] ${id} ${error}; check that plugin is loaded via bundled channel discovery, not legacy plugin loader`,
+    ]);
+  });
+
+  it("keeps security audit collectors in validate-mode metadata snapshots", () => {
+    useNoBundledPlugins();
+    const plugin = writePlugin({
+      id: "audit-collector",
+      filename: "audit-collector.cjs",
+      body: `module.exports = {
+        id: "audit-collector",
+        securityAuditCollectors: [async () => []],
+        register() {},
+      };`,
+    });
+
+    const registry = loadRegistryFromSinglePlugin({
+      plugin,
+      pluginConfig: { allow: ["audit-collector"] },
+      options: { activate: false, mode: "validate" },
+    });
+
+    expect(registry.securityAuditCollectors.map((entry) => entry.pluginId)).toStrictEqual([
+      "audit-collector",
     ]);
   });
 

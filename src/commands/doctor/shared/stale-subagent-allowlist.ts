@@ -6,9 +6,7 @@ import { listMutableCodexRouteAgentEntries } from "./codex-route-agent-entries.j
 
 type StaleSubagentAllowlistHit = {
   pathLabel: string;
-  /** Original configured agent id. */
   agentId: string;
-  /** Normalized agent id used for matching configured targets. */
   normalizedAgentId: string;
 };
 
@@ -74,7 +72,6 @@ export function collectStaleSubagentAllowlistWarnings(params: {
   ];
 }
 
-/** Remove stale subagent allowlist entries while preserving valid targets and wildcards. */
 export function maybeRepairStaleSubagentAllowlists(cfg: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];

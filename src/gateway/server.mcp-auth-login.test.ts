@@ -451,8 +451,6 @@ describe("registered mcp.authLogin", () => {
       ).toMatchObject({ message: expect.stringContaining("no operator sign-in to clear") });
       expect((await store()).tokens?.access_token).toBe("fixture-access");
 
-      // An administrator who loses the scope while logout waits for the credential lease
-      // must not clear the shared sign-in.
       const revoked = await connect(["operator.admin"]);
       const holding = createDeferredCore();
       const release = createDeferredCore();
@@ -521,7 +519,6 @@ describe("registered mcp.authLogin", () => {
           )
         ).status,
       ).toBe(400);
-      // A denial keeps the attempt open so the user can go back and allow access.
       expect(await rpcReq(owner, "wizard.status", { sessionId: started.sessionId })).toMatchObject({
         ok: true,
         payload: { status: "running" },
@@ -709,8 +706,6 @@ describe("registered mcp.authLogin", () => {
         }
         const session = getSession(started.sessionId);
         suite.releaseToken.resolve();
-        // rpcReq republishes disk config. Let the exchange inspect the edited
-        // runtime object before a subsequent RPC replaces that publication.
         await expectSettled(session);
         expect((await store()).tokens).toBeUndefined();
         if (change === "connector URL" || change === "in-place connector URL") {

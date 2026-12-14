@@ -1,4 +1,3 @@
-/** Builds web-tool secret metadata from config, plugins, and provider contracts. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
@@ -218,8 +217,6 @@ function needsRuntimeWebFetchProviderDiscovery(params: {
   if (params.rawProvider) {
     return true;
   }
-  // Limits-only fetch config must stay on the runtime fast path; credential-shaped values are
-  // the signal that provider discovery and SecretRef resolution are actually needed.
   return hasCredentialBearingObjectValue(params.fetch, params.defaults);
 }
 
@@ -295,8 +292,6 @@ async function hasCustomWebProviderPluginRisk(params: {
       manifestRecords: params.manifestRecords,
     }),
   );
-  // Public artifacts are complete only for bundled providers. Any configured non-bundled
-  // plugin surface has to fall back to manifest/runtime discovery to avoid hiding providers.
   const hasNonBundledPluginId = (pluginId: string) => !bundledPluginIds.has(pluginId.trim());
   if (Array.isArray(plugins.allow) && plugins.allow.some(hasNonBundledPluginId)) {
     return true;
@@ -363,8 +358,6 @@ async function resolveBundledWebProviders(params: {
       ? [params.configuredBundledPluginId]
       : undefined;
   const origin = onlyPluginIds || !params.hasCustomPluginRisk ? "bundled" : undefined;
-  // Explicit bundled hints avoid loading every provider manifest. Custom-plugin risk
-  // still uses runtime discovery so installed or path-loaded providers participate.
   if (onlyPluginIds) {
     const resolve =
       params.kind === "search"
@@ -402,7 +395,6 @@ async function resolveBundledWebProviders(params: {
     config: params.sourceConfig,
     env,
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
-    // Fetch credential resolution admits only bundled or verified official providers.
     ...(origin ? { origin } : params.kind === "fetch" ? { sandboxed: true } : {}),
     manifestRecords: params.context.manifestRegistry?.plugins,
     installRecords: params.installRecords,
@@ -410,10 +402,6 @@ async function resolveBundledWebProviders(params: {
   });
 }
 
-/**
- * Resolves runtime web search/fetch provider metadata and writes selected credentials into a
- * cloned runtime config without mutating the source config.
- */
 export async function resolveRuntimeWebTools(params: {
   sourceConfig: OpenClawConfig;
   resolvedConfig: OpenClawConfig;
@@ -639,7 +627,6 @@ export async function resolveRuntimeWebTools(params: {
       ): Promise<SecretResolutionResult<SecretResolutionSource>> => {
         const { value, providerId, path, envVars, contractDigest } = input;
         const { sourceConfig, context, forceColdRefKeys } = params;
-        // Provider credential callbacks retain their shipped unknown-valued input contract.
         const ref = coerceSecretRef(value, defaults);
 
         if (!ref) {
@@ -708,8 +695,6 @@ export async function resolveRuntimeWebTools(params: {
           } catch (error) {
             const reason = describeSecretResolutionError(error);
             if (!reason || !isRetryableSecretDegradationReason(reason)) {
-              // Invalid provider config or resolved values are structural failures. They must fail
-              // activation before publishing an owner degradation that could imply retryability.
               if (reason) {
                 associateFailure(error, reason);
               }

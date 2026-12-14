@@ -70,7 +70,6 @@ export function resolveWebFetchDefinition(
 
 /** Select once so callers can check the effective owner before constructing a tool. */
 export function selectWebFetchProvider(options?: ResolveWebFetchDefinitionParams) {
-  /** Auto-detects a web_fetch provider after explicit selections have been resolved. */
   function resolveAutoWebFetchProviderId(): string {
     const config = options?.config;
     for (const provider of providers) {

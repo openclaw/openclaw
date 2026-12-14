@@ -1,4 +1,3 @@
-// Codex tests cover event projector plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -114,7 +113,6 @@ export function registerCodexEventProjectorTestLifecycle(): void {
   });
 
   afterEach(async () => {
-    // Drain projected setImmediate hooks before a later test replaces their registry.
     await flushDiagnosticEvents();
     resetAgentEventsForTest();
     resetDiagnosticEventsForTest();

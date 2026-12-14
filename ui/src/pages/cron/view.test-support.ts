@@ -150,7 +150,6 @@ const SENTENCE_FREQUENCY: Record<string, string> = {
   event: "event",
 };
 
-/** Chooses a schedule kind from the frequency menu. */
 export function chooseSchedule(root: Pick<ParentNode, "querySelector">, kind: string) {
   getElement(root, '[data-test-id="cron-schedule-frequency"]', HTMLElement).click();
   getElement(

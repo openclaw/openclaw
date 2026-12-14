@@ -28,7 +28,6 @@ type SessionTranscriptDeltaReader = {
   ) => Promise<SessionTranscriptVisibleMessageDeltaResult>;
 };
 
-/** Retain one physical reader across delta pages, cold restoration, and consumption. */
 export async function withSessionTranscriptDeltaReader<T>(
   scope: SessionTranscriptReadScope,
   consume: (reader: SessionTranscriptDeltaReader) => Promise<T>,

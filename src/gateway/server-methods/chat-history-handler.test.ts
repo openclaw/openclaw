@@ -414,7 +414,6 @@ it.each([
       expectFailure(respond, code, code === "UNAVAILABLE");
       expect(JSON.stringify(respond.mock.calls)).not.toContain("private delta content");
       if (change === "reset") {
-        // A reset can retain the physical transcript ID while invalidating cached full messages.
         expect(expectSuccess(await call()).sessionInfo).toMatchObject({
           sessionId: scope.sessionId,
           lifecycleRevision: "after-reset",
@@ -569,7 +568,6 @@ it("hands live tool events only to the replacement that resumes its own chat-sen
       for (const { client, resumeToolEventsForRun } of peers) {
         const plain = { sessionKey: scope.sessionKey };
         const resume = { ...plain, resumeToolEventsForRun };
-        // An older Gateway gets the same plain history read as the bridge's compatibility path.
         const params = resumeToolEventsForRun && validateChatHistoryParams(resume) ? resume : plain;
         const response = await requestHistory("chat.history", params, context, client);
         expect(expectSuccess(response).inFlightRun).toMatchObject({ runId });
@@ -690,13 +688,11 @@ it.each(["delta", "tail"] as const)(
         using delta = vi.spyOn(historyDelta, "readChatHistoryDelta");
         using page = vi.spyOn(historyPages, "readChatHistoryPage");
         if (kind === "delta") {
-          // The old snapshot still contains both occurrences, but the delta now owns the first.
           delta.mockImplementationOnce(async (...args) => {
             await commitFirst();
             return readDelta(...args);
           });
         } else {
-          // Inverse cut: this page lacks the row, but the live buffer no longer contains it.
           page.mockImplementationOnce(async (...args) => {
             const result = await readPage(...args);
             await commitFirst();
@@ -968,8 +964,6 @@ it("projects manually linked Slack mentions for the captured account without rew
     );
     registry.channels = registry.channels.filter((entry) => entry.plugin.id !== "slack");
     registry.channelSetups = registry.channelSetups.filter((entry) => entry.plugin.id !== "slack");
-    // Keep the Gateway contract test independent of extension runtime graphs;
-    // the browser test exercises the real Slack parser and registration.
     const tokens = [
       {
         token: "<@U1111111111> (Slack Alice)",

@@ -16,6 +16,11 @@ Doctor's interactive, health, or plugin-install flow. Repairs use the normal bac
 and write flow. Inputs retained for a deferred plugin migration remain untouched
 until their owner can migrate them.
 
+Routine imports use normal startup database admission. A current agent database
+without a usable clean-close seal can be verified in the background while the
+Gateway serves. Required schema migrations and explicit Doctor maintenance keep
+their integrity checks.
+
 Startup preserves an unconfigured implicit primary for a config stamped
 `2026.11.6` or earlier. For an unstamped config, it requires the existing shared
 database's primary `schema_meta.app_version` to name such a release, read before
@@ -753,11 +758,12 @@ entries become objects with stable IDs. Obsolete `commandText` and unrecognized
 source labels remain in the backup; current command-use metadata, socket
 credentials, and the row's update timestamp are preserved.
 
-Runtime readers require the current policy format and report `openclaw doctor --fix`
-guidance for a legacy row without replacing it. The update-time Doctor pass
-runs the same migration. Repeating Doctor leaves the normalized row and its IDs
-unchanged. Published SDK and operator input normalization remain available at
-the input boundary.
+Runtime readers refuse legacy policy and tell you to run `openclaw doctor --fix`.
+`openclaw update` runs the same migration. Repeating Doctor leaves the normalized
+row and its IDs unchanged.
+
+Use `agents.main` in policies you submit. The Gateway, node host, and local CLI
+reject writes that include `agents.default`.
 
 ## Template provenance schema
 

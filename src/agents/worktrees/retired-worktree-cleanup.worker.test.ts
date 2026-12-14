@@ -88,7 +88,6 @@ it.each([
         break;
       }
       process.argv[3] = "resume";
-      // Parent cooldown; the next worker rediscovers the same remaining tree.
       await timers.setTimeout(30_000);
     }
   } finally {

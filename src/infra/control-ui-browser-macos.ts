@@ -13,7 +13,6 @@ const BROWSERS = [
   { id: "com.apple.Safari", app: "Safari.app", family: "safari", name: "Safari" },
 ] as const;
 
-/** AppKit reads registrations and bundle metadata without sending events to a browser. */
 export async function discoverMacControlUiBrowsers(): Promise<ControlUiBrowserDiscovery> {
   const script = [
     'ObjC.import("AppKit"); ObjC.import("Foundation"); ObjC.import("CoreServices");',
@@ -29,10 +28,7 @@ export async function discoverMacControlUiBrowsers(): Promise<ControlUiBrowserDi
     "      isDefault: isDefault});",
     "  } catch (_) {}",
     "}",
-    // Resolve the HTML file's default role, including non-browser handlers.
-    // A hypothetical file URL cannot be used: NSWorkspace requires it to exist.
     'var handler = $.LSCopyDefaultRoleHandlerForContentType($("public.html"), $.kLSRolesAll);',
-    // JXA exposes the returned CFString as an opaque reference.
     "var handlerId = handler && ObjC.unwrap(ObjC.castRefToObject(handler));",
     "if (handlerId) describe(workspace.URLForApplicationWithBundleIdentifier(handlerId), true);",
     "var specs = " + JSON.stringify(BROWSERS) + ";",

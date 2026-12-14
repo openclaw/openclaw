@@ -49,10 +49,8 @@ type RuntimeWebProviderSelectionParams = {
   mirrorCredentialPath?: boolean;
   context: ResolverContext;
   defaults: SecretDefaults | undefined;
-  /** Keep cold-start preparation alive when no configured provider ref can resolve. */
   allowUnavailableProviders?: boolean;
   onUnavailableProviders?: (error: RuntimeWebProviderUnavailableError) => void;
-  /** Resolves inline/env/SecretRef credentials and reports the winning source. */
   resolveSecretInput: (
     params: RuntimeWebResolveSecretInputParams,
   ) => Promise<SecretResolutionResult<WebSearchCredentialResolutionSource>>;
@@ -116,14 +114,9 @@ function mirrorResolvedCredential(
   }
   try {
     setPathExistingStrict(selection.resolvedConfig, pathSegments, value);
-  } catch {
-    // Env-only provider defaults may not have a config path to mirror.
-  }
+  } catch {}
 }
 
-/**
- * Selects a configured or auto-detected provider and materializes its resolved credential.
- */
 export async function resolveRuntimeWebProviderSelection(
   params: RuntimeWebProviderSelectionParams,
 ): Promise<RuntimeWebProviderSelectionResult> {
@@ -210,7 +203,6 @@ export async function resolveRuntimeWebProviderSelection(
         ) {
           const fallbackResolution = await resolveInput(fallback.value, fallback.path);
           if (fallbackResolution.source === "secretRef" && fallbackResolution.value) {
-            // Preserve transcript/config bytes for env-selected providers while materializing refs.
             mirrorResolvedCredential(params, fallback.path, fallbackResolution.value);
           }
         }

@@ -45,7 +45,6 @@ describe("plugin generation source lookup", () => {
         hardlinkedSources: new Set(),
         assertModuleAvailable: () => {},
       });
-      // A lazy import extends the existing owner after the lookup was created.
       const laterSource = path.join(sourceRoot, "later.js");
       fs.writeFileSync(path.join(dependency, "later.js"), "export default 2;\n");
       capturedPaths.set(laterSource, path.join(dependency, "later.js"));

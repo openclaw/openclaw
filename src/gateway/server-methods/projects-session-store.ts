@@ -12,7 +12,6 @@ import { prepareSessionRowSelection } from "../session-utils-list.js";
 
 export type MemoryProjectStores = ReturnType<typeof readMemoryProjectStores>;
 
-/** A listing read raced a config, projection, or disclosure change; a fresh read can succeed. */
 export class ProjectListingChangedError extends Error {
   constructor() {
     super("Projects changed while loading. Try again.");
@@ -49,7 +48,6 @@ export function readMemoryProjectStores(assertCurrent: () => void) {
     }));
 }
 
-/** Only changed disclosure authority retires a prepared private project listing. */
 export function assertMemoryProjectStoresCurrent(
   stores: MemoryProjectStores,
   keys: ReadonlySet<string>,
@@ -83,7 +81,6 @@ export function loadProjectSessionStore(
   projection: SessionRowProjection,
   memoryStores: MemoryProjectStores,
 ) {
-  // Private actors have a request-scoped disclosure lifetime, outside the durable revision.
   if (memoryStores.some((source) => source.entries.length > 0)) {
     return createProjectSessionStore(projection, memoryStores);
   }
@@ -108,7 +105,6 @@ function createProjectSessionStore(
   const paths = projection.state.scope({}).paths;
   const selectedEntries = selection.entries("all");
   const targets = new Map(selectedEntries.map(([key]) => [key, selection.getTarget(key)!]));
-  // Stable locale-equal recency ties retain physical-store and SQLite binary key order.
   const entries = selectedEntries
     .map(([key, entry]) => ({
       key,
@@ -142,7 +138,6 @@ function createProjectSessionStore(
     },
     assertCurrent(keys: Iterable<string>) {
       for (const key of keys) {
-        // The memory snapshot retains its own final disclosure guard.
         if (privateKeys.has(key)) {
           continue;
         }
@@ -179,7 +174,6 @@ function assertProjectEntryCurrent(
   }
 }
 
-/** Merge private snapshots with the projection's already ordered, profile-scoped candidates. */
 export async function loadProjectRecentCandidates(
   projection: SessionRowProjection,
   memoryStores: MemoryProjectStores,
@@ -189,7 +183,6 @@ export async function loadProjectRecentCandidates(
   do {
     await projection.prepareSelection(options);
   } while (projection.needsSelectionPreparation(options));
-  // The retained broad selection owns the creator index sessions.list keeps current.
   const durable = prepareSessionRowSelection(
     projection,
     {},
@@ -229,7 +222,6 @@ export async function loadProjectRecentCandidates(
             ? (memory.entry.updatedAt ?? 0) - (row.entry.updatedAt ?? 0) ||
               row.key.localeCompare(memory.key)
             : 0;
-        // Memory keys are disjoint from durable admission; stable ties append after durable rows.
         if (row && (!memory || compare <= 0)) {
           selected.set(row.key, row);
           yield row;

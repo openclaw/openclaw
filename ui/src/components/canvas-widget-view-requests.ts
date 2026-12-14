@@ -67,8 +67,6 @@ export function loadCanvasView(
     },
     { timeoutMs: WIDGET_LOAD_TIMEOUT_MS },
   );
-  // Retain terminal misses through row remounts until reload/reconnection.
-  // Successful HTML stays with the mounted view, never in this request owner.
   const requests = pending.requests;
   const entry = { result: request, terminal: false };
   requests.set(requestKey, entry);

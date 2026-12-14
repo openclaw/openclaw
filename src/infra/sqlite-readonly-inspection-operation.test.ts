@@ -29,7 +29,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 beforeEach(() => {
-  // Runtime setup can preload SQLite owners before this file's native-open mock.
   vi.resetModules();
 });
 

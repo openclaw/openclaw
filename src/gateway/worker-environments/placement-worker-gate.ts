@@ -25,14 +25,12 @@ type WorkerPlacementBinding = Readonly<{
 
 export type WorkerSessionPlacementGate = {
   fenceWorkerTurnForRecovery: (claim: WorkerSessionTurnClaim) => void;
-  /** Refresh runtime bytes without changing the retained workspace's owner epoch. */
   prepareWorkerRuntimeRefresh(binding: WorkerPlacementBinding): Promise<{
     generation: number;
     reclaimResult?: WorkerWorkspacePendingResult;
     assertCurrent: () => void;
     release: () => void;
   }>;
-  /** Credential verification only; this does not grant operational worker authority. */
   readWorkerTurnClaim(binding: WorkerPlacementBinding): WorkerSessionTurnClaim | undefined;
   getExecutionIdentityCapability?(
     claim: WorkerSessionTurnClaim,
@@ -80,7 +78,6 @@ export function createWorkerSessionPlacementGate(
   );
   const validateWorkerTurn = (claim: WorkerSessionTurnClaim) =>
     !recoveryOnlyClaims.has(serializeWorkerSessionTurnClaim(claim)) &&
-    // Credential issuance precedes owner binding; attached turns already hold live authority.
     (getWorkerTurnExecutionIdentityCapability(store, claim) !== undefined ||
       store.validateTurnClaim(claim));
 
@@ -139,7 +136,6 @@ export function createWorkerSessionPlacementGate(
           owner.pendingResult.recoveryRequestedAtMs === null &&
           isCurrentWorkerWorkspacePendingResultOwner(owner.placement, owner.pendingResult)
         ) {
-          // The writer checks the claim and generation at the handoff effect.
           prepared.release();
           await store.handoffRuntimeRefreshResult({
             claim: owner.claim,

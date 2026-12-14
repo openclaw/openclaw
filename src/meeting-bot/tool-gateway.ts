@@ -2,7 +2,6 @@ import type { callGatewayFromCli } from "../cli/gateway-rpc.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 
-/** Dispatch an admitted meeting tool action using the caller's selected Gateway identity. */
 export async function callMeetingToolGateway(options: {
   method: string;
   params: Record<string, unknown>;
@@ -13,7 +12,6 @@ export async function callMeetingToolGateway(options: {
 }): Promise<unknown> {
   const { method, params, timeoutMs, scopes } = options;
   try {
-    // A hosted rejection belongs to that caller. Retrying over CLI would change identity.
     if (options.gateway) {
       return await options.gateway.request(method, params, { timeoutMs, scopes });
     }

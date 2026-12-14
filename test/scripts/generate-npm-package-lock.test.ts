@@ -1,7 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-// Npm Package Lock Generator tests cover transient npm package-lock behavior.
 import path from "node:path";
 import { createSync as createTar } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
@@ -744,7 +743,6 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
       ),
     ),
     { name: "ip-address", version: "10.7.2", required: "10.7.4", npmVersion: "12.2.1" },
-    // npm ships its own tar, so the workspace tar override cannot apply to the bundled copy.
     { name: "tar", version: "7.5.22", required: "8.0.5", npmVersion: "12.2.1" },
   ])(
     "limits the npm@$npmVersion bundled exception for $name to its approved occurrence",

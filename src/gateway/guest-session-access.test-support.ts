@@ -33,14 +33,11 @@ type GuestGatewayOptions = {
   approvalOwnership?: boolean;
   invitedScopes?: OperatorScope[];
   maxInvitedAccess?: "read" | "suggest" | "send";
-  /** "creator" makes carol an uncapped non-admin writer instead of a capped invitee. */
   carolRole?: "invited" | "creator" | "administrator";
-  /** Adds a second model on the same provider as the default model's fallback. */
   fallbackModelId?: string;
   invitedTools?: string[];
   cronEnabled?: boolean;
   invitedAlsoAllow?: string[];
-  /** Registry projects the invited role may use without operator.write. */
   invitedProjects?: "*" | string[];
   setupPlugins?: (
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,

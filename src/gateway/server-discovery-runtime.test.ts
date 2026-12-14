@@ -137,7 +137,6 @@ describe("startGatewayDiscovery", () => {
 
   afterEach(async () => {
     try {
-      // Release test-owned gates before joining the real discovery cleanup queue.
       for (const release of releases.splice(0)) {
         release();
       }
@@ -286,7 +285,6 @@ describe("startGatewayDiscovery", () => {
   });
 
   it("logs a warning and skips zone writes when wide-area config is invalid", async () => {
-    // Keep real domain validation at the Gateway boundary.
     const widearea = await vi.importActual<typeof import("../infra/widearea-dns.js")>(
       "../infra/widearea-dns.js",
     );

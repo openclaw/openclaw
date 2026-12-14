@@ -135,6 +135,10 @@ function inboundReply(
   } as FinalizedRuntimeMsgContext;
 }
 
+function captureReply(setup: Awaited<ReturnType<typeof setupReefConversation>>, id: string) {
+  return capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) });
+}
+
 async function registerCapture(
   setup: Awaited<ReturnType<typeof setupReefConversation>>,
   id: string,
@@ -180,10 +184,7 @@ describe("conversation turn capture", () => {
       await entered.promise;
       let capture: Promise<boolean> | undefined;
       try {
-        capture = capturePendingConversationTurnReply({
-          cfg: setup.cfg,
-          ctx: inboundReply(setup, id),
-        });
+        capture = captureReply(setup, id);
         await prepared.promise;
         expect(readConversationDeliveryStateForTest(setup.scope, id)?.status).toBe("sent");
         if (outcome === "cancel") {
@@ -260,9 +261,7 @@ describe("conversation turn capture", () => {
         },
       );
       try {
-        await expect(
-          capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) }),
-        ).resolves.toBe(true);
+        await expect(captureReply(setup, id)).resolves.toBe(true);
         if (outcome === "timeout") {
           await expect(pending.wait()).resolves.toBeUndefined();
         } else {
@@ -302,10 +301,7 @@ describe("conversation turn capture", () => {
           return claimReply(...args);
         },
       );
-      const capture = capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, id),
-      });
+      const capture = captureReply(setup, id);
       try {
         await correlating.promise;
         const scope = { ...setup.scope, sessionKey: setup.sessionKey };
@@ -343,10 +339,7 @@ describe("conversation turn capture", () => {
       toDatabaseOptions(resolveSqliteReadScope(setup.scope)),
       () => release.promise,
     );
-    const capture = capturePendingConversationTurnReply({
-      cfg: setup.cfg,
-      ctx: inboundReply(setup, id),
-    });
+    const capture = captureReply(setup, id);
     try {
       await setImmediate();
       expect(readConversationDeliveryStateForTest(setup.scope, id)?.status).toBe("queued");
@@ -383,10 +376,7 @@ describe("conversation turn capture", () => {
       vi.useFakeTimers();
       const id = `state-${refused}`;
       const pending = await registerCapture(setup, id);
-      const capture = capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, id),
-      });
+      const capture = captureReply(setup, id);
       const refusalEnv = refused === "source" ? sourceEnv : ambientEnv;
       try {
         recordAgentDatabaseAdmissions(
@@ -429,9 +419,7 @@ describe("conversation turn capture", () => {
     const pending = await registerCapture(setup, id);
     pending.markReady();
     try {
-      await expect(
-        capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) }),
-      ).resolves.toBe(true);
+      await expect(captureReply(setup, id)).resolves.toBe(true);
       await expect(pending.wait()).resolves.toMatchObject({ messageId: "inbound-admission" });
       expect((await getConversationDeliveryOperation(setup.scope, id))?.status).toBe("replied");
       expect(physical.agentId).toBe("schema-owner");
@@ -475,10 +463,7 @@ describe("conversation turn capture", () => {
     vi.useFakeTimers();
     const id = "replaced-owner-capture";
     const pending = await registerCapture(setup, id);
-    const capture = capturePendingConversationTurnReply({
-      cfg: setup.cfg,
-      ctx: inboundReply(setup, id),
-    });
+    const capture = captureReply(setup, id);
     try {
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
@@ -679,12 +664,7 @@ describe("conversation turn capture", () => {
     const appendAudit = vi
       .spyOn(transcriptEvent, "appendPreparedTranscriptEvent")
       .mockRejectedValueOnce(new Error("audit store unavailable"));
-    await expect(
-      capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, operationId),
-      }),
-    ).resolves.toBe(true);
+    await expect(captureReply(setup, operationId)).resolves.toBe(true);
     expect(appendAudit).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: setup.sessionId, sessionKey: setup.sessionKey }),
       expect.objectContaining({

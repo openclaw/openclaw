@@ -27,7 +27,8 @@ background service, the Gateway runs in the foreground: **Ctrl+C** stops it
 without removing config, and `openclaw gateway install` enables background
 operation later.
 
-Custom setup keeps the full guided prompts. If Quick start finds no usable
+Custom setup keeps the full guided prompts and asks the same background-service
+question before installing the Gateway service. If Quick start finds no usable
 route, it continues with manual provider setup and the remaining guided steps,
 including Gateway service installation. The Quick start defaults for agent name
 (`main`), access mode (full access), and telemetry (consent unset) stay.

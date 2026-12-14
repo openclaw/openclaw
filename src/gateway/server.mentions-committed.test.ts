@@ -26,7 +26,6 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
 type ChatTerminal = { state: string; message?: Record<string, unknown> };
 type GatewayEventFrame = { event?: string; payload?: unknown };
 
-/** Two signed-in Control UI operators (Alice sends, Bob receives) on one agent with a mock model. */
 async function startMentionGateway(params: {
   label: string;
   cleanup: AsyncDisposableStack;
@@ -222,7 +221,6 @@ test("delivers a committed human mention once through authenticated chat.send", 
     sessionKey: target,
     message: "@Bob Please review.",
     idempotencyKey: "mention-original",
-    // Human-only followups commit without steering or dispatching another agent turn.
     queueMode: "followup",
     mentions: [{ profileId: bob.id, start: 0, end: 4 }],
   };
@@ -255,7 +253,6 @@ test("delivers a committed human mention once through authenticated chat.send", 
     "Start this conversation.",
     request.message,
   ]);
-  // An inline message event can be replaced by a history invalidation. Check the saved rows.
   expect(users).toMatchObject([
     { idempotencyKey: "mention-seed:user", __openclaw: { seq: seed.messageSeq } },
     { idempotencyKey: "mention-original:user", __openclaw: { id: inbox.items[0]?.messageId } },
@@ -310,7 +307,6 @@ test("records a message addressed to people without an agent turn", async ({ cle
     mentions: [{ profileId: bob.id, start: seedMessage.indexOf("@Bob"), end: seedMessage.length }],
     idempotencyKey: "seed",
   });
-  // A copied teammate must not suppress the very first agent turn.
   expect(
     await withinTest(
       Promise.race([
@@ -321,8 +317,6 @@ test("records a message addressed to people without an agent turn", async ({ cle
     ),
   ).toBe("started");
 
-  // While the agent is still working, Alice talks to Bob. Interrupt mode would
-  // normally abort the active run; a message to people leaves it alone.
   const toBob = await sender.request<{ runId: string }>("chat.send", {
     sessionKey: target,
     message: "@Bob some of the stickers are cool",
@@ -372,13 +366,11 @@ test("records a message addressed to people without an agent turn", async ({ cle
     idempotencyKey: "to-both",
     mentions: [{ profileId: bob.id, start: 0, end: 4 }],
   });
-  // A queued reply is already in the transcript; its final event need not repeat the text.
   expect((await withinTest(terminal(toBoth.runId).promise, signal)).state).toBe("final");
   expect(agentTurns).toHaveLength(2);
   expect(agentTurns[1]).toContain("put them on one sheet");
   expect(agentTurns[1]).toContain("stickers are cool");
 
-  // Incidental mentions still reach the model, but do not demand chatter.
   const chatter = "Thanks @Bob, those stickers look good.";
   const silent = await sender.request<{ runId: string }>("chat.send", {
     sessionKey: target,

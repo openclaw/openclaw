@@ -80,7 +80,6 @@ function configPair(
     },
   } satisfies OpenClawConfig;
   const config: OpenClawConfig = structuredClone(source);
-  // The loader may seed catalog compatibility; this is not authored request policy.
   for (const runtimeModel of config.models!.providers!.openai!.models) {
     runtimeModel.compat = { supportsStore: false };
   }
@@ -196,7 +195,6 @@ async function createReload(
 ) {
   activateSecretsRuntimeSnapshotWithSource(await prepare(initial.config), initial.source);
   const activateRuntimeSecrets = createActivator();
-  // Only secret publication is exercised here; the service tail is injected at its existing seam.
   const applyHotReload: SecretHandlerOptions["applyHotReload"] = async (
     _plan,
     _config,
@@ -362,7 +360,6 @@ describe("managed reload authored source", () => {
   });
 
   it("settles an unchanged activation write whose secrets are still unresolved", async () => {
-    // Setup recovery restores the running config; its write carries authored SecretRefs.
     const config: OpenClawConfig = {
       models: {
         providers: {
@@ -646,7 +643,6 @@ describe("managed reload authored source", () => {
     const failure = new Error("commit failed");
     const { ownership, run } = await createReload(
       async () => {
-        // The candidate is visible before commit; a cold synchronous reader can cache its limits.
         expectContextTokens("gpt-5.6-luna", 65_536);
         expectContextTokens(candidateOnlyModel, 16_384);
         throw failure;
@@ -660,7 +656,6 @@ describe("managed reload authored source", () => {
     const replacement = markPreparedModelRuntimeSnapshotsStale("plugin reload is preparing", {
       waitForReplacement: true,
     });
-    // Independent teardown also releases the gate if the original self-wait times out the test.
     finishPendingModelReload = async () => {
       rejectPendingPreparedModelRuntimeReplacement(replacement, failure);
       await verification.catch(() => {});

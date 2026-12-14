@@ -60,7 +60,6 @@ it.skipIf(process.platform === "win32").each([
 
 it.each(files)("rejects malformed %s unchanged, then preserves repaired Unicode", async (file) => {
   const { root, filePath, read, snapshot } = await createProject();
-  // Keep otherwise-valid metadata so decoding, not JSON parsing, rejects the file.
   const raw = JSON.stringify(JSON.parse(read(file).toString("utf8")));
   fs.writeFileSync(
     filePath(file),

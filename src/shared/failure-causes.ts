@@ -1,4 +1,3 @@
-/** Provider-failure slice of the shared cause list; other failure families stay unchanged. */
 export const FAILURE_CAUSES = {
   rate_limit: { sentence: "{provider} is rate limiting {model}.", recovery: "switch_model" },
   billing: {

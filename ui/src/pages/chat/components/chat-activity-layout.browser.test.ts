@@ -69,7 +69,6 @@ function activityFixture(note = "") {
     content: [call("batch-" + index, "exec", { title: `Batch ${index + 1}`, code: "// Read" })],
     timestamp: 1000,
   }));
-  // Keep the expanded activity tall enough to exercise scrolling with compact rows.
   for (let index = 0; index < 48; index++) {
     const message = child(index, "batch-" + Math.floor(index / 12));
     if (index === 0 && note) {
@@ -129,7 +128,7 @@ function mountActivity(group: MessageGroup, inline = false, expandMessages = tru
 
 const bodyElement = () => container.querySelector<HTMLElement>(".chat-activity-group__body")!;
 
-describe.runIf("__vitest_browser__" in globalThis)("activity group sizing", () => {
+describe("activity group sizing", () => {
   it.each(["standalone", "inline"])("scrolls and collapses %s", async (presentation) => {
     await mountActivity(activityFixture(), presentation === "inline", false);
     const body = bodyElement();

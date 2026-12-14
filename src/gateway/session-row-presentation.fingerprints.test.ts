@@ -29,6 +29,7 @@ import {
   seedRow,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { prepareSessionRowPublicationView } from "./session-row-publication.js";
+import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 import { rolePolicyConfig } from "./session-sharing.test-utils.js";
 import * as childDisplay from "./session-utils-display.js";
 import { replaceSessionRowFacts } from "./session-utils-row.js";
@@ -121,6 +122,72 @@ it("prepares one display clock per event and reuses unchanged rows across stream
   });
 });
 
+it("releases event-only row JSON after reconnects while keeping the resident row", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = rolePolicyConfig();
+    const profile = ensureProfileForEmail("event-retention@publication.test");
+    const query = { agentId: "main", key: "agent:main:event-retention" };
+    const label = "Synthetic publication label";
+    seedRow(query.key, {
+      sessionId: query.key,
+      label,
+      updatedAt: Date.now(),
+      visibility: "shared",
+    });
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const connection = createGatewayConnectionState({
+      scheduler: createTestGatewayScheduler(),
+      bootId: "event-retention",
+      cfg,
+    });
+    const detach = connection.attachSessionRowProjection(projection);
+    const latest = prepareSessionRowPublicationView(projection);
+    try {
+      for (let cycle = 0; cycle < 6; cycle++) {
+        const peer = createSessionRowEventPeer(profile, `event-retention-${cycle}`, Date.now());
+        peer.client.connect.caps = ["session-row-deltas"];
+        connection.clients.add(peer.client);
+        connection.sessionMessageSubscribers.subscribe(peer.client.connId, query.key);
+        await withPreparedEventRow(projection, query, (read, ancestors) => {
+          connection.broadcast(
+            "session.message",
+            {
+              sessionKey: query.key,
+              agentId: query.agentId,
+              session: { key: query.key, sessionId: query.key },
+              message: { role: "assistant", content: `Synthetic update ${cycle}` },
+            },
+            {
+              prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                ancestors,
+                encodeMessage: true,
+                reuseEnvelope: true,
+              }),
+            },
+          );
+        });
+        expect(JSON.parse(peer.send.mock.lastCall![0]).payload).toMatchObject({
+          message: { content: `Synthetic update ${cycle}` },
+          session: { full: { key: query.key, label } },
+        });
+        connection.clients.delete(peer.client);
+        connection.sessionMessageSubscribers.unsubscribeAll(peer.client.connId);
+      }
+      await collectForRetentionCheck("session-event-row-json");
+      const resident = projection.describe(query)!;
+      const retained = latest().rows.get(resident.materialized)!;
+      const rows = [...retained.views.values()].flat().map(({ row }) => row);
+      expect(rows).toEqual(
+        expect.arrayContaining([expect.objectContaining({ key: query.key, label })]),
+      );
+      expect(rows.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0)).toBe(0);
+    } finally {
+      detach();
+      await connection.mentionInbox.dispose();
+    }
+  });
+});
+
 it("retains nested publication facts across real transcript writes without hiding replacements", async () => {
   using clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -140,7 +207,6 @@ it("retains nested publication facts across real transcript writes without hidin
       clients.map((client) => [client, new ConnectionSessionRows()]),
     );
     const cfg = rolePolicyConfig();
-    // Permission fingerprints do not depend on automatic utility-model discovery.
     cfg.agents = { defaults: { utilityModel: "" } };
     const query = { agentId: "main", key: "agent:main:fingerprint-publication" };
     const target = { agentId: query.agentId, sessionKey: query.key, sessionId: "fingerprints" };
@@ -212,7 +278,6 @@ it("retains nested publication facts across real transcript writes without hidin
           fields: deltaFields.prepareSessionRowDeltaFields(row, common),
         };
       });
-      // Common nested facts are prepared once, never traversed again per audience.
       if (unchanged) {
         expect(keys.mock.calls.filter(([value]) => value === common.toolOverrides)).toHaveLength(0);
       }
@@ -286,7 +351,6 @@ it("retains nested publication facts across real transcript writes without hidin
       createSessionRowDeltaDiffer()(changed[2]!.fields, admitted[2]!.fields, admitted[2]!.row).patch
         .set.activitySummary,
     ).toEqual({ state: "unavailable", canEnsure: true });
-    // The row fact owner may publish equal JSON values in a different property order.
     const record = projection.describe(query)!;
     for (const mcpToolsDeny of [
       { a: ["a"], b: ["b"] },
@@ -467,7 +531,6 @@ it.each(["keyed", "alias"])(
           projected.mockClear();
           read(index);
           const keys = projected.mock.calls.map(([link]) => link.key);
-          // Moving a run can also invalidate its previous parent, but never an untouched sibling.
           expect(keys.every((child) => child.endsWith("-0"))).toBe(true);
           expect(keys.length).toBeLessThanOrEqual(2);
           projected.mockClear();

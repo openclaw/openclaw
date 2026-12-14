@@ -1,14 +1,3 @@
-/**
- * Owner microbench: 10k session keys, 200 skills, and 64 retained media operations.
- * Run separately on each revision, alternating base/candidate order:
- * node --import ./scripts/tsx.mjs scripts/perf/identifier-renormalization-measure.ts
- * --module-root <directory> selects the three owner modules under its src/ tree.
- * Source snapshots must preserve their original dependency resolution.
- * Add --allocations for a separate sampled-allocation pass; ignore its timings.
- * Each workload runs five batches of 2,000 calls after warmup. Acceptance: equal
- * results, less CPU/allocation for repeated normalization, and no material loss
- * on the explicit-media-owner control. This makes no whole-Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

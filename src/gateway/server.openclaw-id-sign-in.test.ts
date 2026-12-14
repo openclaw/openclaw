@@ -1,11 +1,3 @@
-// Control UI sign-in with OpenClaw ID (OCF-285) through a real Gateway: only a
-// direct-loopback Control UI can start a sign-in. A browser on a hostile Origin is
-// refused at connect, a proxied or LAN client is refused at the method, and even
-// the loopback operator cannot point the issuer's redirect at a LAN or tunnel origin.
-// A proxied connection never reaches a method (403 at the upgrade); a tunnel or LAN
-// client is refused at the method (handler level: tunnel attribution comes from the
-// ingress listener and a LAN address from a non-loopback socket, neither of which
-// this harness can produce).
 import { describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import { ConnectErrorDetailCodes } from "../../packages/gateway-protocol/src/connect-error-details.js";
@@ -31,14 +23,12 @@ const OPENCLAW_ID = {
 };
 const LOOPBACK_REDIRECT = "http://127.0.0.1:18789/openclaw-id/callback";
 
-// Runs `run` against a Gateway with OpenClaw ID on and sign-in configured.
 async function withOpenClawIdGateway(run: (port: number) => Promise<void>) {
   const { writeConfigFile } = await import("../config/config.js");
   await writeConfigFile({ gateway: { openclawId: OPENCLAW_ID } });
   await withGatewayServer(async ({ port }) => run(port));
 }
 
-// Calls an OpenClaw ID method as `client` and returns the refusal code, if any.
 async function authorityRefusal(
   client: unknown,
   params: Record<string, unknown>,
@@ -61,14 +51,12 @@ async function authorityRefusal(
   return refusal;
 }
 
-// A Control UI connection admitted with a verified identity's own profile (Tailscale Serve).
 const personal = {
   connect: { role: "operator", scopes: ["operator.read"] },
   internal: { authenticatedOperator: true },
   authenticatedUserProfile: { profileId: "profile-josh" },
 };
 
-// Starts a sign-in over `ws` and returns the refusal code, if any.
 async function beginSignIn(ws: Awaited<ReturnType<typeof openWs>>, redirectUri: string) {
   const res = await rpcReq(ws, "openclawId.authority", { action: "account_begin", redirectUri });
   return res.ok ? undefined : (res.error?.details as { code?: string } | undefined)?.code;
@@ -151,7 +139,6 @@ describe("OpenClaw ID sign-in over a personal sign-in", () => {
       const ws = await openWs(port);
       try {
         await connectOk(ws, { client: TEST_OPERATOR_CLIENT, scopes: ["operator.read"] });
-        // Dispatch admits the read-only connection; the handler then refuses loopback.
         const account = await rpcReq(ws, "openclawId.account", { action: "device_begin" });
         expect((account.error?.details as { code?: string } | undefined)?.code).toBe(
           "not_personal_connection",
@@ -195,7 +182,6 @@ describe("OpenClaw ID sign-in over a personal sign-in", () => {
   });
 
   test("starts a device sign-in only for a personal connection, never the loopback popup", async () => {
-    // The gate passes, then the unconfigured issuer refuses: no request leaves the Gateway.
     const unconfigured = { enabled: true };
     expect(
       await authorityRefusal(
@@ -220,8 +206,6 @@ describe("OpenClaw ID sign-in over a personal sign-in", () => {
         );
       }
     }
-    // A personal connection cannot use the loopback popup; without admin it gets no Discovery
-    // link code either (an admin's personal sign-in can, to turn on remote access: OCF-511).
     for (const action of ["account_begin", "account_complete"]) {
       expect(await authorityRefusal(personal, { action, redirectUri: LOOPBACK_REDIRECT })).toBe(
         "not_local_operator",

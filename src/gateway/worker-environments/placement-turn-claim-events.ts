@@ -57,9 +57,7 @@ export type WorkerTurnExecutionIdentity = Readonly<{
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   operationalRunInstance: OperationalRunInstanceRef;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Authenticated requester facts remain on the host and confer no worker authority. */
   requesterOrigin?: RequesterOrigin;
-  /** Original presence reader, retained on the Gateway without a worker-writable claim. */
   assertPresenceSourceCurrent?: () => void;
   receiptAuthority: () => void;
   sessionKey: string;
@@ -148,7 +146,6 @@ function claimKey(claim: WorkerSessionTurnClaim): string {
   ]);
 }
 
-/** Bind every worker to its live run and original operator source when one exists. */
 export async function bindWorkerTurnOwner(
   store: WorkerTurnExecutionIdentityStore,
   requestedClaim: WorkerSessionTurnClaim,
@@ -258,7 +255,6 @@ export async function bindWorkerTurnOwner(
     async run<T>(callback: (current: WorkerTurnExecutionIdentity) => Promise<T> | T): Promise<T> {
       assertActive();
       const result = await callback(identity);
-      // Awaited policy, RPC, approval, and recovery work may close either owner.
       assertActive();
       return result;
     },
@@ -326,7 +322,6 @@ export function getWorkerTurnExecutionIdentityCapability(
     : undefined;
 }
 
-/** Retain this operational owner's claim incarnation across an approval's awaited work. */
 export function captureWorkerTurnClaimCurrentness(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
@@ -393,7 +388,6 @@ function resolveWorkerTurnRuntime(identity: Parameters<typeof resolveBoundWorker
     : undefined;
 }
 
-/** Cache identity follows the Gateway's admitted transcript, never worker-supplied history. */
 export function readWorkerTurnPromptCacheContext(
   identity: WorkerConnectionIdentity,
 ): WorkerTurnPromptCacheContext | undefined {
@@ -439,7 +433,6 @@ export function bindWorkerTurnCapabilities(
   owner.runtime.toolSurface?.abort();
   Object.assign(owner.runtime, capabilities);
   owner.runtime.inputApproved = false;
-  // Finalization retains this claim's decision after execution authority closes.
   return () => {
     if (capabilities.admitTurn) {
       assertWorkerTurnInputApproval(owner.runtime);
@@ -477,7 +470,6 @@ export function getWorkerTurnToolAdmission(
   return resolveWorkerTurnRuntime(identity)?.toolAdmission;
 }
 
-/** The exact admitted turn retains the grant; reconnects cannot elect another issuer. */
 export function bindWorkerTurnGitHubGrant(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
@@ -498,7 +490,6 @@ export function getWorkerTurnGitHubGrant(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.githubGrant;
 }
 
-/** Publication consumes both the retained grant and its current turn/profile authority. */
 export function assertWorkerTurnGitHubGrantCurrent(
   identity: WorkerConnectionIdentity,
   expected: WorkerGitHubBindingGrant | undefined,
@@ -557,7 +548,6 @@ export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity
   admittedWorkerTurnRuntime(identity, "execution");
 }
 
-/** Cancellation closes execution, but the exact claim retains its prior input decision. */
 export function assertWorkerTurnLiveEventInputAdmitted(identity: WorkerConnectionIdentity): void {
   admittedWorkerTurnRuntime(identity, "settlement");
 }
@@ -580,14 +570,12 @@ export async function admitWorkerTurnInput(
   assertCurrent();
   const result = await runtime.admitTurn(request, assertCurrent, () => {
     assertCurrent();
-    // Approval belongs to this claim's callback and its captured Gateway input.
     runtime.inputApproved = true;
   });
   assertCurrent();
   return { ok: true as const, result };
 }
 
-/** Capture before buffering; delayed events must never bind to a replacement owner. */
 export function captureWorkerTurnFinishing(
   identity: WorkerConnectionIdentity,
   request: WorkerLiveEventParams,
@@ -619,13 +607,10 @@ export function captureWorkerTurnFinishing(
     try {
       runtime.assertActive();
       runtime.finishing = finishing;
-    } catch {
-      // Cancellation still drains its ACK, but cannot revive a closed turn's failure.
-    }
+    } catch {}
   };
 }
 
-/** The durable ACK and its admission predicate belong to the same process turn. */
 export function acknowledgeWorkerTurnFinishing(
   identity: WorkerConnectionIdentity,
   ackedSeq: number,
@@ -643,11 +628,8 @@ export function acknowledgeWorkerTurnFinishing(
   }
   try {
     runtime.assertActive();
-    // Recheck at consumption too: credentials may rotate before the claim is released.
     finishing.isAckCurrent = isAckCurrent;
-  } catch {
-    // Retaining error detail cannot change cancellation or terminal ACK semantics.
-  }
+  } catch {}
 }
 
 export function runWorkerTurnAdmissionContinuation<T>(
@@ -657,7 +639,6 @@ export function runWorkerTurnAdmissionContinuation<T>(
   return resolveWorkerTurnRuntime(identity)?.scope?.run(run) ?? null;
 }
 
-/** Host-owned preparation runs at append time, after any awaited transcript admission. */
 export function prepareWorkerTurnTranscriptMessage<T extends AssistantHistoryMessage>(
   identity: WorkerConnectionIdentity,
   message: T,

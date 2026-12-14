@@ -112,7 +112,6 @@ it("inspects unscoped transcript keys in the selected agent's fixed-store partit
   });
 });
 
-// A malformed row cannot prove the transcript has no message, with or without a readable one.
 it.each([true, false])(
   "preserves session state when a transcript row is malformed (readable message: %s)",
   async (readableMessage) => {
@@ -296,7 +295,6 @@ it.each([false, true])(
             input,
             (owner) => {
               if (input.storePath === storePath && !appeared) {
-                // The existing owner has already captured absence; the real worker will supply the receipt.
                 expect(owner.database.path).toBe(sqlitePath);
                 fs.copyFileSync(seedPath, sqlitePath);
                 appeared = true;

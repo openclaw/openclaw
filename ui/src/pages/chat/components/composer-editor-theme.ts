@@ -1,8 +1,5 @@
 import { EditorView } from "@codemirror/view";
 
-// The lazy editor owns its document styles. Geometry it shares with the textarea
-// lists the editor in the composer stylesheet's own selectors.
-// Mirrors the textarea's WebKit scrollbar rules: the same inset becomes the gutter.
 const webkitScrollbar = CSS.supports("selector(::-webkit-scrollbar)");
 export const composerEditorTheme = EditorView.theme({
   "&": {
@@ -29,7 +26,6 @@ export const composerEditorTheme = EditorView.theme({
       paddingInlineEnd: "calc(var(--chat-composer-editor-inset-inline) - var(--scrollbar-size))",
     },
   }),
-  // Enter before the session is ready keeps the draft, dimmed, until it sends.
   ".agent-chat__input--submit-queued &": { color: "var(--muted)" },
   "&.cm-focused": { outline: "none" },
   "&.chat-composer-editor--disabled": { opacity: "0.5", cursor: "default" },
@@ -37,8 +33,6 @@ export const composerEditorTheme = EditorView.theme({
     fontFamily: "inherit",
     lineHeight: "inherit",
     minHeight: "0",
-    // No scrollbar-width here: Chromium would then ignore the app's 8px
-    // ::-webkit-scrollbar, which the overflow padding above exchanges for.
     overflow: "auto",
   },
   ".cm-content": {
@@ -47,7 +41,6 @@ export const composerEditorTheme = EditorView.theme({
     font: "inherit",
   },
   ".cm-cursor": { borderLeftColor: "var(--text-strong)" },
-  // Match the specificity of CodeMirror's light-theme defaults, or they win.
   ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
     { backgroundColor: "var(--selection-bg)" },
   ".cm-line": { padding: "0" },

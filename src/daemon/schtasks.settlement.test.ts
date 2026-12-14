@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import {
   GatewayProtocolRequestError,
@@ -17,6 +18,7 @@ import {
   mockLingeringGatewayListener,
   readActiveGatewayLockIdentity,
   readGatewayOwnerLease,
+  readNativeProcessIdentity,
   readWindowsProcessStartTimeSync,
   restartScheduledTask,
   resumeScheduledTaskAutoStartAfterUpdate,
@@ -67,13 +69,14 @@ function mockProcessCommands(
 }
 function mockOwnerlessInstalledGateway() {
   readGatewayOwnerLease.mockReturnValue(undefined);
-  mockProcessCommands((exe) => {
+  mockProcessCommands((exe, args) => {
     if (exe.endsWith("taskkill.exe")) {
       return spawnSyncResult("");
     }
     if (exe.endsWith("tasklist.exe")) {
       return spawnSyncResult(killedOwner() ? "No tasks" : processList());
     }
+    expect(args?.join(" ")).not.toContain("ParentProcessId");
     return jsonResult(
       killedOwner()
         ? []
@@ -212,58 +215,112 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
     expect(taskAction("/End", "/Run")).toBe(false);
   });
 
-  test("cancels the captured supervisor before a forced child stop can restart it", async ({
-    env,
-    stdout,
-  }) => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const alive = new Set([4242, 5151, 6262]);
-    let restarted = false;
-    readGatewayOwnerLease.mockImplementation(() => (alive.has(4242) ? GATEWAY_OWNER : undefined));
-    spawnSync.mockImplementation((exe, args) => {
-      if (args?.includes("-EncodedCommand")) {
-        if (taskAction("/End")) {
-          alive.delete(4242);
-          alive.delete(5151);
+  test.for(["direct", "forwarded"])(
+    "cancels the captured %s supervisor before a forced child stop can restart it",
+    async (layout, { env, stdout }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      let command = INSTALLED_GATEWAY_COMMAND_LINE;
+      let unrelated = '"node.exe" "unrelated.js"';
+      let serving = `${command} ${formatWindowsTaskSupervisorChildArgument(305419896)}`;
+      if (layout === "forwarded") {
+        const home = expectDefined(env.USERPROFILE, "fixture home");
+        const root = path.join(home, "original");
+        const prefix = path.join(home, "git-install");
+        const foreignRoot = path.join(home, "foreign");
+        for (const [tree, install] of [
+          [root, prefix],
+          [foreignRoot, prefix],
+        ] as const) {
+          await fs.mkdir(path.join(install, "openclaw", "dist"), { recursive: true });
+          await fs.mkdir(path.join(tree, "dist"), { recursive: true });
+          await fs.writeFile(path.join(tree, "dist", "index.js"), "");
+          await fs.writeFile(path.join(tree, "release-launcher-forward.mjs"), "");
+          await fs.writeFile(
+            path.join(tree, ".openclaw-launcher"),
+            path.join(install, "openclaw-launcher.mjs"),
+          );
+          await fs.writeFile(path.join(install, "openclaw-launcher.mjs"), "");
+          await fs.writeFile(path.join(install, "openclaw", "dist", "index.js"), "");
         }
-        return scheduledTaskProbeResult(alive.has(5151) ? 4 : 3);
+        const native = (entry: string) =>
+          `"C:\\Program Files\\nodejs\\node.exe" "${entry}" gateway --port 18789`;
+        command = native(path.join(root, "dist", "index.js"));
+        unrelated = native(path.join(foreignRoot, "dist", "index.js"));
+        serving = native(path.join(prefix, "openclaw", "dist", "index.js"));
+        readWindowsProcessStartTimeSync.mockImplementation((pid) =>
+          pid === 5151 ? 50 : pid === 5454 ? 60 : pid === 5353 ? 80 : 100,
+        );
+        const script = resolveTaskScriptPath(env);
+        await fs.writeFile(
+          script,
+          (await fs.readFile(script, "utf8")).replace(
+            INSTALLED_GATEWAY_COMMAND_LINE,
+            native(path.join(prefix, "openclaw-launcher.mjs")),
+          ),
+        );
       }
-      if (exe.endsWith("taskkill.exe")) {
-        const pid = Number(args?.[args.indexOf("/PID") + 1]);
-        if (pid === 4242 && alive.has(5151)) {
-          restarted = true;
+      const alive = new Set([4242, 5151, 6262, ...(layout === "forwarded" ? [5353, 5454] : [])]);
+      let restarted = false;
+      readGatewayOwnerLease.mockImplementation(() => (alive.has(4242) ? GATEWAY_OWNER : undefined));
+      spawnSync.mockImplementation((exe, args) => {
+        if (args?.includes("-EncodedCommand")) {
+          if (taskAction("/End")) {
+            alive.delete(4242);
+            alive.delete(5151);
+          }
+          return scheduledTaskProbeResult(alive.has(5151) ? 4 : 3);
         }
-        alive.delete(pid);
-        if (pid === 5151) {
-          alive.delete(4242);
+        if (exe.endsWith("taskkill.exe")) {
+          const pid = Number(args?.[args.indexOf("/PID") + 1]);
+          if ((pid === 4242 || pid === 5353) && alive.has(5151)) {
+            restarted = true;
+          }
+          alive.delete(pid);
+          if (pid === 5151) {
+            alive.delete(4242);
+            alive.delete(5353);
+            alive.delete(5454);
+          }
+          return spawnSyncResult("");
         }
-        return spawnSyncResult("");
-      }
-      if (exe.endsWith("tasklist.exe")) {
-        const pid = Number(args?.[1]?.split(" ").at(-1));
-        return spawnSyncResult(alive.has(pid) ? processList(pid) : "No tasks");
-      }
-      return jsonResult([
-        {
-          ProcessId: 4242,
-          CommandLine: `${INSTALLED_GATEWAY_COMMAND_LINE} ${formatWindowsTaskSupervisorChildArgument(305419896)}`,
-        },
-        {
-          ProcessId: 5151,
-          CommandLine: `${INSTALLED_GATEWAY_COMMAND_LINE} --task-supervisor`,
-        },
-        { ProcessId: 6262, CommandLine: '"node.exe" "unrelated.js"' },
-      ]);
-    });
+        if (exe.endsWith("tasklist.exe")) {
+          const pid = Number(args?.[1]?.split(" ").at(-1));
+          return spawnSyncResult(alive.has(pid) ? processList(pid) : "No tasks");
+        }
+        const parentPid = layout === "forwarded" ? 5353 : 5151;
+        return jsonResult([
+          {
+            ProcessId: 4242,
+            ParentProcessId: args?.join(" ").includes("ParentProcessId") ? parentPid : undefined,
+            CommandLine: serving,
+          },
+          {
+            ProcessId: 5151,
+            CommandLine: `${command} --task-supervisor`,
+          },
+          ...(layout === "forwarded"
+            ? [
+                {
+                  ProcessId: 5353,
+                  ParentProcessId: 5454,
+                  CommandLine: `${command} ${formatWindowsTaskSupervisorChildArgument(305419896)}`,
+                },
+                { ProcessId: 5454, ParentProcessId: 5151, CommandLine: '"cmd.exe" /c gateway.cmd' },
+              ]
+            : []),
+          { ProcessId: 6262, CommandLine: unrelated },
+        ]);
+      });
 
-    await stopScheduledTask({ env, stdout });
+      await stopScheduledTask({ env, stdout });
 
-    expect(restarted).toBe(false);
-    expect([...alive]).toEqual([6262]);
-    expect(taskAction("/End", "/Run")).toBe(false);
-  });
+      expect(restarted).toBe(false);
+      expect([...alive]).toEqual([6262]);
+      expect(taskAction("/End", "/Run")).toBe(false);
+    },
+  );
 
-  test.for(["exited", "alive", "unavailable"] as const)(
+  test.for(["exited", "retained-exit", "alive", "unavailable"] as const)(
     "restarts only when the supervisor is confirmed %s after graceful Gateway exit",
     async (state, { env, stdout }) => {
       vi.spyOn(process, "platform", "get").mockReturnValue("win32");
@@ -274,6 +331,18 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
       readWindowsProcessStartTimeSync.mockImplementation((pid) =>
         pid === supervisorPid ? (sawSupervisor ? null : 200) : GATEWAY_OWNER.startedAt,
       );
+      if (state === "retained-exit") {
+        readNativeProcessIdentity.mockImplementation((pid) => {
+          expect(pid).toBe(supervisorPid);
+          return {
+            pid,
+            parentPid: 1,
+            startTimeMicros: 200_000,
+            startTimeResolutionMicros: 1,
+            exited: true,
+          };
+        });
+      }
       mockGracefulStop(() => {
         stopping = true;
       });
@@ -286,7 +355,7 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
             sawSupervisor = true;
             return spawnSyncResult(processList(supervisorPid));
           }
-          return state === "alive"
+          return state === "alive" || state === "retained-exit"
             ? spawnSyncResult(processList(supervisorPid))
             : spawnSyncResult("No tasks", state === "exited" ? 0 : 1);
         }
@@ -300,7 +369,7 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
       });
 
       const restart = restartScheduledTask({ env, stdout });
-      if (state === "exited") {
+      if (state === "exited" || state === "retained-exit") {
         await expect(restart).resolves.toMatchObject(settledTask(false));
         expect(taskAction("/Run")).toBe(true);
         expect(taskAction("/End")).toBe(false);

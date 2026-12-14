@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { getMediaDir } from "../../../media/store.js";
 import {
   createOperationalRunInstanceRef,
   prepareSystemAgentRunAdmission,
@@ -9,6 +13,7 @@ import {
   markCoreTtsAttemptResult,
 } from "../../tools/tts-tool-result-provenance.js";
 import { registerAgentWorkspaceAccess, type AgentWorkspaceAccess } from "../../workspace-access.js";
+import { createWorkspaceAttachmentPreparer } from "../../workspace-attachment-preparer.js";
 import { runEmbeddedAttemptWithBackend } from "./backend.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 
@@ -223,3 +228,32 @@ it.each(["failed", "revoked", "run-closed", "aborted"])(
     expect(harnessMocks.runAttempt).not.toHaveBeenCalled();
   },
 );
+
+it("runs a remote turn with a note when an attachment is already over the staging limit", async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-backend-remote-limit-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await fs.rm(stateDir, { recursive: true, force: true });
+  });
+  const source = path.join(getMediaDir(), "inbound", "upload.bin");
+  await fs.mkdir(path.dirname(source), { recursive: true });
+  await fs.writeFile(source, "");
+  await fs.truncate(source, 60 * 1024 * 1024);
+  const transfer = vi.fn(async () => {
+    throw new Error("an oversized attachment must not be transferred");
+  });
+  const f = await fixture(
+    createWorkspaceAttachmentPreparer({
+      createBridge: () => ({ readFile: transfer, stat: transfer, createFileExclusive: transfer }),
+      remoteRoot: "/remote",
+    }),
+  );
+  harnessMocks.runAttempt.mockResolvedValueOnce({ agentHarnessId: "codex" });
+  await runBackend({ ...f.params, media: [{ path: source, fileName: "report.zip" }] });
+  expect(harnessMocks.runAttempt.mock.calls[0]?.[0]).toMatchObject({
+    prompt:
+      "Inspect attachment\n\n[media unavailable: report.zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+  });
+  expect(transfer).not.toHaveBeenCalled();
+});

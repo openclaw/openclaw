@@ -4,7 +4,6 @@ import { resolveAggregateSqliteInspectionTimeoutMs } from "./sqlite-readonly-wor
 import { readUpdateStateDatabaseSizes } from "./update-candidate-state.sizes.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
 
-// Core activation/finalization has six serial stages; plugins add per-install work.
 const FINALIZE_PROCESS_STEP_BUDGET_MULTIPLIER = 6;
 
 export async function resolveUpdateFinalizationTimeoutMs(
