@@ -381,15 +381,22 @@ it("edits the requester’s personal automations from any conversation without b
       );
       expect((await cronService.readJob(unsealed.id))?.operatorSource).toBeUndefined();
     }
-    await dispatchGatewayRequestInProcess(
-      "cron.update",
-      { id: unsealed.id, patch: { enabled: true } },
-      {
-        client: administrator,
-        context: fixture.context,
-        hasCurrentClientAuthority: adminCapture.isCurrent,
-      },
-    );
+    const legacy = expectDefined(await cronService.readJob(unsealed.id), "legacy watch");
+    const enable = (patch: Record<string, unknown>) =>
+      dispatchGatewayRequestInProcess(
+        "cron.update",
+        { id: legacy.id, expectedConfigRevision: resolveCronJobConfigRevision(legacy), patch },
+        {
+          client: administrator,
+          context: fixture.context,
+          hasCurrentClientAuthority: adminCapture.isCurrent,
+        },
+      );
+    await expect(enable({ enabled: true })).rejects.toMatchObject({
+      details: { code: "automation-edit-sign-in" },
+    });
+    expect(await cronService.readJob(legacy.id)).toEqual(legacy);
+    await enable({ enabled: true, name: legacy.name, payload: legacy.payload });
     expect(
       (await cronService.readJob(unsealed.id))?.operatorSource?.source.snapshot.profileId,
     ).toBe(bob);

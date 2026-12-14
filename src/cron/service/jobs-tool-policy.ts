@@ -154,11 +154,15 @@ export function resolveCronScriptCopyEditRevision(
   });
 }
 
-export function cronJobControlInputsEqual(previous: CronStoredJob, next: CronStoredJob): boolean {
+export function cronJobControlInputsEqual(
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  previousExecutionRevision?: string,
+): boolean {
   return (
     (previous.requiresOperatorSource || previous.name === next.name) &&
     resolveCronScriptCopyEditRevision(previous, next) ===
-      resolveCronOperatorExecutionRevision(previous)
+      (previousExecutionRevision ?? resolveCronOperatorExecutionRevision(previous))
   );
 }
 
@@ -226,8 +230,7 @@ export function reconcileCronOperatorSource(params: {
     previous &&
     previousJob &&
     previous.executionRevision === previousExecutionRevision &&
-    (previousJob.requiresOperatorSource || job.name === previousJob.name) &&
-    previousExecutionRevision === resolveCronScriptCopyEditRevision(previousJob, job);
+    cronJobControlInputsEqual(previousJob, job, previousExecutionRevision);
   if (source?.kind === "gateway") {
     if (!captured && !retained) {
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");

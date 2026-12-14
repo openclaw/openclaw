@@ -962,166 +962,174 @@ it.each(["agentTurn", "script", "parent"] as const)(
           kind === "script"
             ? { kind, script: "return {};", toolsAllow: [] }
             : { kind: "agentTurn" as const, message: "Keep the saved ceiling", toolsAllow: [] };
-        for (const [index, patch] of [
-          { description: "Sign in again" },
-          { name: "Saved work", payload },
-        ].entries()) {
-          let job = await cron.add(
-            {
-              name: "Saved work",
-              enabled: false,
-              ...(kind === "script" ? { activationPending: true } : {}),
-              schedule: { kind: "every", everyMs: 3_600_000 },
-              sessionTarget: kind === "parent" ? `session:${old.target.sessionKey}` : "isolated",
+        let job = await cron.add(
+          {
+            name: "Saved work",
+            enabled: false,
+            ...(kind === "script" ? { activationPending: true } : {}),
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: kind === "parent" ? `session:${old.target.sessionKey}` : "isolated",
+            ...(kind === "parent"
+              ? {
+                  owner: {
+                    agentId: "main",
+                    sessionKey: old.target.sessionKey,
+                    accountId: "default",
+                  },
+                }
+              : {}),
+            wakeMode: "now",
+            payload,
+            delivery: { mode: "none" },
+          },
+          {
+            createdActor: { type: "human", source: "profile", id: profile.id },
+            ...(kind === "parent"
+              ? {
+                  sourceConversation: {
+                    sessionKey: old.target.sessionKey,
+                    sessionId: old.target.sessionId,
+                    lifecycleRevision: old.entry.lifecycleRevision,
+                  },
+                  scheduledToolPolicy: {
+                    version: 1 as const,
+                    mode: "account" as const,
+                    ownerSessionKey: old.target.sessionKey,
+                    ownerAccountId: "default",
+                  },
+                }
+              : {}),
+            operatorSource: {
+              version: 1,
               ...(kind === "parent"
-                ? {
-                    owner: {
-                      agentId: "main",
-                      sessionKey: old.target.sessionKey,
-                      accountId: "default",
-                    },
-                  }
-                : {}),
-              wakeMode: "now",
-              payload,
-              delivery: { mode: "none" },
+                ? { sessionKey: old.target.sessionKey }
+                : { kind: "gateway" as const }),
+              agentId: "main",
+              sourceRunId: "old",
+              snapshot: old.snapshot,
             },
-            {
-              createdActor: { type: "human", source: "profile", id: profile.id },
-              ...(kind === "parent"
-                ? {
-                    sourceConversation: {
-                      sessionKey: old.target.sessionKey,
-                      sessionId: old.target.sessionId,
-                      lifecycleRevision: old.entry.lifecycleRevision,
-                    },
-                    scheduledToolPolicy: {
-                      version: 1 as const,
-                      mode: "account" as const,
-                      ownerSessionKey: old.target.sessionKey,
-                      ownerAccountId: "default",
-                    },
-                  }
-                : {}),
-              operatorSource: {
-                version: 1,
-                ...(kind === "parent"
-                  ? { sessionKey: old.target.sessionKey }
-                  : { kind: "gateway" as const }),
-                agentId: "main",
-                sourceRunId: "old",
-                snapshot: old.snapshot,
-              },
-            },
-          );
-          if (kind === "parent") {
-            old.client.internal = {
-              ...old.client.internal,
-              authenticatedControlUi: true,
-              operatorAccessAuthority: null,
-            };
-            const custodyCapture = captureGatewayDeviceRevocation(
-              context,
-              { role: "operator" },
-              () => true,
-            );
-            try {
-              await dispatchGatewayRequestInProcess(
-                "cron.update",
-                { id: job.id, patch: { description: "Unchanged parent custody" } },
-                {
-                  client: old.client,
-                  context,
-                  hasCurrentClientAuthority: custodyCapture.isCurrent,
-                },
-              );
-            } finally {
-              custodyCapture.release();
-            }
-            job = expectDefined(await cron.readJob(job.id), "parent-bound renewal");
-            expect(job.operatorSource?.source.kind).toBeUndefined();
-            expect(job.operatorSource?.source).toMatchObject({ sessionKey: old.target.sessionKey });
-          }
-          const generation = `current-${index}`;
-          generations.publish({ current: generation, required: generation });
-          const fresh = await recoveryFixture(stateDir, profile.id, {
+          },
+        );
+        if (kind === "parent") {
+          old.client.internal = {
+            ...old.client.internal,
+            authenticatedControlUi: true,
+            operatorAccessAuthority: null,
+          };
+          const custodyCapture = captureGatewayDeviceRevocation(
             context,
-            sharedGeneration: generation,
-            scopes: ["operator.admin"],
-          });
-          fresh.client.internal = { ...fresh.client.internal, authenticatedControlUi: true };
-          await expect(
-            restoreGatewayOperatorSource({ snapshot: old.snapshot, context, assertCurrent() {} }),
-          ).rejects.toThrow();
-          expect(job.operatorSource?.executionRevision).toBe(
-            resolveCronOperatorExecutionRevision(job),
+            { role: "operator" },
+            () => true,
           );
-          const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
           try {
-            const paused = await cron.readJob(job.id);
-            await expect(
-              dispatchGatewayRequestInProcess(
-                "cron.update",
-                { id: job.id, patch: { enabled: true } },
-                { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
-              ),
-            ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
-            expect(await cron.readJob(job.id)).toEqual(paused);
             await dispatchGatewayRequestInProcess(
               "cron.update",
-              { id: job.id, patch: { enabled: false } },
-              { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
-            );
-            expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
-            await dispatchGatewayRequestInProcess(
-              "cron.update",
-              { id: job.id, patch },
-              { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
+              { id: job.id, patch: { description: "Unchanged parent custody" } },
+              {
+                client: old.client,
+                context,
+                hasCurrentClientAuthority: custodyCapture.isCurrent,
+              },
             );
           } finally {
-            capture.release();
+            custodyCapture.release();
           }
-          const saved = expectDefined(await cron.readJob(job.id), "saved work");
-          expect(saved.operatorSource?.source.snapshot.sharedGeneration).toBe(generation);
-          expect(saved.operatorSource?.source.snapshot.scopes).toEqual(["operator.write"]);
-          if (kind === "parent") {
-            expect(saved.operatorSource?.source).toMatchObject({
-              sessionKey: old.target.sessionKey,
-            });
-            expect(saved.operatorSource?.source.kind).toBeUndefined();
-          }
-          const restored = await restoreGatewayOperatorSource({
-            snapshot: expectDefined(saved.operatorSource, "renewed source").source.snapshot,
-            context,
-            assertCurrent() {},
-          });
-          restored.release();
+          job = expectDefined(await cron.readJob(job.id), "parent-bound renewal");
+          expect(job.operatorSource?.source.kind).toBeUndefined();
+          expect(job.operatorSource?.source).toMatchObject({ sessionKey: old.target.sessionKey });
+        }
+        const generation = "current";
+        generations.publish({ current: generation, required: generation });
+        const fresh = await recoveryFixture(stateDir, profile.id, {
+          context,
+          sharedGeneration: generation,
+          scopes: ["operator.admin"],
+        });
+        fresh.client.internal = { ...fresh.client.internal, authenticatedControlUi: true };
+        await expect(
+          restoreGatewayOperatorSource({ snapshot: old.snapshot, context, assertCurrent() {} }),
+        ).rejects.toThrow();
+        expect(job.operatorSource?.executionRevision).toBe(
+          resolveCronOperatorExecutionRevision(job),
+        );
+        const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+        try {
+          const paused = await cron.readJob(job.id);
+          await expect(
+            dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: job.id, patch: { enabled: true } },
+              { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
+            ),
+          ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
+          expect(await cron.readJob(job.id)).toEqual(paused);
           await dispatchGatewayRequestInProcess(
             "cron.update",
-            { id: job.id, patch: { enabled: true } },
-            { client: fresh.client, context, hasCurrentClientAuthority: () => true },
+            { id: job.id, patch: { enabled: false } },
+            { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
           );
-          const scheduled = await restoreCronOperatorSource({
-            job: expectDefined(await cron.readJob(job.id), "resumed job"),
-            context,
-            deliveryAttemptFence: null,
-            sourceGuard() {},
+          expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
+          const reviewed = await dispatchGatewayRequestInProcess<{ configRevision: string }>(
+            "cron.update",
+            { id: job.id, patch: { description: "Notes only" } },
+            { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
+          );
+          expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            {
+              id: job.id,
+              expectedConfigRevision: reviewed.configRevision,
+              patch:
+                kind === "script"
+                  ? { name: job.name, sessionTarget: job.sessionTarget, wakeMode: job.wakeMode }
+                  : { name: job.name, payload },
+            },
+            { client: fresh.client, context, hasCurrentClientAuthority: capture.isCurrent },
+          );
+        } finally {
+          capture.release();
+        }
+        const saved = expectDefined(await cron.readJob(job.id), "saved work");
+        expect(saved.operatorSource?.source.snapshot.sharedGeneration).toBe(generation);
+        expect(saved.operatorSource?.source.snapshot.scopes).toEqual(["operator.write"]);
+        if (kind === "parent") {
+          expect(saved.operatorSource?.source).toMatchObject({
+            sessionKey: old.target.sessionKey,
           });
-          expect(scheduled?.authority.scopes).toEqual(["operator.write"]);
-          scheduled?.release();
-          if (kind === "parent") {
-            await cron.update(
-              job.id,
-              { sessionTarget: "isolated" },
-              {
-                sourceConversation: {
-                  sessionKey: "agent:main:another-parent",
-                  sessionId: "another-parent",
-                },
+          expect(saved.operatorSource?.source.kind).toBeUndefined();
+        }
+        const restored = await restoreGatewayOperatorSource({
+          snapshot: expectDefined(saved.operatorSource, "renewed source").source.snapshot,
+          context,
+          assertCurrent() {},
+        });
+        restored.release();
+        await dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch: { enabled: true } },
+          { client: fresh.client, context, hasCurrentClientAuthority: () => true },
+        );
+        const scheduled = await restoreCronOperatorSource({
+          job: expectDefined(await cron.readJob(job.id), "resumed job"),
+          context,
+          deliveryAttemptFence: null,
+          sourceGuard() {},
+        });
+        expect(scheduled?.authority.scopes).toEqual(["operator.write"]);
+        scheduled?.release();
+        if (kind === "parent") {
+          await cron.update(
+            job.id,
+            { sessionTarget: "isolated" },
+            {
+              sourceConversation: {
+                sessionKey: "agent:main:another-parent",
+                sessionId: "another-parent",
               },
-            );
-            expect((await cron.readJob(job.id))?.operatorSource).toBeUndefined();
-          }
+            },
+          );
+          expect((await cron.readJob(job.id))?.operatorSource).toBeUndefined();
         }
       } finally {
         cron.stop();

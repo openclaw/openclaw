@@ -11,6 +11,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../cron/execution-context-admission.js";
 import { CronService } from "../cron/service.js";
 import { createNoopLogger } from "../cron/service.test-harness.js";
@@ -179,7 +180,11 @@ const verifyParticipantAutomationRenewal = (enabled: boolean) =>
           authMethod: "token",
         });
         context.getRuntimeConfig = () => config;
-        const update = async (client: GatewayClient, patch: Record<string, unknown>) => {
+        const update = async (
+          client: GatewayClient,
+          patch: Record<string, unknown>,
+          expectedConfigRevision?: string,
+        ) => {
           client.internal = {
             ...client.internal,
             authenticatedControlUi: true,
@@ -189,23 +194,32 @@ const verifyParticipantAutomationRenewal = (enabled: boolean) =>
           try {
             return await dispatchGatewayRequestInProcess(
               "cron.update",
-              { id: job.id, patch },
+              { id: job.id, patch, expectedConfigRevision },
               { client, context, hasCurrentClientAuthority: capture.isCurrent },
             );
           } finally {
             capture.release();
           }
         };
-        const edit = (client: GatewayClient) =>
-          update(client, { description: "Refresh saved sign-in" });
-        const beforeOtherEdit = await cron.readJob(job.id);
-        await expect(edit(other.client)).resolves.toMatchObject({
-          enabled,
-          description: "Refresh saved sign-in",
-        });
-        expect((await cron.readJob(job.id))?.operatorSource).toEqual(
-          beforeOtherEdit?.operatorSource,
-        );
+        for (const client of [other.client, fresh.client]) {
+          await expect(update(client, { description: "Notes only" })).resolves.toMatchObject({
+            enabled,
+            description: "Notes only",
+          });
+          expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
+          await expect(restore()).rejects.toThrow();
+        }
+        const edit = async (client: GatewayClient) => {
+          const current = expectDefined(await cron.readJob(job.id), "reviewed work");
+          return update(
+            client,
+            {
+              name: current.name,
+              payload: { kind: "agentTurn", message: "Keep invitation limits" },
+            },
+            resolveCronJobConfigRevision(current),
+          );
+        };
         await edit(fresh.client);
         let saved = expectDefined(await cron.readJob(job.id), "renewed work");
         expect(saved.operatorSource?.source.snapshot.sharedGeneration).toBe("participant-current");
