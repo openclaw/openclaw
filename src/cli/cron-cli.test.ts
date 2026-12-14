@@ -788,6 +788,30 @@ it.each([
   },
 );
 
+it("tells edit to take a hyphen-leading job id after --", async () => {
+  const job = { ...keyedStoredJob, id: "--help me" };
+  const { stderr } = await addDeclared(
+    { created: false, updated: true, job },
+    "--name",
+    "first",
+    "--wake=",
+  );
+  expect(stderr).toContain(
+    "run openclaw automations edit with --wake now, then -- and the job id as one argument, since it starts with a hyphen.",
+  );
+  expect(stderr.endsWith("Job id (also job.id in the JSON output): --help me")).toBe(true);
+
+  resetGatewayMock();
+  callGatewayFromCli.mockImplementation(async (method: string, opts: unknown, params?: unknown) =>
+    method === "cron.get" ? job : defaultGatewayMock(method, opts, params),
+  );
+  await parse(["cron", "edit", "--wake", "now", "--", job.id]);
+  expect(rpcParams<{ id: string; patch: CronJobPatch }>("cron.update")).toEqual({
+    id: "--help me",
+    patch: { wakeMode: "now" },
+  });
+});
+
 it.each([
   { args: ["--wake", "now"], stored: { wakeMode: "now" } },
   { args: ["--session-key="], stored: { sessionKey: undefined } },

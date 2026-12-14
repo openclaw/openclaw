@@ -82,7 +82,9 @@ function warnUnappliedDeclarationOptions(
     theme.warn(
       [
         `--declaration-key matched an existing job and kept its stored ${unapplied.map(({ flag }) => flag).join(", ")}.`,
-        `To apply them, run ${formatCliCommand("openclaw automations edit")} with the job id as one argument, plus: ${instructions.join("; ")}.`,
+        typeof job.id === "string" && job.id.startsWith("-")
+          ? `To apply them, run ${formatCliCommand("openclaw automations edit")} with ${instructions.join("; ")}, then -- and the job id as one argument, since it starts with a hyphen.`
+          : `To apply them, run ${formatCliCommand("openclaw automations edit")} with the job id as one argument, plus: ${instructions.join("; ")}.`,
         ...(gatewayFlags.length > 0
           ? [
               `Also pass the same Gateway options you passed to this add: ${gatewayFlags.join(", ")}.`,
