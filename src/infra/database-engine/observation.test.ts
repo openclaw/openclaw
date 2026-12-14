@@ -153,11 +153,10 @@ describe("database engine observation", () => {
 
     // Slow SQLite statement (>= 100ms) emits sanitized event with changes/rows.
     const insert = db.prepare("INSERT INTO slow_entries VALUES ('literal-secret')");
-    const originalRun = insert.run;
     nowSpy
       .mockReturnValueOnce(2_000)
       .mockReturnValueOnce(2_000 + DEFAULT_SLOW_DATABASE_STATEMENT_MS + 25);
-    originalRun.call(insert);
+    insert.run();
     expect(slowEvents).toHaveLength(1);
     expect(slowEvents[0]).toMatchObject({
       engine: "sqlite",
