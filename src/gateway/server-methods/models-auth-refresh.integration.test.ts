@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createProviderRateLimitRequest,
   getProviderRateLimitState,
+  waitForOrdinaryProviderSend,
 } from "../../llm/provider-rate-limit.js";
 import { getActiveSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { mintSecretSentinel } from "../../secrets/sentinel.js";
@@ -355,6 +356,33 @@ it("keeps shared limits and lets the limiter pace a released queue", async () =>
   expect(organization.held()).toBe(true);
   expect(organizationSent).toBe(false);
   void organizationSend;
+});
+
+it("paces a transport resend behind the queue a flagged refresh is draining", async () => {
+  await using gateway = await startGateway("models-auth-refresh-physical-resend");
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "resend-queue:key": { type: "token", provider: "resend-queue", token: "tok" } },
+  });
+  const own = limit("resend-queue", "tok");
+  const sentAt: number[] = [];
+  const sends = [own.send(), own.send()].map((send) =>
+    send.then(() => sentAt.push(performance.now())),
+  );
+
+  await gateway.flaggedRefresh();
+  const resend = waitForOrdinaryProviderSend(
+    { id: "m1", provider: "resend-queue", baseUrl: "https://resend-queue.invalid/v1" },
+    { authorization: "Bearer tok" },
+    undefined,
+    undefined,
+  );
+  sends.push((resend ?? Promise.resolve()).then(() => sentAt.push(performance.now())));
+  await Promise.all(sends);
+
+  sentAt.sort((a, b) => a - b);
+  expect(sentAt[1]! - sentAt[0]!).toBeGreaterThanOrEqual(90);
+  expect(sentAt[2]! - sentAt[1]!).toBeGreaterThanOrEqual(90);
 });
 
 it("keeps a saved known shared limit through a flagged refresh", async () => {

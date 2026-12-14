@@ -440,7 +440,7 @@ export function waitForOrdinaryProviderSend(
     physical.get("authorization"),
   );
   const gate = key ? gates.get(key) : undefined;
-  if (!gate || gate.retryAt <= monotonicNow()) {
+  if (!gate || (gate.retryAt <= monotonicNow() && !hasActiveQueue(gate))) {
     return undefined;
   }
   const context = getModelTransportContext();
