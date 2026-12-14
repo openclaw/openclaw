@@ -233,6 +233,12 @@ even if its owner has exited. A missing parent, changed directory identity,
 missing or incompatible ledger, or any journal sidecar causes a nonzero exit
 without a receipt. The inspection creates no ledger and changes no rows.
 
+For an after-removal check, append `--wait-ms 2000` to wait up to 2,000 ms for
+the same mutex. Choose a budget from 1 to 10,000 ms. The anchor must be absent,
+and a directory that reappears during the checks causes refusal. The command
+leaves stale locks in place and exits without a receipt if its final attempt
+finds the mutex still busy.
+
 The receipt describes one point in time. Cleanup still requires separate
 holder checks, an owner-approved removal path, and current evidence at the time
 of that operation.

@@ -832,7 +832,7 @@ export function recoverDependencyCache(planPath, planSha256) {
   );
 }
 
-function withCacheOwner(cache, operation, initialize, mode = "write") {
+function withCacheOwner(cache, operation, initialize, mode = "write", inspectionWait) {
   let created = false;
   if (initialize) {
     mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
@@ -847,8 +847,11 @@ function withCacheOwner(cache, operation, initialize, mode = "write") {
   }
   const cacheIdentity = directory(cache);
   const path = join(cache, ".metadata-lock");
-  const deadline = performance.now() + 1_000;
+  const inspect = mode === "inspect";
+  const deadline = performance.now() + (inspect ? (inspectionWait?.waitMs ?? 0) : 1_000);
   const pause = new Int32Array(new SharedArrayBuffer(4));
+  const wait = () =>
+    Atomics.wait(pause, 0, 0, Math.max(0, Math.min(10, deadline - performance.now())));
   const assertCache = () => {
     try {
       if (same(directory(cache), cacheIdentity)) {
@@ -878,7 +881,12 @@ function withCacheOwner(cache, operation, initialize, mode = "write") {
     }
     // Validation or a completed retirement may consume the wait budget without
     // contention. Bound failed acquisition, not the first admissible attempt.
-    if (mode === "inspect" || performance.now() >= deadline) {
+    if (inspect && inspectionWait && admissible && performance.now() < deadline) {
+      wait();
+      inspectionWait.assertStable();
+      continue;
+    }
+    if (inspect || performance.now() >= deadline) {
       const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
         ? "metadata is busy"
         : "ledger is missing";
@@ -947,7 +955,7 @@ function withCacheOwner(cache, operation, initialize, mode = "write") {
         }
       }
     }
-    Atomics.wait(pause, 0, 0, Math.max(0, Math.min(10, deadline - performance.now())));
+    wait();
   }
   assertCache();
   const identity = directory(path);
@@ -1606,7 +1614,7 @@ function settleRetirement(context, anchor, snapshot) {
   });
 }
 
-function inspectAnchor(path, dev, ino) {
+function inspectAnchor(path, dev, ino, waitMs) {
   const decimal = /^(?:0|[1-9][0-9]{0,19})$/;
   if (
     !path ||
@@ -1669,6 +1677,9 @@ function inspectAnchor(path, dev, ino) {
       return present;
     };
     const before = readAnchor();
+    if (waitMs && before) {
+      throw new Error("PR anchor inspection with --wait-ms requires an absent anchor");
+    }
     const assertAnchorStable = () => {
       const after = readAnchor();
       if (before ? !after || !same(before, after) : after) {
@@ -1678,6 +1689,9 @@ function inspectAnchor(path, dev, ino) {
     const receipt = withCacheOwner(
       cache,
       (lock) => {
+        if (waitMs) {
+          assertAnchorStable();
+        }
         const context = ledger(lock);
         if (!ledgerSchemaMatches(context.db, true)) {
           throw new Error("PR anchor inspection ledger schema differs");
@@ -1700,6 +1714,7 @@ function inspectAnchor(path, dev, ino) {
       },
       false,
       "inspect",
+      waitMs ? { waitMs, assertStable: assertAnchorStable } : undefined,
     );
     assertAnchorStable();
     return receipt;
@@ -1898,9 +1913,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     );
   } else if (process.argv[2] === "register-lifetime") {
     registerDependencyLifetime(claimCreatedAnchor(process.argv[3], Number(process.argv[4])));
-  } else if (process.argv[2] === "inspect-anchor" && process.argv.length === 6) {
-    const [, , , path, dev, ino] = process.argv;
-    process.stdout.write(`${JSON.stringify(inspectAnchor(path, dev, ino))}\n`);
+  } else if (process.argv[2] === "inspect-anchor") {
+    const [, , , path, dev, ino, flag, value] = process.argv;
+    const waitMs = value === undefined ? undefined : Number(value);
+    if (
+      process.argv.length !== 6 &&
+      (process.argv.length !== 8 ||
+        flag !== "--wait-ms" ||
+        !/^[1-9][0-9]{0,4}$/.test(value) ||
+        waitMs > 10_000)
+    ) {
+      throw new Error("Expected inspect-anchor <path> <dev> <ino> [--wait-ms <1–10000>]");
+    }
+    process.stdout.write(`${JSON.stringify(inspectAnchor(path, dev, ino, waitMs))}\n`);
   } else if (process.argv[2] === "collect") {
     try {
       sweepDependencyCaches();
@@ -1909,7 +1934,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
   } else {
     throw new Error(
-      "Expected create-lifetime, register-lifetime, inspect-anchor <path> <dev> <ino>, or collect",
+      "Expected create-lifetime, register-lifetime, inspect-anchor <path> <dev> <ino> [--wait-ms <1–10000>], or collect",
     );
   }
 }
