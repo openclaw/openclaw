@@ -625,6 +625,74 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     );
   });
 
+  it("recognizes only verified Source PR carriers on the shipped stable history", () => {
+    const { root, git } = candidateGitFixture({ "CHANGELOG.md": "# Changelog\n" });
+    const common = git("rev-parse", "HEAD");
+    const record = (path: string, text: string, subject: string, body?: string) => {
+      writeFileSync(join(root, path), text);
+      git("add", path);
+      git("commit", "-m", subject, ...(body ? ["-m", body] : []));
+      return git("rev-parse", "HEAD");
+    };
+    const changes = [101, 102, 103, 104, 105, 106].map((number) => ({
+      number,
+      file: `${number}.txt`,
+      text: `verified change ${number}\n`,
+    }));
+    const heads = changes.map(({ number, file, text }) =>
+      record(file, text, `feat: PR head ${number}`),
+    );
+    git("switch", "-c", "canonical-main", common);
+    for (const { number, file, text } of changes) {
+      record(file, text, `feat: squash merge (#${number})`);
+    }
+    const target = git("rev-parse", "HEAD");
+    git("switch", "-c", "stable", common);
+    const makeCarrier = ({ number, file, text }: (typeof changes)[number], index: number) => {
+      const url =
+        number === 103
+          ? "https://github.com/unrelated/project"
+          : "https://github.com/openclaw/openclaw";
+      const trailer = `Source PR: ${url}/pull/${number}`;
+      const origin = `(cherry picked from commit ${heads[index]})`;
+      return record(
+        file,
+        number === 102 ? "unrelated change\n" : text,
+        "feat: stable carrier",
+        number === 104 ? `${trailer}\n\n${origin}` : `${origin}\n${trailer}`,
+      );
+    };
+    const carriers = changes.slice(0, -1).map(makeCarrier);
+    git("revert", "--no-edit", carriers[4]!);
+    const baseline = "v2026.6.11";
+    git("tag", baseline);
+    // The 106 carrier has valid content but is not reachable from the frozen tag.
+    git("tag", "v2026.6.11-beta.1");
+    makeCarrier(changes[5]!, 5);
+
+    expect(loadChangelogShippedBaseline(baseline, root, target).pullRequests).toEqual(
+      new Set([101]),
+    );
+    expect(loadChangelogShippedBaseline("v2026.6.11-beta.1", root, target).pullRequests.size).toBe(
+      0,
+    );
+    const validate = (number: number) =>
+      checkProvenance(
+        candidateChangelog(
+          `This audited record covers the complete ${baseline}..${target} history: 1 merged PR.\nCanonical main history: ${target}.`,
+          ["- **PR #999** fix: retain new work."],
+          `Shipped baseline exclusions: ${baseline} (1 PRs: #${number}).`,
+        ),
+        { rootDir: root, targetSha: target, isAncestor: undefined },
+      );
+    expect(validate(101).status).toBe("passed");
+    for (const rejected of [102, 103, 104, 105, 106]) {
+      expect(() => validate(rejected)).toThrow(
+        `lists PRs absent from shipped baseline ${baseline}: #${rejected}`,
+      );
+    }
+  });
+
   type QualificationCase = {
     tag?: string;
     pin?: string | null;

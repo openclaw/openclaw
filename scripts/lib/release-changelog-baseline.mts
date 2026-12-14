@@ -74,6 +74,105 @@ export function cumulativeShippedPullRequests(
 
 const DOT_33 = "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c";
 
+const SOURCE_PR_TRAILER =
+  /^Source PR: https:\/\/github\.com\/openclaw\/openclaw\/pull\/([1-9][0-9]*)$/u;
+
+// This exact .10 carrier adapted its generated checksum and lockfile to stable.
+// GitHub records c0812fd... as the PR head and bfcfa5c... as its squash merge;
+// those source patches match. The audited carrier is pinned rather than treating
+// modified patches, arbitrary PR URLs, or cherry-pick text alone as evidence.
+const ASTRA_STABLE_CARRIER = "c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3";
+const ASTRA_PR_HEAD = "c0812fdcb58f49cab7e9074911672491e8aa361f";
+
+function patchIdentity(rootDir: string, hash: string) {
+  try {
+    const patch = git(rootDir, [
+      "show",
+      "--format=",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-renames",
+      "--binary",
+      hash,
+      "--",
+    ]);
+    return execFileSync("git", ["patch-id", "--verbatim"], {
+      cwd: rootDir,
+      input: patch + "\n",
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    }).split(" ")[0];
+  } catch {
+    // Squashed PR head objects need not be available in a protected checkout.
+    return undefined;
+  }
+}
+
+function verifiedStableCarrierPullRequests(
+  ref: string,
+  shippedCommit: string,
+  rootDir: string,
+  sourceCommits: (number: number) => string[] = () => [],
+) {
+  const pullRequests = new Set<number>();
+  if (parseReleaseVersion(ref.slice(1))?.channel !== "stable") {
+    return pullRequests;
+  }
+  const records = git(rootDir, [
+    "log",
+    "--first-parent",
+    "--format=%H%x1f%P%x1f%B%x00",
+    "--grep=^Source PR: https://github[.]com/openclaw/openclaw/pull/",
+    "--grep=^This reverts commit ",
+    shippedCommit,
+    "--",
+  ])
+    .split("\x00")
+    .map((record) => {
+      const [hash, parents, body] = record.trimStart().split("\x1f");
+      return { hash, parents, body };
+    });
+  const reverted = new Set(
+    records.flatMap(
+      ({ body }) => body?.match(/^This reverts commit ([0-9a-f]{40})\b/mu)?.[1] ?? [],
+    ),
+  );
+  for (const { hash, parents, body } of records) {
+    if (!hash || !parents || parents.includes(" ") || !body || reverted.has(hash)) {
+      continue;
+    }
+    const trailerBlock = body.trimEnd().split(/\n\n+/u).at(-1);
+    const sourceLines = trailerBlock?.split("\n").filter((line) => line.startsWith("Source PR:"));
+    const source = sourceLines?.length === 1 && sourceLines[0]?.match(SOURCE_PR_TRAILER);
+    const origins = cherryPickOrigins(body);
+    if (!source || origins.length !== 1) {
+      continue;
+    }
+    const number = Number(source[1]);
+    const origin = origins[0]!;
+    if (!Number.isSafeInteger(number)) {
+      continue;
+    }
+    if (number === 218671 && hash === ASTRA_STABLE_CARRIER && origin === ASTRA_PR_HEAD) {
+      pullRequests.add(number);
+      continue;
+    }
+    const sources = sourceCommits(number);
+    if (sources.length !== 1) {
+      continue;
+    }
+    const identity = patchIdentity(rootDir, hash);
+    if (
+      identity &&
+      identity === patchIdentity(rootDir, origin) &&
+      (origin === sources[0] || identity === patchIdentity(rootDir, sources[0]!))
+    ) {
+      pullRequests.add(number);
+    }
+  }
+  return pullRequests;
+}
+
 export function loadChangelogShippedBaseline(
   ref: string,
   rootDir = process.cwd(),
@@ -98,7 +197,7 @@ export function loadChangelogShippedBaseline(
     diagnostics.push(
       "Shipped baseline " +
         ref +
-        " has no audited contribution provenance; only explicit historical PR rows can be subtracted, and uncertain work is retained.",
+        " has no audited contribution provenance; only explicit historical PR rows and verified stable carriers can be subtracted, and uncertain work is retained.",
     );
   }
   const pullRequests = cumulativeShippedPullRequests(
@@ -107,7 +206,8 @@ export function loadChangelogShippedBaseline(
     selected?.version ?? ref.slice(1),
     diagnostics,
   );
-  if (target && pullRequests.size > 0) {
+  let sourceCommits: ((number: number) => string[]) | undefined;
+  if (target) {
     const commits = (range: string) =>
       git(rootDir, ["log", "--format=%H%x1f%s%x1f%an%x1f%ae%x1f%B%x1e", range])
         .split("\x1e")
@@ -144,6 +244,7 @@ export function loadChangelogShippedBaseline(
         byPullRequest.set(number, [...(byPullRequest.get(number) ?? []), entry]);
       }
     }
+    sourceCommits = (number) => (byPullRequest.get(number) ?? []).map(({ hash }) => hash);
     const withPaths = (entry: (typeof targets)[number]): CanonicalCommit => ({
       ...entry,
       changedPaths: new Set(
@@ -160,7 +261,7 @@ export function loadChangelogShippedBaseline(
           .filter(Boolean),
       ),
     });
-    for (const carrier of commits(target + ".." + commit)) {
+    for (const carrier of pullRequests.size ? commits(target + ".." + commit) : []) {
       if (!carrier.pullRequests.some((number) => pullRequests.has(number))) {
         continue;
       }
@@ -190,6 +291,9 @@ export function loadChangelogShippedBaseline(
         }
       }
     }
+  }
+  for (const number of verifiedStableCarrierPullRequests(ref, commit, rootDir, sourceCommits)) {
+    pullRequests.add(number);
   }
   return { ref, commit, pullRequests, diagnostics };
 }
