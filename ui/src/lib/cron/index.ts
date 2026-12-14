@@ -237,6 +237,17 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
   });
 }
 
+function isDescriptionOnlyEdit(job: CronJob, form: CronFormState): boolean {
+  if (form.description.trim() === (job.description ?? "")) {
+    return false;
+  }
+  const original: Record<string, unknown> = jobToForm(job, form);
+  return Object.entries(form).every(
+    ([key, value]) =>
+      key === "description" || key === "originalScheduleAt" || original[key] === value,
+  );
+}
+
 export async function addCronJob(state: CronState): Promise<CronSaveResult> {
   let result: CronSaveResult = { saved: false };
   await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
@@ -395,7 +406,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           state,
           client,
           editingJob,
-          job,
+          isDescriptionOnlyEdit(editingJob, form) ? { description: job.description } : job,
           "save",
           isCurrent,
           reportFeedback,
