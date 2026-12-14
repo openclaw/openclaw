@@ -810,12 +810,12 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     expect(loadChangelogShippedBaseline(baseline, root, target).pullRequests).toEqual(
       new Set(strategy === "clean" ? [201] : []),
     );
-    const validate = () =>
+    const validate = (shippedTag = baseline) =>
       checkProvenance(
         candidateChangelog(
-          `This audited record covers the complete ${baseline}..${target} history: 1 merged PR.\nCanonical main history: ${target}.`,
+          `This audited record covers the complete ${shippedTag}..${target} history: 1 merged PR.\nCanonical main history: ${target}.`,
           ["- **PR #999** fix: retain new work."],
-          `Shipped baseline exclusions: ${baseline} (1 PRs: #201).`,
+          `Shipped baseline exclusions: ${shippedTag} (1 PRs: #201).`,
         ),
         { rootDir: root, targetSha: target, isAncestor: undefined },
       );
@@ -824,17 +824,28 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       return;
     }
     expect(validate().status).toBe("passed");
+    git("switch", "-c", "dropped-side-revert");
     git("revert", "--no-edit", carrier);
+    const droppedRevert = git("rev-parse", "HEAD");
+    git("switch", "stable");
+    git("merge", "--no-ff", "--no-edit", "-s", "ours", "dropped-side-revert");
     git("tag", "v2026.6.12");
-    expect(loadChangelogShippedBaseline("v2026.6.12", root, target).pullRequests.size).toBe(0);
-    git("revert", "--no-edit", "HEAD");
+    expect(git("merge-base", droppedRevert, "v2026.6.12")).toBe(droppedRevert);
+    expect(loadChangelogShippedBaseline("v2026.6.12", root, target).pullRequests).toEqual(
+      new Set([201]),
+    );
+    expect(validate("v2026.6.12").status).toBe("passed");
+    git("revert", "--no-edit", carrier);
     git("tag", "v2026.6.13");
-    expect(loadChangelogShippedBaseline("v2026.6.13", root, target).pullRequests).toEqual(
+    expect(loadChangelogShippedBaseline("v2026.6.13", root, target).pullRequests.size).toBe(0);
+    git("revert", "--no-edit", "HEAD");
+    git("tag", "v2026.6.14");
+    expect(loadChangelogShippedBaseline("v2026.6.14", root, target).pullRequests).toEqual(
       new Set([201]),
     );
     record("feature.txt", "rewritten\n", "fix: replace feature");
-    git("tag", "v2026.6.14");
-    expect(loadChangelogShippedBaseline("v2026.6.14", root, target).pullRequests.size).toBe(0);
+    git("tag", "v2026.6.15");
+    expect(loadChangelogShippedBaseline("v2026.6.15", root, target).pullRequests.size).toBe(0);
   });
 
   type QualificationCase = {

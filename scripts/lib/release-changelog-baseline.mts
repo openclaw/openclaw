@@ -128,11 +128,10 @@ function treeDeltaByPath(delta: Buffer) {
   return paths;
 }
 
-function mergedCarrierProof(
+function firstReleaseMerge(
   rootDir: string,
-  carrier: string,
+  commit: string,
   shippedCommit: string,
-  delta: Buffer,
   isFirstParent: (hash: string) => boolean,
 ) {
   const firstMerge = git(rootDir, [
@@ -142,7 +141,7 @@ function mergedCarrierProof(
     "--reverse",
     "--min-parents=2",
     "--parents",
-    carrier + ".." + shippedCommit,
+    commit + ".." + shippedCommit,
   ])
     .split("\n")
     .map((line) => line.split(" "))
@@ -151,6 +150,14 @@ function mergedCarrierProof(
   if (!merge || !mainParent || !sideParent || otherParents.length) {
     return undefined;
   }
+  return { merge, mainParent, sideParent };
+}
+
+function mergedCarrierProof(
+  rootDir: string,
+  delta: Buffer,
+  { merge, mainParent, sideParent }: NonNullable<ReturnType<typeof firstReleaseMerge>>,
+) {
   // Reachability alone also includes ours merges and changes dropped in conflicts.
   // Only accept exact transitions from the first parent, present on the side tip.
   const carrierPaths = treeDeltaByPath(delta);
@@ -162,6 +169,11 @@ function mergedCarrierProof(
     }
   }
   return { merge, carrierPaths };
+}
+
+function pathsUnchanged(rootDir: string, from: string, to: string, paths: Map<string, string>) {
+  const changes = treeDeltaByPath(commitTreeDelta(rootDir, from, to));
+  return [...paths.keys()].every((path) => !changes.has(path));
 }
 
 function verifiedStableCarrierPullRequests(
@@ -234,9 +246,10 @@ function verifiedStableCarrierPullRequests(
     const delta = commitTreeDelta(rootDir, hash);
     if (delta.length > 0 && delta.equals(commitTreeDelta(rootDir, origin))) {
       const firstParent = isFirstParent(hash);
-      const mergeProof = firstParent
+      const ingress = firstParent
         ? undefined
-        : mergedCarrierProof(rootDir, hash, shippedCommit, delta, isFirstParent);
+        : firstReleaseMerge(rootDir, hash, shippedCommit, isFirstParent);
+      const mergeProof = ingress && mergedCarrierProof(rootDir, delta, ingress);
       if (firstParent || mergeProof) {
         verifiedCarriers.push({ ...carrier, number, mergeProof });
       }
@@ -249,18 +262,33 @@ function verifiedStableCarrierPullRequests(
   const { commits, isActive } = analyzeReleaseReverts([...verifiedCarriers, ...reachableReverts], {
     rootDir,
     verifyAllBatches: false,
+    isRevertDropped: ({ hash, parents }) => {
+      if (!parents || parents.includes(" ") || isFirstParent(hash)) {
+        return false;
+      }
+      const ingress = firstReleaseMerge(rootDir, hash, shippedCommit, isFirstParent);
+      if (!ingress) {
+        return false;
+      }
+      // Keep uncertain reversals active. Ignore only a revert whose entire
+      // preimage is still present at both release integration and the tag.
+      const paths = treeDeltaByPath(commitTreeDelta(rootDir, parents, hash));
+      return (
+        paths.size > 0 &&
+        pathsUnchanged(rootDir, parents, ingress.merge, paths) &&
+        pathsUnchanged(rootDir, parents, shippedCommit, paths)
+      );
+    },
   });
   for (const { hash, number, mergeProof } of verifiedCarriers) {
     if (!isActive(hash) || commits.get(hash)?.isRevert) {
       continue;
     }
-    if (mergeProof) {
-      const laterChanges = treeDeltaByPath(
-        commitTreeDelta(rootDir, mergeProof.merge, shippedCommit),
-      );
-      if ([...mergeProof.carrierPaths.keys()].some((path) => laterChanges.has(path))) {
-        continue;
-      }
+    if (
+      mergeProof &&
+      !pathsUnchanged(rootDir, mergeProof.merge, shippedCommit, mergeProof.carrierPaths)
+    ) {
+      continue;
     }
     pullRequests.add(number);
   }

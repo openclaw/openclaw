@@ -147,7 +147,12 @@ export function analyzeReleaseReverts<T extends RevertCommit>(
   {
     rootDir = process.cwd(),
     verifyAllBatches = true,
-  }: { rootDir?: string; verifyAllBatches?: boolean } = {},
+    isRevertDropped,
+  }: {
+    rootDir?: string;
+    verifyAllBatches?: boolean;
+    isRevertDropped?: (commit: T) => boolean;
+  } = {},
 ) {
   const targetsByCommit = new Map<string, { hashes: string[]; batch: boolean }>();
   const verifiedBatches = new Set<string>();
@@ -206,6 +211,10 @@ export function analyzeReleaseReverts<T extends RevertCommit>(
       return cached;
     }
     const commit = commits.get(hash);
+    if (commit?.isRevert && isRevertDropped?.(commit)) {
+      active.set(hash, false);
+      return false;
+    }
     if (commit && !verifyAllBatches) {
       revertedHashesFor(commit);
     }
