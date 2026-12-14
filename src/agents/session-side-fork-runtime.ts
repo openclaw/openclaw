@@ -337,8 +337,11 @@ export type SessionSideForkParams = Omit<
   agentId: string;
   /** Owner label for the OpenClaw fork run (for example `btw` or `plugin:<id>`). */
   owner: string;
-  /** User message the OpenClaw fork appends to the session history. */
-  prompt: string;
+  /**
+   * User message the OpenClaw fork appends to the session history. A `sideQuestion` is wrapped as a
+   * /btw question, with the prompt of the session's in-progress run as reference text.
+   */
+  prompt: string | { sideQuestion: string };
   /** Tools the fork must be allowed to run; the fork is refused when policy denies one. */
   tools: readonly string[];
   /** Tools the fork may run when the requester's tool policy allows them. */

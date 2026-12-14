@@ -63,6 +63,7 @@ import {
   waitForEmbeddedRunOwnerSettlement,
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
   ACTIVE_EMBEDDED_RUNS_BY_FILE,
+  ACTIVE_EMBEDDED_RUN_PROMPTS,
   ABANDONED_EMBEDDED_RUNS,
   EMBEDDED_RUN_COMPLETION_CLAIMS,
   EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS,
@@ -583,6 +584,23 @@ export function resolveActiveEmbeddedRunBySessionFile(
   return normalizedSessionFile
     ? ACTIVE_EMBEDDED_RUNS_BY_FILE.get(normalizedSessionFile)
     : undefined;
+}
+
+/** The user prompt the session's current run is working on. */
+export function getActiveEmbeddedRunPrompt(sessionFile: string): string | undefined {
+  const attachment = resolveActiveEmbeddedRunBySessionFile(sessionFile);
+  return attachment && isCurrentEmbeddedRunAttachment(attachment)
+    ? ACTIVE_EMBEDDED_RUN_PROMPTS.get(attachment)
+    : undefined;
+}
+
+export function recordActiveEmbeddedRunPrompt(
+  attachment: ActiveEmbeddedRunAttachment | undefined,
+  prompt: string,
+): void {
+  if (attachment && isCurrentEmbeddedRunAttachment(attachment)) {
+    ACTIVE_EMBEDDED_RUN_PROMPTS.set(attachment, prompt);
+  }
 }
 
 export function resolveActiveEmbeddedRunSessionIdBySessionFile(

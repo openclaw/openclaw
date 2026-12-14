@@ -73,6 +73,7 @@ const embeddedRunState = resolveGlobalSingleton(EMBEDDED_RUN_STATE_KEY, () => ({
   activeRunsByRunId: new Map<string, ActiveEmbeddedRunAttachment>(),
   completionClaims: new Set<EmbeddedRunCompletionClaim>(),
   runsByFile: new Map<string, ActiveEmbeddedRunAttachment>(),
+  prompts: new WeakMap<ActiveEmbeddedRunAttachment, string>(),
   abandonedRuns: new Map<SessionControllerEntry | string, AbandonedEmbeddedRun>(),
   forcedTerminalSettlements: new WeakMap<EmbeddedAgentQueueHandle, () => Promise<void>>(),
 }));
@@ -367,6 +368,7 @@ export function resolveRegisteredEmbeddedRunRecoveryBlocker(
 }
 
 export const ACTIVE_EMBEDDED_RUNS_BY_FILE = embeddedRunState.runsByFile;
+export const ACTIVE_EMBEDDED_RUN_PROMPTS = embeddedRunState.prompts;
 
 export const ABANDONED_EMBEDDED_RUNS = embeddedRunState.abandonedRuns;
 export const EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS = embeddedRunState.forcedTerminalSettlements;

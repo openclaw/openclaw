@@ -155,7 +155,6 @@ vi.mock("../sessions/session-controller.state.js", async (importOriginal) => ({
 
 // mock-isolation: the side fork runs a model turn; the TUI test asserts only its request.
 vi.mock("../agents/session-side-fork.js", () => ({
-  buildSideQuestionForkPrompt: (question: string) => `side question: ${question}`,
   runSessionSideFork: (...args: unknown[]) => runSessionSideForkMock(...args),
 }));
 
@@ -2919,7 +2918,7 @@ describe("EmbeddedTuiBackend", () => {
         model: "gpt-5.4",
         owner: "btw",
         concurrentOwner: true,
-        prompt: expect.stringContaining(question),
+        prompt: { sideQuestion: question },
         tools: [],
         optionalTools: expect.arrayContaining(["read"]),
         question,

@@ -42,8 +42,19 @@ connection.
    `chat.history`.
 
 The main run, if one is active, is left untouched. The fork sees the
-transcript as last saved; a prompt the main run has not saved yet is not part
-of it.
+transcript as last saved. A run saves its prompt before its first model call,
+so `/btw` works during a chat's first turn after that point. When a main run
+is active, its current prompt is appended to the side question as
+reference text, after the cached prefix; the model is told that the main
+agent is working on it and that its steps so far are not visible.
+
+Refused tool calls tell the model the same thing the side question does: do
+not continue, resume, or complete the unfinished task.
+
+Chats whose model runs on a CLI backend use the backend's fork only when the
+backend declares subscription-auth dispatch. For any other CLI backend, `/btw`
+replies with an error that names the backend and suggests asking in the chat
+instead.
 
 Completed side questions report usage through the configured
 [diagnostics pipeline](/gateway/opentelemetry). This does not add the exchange

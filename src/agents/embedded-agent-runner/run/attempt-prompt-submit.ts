@@ -25,6 +25,8 @@ import {
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import type { ActiveEmbeddedRunAttachment } from "../run-state.js";
+import { recordActiveEmbeddedRunPrompt } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
 import { installModelPromptProjection, resolveModelPromptText } from "./attempt-llm-boundary.js";
@@ -83,6 +85,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "inputAlreadyDelivered"
     | "abortSignal"
   >;
+  registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
   contextTokenBudget: number;
@@ -269,6 +272,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     messages: activeSession.messages,
     imagesCount: input.images.length,
   });
+  recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
 
   const internalPrompt =
     continueFromTranscript ||

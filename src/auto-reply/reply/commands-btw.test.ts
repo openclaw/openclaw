@@ -2,7 +2,10 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { runSessionSideFork } from "../../agents/session-side-fork.js";
+import {
+  SideQuestionUnavailableError,
+  type runSessionSideFork,
+} from "../../agents/session-side-fork.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
 import { resolveAgentDirMock } from "./commands-agent-scope.test-support.js";
@@ -77,6 +80,19 @@ describe("handleBtwCommand", () => {
     expect(runSessionSideForkMock).not.toHaveBeenCalled();
   });
 
+  it("shows the runtime's own reason when this chat's runtime cannot answer side questions", async () => {
+    const reason = "/btw can't answer in this chat: its runtime does not support it.";
+    runSessionSideForkMock.mockRejectedValue(new SideQuestionUnavailableError(reason));
+    expect(await run(activeParams())).toEqual({
+      shouldContinue: false,
+      reply: { text: reason, btw: { question: "what changed?" }, isError: true },
+    });
+    runSessionSideForkMock.mockRejectedValue(new Error("provider refused"));
+    expect((await run(activeParams()))?.reply).toMatchObject({
+      text: expect.stringContaining("Couldn't answer that side question."),
+    });
+  });
+
   it("forwards current undescribed images", async () => {
     const params = activeParams("/btw describe this");
     const dir = tempDirs.make("openclaw-btw-images-");
@@ -133,7 +149,7 @@ describe("handleBtwCommand", () => {
     expect(args).toMatchObject({
       owner: "btw",
       concurrentOwner: true,
-      prompt: expect.stringContaining("what changed?"),
+      prompt: { sideQuestion: "what changed?" },
       tools: [],
       requester: {
         messageChannel: "whatsapp",

@@ -188,6 +188,50 @@ it("forks on the caller's current model with the session's selected auth profile
   });
 });
 
+it("forwards the tool refusal note to the fork run", async () => {
+  await withSessionState("refusal-note-fork", async ({ scope }) => {
+    const entry = { sessionId: scope.sessionId, updatedAt: 1 };
+    await upsertSessionEntryCore(scope, entry);
+    await SessionManager.open(scope).appendMessageAsync({
+      role: "user",
+      content: "hello",
+      timestamp: 100,
+    });
+    const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+      payloads: [{ text: "answer" }],
+      meta: { durationMs: 1, agentMeta: { sessionId: "fork", ...model } },
+    });
+    onTestFinished(() => spy.mockRestore());
+    const forked = await forkSessionLatestTurn({
+      cfg: {},
+      agentId: scope.agentId,
+      owner: "btw",
+      session: {
+        key: scope.sessionKey,
+        storePath: scope.storePath,
+        sessionId: scope.sessionId,
+        entry,
+      },
+      prompt: "what is it doing?",
+      tools: [],
+      currentModel: model,
+      toolRefusalNote: "Do not continue the task.",
+      operatorAuthority: undefined,
+      runId: "refusal-note-fork-run",
+      timeoutMs: 30_000,
+      abortSignal: new AbortController().signal,
+      assertCurrent: () => {},
+      run: (work) => work(),
+      onSettled: (outcome) => outcome,
+    });
+    expect(forked.status).toBe("settled");
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({
+      prompt: "what is it doing?",
+      sessionForkRequest: { toolRefusalNote: "Do not continue the task." },
+    });
+  });
+});
+
 describe("assertSessionForkRunSucceeded", () => {
   type Result = Parameters<typeof assertSessionForkRunSucceeded>[0];
   const review = (meta: Omit<Result["meta"], "durationMs">, payloads?: Result["payloads"]) =>

@@ -337,13 +337,13 @@ vi.mock("../commands/agent.js", () => ({
 }));
 // mock-isolation: Gateway tests assert the side fork request without running a model turn.
 vi.mock("../agents/session-side-fork.js", () => ({
-  buildSideQuestionForkPrompt: (question: string) => question,
+  SideQuestionUnavailableError: class SideQuestionUnavailableError extends Error {},
   runSessionSideFork: (...args: Parameters<RunSessionSideForkFn>) =>
     gatewayTestHoisted.runSessionSideFork(...args),
 }));
 // mock-isolation: same boundary for the absolute module id.
 vi.mock("/src/agents/session-side-fork.js", () => ({
-  buildSideQuestionForkPrompt: (question: string) => question,
+  SideQuestionUnavailableError: class SideQuestionUnavailableError extends Error {},
   runSessionSideFork: (...args: Parameters<RunSessionSideForkFn>) =>
     gatewayTestHoisted.runSessionSideFork(...args),
 }));

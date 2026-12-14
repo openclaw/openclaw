@@ -34,6 +34,13 @@ import {
   beginPromptCacheObservation,
   completePromptCacheObservation,
 } from "../prompt-cache-observability.js";
+import { getEmbeddedRunAttachment } from "../run-state.js";
+import { getActiveEmbeddedRunPrompt } from "../runs.js";
+import {
+  clearTestEmbeddedRun as clearActiveEmbeddedRun,
+  createEmbeddedRunHandle,
+  registerTestEmbeddedRun as setActiveEmbeddedRun,
+} from "../runs.test-support.js";
 import { clearEmbeddedSessionPromptStates } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
@@ -363,6 +370,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
       const isRawModelRun = scenario === "raw-probe";
       const isFinalization = scenario === "settled-finalization";
       const runId = "prompt-boundary";
+      const handle = createEmbeddedRunHandle({ runId });
       const admission = prepareSystemAgentRunAdmission(
         {},
         runId,
@@ -400,6 +408,8 @@ describe("submitEmbeddedAttemptPrompt", () => {
         expect(activeSession.messages).toEqual(isFinalization ? [currentUser] : []);
         expect(sessionManager.getLeafId()).toBe(appended.entryId);
         const persistedBefore = loadTranscriptEventsSync(target);
+        const sessionFile = path.join(path.dirname(target.storePath), `${sessionId}.jsonl`);
+        setActiveEmbeddedRun(sessionId, handle, target.sessionKey, sessionFile);
         const assembly = await prepareEmbeddedAttemptPromptAssembly({
           attempt,
           activeSession,
@@ -418,17 +428,20 @@ describe("submitEmbeddedAttemptPrompt", () => {
         await submitEmbeddedAttemptPrompt({
           ...input,
           attempt,
+          registration: getEmbeddedRunAttachment(handle),
           activeSession,
           transcriptPrompt: currentUser.content,
           modelPrompt: currentUser.content,
           promptActiveSession: async () => undefined,
         });
+        expect(getActiveEmbeddedRunPrompt(sessionFile)).toBe(currentUser.content);
         expect(assembly.transcriptLeafId).toBe(
           excludeCurrentUser ? beforeCurrentUserLeaf : sessionManager.getLeafId(),
         );
         expect(loadTranscriptEventsSync(target)).toEqual(persistedBefore);
       } finally {
         admission.close();
+        clearActiveEmbeddedRun(sessionId, handle, target.sessionKey);
         forgetPromptBuildDrainCacheForRun(runId);
       }
     });

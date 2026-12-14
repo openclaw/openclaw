@@ -119,6 +119,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  toolRefusalNote?: string;
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
@@ -787,6 +788,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           ? { sourceTarget: params.sourceTarget }
           : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
+        ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
       },
       ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
@@ -843,6 +845,8 @@ export async function forkSessionLatestTurn<T>(
     currentModel?: { provider: string; model: string };
     /** Runs for this owner may proceed concurrently within the background budget. */
     concurrentOwner?: true;
+    /** Appended to the refusal the fork model reads for a tool outside its allowlist. */
+    toolRefusalNote?: string;
     operatorAuthority: AdmittedRunOperatorAuthority | undefined;
     runId: string;
     timeoutMs: number;
@@ -950,6 +954,7 @@ export async function forkSessionLatestTurn<T>(
         runId: input.runId,
         owner: input.owner,
         ...(input.concurrentOwner ? { concurrentOwner: true as const } : {}),
+        ...(input.toolRefusalNote ? { toolRefusalNote: input.toolRefusalNote } : {}),
         model,
         workspaceDir: prepared.workspaceDir,
         requester,

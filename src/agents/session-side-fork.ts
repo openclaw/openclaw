@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveSessionFilePathCore, resolveSessionFilePathOptions } from "../config/sessions.js";
+import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
@@ -10,6 +12,7 @@ import {
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type { AgentHarnessPreparedModelProvider } from "./harness/selection-decision.js";
@@ -26,6 +29,7 @@ import type {
   AgentHarnessImplementation,
   AgentHarnessSideQuestionParamsV2,
 } from "./harness/types.js";
+import { resolveCliRuntimeExecutionProvider } from "./model-runtime-aliases.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
 import { preparedModelRuntimeConfigsMatch } from "./prepared-model-runtime.js";
 import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress.js";
@@ -60,10 +64,54 @@ type SessionSideForkResult = {
 
 const SIDE_FORK_EMPTY_ANSWER = "The side question produced no answer. Try asking again.";
 
-export function buildSideQuestionForkPrompt(question: string): string {
+/** A /btw question this chat's runtime cannot answer; the message tells the user what to do. */
+export class SideQuestionUnavailableError extends Error {
+  override name = "SideQuestionUnavailableError";
+}
+
+function findUndeclaredCliBackend(params: {
+  cfg: SessionSideForkParams["cfg"];
+  agentId: string;
+  provider: string;
+  model: string;
+}): string | undefined {
+  const ids = new Set(
+    [
+      params.provider,
+      resolveCliRuntimeExecutionProvider({
+        provider: params.provider,
+        cfg: params.cfg,
+        agentId: params.agentId,
+        modelId: params.model,
+      }),
+    ].flatMap((id) => (id ? [normalizeProviderId(id)] : [])),
+  );
+  const backend = resolveRuntimeCliBackends("metadata").find((entry) =>
+    ids.has(normalizeProviderId(entry.id)),
+  );
+  return backend && !backend.subscriptionAuthDispatch ? backend.id : undefined;
+}
+
+const SIDE_QUESTION_NO_TASK =
+  "Do not continue, resume, or complete any unfinished task from the conversation.";
+
+/** Appended to the refusal a /btw fork model reads when it calls a tool that changes state. */
+export const SIDE_QUESTION_TOOL_REFUSAL_NOTE = `This is a read-only /btw side question. ${SIDE_QUESTION_NO_TASK}`;
+
+function buildSideQuestionForkPrompt(question: string, inProgressPrompt?: string): string {
+  const inProgress = inProgressPrompt?.trim();
   return [
     "Side question (/btw) from the user about this conversation. Answer it directly and briefly.",
-    "Do not continue or resume the main task. Only read-only tools run here; tools that change files or state are refused.",
+    `${SIDE_QUESTION_NO_TASK} Only read-only tools run here; tools that change files or state are refused.`,
+    ...(inProgress
+      ? [
+          "",
+          "The main agent is working on this request right now. Its steps so far are not visible to you. Reference only:",
+          "<in_progress_request>",
+          inProgress,
+          "</in_progress_request>",
+        ]
+      : []),
     "",
     question.trim(),
   ].join("\n");
@@ -72,7 +120,7 @@ export function buildSideQuestionForkPrompt(question: string): string {
 /**
  * Answers a question about a session as a fork of that session: the session's own model, history,
  * system prompt and tool definitions, with the question appended. The fork never writes to the
- * parent transcript. Plugin harnesses that fork natively (Codex) run their own fork; every other
+ * parent transcript. Harnesses that declare a native side-question hook run their own fork; every other
  * session runs the OpenClaw session fork.
  */
 export async function runSessionSideFork(
@@ -107,12 +155,21 @@ export async function runSessionSideFork(
     }
     const abortSignal = params.opts?.abortSignal ?? new AbortController().signal;
     const blocks = createSideForkBlockDelivery(params);
+    const sideQuestion = typeof params.prompt !== "string";
+    const prompt =
+      typeof params.prompt === "string"
+        ? params.prompt
+        : buildSideQuestionForkPrompt(
+            params.prompt.sideQuestion,
+            getActiveEmbeddedRunPrompt(sessionFile),
+          );
     const forked = await forkSessionLatestTurn({
       cfg: params.cfg,
       agentId: params.agentId,
       owner: params.owner,
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
-      prompt: params.prompt,
+      prompt,
+      ...(sideQuestion ? { toolRefusalNote: SIDE_QUESTION_TOOL_REFUSAL_NOTE } : {}),
       ...(params.images?.length ? { images: params.images } : {}),
       ...blocks.runInput,
       tools: params.tools,
@@ -191,6 +248,15 @@ export async function runSessionSideFork(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
+    const undeclaredCliBackend =
+      typeof params.prompt === "string"
+        ? undefined
+        : findUndeclaredCliBackend({ ...params, agentId: sessionAgentId });
+    if (undeclaredCliBackend) {
+      throw new SideQuestionUnavailableError(
+        `/btw can't answer in this chat: its model runs on the ${undeclaredCliBackend} CLI backend, which doesn't declare support for forking a chat. Ask your question in the chat without /btw, or switch this chat to a model whose runtime supports /btw.`,
+      );
+    }
     const preparedHarnesses = new Map<string, AgentHarnessImplementation>();
     const prepareHarness = async (
       provider: string,

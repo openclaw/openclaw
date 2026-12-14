@@ -669,15 +669,14 @@ export class EmbeddedTuiBackend implements TuiBackend {
       throw new Error(resolvedModel ? BTW_NO_CONTEXT_MESSAGE : NO_MODEL_CONFIGURED_MESSAGE);
     }
     const timeoutSeconds = timeoutSecondsFromMs(params.timeoutMs);
-    const [{ buildSideQuestionForkPrompt, runSessionSideFork }, { listReadOnlyCoreToolIds }] =
-      await Promise.all([
-        import("../agents/session-side-fork.js"),
-        import("../agents/core-tool-facts.js"),
-      ]);
+    const [{ runSessionSideFork }, { listReadOnlyCoreToolIds }] = await Promise.all([
+      import("../agents/session-side-fork.js"),
+      import("../agents/core-tool-facts.js"),
+    ]);
     const reply = await runSessionSideFork({
       owner: "btw",
       concurrentOwner: true,
-      prompt: buildSideQuestionForkPrompt(params.question),
+      prompt: { sideQuestion: params.question },
       tools: [],
       optionalTools: listReadOnlyCoreToolIds(),
       requester: {

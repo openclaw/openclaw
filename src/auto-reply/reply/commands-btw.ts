@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../../agents/core-tool-facts.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
-import { buildSideQuestionForkPrompt, runSessionSideFork } from "../../agents/session-side-fork.js";
+import {
+  runSessionSideFork,
+  SideQuestionUnavailableError,
+} from "../../agents/session-side-fork.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
@@ -112,7 +115,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         reply = await runSessionSideFork({
           owner: "btw",
           concurrentOwner: true,
-          prompt: buildSideQuestionForkPrompt(question),
+          prompt: { sideQuestion: question },
           tools: [],
           optionalTools: listReadOnlyCoreToolIds(),
           requester: {
@@ -184,7 +187,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     } catch (error) {
       log.warn(`Side question failed: ${formatErrorMessage(error)}`);
       return rejectQuestion(
-        "⚠️ Couldn't answer that side question. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+        error instanceof SideQuestionUnavailableError
+          ? error.message
+          : "⚠️ Couldn't answer that side question. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
       );
     }
   },

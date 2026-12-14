@@ -182,12 +182,17 @@ export type SessionForkRequest = {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
+  toolRefusalNote?: string;
 };
 
 export function listSessionForkTools(
   pin: SessionForkPin,
   builtTools: AnyAgentTool[],
-  { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
+  {
+    cachePrewarm,
+    toolRefusalNote,
+  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
   const built = new Map(tools.map((tool) => [tool.name, tool]));
@@ -201,7 +206,10 @@ export function listSessionForkTools(
             label: definition.name,
             execute: async () => ({ content: [], details: {} }),
           },
-          `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
+          [
+            `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
+            ...(toolRefusalNote ? [toolRefusalNote] : []),
+          ].join(" "),
         );
       }
       return sameToolParameters(definition.parameters, tool.parameters)
