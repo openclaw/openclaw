@@ -156,6 +156,7 @@ function openSidebarContinuation(
     refresh?: () => void;
   };
   const workers = new Map<string, WorkerLookup>();
+  let previousWorker: ((key: string) => GatewaySessionRow | undefined) | undefined;
   const mainKeys = new Set<string>();
   const pendingLineage = new Set<string>();
   let shownWhilePending = new Set<string>();
@@ -251,7 +252,12 @@ function openSidebarContinuation(
     const controller = new AbortController();
     const { signal } = controller;
     const current = () => !signal.aborted && sessions.isConnectionScopeCurrent(connection);
-    const lookup: WorkerLookup = { controller, current };
+    const listed = previousWorker?.(key);
+    const lookup: WorkerLookup = {
+      controller,
+      current,
+      row: listed?.archived ? undefined : listed,
+    };
     let attempt = 0;
     const read = async () => {
       if (!current()) {
@@ -285,7 +291,7 @@ function openSidebarContinuation(
     }
     workers.set(key, lookup);
     enqueue();
-    return undefined;
+    return lookup.row;
   }
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
     const needed = new Set<string>();
@@ -318,6 +324,9 @@ function openSidebarContinuation(
         current = parent;
       }
     }
+    const connection = sessions.captureConnectionScope();
+    previousWorker = (key) =>
+      connection && sessions.isConnectionScopeCurrent(connection) ? baseRows.get(key) : undefined;
     shownWhilePending = stillShown;
     const visible = needed.size ? [...held] : held;
     for (const [key, lookup] of workers) {

@@ -721,9 +721,17 @@ describe("sidebar session feedback", () => {
     await sidebar.sessionData.refreshSidebarSessions();
     expect(children()).toContain(child.key);
     expect(describeWorker).not.toHaveBeenCalled();
+    const pending = createDeferred<{ session: typeof worker }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
     harness.publishList({ result: first });
-    await vi.waitFor(() => expect(children()).toContain(child.key));
-    expect(describeWorker).toHaveBeenCalledOnce();
+    try {
+      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
+      expect(children()).toContain(child.key);
+    } finally {
+      pending.resolve({ session: worker });
+    }
+    await settleLitElement(sidebar);
+    expect(children()).toContain(child.key);
     expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
   });
 
