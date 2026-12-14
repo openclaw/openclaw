@@ -49,6 +49,7 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { limitCodexServiceTier } from "./service-tier.js";
 import { captureSharedCodexAppServerCatalogLifetime } from "./shared-client.js";
 import {
   assertCodexNativeContextFallbackAllowed,
@@ -336,8 +337,10 @@ export async function prepareCodexAttemptTurnRequest(
       requestedAccessProgram !== cyberAccessProgram
         ? { previous: requestedAccessProgram, program: cyberAccessProgram }
         : undefined;
-    const serviceTier =
-      fastMode === "ultrafast" ? selectedThread.preparedServiceTier : turnStartParams.serviceTier;
+    const serviceTier = limitCodexServiceTier(
+      fastMode === "ultrafast" ? selectedThread.preparedServiceTier : turnStartParams.serviceTier,
+      selectedThread.fastModeDisabled,
+    );
     assertTurnCurrent();
     turnStartParams.serviceTier = serviceTier;
     connection.mutable.pluginAppServer = { ...turnAppServer, serviceTier };

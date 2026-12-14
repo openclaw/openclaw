@@ -277,6 +277,12 @@ upgrade or perform an Ultrafast catalog lookup. They keep their baseline tier
 starts from `priority` until the shared selection explicitly requests Ultrafast.
 Standard (`false`) and inactive Auto remain off.
 
+If the effective Codex configuration or a managed feature requirement disables
+`fast_mode`, OpenClaw uses Standard instead of `priority` when it starts or
+resumes a thread and when it sends a turn. This also applies when Ultrafast
+falls back to Fast. The saved speed stays unchanged, so Fast can apply again
+when the restriction is removed.
+
 `appServer.networkProxy` is explicit because it changes the Codex sandbox
 contract. When enabled, OpenClaw also sets `features.network_proxy.enabled` and
 `default_permissions` in the Codex thread config so the generated permission

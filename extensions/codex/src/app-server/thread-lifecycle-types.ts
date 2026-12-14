@@ -33,6 +33,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   liveThreadOwnership?: CodexAppServerLiveThreadOwnership;
   clearInheritedServiceTier?: true;
   preparedServiceTier?: CodexServiceTier | null;
+  fastModeDisabled?: boolean;
   preparedOpenClawBaseInstructions?: string;
   preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   preparedEffectiveConfig?: CodexConfigReadResponse;
@@ -87,6 +88,7 @@ export type CodexStartOrResumeThreadParams = Omit<
     client: CodexAppServerClient,
   ) => CodexThreadFinalConfigPatchResult | Promise<CodexThreadFinalConfigPatchResult>;
   nativeHookRelayRequired?: boolean;
+  fastModeDisabled?: boolean;
   nativeModelAdmission?: "required" | "optional" | "disabled";
   userMcpServersEnabled?: boolean;
   mcpServersFingerprint?: string;
