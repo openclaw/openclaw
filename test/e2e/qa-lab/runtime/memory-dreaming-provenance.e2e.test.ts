@@ -26,6 +26,7 @@ import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 const RESTRICTED_MARKER = "SESSION_MEMORY_RESTRICTED_MARKER";
 const LEGACY_MARKER = "LEGACY_MEMORY_GRANDFATHERED_MARKER";
 const EXPLICIT_OWNER_MARKER = "EXPLICIT_OWNER_CONSOLIDATION_MARKER";
+const DREAMING_PROGRESS_MARKER = "DREAMING_SQLITE_PROGRESS=";
 const WAIT_TIMEOUT_MS = 30_000;
 
 type GatewayHandle = QaGatewayChild;
@@ -246,7 +247,7 @@ describe("memory provenance through a real Gateway", () => {
         [sourceCount, 20_000],
         [messageCount, 1000],
         [messageBytes, 65_536],
-      ]) {
+      ] as const) {
         expect(Number.isSafeInteger(value) && value > 0 && value <= maximum).toBe(true);
       }
       expect(sourceCount * messageCount * messageBytes).toBeLessThanOrEqual(4 * 1024 ** 3);
@@ -274,7 +275,7 @@ onInternalDiagnosticEvent((event) => {
   const reason = event.reason.slice("before_agent_reply:".length);
   run.counts[reason] = (run.counts[reason] ?? 0) + 1;
   if (reason === "dreaming:workspace_done" || (reason === "dreaming:session_scan" && run.counts[reason] % 100 === 0)) {
-    process.stdout.write("DREAMING_SQLITE_PROGRESS=" + JSON.stringify({ ...run, elapsedMs: now - run.startedAt }) + "\\n");
+    process.stdout.write(${JSON.stringify(DREAMING_PROGRESS_MARKER)} + JSON.stringify({ ...run, elapsedMs: now - run.startedAt }) + "\\n");
   }
 }, { include: ["run.progress"], includeTrusted: ["run.progress"] });
 `,
@@ -366,10 +367,14 @@ onInternalDiagnosticEvent((event) => {
           activeGateway
             .logs()
             .split("\n")
-            .filter((line) => line.includes("DREAMING_SQLITE_PROGRESS="))
+            .filter((line) => line.includes(DREAMING_PROGRESS_MARKER))
             .map(
               (line) =>
-                JSON.parse(line.split("DREAMING_SQLITE_PROGRESS=")[1]) as {
+                JSON.parse(
+                  line.slice(
+                    line.indexOf(DREAMING_PROGRESS_MARKER) + DREAMING_PROGRESS_MARKER.length,
+                  ),
+                ) as {
                   counts: Record<string, number>;
                   sessionKey: string;
                   elapsedMs: number;
