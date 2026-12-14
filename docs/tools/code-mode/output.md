@@ -347,7 +347,11 @@ returned values do not invoke custom `toJSON` methods. Convert special values
 explicitly, such as returning `date.toISOString()` for a date string.
 
 In model-facing text, a returned or emitted tool value renders as that tool's own
-text when the text is smaller than the value's JSON. An array whose every element
+recorded text. Text is recorded only when it is nonempty, smaller than the
+value's JSON, contains any `aggregated` output from the value, fits the cell's
+1 MiB recorded-text budget, and matches the text of every earlier call that
+returned an equal value. Otherwise, including when equal values came with
+different texts, the value stays JSON. An array whose every element
 is an object or array matching a recorded tool value, such as
 `await Promise.all([exec(a), exec(b)])`, renders as numbered plain-text blocks
 when those blocks are no larger than the array's JSON. Each block starts with a
