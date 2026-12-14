@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   readFileSync,
@@ -929,7 +930,11 @@ process.exitCode = errors.length ? 1 : 0;
   });
 
   it.each([
-    "valid",
+    "valid-cherry-pick",
+    "valid-exact-merge",
+    "exact-merge-wrong-timeline",
+    "cherry-pick-before-merge",
+    "cherry-pick-before-closure",
     "wrong-issue",
     "wrong-merge",
     "wrong-pr",
@@ -940,21 +945,31 @@ process.exitCode = errors.length ? 1 : 0;
     const { cwd, base } = seedRepository("release-issue-event-", "main");
     const message = "fix: preserve delivery (#123)\n\nCloses #122.";
     writeFileSync(join(cwd, "product.txt"), "original fix\n");
-    const merge = commitAll(cwd, message);
-    git(cwd, ["checkout", "-qb", "release", base]);
-    writeFileSync(join(cwd, "product.txt"), "adapted fix\n");
-    const target = commitAll(
-      cwd,
-      message +
-        "\n\n(cherry picked from commit " +
-        merge +
-        ")" +
-        (mode === "wrong-origin" ? "\nSource commit: " + base : ""),
-    );
+    const merge = commitAll(cwd, message, { GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" });
+    let target = merge;
+    if (mode !== "valid-exact-merge" && mode !== "exact-merge-wrong-timeline") {
+      git(cwd, ["checkout", "-qb", "release", base]);
+      writeFileSync(join(cwd, "product.txt"), "adapted fix\n");
+      const targetTime =
+        mode === "cherry-pick-before-merge"
+          ? "2026-01-01T00:00:01Z"
+          : mode === "cherry-pick-before-closure"
+            ? "2026-01-01T00:00:03Z"
+            : "2026-01-01T00:00:06Z";
+      target = commitAll(
+        cwd,
+        message +
+          "\n\n(cherry picked from commit " +
+          merge +
+          ")" +
+          (mode === "wrong-origin" ? "\nSource commit: " + base : ""),
+        { GIT_COMMITTER_DATE: targetTime },
+      );
+    }
     splitChangelog({ rootDir: cwd });
     const repository = "https://api.github.com/repos/openclaw/openclaw";
-    const mergedAt = "2026-01-01T00:00:00Z";
-    const created_at = "2026-01-01T00:00:02Z";
+    const mergedAt = "2026-01-01T00:00:02Z";
+    const created_at = "2026-01-01T00:00:04Z";
     const actor = { login: "github-bot" };
     const closure = { id: 38935547974, event: "closed", created_at, actor };
     const event = {
@@ -988,7 +1003,7 @@ process.exitCode = errors.length ? 1 : 0;
           event: "referenced",
           actor,
           created_at,
-          commit_id: mode === "wrong-merge" ? base : merge,
+          commit_id: ["wrong-merge", "exact-merge-wrong-timeline"].includes(mode) ? base : merge,
           commit_url: repository + "/commits/" + merge,
         },
         ...(mode === "ambiguous-close" ? [{ event: "reopened" }] : []),
@@ -1039,17 +1054,30 @@ process.exitCode = errors.length ? 1 : 0;
       extraArgs: ["--no-github-snapshot", "--historical-issue-event", "122:123:38935547974"],
       env: { PATH: cwd + ":" + process.env.PATH },
     });
-    if (mode !== "wrong-origin") {
-      const expected = ["wrong-issue", "rest-error"].includes(mode)
+    const restCalls = join(cwd, "rest-calls");
+    if (["wrong-origin", "cherry-pick-before-merge"].includes(mode)) {
+      expect(existsSync(restCalls)).toBe(false);
+    } else {
+      const expected = ["wrong-issue", "rest-error", "cherry-pick-before-closure"].includes(mode)
         ? "event\n"
         : "event\ntimeline\n";
-      expect(readFileSync(join(cwd, "rest-calls"), "utf8")).toBe(expected);
+      expect(readFileSync(restCalls, "utf8")).toBe(expected);
     }
-    if (mode !== "valid") {
+    const diagnostics = {
+      "wrong-issue": "REST closure event or reporter identity mismatch",
+      "wrong-merge": "timeline does not reference the exact closing merge",
+      "exact-merge-wrong-timeline": "timeline does not reference the exact closing merge",
+      "wrong-pr": "timeline does not cross-reference the canonical closing PR",
+      "ambiguous-close": "timeline does not confirm one matching closure without reopen",
+      "wrong-origin":
+        "release range does not contain exactly one active closing merge or exact cherry-pick",
+      "cherry-pick-before-merge": "closing PR merge time is invalid or after the release target",
+      "cherry-pick-before-closure": "REST closure is after the release target",
+      "rest-error": "HTTP 403",
+    } as const;
+    if (mode !== "valid-cherry-pick" && mode !== "valid-exact-merge") {
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(
-        mode === "rest-error" ? "HTTP 403" : "issue event provenance #122",
-      );
+      expect(result.stderr).toContain(diagnostics[mode]);
       return;
     }
     expect(result.status, result.stderr).toBe(0);

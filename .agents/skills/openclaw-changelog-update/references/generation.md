@@ -105,9 +105,13 @@
    and full issue timeline from GitHub, and checks the timeline closure, PR
    cross-reference, and merge commit reference. The exact GraphQL miss, live
    merged PR, and one active merge or exact cherry-pick with the closing
-   reference must agree. No cache or local evidence file substitutes for those
-   REST reads. The manifest retains the event and timeline URLs with the
-   reporter credit, canonical PR/merge, and covered release commit.
+   reference must agree. When the verified closing merge itself is the audit
+   target, its exact SHA establishes range coverage even if GitHub records the
+   merge and closure after the Git committer timestamp. Cherry-picks still
+   require both GitHub timestamps to fit within the audit target. No cache or
+   local evidence file substitutes for those REST reads. The manifest retains
+   the event and timeline URLs with the reporter credit, canonical PR/merge, and
+   covered release commit.
    Explicit `CI #`, `CI run #`, `Actions run #`, and `workflow run #` references
    in active source are classified separately only when issue/PR resolution
    fails and a live same-repository Actions lookup confirms the exact run ID.

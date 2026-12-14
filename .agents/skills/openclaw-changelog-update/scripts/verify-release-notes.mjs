@@ -2096,16 +2096,32 @@ function completeRelationship(node, name) {
 // GraphQL miss, and an active range commit bound to the canonical closing PR.
 export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, fetchApi }) {
   const { number, pullRequest, eventId } = request;
-  const insufficient = () => fail("insufficient GitHub issue event provenance #" + number);
+  const insufficient = (reason) =>
+    fail(
+      `insufficient GitHub issue event provenance #${number} (PR #${pullRequest}, event ${eventId}): ${reason}`,
+    );
   const live = nodes.get(number);
   if (live) {
     if (live.__typename !== "Issue" || live.number !== number) {
-      return insufficient();
+      return insufficient("GraphQL issue identity mismatch");
     }
     return undefined;
   }
   const pr = nodes.get(pullRequest);
   const merge = pr?.mergeCommit?.oid;
+  if (!notFound.has(number)) {
+    return insufficient("GraphQL did not confirm the exact issue was missing");
+  }
+  if (
+    pr?.__typename !== "PullRequest" ||
+    pr.number !== pullRequest ||
+    pr.baseRefName !== "main" ||
+    !/^[0-9a-f]{40}$/.test(merge ?? "") ||
+    !closingReferencesIn(pr.mergeCommit.message ?? "").includes(number) ||
+    !completeRelationship(pr, "closingIssuesReferences")
+  ) {
+    return insufficient("closing PR identity, merge, or closing references could not be verified");
+  }
   const covered = source.activeCommits.filter((commit) => {
     const origins = cherryPickOrigins(commit.body);
     return (
@@ -2120,17 +2136,12 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
           pullRequestTitleFromCommitSubject(commit.subject, pullRequest) === pr?.title))
     );
   });
+  if (!source.pullRequests.has(pullRequest) || covered.length !== 1) {
+    return insufficient(
+      "release range does not contain exactly one active closing merge or exact cherry-pick",
+    );
+  }
   if (
-    !notFound.has(number) ||
-    pr?.__typename !== "PullRequest" ||
-    pr.number !== pullRequest ||
-    pr.baseRefName !== "main" ||
-    !/^[0-9a-f]{40}$/.test(merge ?? "") ||
-    !closingReferencesIn(pr.mergeCommit.message ?? "").includes(number) ||
-    !mergedByTarget(pr.mergedAt, source.targetTimestamp) ||
-    !completeRelationship(pr, "closingIssuesReferences") ||
-    !source.pullRequests.has(pullRequest) ||
-    covered.length !== 1 ||
     [...nodes.values()].some(
       (node) =>
         node.__typename === "PullRequest" &&
@@ -2138,7 +2149,14 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
         node.closingIssuesReferences?.nodes?.some((issue) => issue.number === number),
     )
   ) {
-    return insufficient();
+    return insufficient("another resolved PR also claims to close this issue");
+  }
+
+  // Only the verified merge at the exact target can outrank the Git committer
+  // clock. GitHub records the merge and closure after the commit is written.
+  const exactMergeTarget = covered[0].hash === merge && source.target === merge;
+  if (!exactMergeTarget && !mergedByTarget(pr.mergedAt, source.targetTimestamp)) {
+    return insufficient("closing PR merge time is invalid or after the release target");
   }
 
   const endpoint = "repos/" + repo;
@@ -2153,8 +2171,6 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
     event.url !== repositoryUrl + eventPath ||
     event.event !== "closed" ||
     !event.actor?.login ||
-    !(Date.parse(pr.mergedAt) <= Date.parse(event.created_at)) ||
-    !mergedByTarget(event.created_at, source.targetTimestamp) ||
     issue?.number !== number ||
     issue.url !== repositoryUrl + "/issues/" + number ||
     issue.repository_url !== repositoryUrl ||
@@ -2166,7 +2182,13 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
     !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login ?? "") ||
     !isEligibleHandle(login)
   ) {
-    return insufficient();
+    return insufficient("REST closure event or reporter identity mismatch");
+  }
+  if (!(Date.parse(pr.mergedAt) <= Date.parse(event.created_at))) {
+    return insufficient("REST closure or PR merge time is invalid, or closure precedes merge");
+  }
+  if (!exactMergeTarget && !mergedByTarget(event.created_at, source.targetTimestamp)) {
+    return insufficient("REST closure is after the release target");
   }
 
   const pages = fetchApi([
@@ -2177,7 +2199,7 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
     "--slurp",
   ]);
   if (!Array.isArray(pages) || !pages.every(Array.isArray)) {
-    return insufficient();
+    return insufficient("REST issue timeline returned invalid paginated data");
   }
   const timeline = pages.flat();
   const closures = timeline.filter((entry) => ["closed", "reopened"].includes(entry?.event));
@@ -2187,14 +2209,22 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
     closures.length !== 1 ||
     closures[0].event !== "closed" ||
     closures[0].id !== eventId ||
-    !sameClosure(closures[0]) ||
+    !sameClosure(closures[0])
+  ) {
+    return insufficient("REST issue timeline does not confirm one matching closure without reopen");
+  }
+  if (
     !timeline.some(
       (entry) =>
         entry?.event === "referenced" &&
         sameClosure(entry) &&
         entry.commit_id === merge &&
         entry.commit_url === repositoryUrl + "/commits/" + merge,
-    ) ||
+    )
+  ) {
+    return insufficient("REST issue timeline does not reference the exact closing merge");
+  }
+  if (
     !timeline.some((entry) => {
       const linked = entry?.source?.issue;
       return (
@@ -2206,7 +2236,7 @@ export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, 
       );
     })
   ) {
-    return insufficient();
+    return insufficient("REST issue timeline does not cross-reference the canonical closing PR");
   }
   const provenance = {
     number,
