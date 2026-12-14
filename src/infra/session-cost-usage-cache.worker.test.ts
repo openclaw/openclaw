@@ -39,8 +39,18 @@ import {
 import * as usageCacheSqlite from "./session-cost-usage-cache.sqlite.js";
 import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
 import { sessionCostUsageNotifications } from "./session-cost-usage-events.js";
+import {
+  createUsageCheckpoint,
+  createUsageRollupEntry,
+} from "./session-cost-usage-fixtures.test-support.js";
+import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
-import { openUsageCostRefreshFailures } from "./session-cost-usage-refresh-health.js";
+import * as refreshHealth from "./session-cost-usage-refresh-health.js";
+import {
+  decodeUsageCostRollupEnvelope,
+  USAGE_COST_UNPRICED_FINGERPRINT,
+} from "./session-cost-usage-rollup-codec.js";
+import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
   loadCostUsageSummary,
@@ -566,7 +576,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
-it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout"] as const)(
+it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doctor"] as const)(
   "reports the survivor as incomplete when another transcript disappears (%s)",
   async (mode) => {
     const prefix = mode === "long" ? "界".repeat(73) : undefined;
@@ -591,7 +601,18 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout"] as c
         selected.push(slow);
       }
       const queued = mode === "queued" || details;
-      const extra = queued ? 0 : USAGE_COST_REFRESH_BATCH_SIZE - 1;
+      using failureStore =
+        mode === "doctor" ? vi.spyOn(refreshHealth, "openUsageCostRefreshFailures") : undefined;
+      if (failureStore) {
+        const store = refreshHealth.openUsageCostRefreshFailures(state.env);
+        failureStore.mockReturnValue({
+          ...store,
+          register: async () => {
+            throw new Error("Doctor store unavailable");
+          },
+        });
+      }
+      const extra = queued || mode === "doctor" ? 0 : USAGE_COST_REFRESH_BATCH_SIZE - 1;
       await Promise.all(
         Array.from({ length: extra }, (_, i) =>
           fs.writeFile(path.join(dir, `extra-${i}.jsonl`), usageLine("priced")),
@@ -707,6 +728,15 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout"] as c
             : { totals: { totalCost: mode === "busy" ? extra : 1 + extra } }),
           cacheStatus: { status: "partial" },
         });
+        if (mode === "doctor") {
+          expect(published).toHaveBeenNthCalledWith(1, {
+            agentId,
+            usageUpdatedAt: expect.any(Number),
+          });
+          expect(published).toHaveBeenLastCalledWith(
+            expect.objectContaining({ usageRefreshFailed: true }),
+          );
+        }
         if (mode === "busy") {
           expect(held).toBeDefined();
           expect(published).toHaveBeenLastCalledWith(
@@ -736,14 +766,14 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout"] as c
           await scope.runWhenIdle(() => undefined);
         }
         if (mode === "mixed") {
-          const failures = await openUsageCostRefreshFailures(state.env).entries();
+          const failures = await refreshHealth.openUsageCostRefreshFailures(state.env).entries();
           expect(failures.map(({ value }) => value.sessionFile)).toEqual([a]);
         }
         if (mode === "direct" || mode === "long") {
           expect(published).toHaveBeenLastCalledWith(
             expect.objectContaining({ usageRefreshFailed: true }),
           );
-          const failures = openUsageCostRefreshFailures(state.env);
+          const failures = refreshHealth.openUsageCostRefreshFailures(state.env);
           expect((await failures.entries()).map(({ value }) => value.sessionFile)).toEqual([lost]);
           note.mockClear();
           await maybeRepairLegacyRuntimeFiles(false, state.env);
@@ -876,7 +906,7 @@ it.each([false, true])(
         const file = state.path("a.jsonl.reset.2026-09-18T01-00-00Z.zst");
         const sibling = state.path("b.jsonl");
         const publish = () => refresh(agentId, [file]);
-        const failures = openUsageCostRefreshFailures(state.env);
+        const failures = refreshHealth.openUsageCostRefreshFailures(state.env);
         await fs.writeFile(file, zstdCompressSync(usageLine("original")));
         await publish();
         await fs.writeFile(file, zstdCompressSync(usageLine("changed") + usageLine("second")));
@@ -938,13 +968,44 @@ it.each([false, true])(
   },
 );
 
+it("rechecks a projected zero for an empty compressed archive", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const dir = state.sessionsDir(agentId);
+    const file = path.join(dir, "a.jsonl.reset.2026-09-18T01-00-00.000Z.zst");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(file, "");
+    const stat = await fs.stat(file);
+    const key = resolveSessionArchiveReadPath(file, stat);
+    const entry = createUsageRollupEntry(createSessionUsageRollupData(), {
+      pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
+      checkpoint: { ...createUsageCheckpoint(0, stat.mtimeMs, stat.ino), device: stat.dev },
+      parsedRecords: 0,
+      countedRecords: 0,
+    });
+    const { valueJson, blob } = partitionUsageCostRollup(entry);
+    {
+      await using lock = await acquireUsageLock(agentId);
+      expect(
+        await lock.writeRollup([createUsageCacheWrite(key, valueJson, entry.scannedAt, blob)]),
+      ).toBe(true);
+    }
+    await refresh(agentId);
+    const [row] = readSessionCostUsageRollupRows(agentId);
+    expect(decodeUsageCostRollupEnvelope(row!.valueJson)?.checkpoint).toMatchObject({
+      undecodable: 1,
+    });
+  });
+  await closeStateDatabaseForTest();
+});
+
 it("retires prior archive rollup warnings on retry and readable replacement", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { zstdCompressSync } = await import("node:zlib");
     const agentId = "archive-retry";
     const file = state.path("a.jsonl.reset.2026-09-18T01-00-00Z.zst");
     const publish = () => refresh(agentId, [file]);
-    const failures = openUsageCostRefreshFailures(state.env);
+    const failures = refreshHealth.openUsageCostRefreshFailures(state.env);
     const { databasePath } = prepareUsageCostWorker({ config, agentId }).location;
     await fs.writeFile(file, zstdCompressSync(usageLine("original")));
     const sessionFile = resolveSessionArchiveReadPath(
@@ -1004,7 +1065,7 @@ it("records failed rollups and clears health after retry", async () => {
         usageRefreshFailed: true,
       });
     }
-    const failures = await openUsageCostRefreshFailures(state.env).entries();
+    const failures = await refreshHealth.openUsageCostRefreshFailures(state.env).entries();
     expect(failures.map(({ value }) => value)).toMatchObject(
       failedFiles.map((sessionFile) => ({ agentId, sessionFile, failedAt: expect.any(Number) })),
     );
@@ -1021,7 +1082,7 @@ it("records failed rollups and clears health after retry", async () => {
     await refreshFailed();
     expect(published).toHaveBeenCalledTimes(2);
     expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
-    expect(await openUsageCostRefreshFailures(state.env).entries()).toEqual([]);
+    expect(await refreshHealth.openUsageCostRefreshFailures(state.env).entries()).toEqual([]);
     note.mockClear();
     await maybeRepairLegacyRuntimeFiles(false, state.env);
     expect(note.mock.calls.filter(([, title]) => title === "Usage cost cache")).toEqual([]);

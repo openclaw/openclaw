@@ -525,7 +525,10 @@ async function runPreparedUsageCostWorker(
     }
     if (result.kind === "refresh" && result.disappearedDuringScan) {
       for (const sessionFile of result.disappearedDuringScan) {
-        await recordFailure(sessionFile);
+        await recordFailure(sessionFile).catch((error: unknown) => {
+          assertCurrent();
+          logger.warn("Could not record usage refresh failure for Doctor", { error });
+        });
       }
     }
     return result;
