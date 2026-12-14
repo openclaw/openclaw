@@ -28,7 +28,7 @@ import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sam
 
 type Options = {
   variant: "baseline" | "candidate";
-  history: "all-matching" | "mixed";
+  history: "all-matching" | "mixed" | "mixed-pairs";
   payload: "random" | "compressed";
   iterations: number;
   sessions: number;
@@ -62,6 +62,7 @@ type Reply = {
   sqlRows?: number;
   bodyReads?: number;
   replayBodyReads?: number;
+  replayBodyStatements?: number;
   zstdDecodes?: number;
   zstdDecodedBytes?: number;
   allocatedBytes?: number;
@@ -232,6 +233,18 @@ export async function measureCodeModeMaintenance(options: Options) {
           trace.bodyReads !== undefined && trace.bodyReads >= fixture.matchingEntries,
           "Full replay trace missed matching transcript bodies",
         );
+        if (!options.owner) {
+          assert(
+            trace.replayBodyReads !== undefined && trace.replayBodyReads >= fixture.matchingEntries,
+            "Full replay trace missed selected body rows",
+          );
+          assert(
+            trace.replayBodyStatements !== undefined &&
+              trace.replayBodyStatements > 0 &&
+              trace.replayBodyStatements <= trace.replayBodyReads,
+            "Full replay trace missed body statement starts",
+          );
+        }
         if (options.payload === "compressed") {
           assert(
             (trace.zstdDecodedBytes ?? 0) > 0,
@@ -434,16 +447,31 @@ async function runWorker() {
           ],
         ]),
       );
+    const matchesPerPeriod = options.history === "mixed-pairs" ? 2 : 1;
+    const period = matchesPerPeriod * 7;
     const customEntries = Array.from({ length: options.events - 1 }, (_, i) =>
       storeEvent(
         i,
         `event-${i}`,
         i ? `event-${i - 1}` : null,
-        options.history === "mixed" && (i + 1) % 7 !== 0 ? "synthetic.replay-fixture" : storeType,
+        options.history === "all-matching" || i % period >= period - matchesPerPeriod
+          ? storeType
+          : "synthetic.replay-fixture",
       ),
     );
     const matchingEntries = customEntries.filter((event) => event.customType === storeType);
-    assert.equal(matchingEntries.length, options.history === "mixed" ? 720 : customEntries.length);
+    assert.equal(
+      matchingEntries.length,
+      options.history === "all-matching" ? customEntries.length : 720,
+    );
+    const matchingRuns = customEntries.reduce(
+      (runs, event, index) =>
+        event.customType === storeType && customEntries[index - 1]?.customType !== storeType
+          ? runs + 1
+          : runs,
+      0,
+    );
+    assert.equal(matchingRuns, options.history === "all-matching" ? 1 : 720 / matchesPerPeriod);
     const expectedStore = matchingEntries.at(-1);
     assert(expectedStore);
     const entries = [header(target.sessionId), ...customEntries];
@@ -518,6 +546,7 @@ async function runWorker() {
           events: options.events,
           customEntries: customEntries.length,
           matchingEntries: matchingEntries.length,
+          matchingRuns,
           compressedEntries,
           eventJsonBytes,
           sessions: options.sessions,
@@ -601,14 +630,22 @@ async function runWorker() {
             sqlRows: 0,
             bodyReads: 0,
             replayBodyReads: 0,
+            replayBodyStatements: 0,
             zstdDecodes: 0,
             zstdDecodedBytes: 0,
           };
-          const readsReplayBody = (statement: StatementSync) =>
-            statement.sourceSQL.includes("openclaw_transcript_payload_decode") &&
-            /\bfrom "transcript_events" where "session_id" = \? and "seq" = \?$/u.test(
-              statement.sourceSQL,
-            );
+          const startReplayBodyRead = (statement: StatementSync) => {
+            const sql = statement.sourceSQL;
+            const readsReplayBody =
+              sql.includes("openclaw_transcript_payload_decode") &&
+              /\bfrom "transcript_events" where "session_id" = \? and (?:"seq" = \?|"seq" >= \? and "seq" <= \? order by "seq" asc)$/u.test(
+                sql,
+              );
+            if (readsReplayBody) {
+              metrics.replayBodyStatements++;
+            }
+            return readsReplayBody;
+          };
           const observe = (row: Record<string, unknown> | undefined, replayBodyRead: boolean) => {
             if (!row) {
               return;
@@ -644,27 +681,28 @@ async function runWorker() {
             });
             prototype.get = new Proxy(originals.get, {
               apply(fn, receiver, args) {
+                const replayBodyRead = startReplayBodyRead(receiver);
                 const row = Reflect.apply(fn, receiver, args);
-                observe(row, readsReplayBody(receiver));
+                observe(row, replayBodyRead);
                 return row;
               },
             });
             prototype.all = new Proxy(originals.all, {
               apply(fn, receiver, args) {
+                const replayBodyRead = startReplayBodyRead(receiver);
                 const rows = Reflect.apply(fn, receiver, args);
-                const replayBodyRead = readsReplayBody(receiver);
                 rows.forEach((row: Record<string, unknown>) => observe(row, replayBodyRead));
                 return rows;
               },
             });
             prototype.iterate = new Proxy(originals.iterate, {
               apply(fn, receiver, args) {
+                const replayBodyRead = startReplayBodyRead(receiver);
                 const rows: ReturnType<StatementSync["iterate"]> = Reflect.apply(
                   fn,
                   receiver,
                   args,
                 );
-                const replayBodyRead = readsReplayBody(receiver);
                 return (function* () {
                   for (const row of rows) {
                     observe(row, replayBodyRead);

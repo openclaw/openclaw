@@ -44,12 +44,18 @@ if (values.workload === "code-mode-store") {
   assert(values.variant === "baseline" || values.variant === "candidate");
   assert(["all", "cold-replay", "unchanged", "append"].includes(values.phase));
   const history = values.history ?? "all-matching";
-  assert(history === "all-matching" || history === "mixed", "Invalid --history");
+  assert(
+    history === "all-matching" || history === "mixed" || history === "mixed-pairs",
+    "Invalid --history",
+  );
   const payload = values.payload ?? "random";
   assert(payload === "random" || payload === "compressed", "Invalid --payload");
-  const events = integer(values.events ?? (history === "mixed" ? "5041" : "14170"), "events");
+  const events = integer(
+    values.events ?? (history === "all-matching" ? "14170" : "5041"),
+    "events",
+  );
   assert(
-    history !== "mixed" || events === 5041,
+    history === "all-matching" || events === 5041,
     "Mixed history requires 5,040 events plus a header",
   );
   await measureCodeModeMaintenance({
