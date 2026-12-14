@@ -397,6 +397,87 @@ it.each([
   expect(startAuthorization).toHaveBeenCalledOnce();
 });
 
+it.each([
+  {
+    change: "removal",
+    nextCfg: (cfg: OpenClawConfig) => ({ ...cfg, mcp: { servers: {} } }),
+    expected:
+      'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid; this server was removed from the configuration',
+  },
+  {
+    change: "oauth identity switch to shared",
+    nextCfg: (cfg: OpenClawConfig) => ({
+      ...cfg,
+      mcp: {
+        servers: {
+          calendar: {
+            ...expectDefined(cfg.mcp?.servers?.calendar, "calendar server"),
+            oauth: { identity: "shared" as const },
+          },
+        },
+      },
+    }),
+    expected:
+      'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid; this server no longer offers per-requester sign-in',
+  },
+])(
+  "updates an expired sign-in refusal after successive reloads ($change)",
+  async ({ nextCfg, expected }) => {
+    const { manager, params } = await fixture();
+    const cfg: OpenClawConfig = {
+      ...mcpConfig({ calendar: { ...oauthServer(), cwd: params.workspaceDir } }),
+      gateway: { publicOrigin: "https://gateway.example.test" },
+    };
+    const runtime = await manager.getOrCreate({ ...params, cfg, requesterSenderId: "alice" });
+    const connect = runtime.requesterConnect?.createExecute("calendar");
+    expect(connect).toBeDefined();
+    await connect!("before", {});
+    expect(startAuthorization).toHaveBeenCalledOnce();
+    await manager.reloadConfig({
+      cfg: { ...cfg, gateway: { publicOrigin: "https://replacement.example.test" } },
+      manifestRegistry: params.manifestRegistry,
+    });
+    await manager.reloadConfig({
+      cfg: nextCfg(cfg),
+      manifestRegistry: params.manifestRegistry,
+    });
+    await expect(connect!("after", {})).rejects.toThrow(expected);
+    expect(startAuthorization).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not promise a fresh sign-in when a resolver-scoped server switches to shared OAuth", async () => {
+  const resolverRegistry = createMcpProofPluginRegistry();
+  await withPluginRuntimeRegistryScope(resolverRegistry.registry, async () => {
+    resolverRegistry.apiFor("test-plugin").registerMcpServerConnectionResolver({
+      serverName: "calendar",
+      resolve: async () => ({ url: "https://mcp.example.test" }),
+    });
+    const { manager, params } = await fixture();
+    const cfg: OpenClawConfig = {
+      ...mcpConfig({ calendar: { ...oauthServer(), cwd: params.workspaceDir } }),
+      gateway: { publicOrigin: "https://gateway.example.test" },
+    };
+    const runtime = await manager.getOrCreate({ ...params, cfg, requesterSenderId: "alice" });
+    const connect = runtime.requesterConnect?.createExecute("calendar");
+    expect(connect).toBeDefined();
+    await connect!("before", {});
+    expect(startAuthorization).toHaveBeenCalledOnce();
+    const calendar = expectDefined(cfg.mcp!.servers!.calendar, "calendar server");
+    await manager.reloadConfig({
+      cfg: {
+        ...cfg,
+        mcp: { servers: { calendar: { ...calendar, oauth: { identity: "shared" as const } } } },
+      },
+      manifestRegistry: params.manifestRegistry,
+    });
+    await expect(connect!("after", {})).rejects.toThrow(
+      'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid; this server no longer offers per-requester sign-in',
+    );
+    expect(startAuthorization).toHaveBeenCalledOnce();
+  });
+});
+
 it("retires an in-flight plugin across publication and reconnects on the next acquisition", async () => {
   const resolverRegistry = createMcpProofPluginRegistry();
   await withPluginRuntimeRegistryScope(resolverRegistry.registry, async () => {
