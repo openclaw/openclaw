@@ -2264,6 +2264,17 @@ describe("scripts/crabbox-wrapper", () => {
     runSuccessfulBrokerWrapper([verb, "--provider", "aws", ...args]);
   });
 
+  it("uses the last provider when an explicit Boat route permits warmup keep", () => {
+    const { result } = runSuccessfulBrokerWrapper([
+      "warmup",
+      "--provider",
+      "aws",
+      "--provider=boat",
+      "--keep",
+    ]);
+    expect(result.stderr).toContain("provider=boat");
+  });
+
   it.each<{
     name: string;
     help?: string;
@@ -2286,6 +2297,11 @@ describe("scripts/crabbox-wrapper", () => {
       args: [verb, "--provider", "aws", ...flags, ...(verb === "run" ? ["--", "echo", "ok"] : [])],
       includes: [`AWS orchestration disallows retention via --${flag}`],
     })),
+    {
+      name: "blocks keep when the last provider selects AWS",
+      args: ["warmup", "--provider", "boat", "--provider=aws", "--keep"],
+      includes: ["AWS orchestration disallows retention via --keep"],
+    },
     {
       name: "requires the originating provider when reusing a workload-routed lease",
       args: ["run", "--workload", "interactive", "--id", "cbx_existing", "--", "echo ok"],
