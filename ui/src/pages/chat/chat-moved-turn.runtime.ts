@@ -8,6 +8,7 @@ import {
 import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { retryChatHistoryRead } from "./chat-history-retry.ts";
 import {
   isHistoryCursor,
   type ChatHistoryResponse,
@@ -110,15 +111,23 @@ export function observeMovedTurn(
     },
     sessions: state.sessions,
   };
+  let reading: AbortController | undefined;
   const readPage = async (selector?: { cursor: string } | { offset: number }) => {
-    const page = await client
-      ?.request<ChatHistoryResponse>("chat.history", {
-        sessionKey,
-        agentId,
-        limit: 100,
-        ...selector,
-      })
-      .catch(() => null);
+    if (!client) {
+      return null;
+    }
+    reading = new AbortController();
+    const page = await retryChatHistoryRead({
+      method: "chat.history",
+      controller: reading,
+      isCurrent: currentPane,
+      request: (signal) =>
+        client.request<ChatHistoryResponse>(
+          "chat.history",
+          { sessionKey, agentId, limit: 100, ...selector },
+          { signal },
+        ),
+    }).catch(() => null);
     return page && !isHistoryCursor(page) && page.sessionId === sessionId ? page : null;
   };
   const startsTurn = (message: unknown) =>
@@ -208,6 +217,8 @@ export function observeMovedTurn(
   };
   const stop = () => {
     sequence += 1;
+    reading?.abort();
+    reading = undefined;
     pending = undefined;
     opening = undefined;
     stopEvents?.();

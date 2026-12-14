@@ -5,6 +5,7 @@ import { createMemo, createRoot } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -117,6 +118,11 @@ it.each([true, false])(
         unsubscribeMessages: vi.fn(),
       }),
     });
+    if (!active) {
+      vi.spyOn(state.client!, "request").mockRejectedValueOnce(
+        new GatewayRequestError({ code: "UNAVAILABLE", message: "Busy", retryable: true }),
+      );
+    }
     let current = true;
     const observer = observeMovedTurn(
       pane.context,
@@ -224,7 +230,7 @@ it("follows only the workflow moved to this copy when the original chat is reuse
     () => true,
     () => row,
   );
-  onTestFinished(observer.stop);
+  onTestFinished(() => observer.stop());
   try {
     observer.refresh();
     await vi.advanceTimersByTimeAsync(500);
