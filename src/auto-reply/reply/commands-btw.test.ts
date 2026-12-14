@@ -253,7 +253,16 @@ describe("handleBtwCommand", () => {
     expect(await run(activeParams())).toEqual({ shouldContinue: false, reply: undefined });
   });
 
-  it("sends the full answer when its blocks did not all reach the channel", async () => {
+  it("sends only the blocks that were not sent when earlier blocks reached the channel", async () => {
+    runSessionSideForkMock.mockResolvedValue({
+      text: "first block\n\nsecond block",
+      deliveredAsBlocks: true,
+      undeliveredText: "second block",
+    });
+    expectReply(await run(activeParams()), "second block", "what changed?");
+  });
+
+  it("sends the full answer when no block reached the channel", async () => {
     runSessionSideForkMock.mockResolvedValue({ text: "streamed answer" });
     expectReply(await run(activeParams()), "streamed answer", "what changed?");
   });

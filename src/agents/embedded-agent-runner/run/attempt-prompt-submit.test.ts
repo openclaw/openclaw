@@ -408,8 +408,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
         expect(activeSession.messages).toEqual(isFinalization ? [currentUser] : []);
         expect(sessionManager.getLeafId()).toBe(appended.entryId);
         const persistedBefore = loadTranscriptEventsSync(target);
-        const sessionFile = path.join(path.dirname(target.storePath), `${sessionId}.jsonl`);
-        setActiveEmbeddedRun(sessionId, handle, target.sessionKey, sessionFile);
+        setActiveEmbeddedRun(sessionId, handle, target.sessionKey, target.sessionKey);
         const assembly = await prepareEmbeddedAttemptPromptAssembly({
           attempt,
           activeSession,
@@ -434,7 +433,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
           modelPrompt: currentUser.content,
           promptActiveSession: async () => undefined,
         });
-        expect(getActiveEmbeddedRunPrompt(sessionFile)).toBe(currentUser.content);
+        expect(getActiveEmbeddedRunPrompt(target.sessionKey)).toBe(currentUser.content);
         expect(assembly.transcriptLeafId).toBe(
           excludeCurrentUser ? beforeCurrentUserLeaf : sessionManager.getLeafId(),
         );

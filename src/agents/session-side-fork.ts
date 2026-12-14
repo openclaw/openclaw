@@ -58,8 +58,10 @@ export type { SessionSideForkParams } from "./session-side-fork-runtime.js";
 type SessionSideForkResult = {
   text: string;
   usage?: NormalizedUsage;
-  /** Every block of the answer already reached the channel; do not send `text` again. */
+  /** The answer streamed to the channel as blocks; do not send `text` again. */
   deliveredAsBlocks?: true;
+  /** Blocks that were not sent; send only these. */
+  undeliveredText?: string;
 };
 
 const SIDE_FORK_EMPTY_ANSWER = "The side question produced no answer. Try asking again.";
@@ -161,7 +163,7 @@ export async function runSessionSideFork(
         ? params.prompt
         : buildSideQuestionForkPrompt(
             params.prompt.sideQuestion,
-            getActiveEmbeddedRunPrompt(sessionFile),
+            getActiveEmbeddedRunPrompt(sessionKey),
           );
     const forked = await forkSessionLatestTurn({
       cfg: params.cfg,
@@ -194,12 +196,12 @@ export async function runSessionSideFork(
         }
         const text = outcome.text?.trim();
         if (!text) {
-          throw new Error(SIDE_FORK_EMPTY_ANSWER);
+          throw new SideQuestionUnavailableError(SIDE_FORK_EMPTY_ANSWER);
         }
         return {
           text,
           ...(usage ? { usage } : {}),
-          ...((await blocks.delivered()) ? { deliveredAsBlocks: true as const } : {}),
+          ...(await blocks.settle()),
         };
       },
     });
@@ -590,7 +592,7 @@ export async function runSessionSideFork(
         }
         const text = result.text.trim();
         if (!text) {
-          throw new Error(SIDE_FORK_EMPTY_ANSWER);
+          throw new SideQuestionUnavailableError(SIDE_FORK_EMPTY_ANSWER);
         }
         return { text, ...(result.usage ? { usage: result.usage } : {}) };
       } finally {

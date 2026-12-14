@@ -1,0 +1,95 @@
+import { describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+
+const sessionKey = "agent:main:dashboard:btw-in-progress";
+const inProgressPrompt = "Run the migration and report the row count.";
+
+const activePrompt = vi.hoisted(() => vi.fn<(key: string) => string | undefined>());
+const forkLatestTurn = vi.hoisted(() => vi.fn());
+
+vi.mock("./embedded-agent-runner/runs.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./embedded-agent-runner/runs.js")>()),
+  getActiveEmbeddedRunPrompt: activePrompt,
+}));
+vi.mock("./session-fork-run.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-fork-run.js")>()),
+  forkSessionLatestTurn: forkLatestTurn,
+}));
+vi.mock("./harness/runtime-plugin.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./harness/runtime-plugin.js")>()),
+  ensureSelectedAgentHarnessPlugin: async () => {},
+}));
+vi.mock("./harness/selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./harness/selection.js")>()),
+  selectAgentHarness: () => ({ id: "embedded", label: "Embedded" }),
+  selectAgentHarnessForPreparedModelProviders: () => ({ id: "embedded", label: "Embedded" }),
+}));
+vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-side-fork-runtime.js")>()),
+  withSideForkPreparedRuntime: async (
+    input: { config: OpenClawConfig; agentId: string; agentDir?: string; workspaceDir: string },
+    run: (snapshot: unknown) => Promise<unknown>,
+  ) =>
+    await run({
+      config: input.config,
+      agentId: input.agentId,
+      agentDir: input.agentDir,
+      workspaceDir: input.workspaceDir,
+      pluginRegistry: {},
+    }),
+  resolveRuntimeModel: async () => ({
+    model: { provider: "fixture", id: "model", api: "openai-completions", baseUrl: "" },
+    runtimeAuthPreparation: { attempts: [] },
+  }),
+  recordSideForkUsage: async () => {},
+}));
+
+const { runSessionSideFork, SideQuestionUnavailableError } = await import("./session-side-fork.js");
+
+const sideQuestion = (cfg: OpenClawConfig = {}) =>
+  runSessionSideFork({
+    owner: "btw",
+    prompt: { sideQuestion: "what is it doing?" },
+    tools: [],
+    cfg,
+    agentId: "main",
+    provider: "fixture",
+    model: "model",
+    question: "what is it doing?",
+    sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1 },
+    sessionKey,
+    storePath: "/tmp/btw-in-progress/sessions.json",
+    isNewSession: false,
+    resolvedThinkLevel: "off",
+    resolvedReasoningLevel: "off",
+  });
+
+describe("runSessionSideFork", () => {
+  it("reads the running turn's prompt by session key and appends it after the question frame", async () => {
+    activePrompt.mockImplementation((key) => (key === sessionKey ? inProgressPrompt : undefined));
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "It is migrating." } });
+
+    await expect(sideQuestion()).resolves.toEqual({ text: "It is migrating." });
+
+    expect(activePrompt).toHaveBeenCalledWith(sessionKey);
+    const prompt: string = forkLatestTurn.mock.calls[0]?.[0]?.prompt;
+    expect(prompt).toContain(`<in_progress_request>\n${inProgressPrompt}\n</in_progress_request>`);
+    expect(prompt.indexOf("<in_progress_request>")).toBeLessThan(
+      prompt.indexOf("what is it doing?"),
+    );
+  });
+
+  it("tells the user to ask again when the fork answers with no text", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockImplementation(async (request) => ({
+      status: "settled",
+      value: await request.onSettled({ ok: true, text: "  " }, undefined),
+    }));
+
+    const failure = sideQuestion().catch((error: unknown) => error);
+    await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
+    await expect(failure).resolves.toMatchObject({
+      message: "The side question produced no answer. Try asking again.",
+    });
+  });
+});

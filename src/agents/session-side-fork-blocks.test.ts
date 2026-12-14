@@ -24,7 +24,7 @@ describe("createSideForkBlockDelivery", () => {
       resolvedBlockStreamingBreak: "text_end",
     });
     expect(blocks.runInput).toMatchObject({ blockReplyChunking, blockReplyBreak: "text_end" });
-    expect(await blocks.delivered()).toBe(false);
+    expect(await blocks.settle()).toBeUndefined();
     const first = blocks.runInput.onBlockReply?.({ text: "first block" });
     void blocks.runInput.onBlockReply?.({ text: "  " });
     const second = blocks.runInput.onBlockReply?.({ text: "second block" });
@@ -35,14 +35,15 @@ describe("createSideForkBlockDelivery", () => {
       { text: "first block", btw: { question: "what changed?" } },
       { text: "second block", btw: { question: "what changed?" } },
     ]);
-    expect(await blocks.delivered()).toBe(true);
+    expect(await blocks.settle()).toEqual({ deliveredAsBlocks: true });
   });
 
-  it("leaves the full answer to the caller when a block send throws", async () => {
-    const onBlockReply = vi
-      .fn()
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("send failed"));
+  it("returns only the blocks that were not sent after earlier blocks reached the channel", async () => {
+    const onBlockReply = vi.fn(async (payload: { text?: string }) => {
+      if (payload.text === "two") {
+        setBlockReplyDelivery(Promise.resolve({ outcome: "failed-before-deliver" }));
+      }
+    });
     const blocks = createSideForkBlockDelivery({
       question: "q",
       opts: { onBlockReply },
@@ -51,26 +52,42 @@ describe("createSideForkBlockDelivery", () => {
     await blocks.runInput.onBlockReply?.({ text: "one" });
     await blocks.runInput.onBlockReply?.({ text: "two" });
     expect(onBlockReply).toHaveBeenCalledTimes(2);
-    expect(await blocks.delivered()).toBe(false);
+    expect(await blocks.settle()).toEqual({ deliveredAsBlocks: true, undeliveredText: "two" });
   });
 
-  it("leaves the full answer to the caller when the channel records a failed block after queueing it", async () => {
+  it("does not resend blocks the channel holds in custody", async () => {
+    const onBlockReply = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        setBlockReplyDelivery(Promise.resolve({ outcome: "delivered-not-visible", pending: true }));
+      })
+      .mockRejectedValueOnce(new Error("send failed"));
+    const blocks = createSideForkBlockDelivery({
+      question: "q",
+      opts: { onBlockReply },
+      blockReplyChunking,
+    });
+    await blocks.runInput.onBlockReply?.({ text: "pending block" });
+    await blocks.runInput.onBlockReply?.({ text: "failed after send" });
+    expect(await blocks.settle()).toEqual({ deliveredAsBlocks: true });
+  });
+
+  it("leaves the full answer to the caller when no block was sent", async () => {
     const onBlockReply = vi.fn(async () => {
-      setBlockReplyDelivery(Promise.resolve({ outcome: "failed-deliver" }));
+      setBlockReplyDelivery(Promise.resolve({ outcome: "failed-before-deliver" }));
     });
     const blocks = createSideForkBlockDelivery({
       question: "q",
       opts: { onBlockReply },
       blockReplyChunking,
     });
-    await blocks.runInput.onBlockReply?.({ text: "queued block" });
-    expect(onBlockReply).toHaveBeenCalledOnce();
-    expect(await blocks.delivered()).toBe(false);
+    await blocks.runInput.onBlockReply?.({ text: "unsent block" });
+    expect(await blocks.settle()).toBeUndefined();
   });
 
   it("does not stream when the channel did not ask for block replies", async () => {
     const blocks = createSideForkBlockDelivery({ question: "q", opts: { onBlockReply: vi.fn() } });
     expect(blocks.runInput).toEqual({});
-    expect(await blocks.delivered()).toBe(false);
+    expect(await blocks.settle()).toBeUndefined();
   });
 });

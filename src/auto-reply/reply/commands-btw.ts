@@ -182,7 +182,11 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         revokeMessageActionTurnCapability(messageActionTurnCapability);
       }
       return commandReply(
-        reply.deliveredAsBlocks ? undefined : { text: reply.text, btw: { question } },
+        reply.deliveredAsBlocks
+          ? reply.undeliveredText
+            ? { text: reply.undeliveredText, btw: { question } }
+            : undefined
+          : { text: reply.text, btw: { question } },
       );
     } catch (error) {
       log.warn(`Side question failed: ${formatErrorMessage(error)}`);

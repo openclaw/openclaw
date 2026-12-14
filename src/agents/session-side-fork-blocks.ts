@@ -1,4 +1,8 @@
-import { deliverBlockReply } from "../auto-reply/reply/block-reply-delivery.js";
+import {
+  deliverBlockReply,
+  hasBlockReplyDeliveryCustody,
+} from "../auto-reply/reply/block-reply-delivery.js";
+import { resolveReplyDispatchErrorOutcome } from "../auto-reply/reply/reply-dispatch-outcome.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { SessionSideForkParams } from "./session-side-fork-runtime.js";
 
@@ -6,8 +10,8 @@ const log = createSubsystemLogger("agents/side-fork");
 
 /**
  * Streams a side answer to the channel in blocks when the channel asked for block replies. Blocks
- * go out in order; the answer counts as delivered only when the channel confirmed every block.
- * Otherwise the caller sends the full text.
+ * go out in order. Blocks the channel confirmed or holds in custody are never resent; the caller
+ * sends only the blocks that were not sent, or the full text when no block reached the channel.
  */
 export function createSideForkBlockDelivery(
   params: Pick<
@@ -17,7 +21,7 @@ export function createSideForkBlockDelivery(
 ) {
   const sendBlock = params.opts?.onBlockReply;
   let sentBlocks = 0;
-  let allDelivered = true;
+  const unsent: string[] = [];
   let chain: Promise<void> = Promise.resolve();
   const runInput: {
     onBlockReply?: (payload: { text?: string }) => Promise<void>;
@@ -33,16 +37,14 @@ export function createSideForkBlockDelivery(
             }
             sentBlocks += 1;
             chain = chain.then(async () => {
-              try {
-                const receipt = await deliverBlockReply(() =>
-                  sendBlock({ text, btw: { question: params.question } }),
-                );
-                if (receipt.outcome !== "delivered" || receipt.pending) {
-                  allDelivered = false;
-                }
-              } catch (error) {
-                allDelivered = false;
+              const receipt = await deliverBlockReply(() =>
+                sendBlock({ text, btw: { question: params.question } }),
+              ).catch((error: unknown) => {
                 log.warn(`Side question block delivery failed: ${String(error)}`);
+                return { outcome: resolveReplyDispatchErrorOutcome(error) };
+              });
+              if (receipt.outcome !== "delivered" && !hasBlockReplyDeliveryCustody(receipt)) {
+                unsent.push(text);
               }
             });
             return chain;
@@ -55,9 +57,17 @@ export function createSideForkBlockDelivery(
       : {};
   return {
     runInput,
-    delivered: async () => {
+    settle: async (): Promise<
+      { deliveredAsBlocks: true; undeliveredText?: string } | undefined
+    > => {
       await chain;
-      return sentBlocks > 0 && allDelivered;
+      if (sentBlocks === 0 || unsent.length === sentBlocks) {
+        return undefined;
+      }
+      return {
+        deliveredAsBlocks: true,
+        ...(unsent.length > 0 ? { undeliveredText: unsent.join("\n\n") } : {}),
+      };
     },
   };
 }
