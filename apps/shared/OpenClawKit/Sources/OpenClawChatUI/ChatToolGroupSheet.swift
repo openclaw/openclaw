@@ -211,11 +211,11 @@ struct ChatToolGroupSheet: View {
     private var steps: [Step] {
         func tool(_ item: ChatToolActivityItem, id: String) -> Step {
             let chat = item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
-            let childStatus = item.sessionLaunch?.childKey.flatMap { self.chatModel?.activityChildren.rows[$0] }
-                .map { ChatActivityChildFacts.stateName(ChatActivityChild.state(of: $0)) }
+            let child = item.sessionLaunch?.childKey.flatMap { self.chatModel?.activityChildren.rows[$0] }
+                .flatMap { ChatActivityChild.roster([$0]).first }
             let startedAt = item.isPending ? self.liveTools.first { $0.id == item.id && !$0.isComplete }?
                 .startedAt : nil
-            return .tool(id, ToolSheetStep(item: item, chatName: chat, childStatus: childStatus, startedAt: startedAt))
+            return .tool(id, ToolSheetStep(item: item, chatName: chat, child: child, startedAt: startedAt))
         }
         guard case let .work(work) = self.selection else {
             let items: [ChatToolActivityItem] = switch self.selection {
@@ -391,10 +391,12 @@ struct ChatToolGroupSheet: View {
     }
 }
 
-private struct ToolSheetStep {
+struct ToolSheetStep {
     let item: ChatToolActivityItem
     let chatName: String?
-    let childStatus: String?
+    /// The launched child as the roster knows it. Its state and its own run time replace the launch
+    /// receipt's, so one line never pairs the child's state with the launch call's duration.
+    let child: ChatActivityChild?
     let startedAt: Double?
 
     private var call: (name: String?, args: AnyCodable?) {
@@ -433,7 +435,7 @@ private struct ToolSheetStep {
     var status: String {
         if let launch = self.item.sessionLaunch {
             let kind = launch.kind == .subagent ? String(localized: "Subagent") : String(localized: "Child chat")
-            return "\(kind) · \(self.childStatus ?? launch.verb)"
+            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0.state) } ?? launch.verb)"
         }
         if self.recordedDetails?["timedOut"]?.boolValue == true { return String(localized: "Timed out") }
         if self.item.isError, let code = self.item.exitCode, code != 0 {
@@ -446,7 +448,17 @@ private struct ToolSheetStep {
         }
     }
 
+    var isLive: Bool {
+        self.startedAt != nil || self.child?.state == .working
+    }
+
+    var isFailure: Bool {
+        guard let child = self.child else { return self.item.isError }
+        return child.state == .failed || child.state == .timedOut
+    }
+
     func duration(now: Date) -> String? {
+        if let child = self.child { return ChatActivityChildFacts.duration(child, now: now) }
         let milliseconds = self.startedAt.map { now.timeIntervalSince1970 * 1000 - $0 }
             ?? self.recordedDetails?["durationMs"]?.doubleValue
         return milliseconds.flatMap(ChatWorkingDurationFormatter.completed(milliseconds:))
@@ -476,7 +488,7 @@ private struct ToolSheetStatus: View {
     var tintsFailure = false
 
     var body: some View {
-        if self.step.startedAt != nil {
+        if self.step.isLive {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 self.line(now: context.date).monospacedDigit()
             }
@@ -488,7 +500,7 @@ private struct ToolSheetStatus: View {
     private func line(now: Date) -> Text {
         let status = Text(verbatim: self.step.status)
         let duration = Text(verbatim: self.step.duration(now: now).map { " · \($0)" } ?? "")
-        return (self.tintsFailure && self.step.item.isError
+        return (self.tintsFailure && self.step.isFailure
             ? status.foregroundStyle(Color(uiColor: .systemRed)) : status) + duration
     }
 }
