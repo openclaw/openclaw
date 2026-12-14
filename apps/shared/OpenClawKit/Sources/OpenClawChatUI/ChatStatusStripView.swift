@@ -6,7 +6,7 @@ import SwiftUI
 /// transcript up instead of covering it. A status that only informs is a centered pill; one with an
 /// action spans the composer's width. Both are the same height at a given text size.
 struct ChatStatusStripView: View {
-    let strip: OpenClawChatStatusStrip
+    let viewModel: OpenClawChatViewModel
     /// Room between the strip and what sits under it: the pills, an approval card or the composer.
     let spaceBelow: CGFloat
     @Environment(\.openClawChatComposerPanels) private var panels
@@ -17,7 +17,8 @@ struct ChatStatusStripView: View {
     @State private var lastShown: OpenClawChatStatus?
 
     var body: some View {
-        let status = self.strip.current ?? self.lastShown
+        let current = self.viewModel.composerStatus
+        let status = current ?? self.lastShown
         ZStack {
             if let status {
                 self.row(status)
@@ -27,17 +28,17 @@ struct ChatStatusStripView: View {
                         .transition(self.reduceMotion ? Self.swap : .opacity)
             }
         }
-        .opacity(self.strip.current == nil ? 0 : 1)
+        .opacity(current == nil ? 0 : 1)
         .frame(maxWidth: .infinity)
         // The effort bar floats between the strip and the composer while it is open.
         .offset(y: self.panels?.panel == .effort && status != nil
             ? -((self.panels?.effortBarHeight ?? 0) + ChatComposerPanelMetrics.gap)
             : 0)
         .padding(.bottom, status == nil ? 0 : self.spaceBelow)
-        .onChange(of: self.strip.current.map(Announcement.init)) { _, announcement in
+        .onChange(of: current.map(Announcement.init)) { _, announcement in
             announcement?.post()
         }
-        .onChange(of: self.strip.current, initial: true) { _, current in
+        .onChange(of: current, initial: true) { _, current in
             guard current == nil else {
                 self.lastShown = current
                 return
@@ -47,7 +48,7 @@ struct ChatStatusStripView: View {
             // inside the fade made the transcript above jump up and settle back.
             Task {
                 try? await Task.sleep(for: ChatStatusStripMetrics.fadeOut)
-                guard self.strip.current == nil else { return }
+                guard self.viewModel.composerStatus == nil else { return }
                 withTransaction(Transaction(animation: nil)) { self.lastShown = nil }
             }
         }

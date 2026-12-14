@@ -1,3 +1,4 @@
+import Observation
 import OpenClawKit
 import SwiftUI
 import XCTest
@@ -6,6 +7,53 @@ import XCTest
 
 @MainActor
 final class ChatDraftNoticeTests: XCTestCase {
+    func testExpiredMessageShowsItsReasonUntilTheRestoredDraftIsSent() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "draft-notice")
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots),
+            activeAgentId: "main",
+            sessionRoutingContract: "per-sender|main|main",
+            outbox: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        await model.composerDraftSync.load?.value
+        model.setComposerPresentationActive(true)
+
+        let restored = self.expectation(description: "Expired draft restored")
+        withObservationTracking {
+            XCTAssertNil(model.composerNotice)
+        } onChange: { restored.fulfill() }
+        let queued = await store.enqueueCommand(OpenClawChatOutboxCommand(
+            id: "stale", sessionKey: "main", routingContract: OpenClawChatOutboxCommand.legacyUnboundRoutingContract,
+            text: "Review the outline", thinking: "off",
+            createdAt: Date().timeIntervalSince1970 - OpenClawChatSQLiteTranscriptCache.outboxCommandMaxAge - 60,
+            status: .queued, retryCount: 0, lastError: nil))
+        XCTAssertTrue(queued)
+        await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
+        await model.refreshHistoryAfterRun(historyRequest: model.beginHistoryRequest())
+        await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
+        await self.fulfillment(of: [restored], timeout: 5)
+
+        XCTAssertEqual(model.input, "Review the outline")
+        XCTAssertEqual(model.composerNotice, "Not sent · Queued for more than 48 hours")
+        let status = try XCTUnwrap(model.composerStatus)
+        XCTAssertEqual(status.text, model.composerNotice)
+        XCTAssertFalse(status.isWide)
+        model.statusStrip.post(.init(id: "connection", priority: 90, text: "Offline", tone: .error))
+        XCTAssertEqual(model.composerStatus?.id, "connection")
+        model.statusStrip.clear("connection")
+        XCTAssertEqual(model.composerStatus, status)
+        let send = try XCTUnwrap(model.send())
+        XCTAssertNil(model.composerStatus)
+        await send.value
+    }
+
     func testHistoryFailureReplacesDraftIdentityUntilRecovery() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let model = OpenClawChatViewModel(
@@ -40,9 +88,10 @@ final class ChatDraftNoticeTests: XCTestCase {
         let model = OpenClawChatViewModel(
             sessionKey: "draft", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
         defer { model.detachTransport() }
-        for loss in [NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ECONNRESET.rawValue)),
-                     URLError(.networkConnectionLost) as NSError]
-        {
+        for loss in [
+            NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ECONNRESET.rawValue)),
+            URLError(.networkConnectionLost) as NSError,
+        ] {
             model.reportChatLoadFailure(loss)
             XCTAssertTrue(chatErrorIsDisconnected(model.errorText ?? ""))
         }

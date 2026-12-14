@@ -188,11 +188,12 @@ struct OpenClawChatComposer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
-            self.viewModel.composerNotice.map(ChatComposerRestoredNotice.init)
             #if os(iOS)
             if let optionsPresented = self.newSessionCommandOptions {
                 ChatNewSessionSlashOption(optionsPresented: optionsPresented) { self.isFocused = false }
             }
+            #else
+            self.viewModel.composerNotice.map(ChatComposerRestoredNotice.init)
             #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
