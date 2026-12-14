@@ -109,7 +109,7 @@ type LauncherContentObserver = (content: string, sourcePath: string) => void;
 type TaskCommandEditor = (index: number, replacement: string) => string;
 type WindowsTaskReadOptions = GatewayServiceReadOptions & {
   onLauncherContent?: LauncherContentObserver;
-  onScriptCommand?: (edit: TaskCommandEditor, externalRedirection: boolean) => void;
+  onScriptCommand?: (edit: TaskCommandEditor, outputPaths: readonly string[]) => void;
   profileScope?: "registered";
   deadline?: number;
 };
@@ -416,7 +416,11 @@ async function readWindowsTaskCommand(
     let workingDirectory = "";
     let commandLine = "";
     let commandSource:
-      | { rawLine: string; line: string; spans: readonly { start: number; end: number }[] }
+      | {
+          rawLine: string;
+          spans: readonly { start: number; end: number }[];
+          outputPaths: readonly string[];
+        }
       | undefined;
     const environment: Record<string, string> = {};
     for (const [lineIndex, rawLine] of content.split(/\r?\n/).entries()) {
@@ -450,12 +454,15 @@ async function readWindowsTaskCommand(
         }
         continue;
       }
-      let spans: readonly { start: number; end: number }[] = [];
       const parsedCommand = lower.startsWith("cd /d ")
         ? line
         : stripTrailingCmdRedirections(
             line,
-            options?.onScriptCommand ? (args) => (spans = args) : undefined,
+            options?.onScriptCommand
+              ? (spans, outputPaths) => {
+                  commandSource = { rawLine, spans, outputPaths };
+                }
+              : undefined,
           );
       if (parsedCommand === null && requireEffective) {
         throw launcherParseError(lineIndex + 1, "ambiguous command");
@@ -476,9 +483,6 @@ async function readWindowsTaskCommand(
         continue;
       }
       commandLine = effectiveLine;
-      if (options?.onScriptCommand) {
-        commandSource = { rawLine, line, spans };
-      }
     }
     if (!commandLine) {
       throw new Error("Missing Scheduled Task command");
@@ -520,28 +524,25 @@ async function readWindowsTaskCommand(
       options?.onEffectiveExecutable?.(programArguments[0]);
     }
     if (commandSource && options?.onScriptCommand) {
-      const { rawLine, line, spans } = commandSource;
-      options.onScriptCommand(
-        (index, replacement) => {
-          const span = spans.filter((_, i) => rawArgs[i] !== WINDOWS_TASK_SUPERVISOR_FLAG)[index];
-          if (!span || spans.length !== rawArgs.length) {
-            throw new Error("The saved Scheduled Task entrypoint could not be located.");
-          }
-          const quoted = quoteCmdScriptArg(replacement);
-          if (quoted !== quoteCmdScriptArg(replacement, { delayedExpansion: false })) {
-            throw new Error(
-              "Choose a Git directory without an exclamation mark (!) and retry. Leave the Gateway task disabled.",
-            );
-          }
-          const offset = rawLine.length - rawLine.trimStart().length;
-          const updated =
-            rawLine.slice(0, offset + span.start) + quoted + rawLine.slice(offset + span.end);
-          return content.replace(/[^\r\n]+/gu, (candidate) =>
-            candidate === rawLine ? updated : candidate,
+      const { rawLine, spans, outputPaths } = commandSource;
+      options.onScriptCommand((index, replacement) => {
+        const span = spans.filter((_, i) => rawArgs[i] !== WINDOWS_TASK_SUPERVISOR_FLAG)[index];
+        if (!span || spans.length !== rawArgs.length) {
+          throw new Error("The saved Scheduled Task entrypoint could not be located.");
+        }
+        const quoted = quoteCmdScriptArg(replacement);
+        if (quoted !== quoteCmdScriptArg(replacement, { delayedExpansion: false })) {
+          throw new Error(
+            "Choose a Git directory without an exclamation mark (!) and retry. Leave the Gateway task disabled.",
           );
-        },
-        commandLine !== line && !/^<\s*(?:NUL|"NUL")\s*$/iu.test(line.slice(commandLine.length)),
-      );
+        }
+        const offset = rawLine.length - rawLine.trimStart().length;
+        const updated =
+          rawLine.slice(0, offset + span.start) + quoted + rawLine.slice(offset + span.end);
+        return content.replace(/[^\r\n]+/gu, (candidate) =>
+          candidate === rawLine ? updated : candidate,
+        );
+      }, outputPaths);
     }
     return {
       ...managedDefinition,

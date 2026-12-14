@@ -559,6 +559,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     EMPTY_VALUE: "",
   };
   const argv = [runtimePath, "--max-old-space-size=2048", previous, "gateway", "--port", "19437"];
+  const logTarget = "%USERPROFILE%\\.openclaw\\logs\\gateway-stdout.log";
   const content = buildTaskScript({ programArguments: argv, workingDirectory: root, environment })
     .replace(
       "@echo off\r\n",
@@ -571,7 +572,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         "",
       ].join("\r\n"),
     )
-    .replace(/< NUL\r\n$/u, '< "NUL"\r\n');
+    .replace(/< NUL\r\n$/u, `< "NUL" >> "${logTarget}" 2>&1\r\n`);
   await Promise.all([
     fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content })),
     fs.writeFile(config, savedConfig),
@@ -674,6 +675,10 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
       /outside the npm package/iu,
     );
     await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const logPath of [path.join(npm, "out.log"), "%UNKNOWN%\\out.log"]) {
+      await writeLauncher(content.replace(logTarget, logPath));
+      await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(/Gateway log path/iu);
+    }
     await writeLauncher(withState(state + path.sep));
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
     expect(JSON.parse(await fs.readFile(doctorProof, "utf8"))).toMatchObject({ state, config });

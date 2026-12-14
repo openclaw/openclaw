@@ -195,13 +195,13 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   const taskName = resolveTaskName(invokingEnv);
   const launchers = new Map<string, string>();
   let savedScript:
-    | { edit: (index: number, replacement: string) => string; externalRedirection: boolean }
+    | { edit: (index: number, replacement: string) => string; outputPaths: readonly string[] }
     | undefined;
   const command = await readScheduledTaskCommand(invokingEnv, {
     requireLoaded: true,
     onLauncherContent: (content, file) => launchers.set(file, content),
-    onScriptCommand: (edit, externalRedirection) => {
-      savedScript = { edit, externalRedirection };
+    onScriptCommand: (edit, outputPaths) => {
+      savedScript = { edit, outputPaths };
     },
   });
   if (command && !savedScript) {
@@ -260,9 +260,25 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     OPENCLAW_WINDOWS_TASK_NAME: savedEnv.OPENCLAW_WINDOWS_TASK_NAME,
     ...(resolveIsConfigReadOnly(savedEnv) ? { OPENCLAW_CONFIG_READONLY: "1" } : {}),
   };
-  for (const file of [stateDir, scope.OPENCLAW_CONFIG_PATH]) {
+  const outsideNpm = async (file: string) => {
     const resolved = await realpathViaExistingPrefix(file);
-    if (!resolved || isPathInside(npmRoot, file) || isPathInside(npmRoot, resolved)) {
+    return resolved && !isPathInside(npmRoot, file) && !isPathInside(npmRoot, resolved);
+  };
+  for (const target of savedScript?.outputPaths ?? []) {
+    const file = target.replace(/^%USERPROFILE%(?=[\\/])/iu, (key) => savedEnv.USERPROFILE ?? key);
+    if (
+      /[%!]/u.test(file) ||
+      !path.isAbsolute(file) ||
+      path.normalize(file) !== path.resolve(file) ||
+      !(await outsideNpm(file))
+    ) {
+      throw new Error(
+        "Choose an absolute Gateway log path outside the npm package and retry the switch to Git.",
+      );
+    }
+  }
+  for (const file of [stateDir, scope.OPENCLAW_CONFIG_PATH]) {
+    if (!(await outsideNpm(file))) {
       throw new Error(
         "Keep the Gateway state and configuration outside the npm package before switching to Git.",
       );
@@ -319,7 +335,6 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   if (
     !replacement ||
     !(await fs.stat(replacement)).isFile() ||
-    savedScript.externalRedirection ||
     readServiceHeapExecArgv(programArguments).join(" ") !==
       programArguments.slice(1, entryIndex).join(" ") ||
     resolveGatewayHeapNodeOptions(nodeOptions) !== nodeOptions ||

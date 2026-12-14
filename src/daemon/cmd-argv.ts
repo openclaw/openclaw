@@ -22,7 +22,10 @@ export function parseCmdScriptCommandLine(value: string): string[] {
 
 export function stripTrailingCmdRedirections(
   commandLine: string,
-  observeArgs?: (spans: readonly { start: number; end: number }[]) => void,
+  observeArgs?: (
+    spans: readonly { start: number; end: number }[],
+    outputPaths: readonly string[],
+  ) => void,
 ): string | null {
   const tokens: { start: number; end: number; redirect?: string }[] = [];
   if (/[\r\n]|(?:^|[^\\])(?:\\\\)*\\"/.test(commandLine)) {
@@ -90,9 +93,10 @@ export function stripTrailingCmdRedirections(
   const firstRedirect = tokens.findIndex((token) => token.redirect !== undefined);
   const firstToken = tokens[firstRedirect];
   if (!firstToken) {
-    observeArgs?.(tokens);
+    observeArgs?.(tokens, []);
     return commandLine;
   }
+  const outputPaths: string[] = [];
   for (let index = firstRedirect; index < tokens.length; index++) {
     const token = tokens[index];
     if (!token?.redirect) {
@@ -113,7 +117,10 @@ export function stripTrailingCmdRedirections(
     ) {
       return null;
     }
+    if (observeArgs && token.redirect !== "<" && !/^(?:NUL|"NUL")$/iu.test(value)) {
+      outputPaths.push(value.startsWith('"') ? value.slice(1, -1) : value);
+    }
   }
-  observeArgs?.(tokens.slice(0, firstRedirect));
+  observeArgs?.(tokens.slice(0, firstRedirect), outputPaths);
   return commandLine.slice(0, firstToken.start);
 }
