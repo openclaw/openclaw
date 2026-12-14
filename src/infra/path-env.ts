@@ -6,6 +6,7 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
+import { directMacosAppCliEntry } from "../daemon/macos-app-cli.js";
 import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
@@ -92,7 +93,12 @@ function resolveMiseDataDir(params: { homeDir: string; platform: NodeJS.Platform
   return path.join(params.homeDir, ".local", "share", "mise");
 }
 
-function isolateGatewayCli(existingPathParts: ReadonlySet<string>, fallbackPath: string) {
+function isolateGatewayCli(
+  existingPathParts: ReadonlySet<string>,
+  fallbackPath: string,
+  root: string,
+  siblingCli: boolean,
+) {
   try {
     const cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
       cwd: tryProcessCwd(),
@@ -101,6 +107,13 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, fallbackPath:
     if (!cli || path.dirname(cli) === path.dirname(process.execPath)) {
       return undefined;
     }
+    const entry = directMacosAppCliEntry(root, cli, process.env);
+    if (!entry && !siblingCli) {
+      return undefined;
+    }
+    const command = entry
+      ? `OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${shellEscape(process.execPath)} ${shellEscape(entry)}`
+      : 'exec "$cli"';
     const configured = os.tmpdir();
     const tmp = path.isAbsolute(configured)
       ? configured
@@ -117,7 +130,7 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, fallbackPath:
     });
     const script = `#!/bin/sh
 cli=${shellEscape(cli)}
-if [ -f "$cli" ] && [ -x "$cli" ]; then exec "$cli" "$@"; fi
+if [ -f "$cli" ] && [ -x "$cli" ]; then ${command} "$@"; fi
 PATH=${shellEscape(fallbackPath)}
 exec openclaw "$@"
 `;
@@ -234,14 +247,14 @@ export function ensureOpenClawCliOnPath() {
   }
   process.env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
 
-  const macGateway =
-    process.platform === "darwin" &&
-    isGatewayServiceEnv(process.env) &&
-    readInstallOwnerSync(resolveOpenClawPackageRootSync({ argv1: process.argv[1] }))?.owner ===
-      "macos-app";
+  const root =
+    process.platform === "darwin" && isGatewayServiceEnv(process.env)
+      ? resolveOpenClawPackageRootSync({ argv1: process.argv[1] })
+      : null;
+  const appRoot = readInstallOwnerSync(root)?.owner === "macos-app" ? root : null;
   const existing = (process.env.PATH ?? "").split(path.delimiter);
   const existingPathParts = new Set(
-    macGateway ? existing.filter(Boolean) : normalizeStringEntries(existing),
+    appRoot ? existing.filter(Boolean) : normalizeStringEntries(existing),
   );
   const { prepend, append, siblingCli } = candidateBinDirs(existingPathParts);
   if (prepend.length === 0 && append.length === 0) {
@@ -249,12 +262,12 @@ export function ensureOpenClawCliOnPath() {
   }
 
   const merged = uniqueStrings([
-    ...(macGateway ? prepend : normalizeStringEntries(prepend)),
+    ...(appRoot ? prepend : normalizeStringEntries(prepend)),
     ...existingPathParts,
     ...normalizeStringEntries(append),
   ]).join(path.delimiter);
   if (merged) {
-    const cliDir = macGateway && siblingCli && isolateGatewayCli(existingPathParts, merged);
+    const cliDir = appRoot && isolateGatewayCli(existingPathParts, merged, appRoot, siblingCli);
     process.env.PATH = cliDir ? `${cliDir}${path.delimiter}${merged}` : merged;
   }
 }
