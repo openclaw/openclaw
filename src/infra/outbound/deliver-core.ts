@@ -592,7 +592,7 @@ export async function deliverOutboundPayloadsCore(
             unit.caption && delivery.receipt?.parts.some((part) => part.kind === "text")
               ? delivery.receipt
               : undefined;
-          const progress = compound ? results.slice(resultIndex) : undefined;
+          const progress = compound ? results.slice(resultIndex).concat(delivery) : undefined;
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
           if (mediaResults && mediaPlacement) {

@@ -3,7 +3,7 @@ import { createMessageReceiptFromOutboundResults } from "../../channels/message/
 import { resolveMediaReceipt } from "./delivery-media-results.js";
 import { captureDeliveryPlacementEvidence } from "./delivery-placement-evidence.js";
 
-it.each(["group", "singleton", "missing room", "compound progress"])(
+it.each(["group", "singleton", "missing room", "compound progress", "conflict"])(
   "separates each file and caption page (%s)",
   (mode) => {
     const singleton = mode === "singleton";
@@ -12,7 +12,10 @@ it.each(["group", "singleton", "missing room", "compound progress"])(
       messageId: "photo",
       ...(mode === "missing room" ? {} : { roomId: "A" }),
     };
-    const results = [photo, { messageId: "page1", roomId: "B" }, { messageId: "page2" }];
+    const conflict = mode === "conflict";
+    const results = conflict
+      ? [{ ...photo, roomId: "B" }]
+      : [photo, { messageId: "page1", roomId: "B" }, { messageId: "page2" }];
     const receipt = createMessageReceiptFromOutboundResults({ results, kind: "text" });
     receipt.parts[0]!.kind = "media";
     const placement = captureDeliveryPlacementEvidence({ ...photo, receipt });
@@ -26,8 +29,8 @@ it.each(["group", "singleton", "missing room", "compound progress"])(
       fileCount: singleton ? 1 : 2,
     });
     expect(plan).toMatchObject({
-      media: [mode === "missing room" ? "rejected" : { targets: ["A"] }],
-      captionPages: [{ targets: ["B"] }, "unknown"],
+      media: [conflict || mode === "missing room" ? "rejected" : { targets: ["A"] }],
+      captionPages: conflict ? undefined : [{ targets: ["B"] }, "unknown"],
     });
   },
 );

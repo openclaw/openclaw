@@ -24,6 +24,10 @@ export const mediaResultsByOutcome = new WeakMap<
   RoutedDeliveryEvidence
 >();
 
+export function hasConflictingMediaPlacement(placement: DeliveryPlacementEvidence) {
+  return placement.invalid || placement.targets.length > 1 || placement.threads.length > 1;
+}
+
 export function resolveMediaReceipt(params: {
   channel: OutboundDeliveryResult["channel"];
   receipt: MessageReceipt;
@@ -61,7 +65,7 @@ export function resolveMediaReceipt(params: {
     ...(receipt.raw ?? []),
     ...(receipt.sourceResults ?? []),
   ];
-  const seen = new Set<MessageReceipt>();
+  const seen = new Set<MessageReceipt>([receipt]);
   for (const { receipt: nested, ...result } of sources) {
     if (nested && !seen.has(nested)) {
       seen.add(nested);
@@ -112,19 +116,14 @@ export function resolveMediaReceipt(params: {
       },
     });
     const local = recorder.snapshot(threadId);
-    return local.invalid ||
-      local.targets.length > 1 ||
-      local.threads.length > 1 ||
+    return hasConflictingMediaPlacement(local) ||
       (placement.targets.length > 0 && !local.targets.length) ||
       (placement.threads.length > 0 && !local.threads.length)
       ? "unknown"
       : local;
   };
   const captionPages = pages.length ? pages.map(observe) : undefined;
-  if (
-    (!placement.targets.length && !placement.threads.length) ||
-    (accepted === 1 && !pages.length)
-  ) {
+  if (!placement.targets.length && !placement.threads.length) {
     return { media: Array.from({ length: accepted }, () => placement), captionPages };
   }
   const files = receipt.parts.filter((part) => part.kind === "media");

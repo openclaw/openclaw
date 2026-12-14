@@ -109,6 +109,7 @@ describe("prepared reply routing", () => {
     "held",
     "connect",
     "progress",
+    "conflicting progress",
     "caption",
   ])("recovers only the unsent attachments after a partial send (%s)", async (mode) => {
     const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
@@ -140,11 +141,11 @@ describe("prepared reply routing", () => {
                   syscall: "connect",
                 });
               }
-              if (mode === "progress") {
+              if (mode === "progress" || mode === "conflicting progress") {
                 const result = { channel: "matrix", messageId: "second" };
                 const progress = { ...result, raw: [{ roomId: "!other:example.invalid" }] };
                 await onDeliveryResult?.(progress);
-                return result;
+                return mode === "conflicting progress" ? { ...result, roomId: room.to } : result;
               }
               if (mode === "other room") {
                 return {
@@ -182,7 +183,12 @@ describe("prepared reply routing", () => {
       mode === "permanent" ? ["rejected", undefined] : mediaUrls.slice(1).map(() => undefined);
     expect(delivery).toMatchObject({
       route: room,
-      mediaRoutes: mode === "caption" ? [] : [room, ...remaining],
+      mediaRoutes:
+        mode === "caption"
+          ? []
+          : mode === "conflicting progress"
+            ? [room, "rejected"]
+            : [room, ...remaining],
     });
   });
 
@@ -445,18 +451,20 @@ describe("prepared reply routing", () => {
     "prefix elsewhere",
     "photo elsewhere",
     "returned receipt",
+    "conflicting receipt",
     "text only",
   ])("credits the recipient of each accepted part with %s", async (mode) => {
     const other = "!other:example.invalid";
+    const conflicting = mode === "conflicting receipt";
     const photo = {
       channel: "matrix",
       messageId: "photo",
-      roomId: mode === "photo elsewhere" ? other : room.to,
+      roomId: conflicting || mode === "photo elsewhere" ? other : room.to,
     };
     const caption = {
       channel: "matrix",
       messageId: "caption",
-      roomId: mode === "photo elsewhere" ? room.to : other,
+      roomId: conflicting || mode === "photo elsewhere" ? room.to : other,
     };
     const textOnly = mode === "text only";
     const results = textOnly
@@ -478,14 +486,14 @@ describe("prepared reply routing", () => {
       });
     fixtures.register({
       deliveryMode: "direct",
-      sendPayloadGroupsMedia: mode !== "returned receipt",
+      sendPayloadGroupsMedia: mode !== "returned receipt" && !conflicting,
       deliveryCapabilities: { durableFinal: { payload: true } },
       sendText: async () => caption,
       sendMedia: async ({ mediaUrl }) => {
         if (mediaUrl?.endsWith("/b.png")) {
           throw refused();
         }
-        return { ...photo, receipt };
+        return { ...photo, receipt, roomId: conflicting ? room.to : photo.roomId };
       },
       sendPayload: async ({ onDeliveryResult }) => {
         if (mode !== "receipt only") {
@@ -514,8 +522,14 @@ describe("prepared reply routing", () => {
     expect(result.ok).toBe(false);
     expect(delivered).toHaveBeenCalledExactlyOnceWith({
       status: "pending",
-      route: textOnly || mode === "receipt only" || mode === "photo elsewhere" ? room : undefined,
-      mediaRoutes: [textOnly || mode === "photo elsewhere" ? undefined : room, undefined],
+      route:
+        conflicting || textOnly || mode === "receipt only" || mode === "photo elsewhere"
+          ? room
+          : undefined,
+      mediaRoutes: [
+        conflicting ? "rejected" : textOnly || mode === "photo elsewhere" ? undefined : room,
+        undefined,
+      ],
     });
   });
 
