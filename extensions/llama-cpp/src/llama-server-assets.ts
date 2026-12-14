@@ -5,7 +5,6 @@ import { resolveLlamaCppDataDir } from "./defaults.js";
 export const CUSTOM_LLAMA_SERVER_GUIDE =
   "https://docs.openclaw.ai/plugins/llama-cpp#use-your-own-llama-server-build";
 
-// The binary build named by the upstream v1.1.0 stable release.
 export const LLAMA_SERVER_RELEASE = "b12774";
 export const LLAMA_SERVER_BUILD = 12_774;
 export const LLAMA_SERVER_COMMIT = "171527522610996f5f0acf12334e185156ca8f44";
@@ -54,11 +53,6 @@ const CUDA_ARCHIVE_LIMITS = {
   maxEntryBytes: 580 * MEBIBYTE,
 };
 
-// llama.cpp's Windows release binaries dynamically link the Visual C++ runtime.
-// Keep the current supported runtime app-local because managed llama-server runs
-// outside any MSIX package graph, including Store-installed OpenClaw. The pinned
-// Burn container metadata selects only the imported runtime DLLs from Microsoft's
-// signed 14.51.36247 redistributable bundles.
 const WINDOWS_X64_VC_RUNTIME = {
   archive: "vc-redist",
   name: "VC_redist.x64.exe",
@@ -90,8 +84,6 @@ const WINDOWS_ARM64_VC_RUNTIME = {
   ],
 } as const satisfies WindowsVcRuntimeDependency;
 
-// These basenames are authenticated by the adjacent release checksum. Archive-provided
-// links are ignored; update this manifest together with each pinned llama.cpp release.
 const MACOS_ALIASES = [
   ["libggml-rpc.1.1.1.dylib", ["libggml-rpc.1.dylib", "libggml-rpc.dylib"]],
   ["libllama.1.1.0.dylib", ["libllama.1.dylib", "libllama.dylib"]],
@@ -166,6 +158,36 @@ const LLAMA_SERVER_ASSETS: LlamaServerAsset[] = [
     regularFileAliases: LINUX_ALIASES,
   },
   {
+    platform: "linux",
+    arch: "x64",
+    backend: "cuda",
+    archive: "tar.gz",
+    archiveRoot: `llama-${LLAMA_SERVER_RELEASE}`,
+    name: `llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+    sha256: "0b21de91989e04e7cca05a320b1c075046ce427b59256ba51038df61e52bd5fe",
+    sizeBytes: 220_356_732,
+    executable: "llama-server",
+    regularFileAliases: LINUX_ALIASES,
+    limits: CUDA_ARCHIVE_LIMITS,
+    dependencies: [
+      {
+        archive: "tar.gz",
+        archiveRoot: `cudart-llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-cuda-12.8-x64`,
+        name: `cudart-llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+        sha256: "b8fd3ce0bf1a3f437bcd2b2df81e635828d58f3c9f0606faddbe813d56589590",
+        sizeBytes: 594_377_009,
+        regularFileAliases: [],
+        files: ["libcublas.so.12", "libcublasLt.so.12", "libcudart.so.12"],
+        limits: {
+          maxArchiveBytes: 600 * MEBIBYTE,
+          maxExtractedBytes: 850 * MEBIBYTE,
+          maxEntryBytes: 720 * MEBIBYTE,
+          maxEntries: 4,
+        },
+      },
+    ],
+  },
+  {
     platform: "win32",
     arch: "x64",
     backend: "cuda",
@@ -176,7 +198,6 @@ const LLAMA_SERVER_ASSETS: LlamaServerAsset[] = [
     sizeBytes: 357_985_904,
     executable: "llama-server.exe",
     regularFileAliases: [],
-    // b12774 expands to 797 MiB, including a 733 MiB ggml-cuda.dll.
     limits: {
       ...CUDA_ARCHIVE_LIMITS,
       maxExtractedBytes: 800 * MEBIBYTE,
@@ -229,12 +250,19 @@ export function selectLlamaServerAsset(
   arch: string = process.arch,
   acceleration?:
     | { kind: "cpu" | "metal" }
-    | { kind: "cuda"; devices: readonly { driverVersion: string; computeCapability?: number }[] },
+    | {
+        kind: "cuda";
+        devices: readonly { driverVersion: string; computeCapability?: number }[];
+        speedUp?: boolean;
+      },
 ): LlamaServerAsset {
   const backend =
     acceleration?.kind ?? (platform === "darwin" && arch === "arm64" ? "metal" : "cpu");
   if (backend === "cuda" && acceleration?.kind === "cuda") {
-    if (platform !== "win32" || arch !== "x64") {
+    if (
+      (platform !== "win32" && !(platform === "linux" && acceleration.speedUp)) ||
+      arch !== "x64"
+    ) {
       throw new Error(
         `Setup can't use your NVIDIA graphics card on this computer, so models will run on the CPU, which is slower. To use the graphics card, set up your own llama.cpp server. Learn more: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
@@ -248,20 +276,21 @@ export function selectLlamaServerAsset(
         `Your NVIDIA graphics card is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, set up your own llama.cpp server. Learn more: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
-    // The upstream build uses CUDA 12.4 Update 1 with PTX. Require its full driver
-    // level: CUDA minor-version compatibility does not guarantee PTX JIT support.
+    const driverMajor = platform === "linux" ? 570 : 551;
+    const driverMinor = platform === "linux" ? 26 : 78;
     const driverSupported =
       acceleration.devices.length > 0 &&
       acceleration.devices.every((device) => {
         const version = /^(\d+)\.(\d+)(?:\.\d+)?$/u.exec(device.driverVersion);
         return (
           version &&
-          (Number(version[1]) > 551 || (Number(version[1]) === 551 && Number(version[2]) >= 78))
+          (Number(version[1]) > driverMajor ||
+            (Number(version[1]) === driverMajor && Number(version[2]) >= driverMinor))
         );
       });
     if (!driverSupported) {
       throw new Error(
-        "Your NVIDIA driver is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, update to NVIDIA driver 551.78 or newer, then run setup again.",
+        `Your NVIDIA driver is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, update to NVIDIA driver ${driverMajor}.${driverMinor} or newer, then run setup again.`,
       );
     }
   }
@@ -285,7 +314,7 @@ export function resolveManagedLlamaServerPaths(asset = selectLlamaServerAsset())
   const installDir = path.join(
     resolveLlamaCppDataDir(),
     LLAMA_SERVER_RELEASE,
-    `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? "-cuda-12.4" : ""}`,
+    `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? (asset.platform === "linux" ? "-cuda-12.8" : "-cuda-12.4") : ""}`,
   );
   return {
     installDir,
@@ -299,7 +328,6 @@ export function findManagedLlamaServerAsset(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
 ): LlamaServerAsset | undefined {
-  // Recover only this host's pinned installation, including its selected backend.
   return LLAMA_SERVER_ASSETS.find(
     (asset) =>
       asset.platform === platform &&

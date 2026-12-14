@@ -98,7 +98,6 @@ describe("reply reset with a native session worktree", () => {
         sessionRoot: native.path,
       });
       expect(retained?.projectId).toBe(selection?.id);
-      // Consume the committed row exactly as the next local run and worker placement do.
       expect(
         resolveIngressWorkspaceOverrideForSessionRun({
           spawnedBy: retained?.spawnedBy,

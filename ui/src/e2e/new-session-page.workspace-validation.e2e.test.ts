@@ -134,7 +134,6 @@ async function chooseCustomFolder(page: Page, gateway: MockGateway) {
 async function disconnectGateway(page: Page, gateway: MockGateway) {
   await pauseVirtualClock(page);
   await gateway.setOnline(false);
-  // Show the offline status after its grace window and start the first retry socket.
   await page.clock.fastForward(2_000);
   await waitForControlUiGatewayReconnecting(page);
 }
@@ -147,7 +146,6 @@ async function reconnectForBranchRediscovery(page: Page, gateway: MockGateway) {
 }
 
 async function resumeGateway(page: Page, gateway: MockGateway) {
-  // Disconnect advanced the retry; taking the mock online opens its waiting socket.
   await gateway.setOnline(true);
   await page.clock.resume();
   await waitForControlUiGatewayReady(page);
@@ -627,8 +625,6 @@ suite.define(() => {
       await whereTrigger.click();
       await whereSelect.getByRole("button", { name: "Old device" }).click();
 
-      // Keep an old-client browser request in flight. Replacement must close
-      // its menu and prevent its eventual completion from reviving old state.
       await gateway.deferNext("fs.listDir");
       await projectTrigger.click();
       await projectSelect.getByRole("button", { name: "Browse folders" }).click();
@@ -724,7 +720,6 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.create");
           if (hydration === "during chat preparation") {
             await gateway.resolveDeferred("sessions.create");
-            // The provisional route cannot adopt selection while its preview module is blocked.
             await expect
               .poll(() =>
                 evaluateControlUiContext(page, (context) => context.gateway.snapshot.sessionKey),
@@ -791,7 +786,6 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
         } else {
           await disconnectGateway(page, gateway);
-          // Transport loss keeps the submitted display while execution waits for reconnection.
           expect(await page.getByText(submittedMessage, { exact: true }).isVisible()).toBe(true);
           await expect
             .poll(() => page.locator(".chat-working-indicator").textContent())
@@ -864,8 +858,6 @@ suite.define(() => {
           await expectInput(messageInput(page), "do not duplicate this task");
           expect(await startButton(page).isDisabled()).toBe(true);
         } else {
-          // A different principal gets a fresh draft, not the previous owner's
-          // private text or frozen startup controller (including its error).
           await expectInput(messageInput(page), "");
           expect(await warning.isVisible()).toBe(false);
           expect(

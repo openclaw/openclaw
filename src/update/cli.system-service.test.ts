@@ -44,8 +44,6 @@ const native = vi.hoisted(() => ({
   root: "",
   engine: ">=24.0.0",
 }));
-// Native service inspection and package replacement have independent owner tests.
-// Exercise the real CLI branch; the forbidden state boundary throws on the base.
 vi.mock("../infra/postgres-sync/pool.js", async (original) => ({
   ...(await original<typeof import("../infra/postgres-sync/pool.js")>()),
   preparePostgresPoolForUpdate: async () => {
@@ -179,7 +177,6 @@ beforeEach(async () => {
   }));
   native.metadata.mockResolvedValue({ version: "2026.11.29", nodeEngine: ">=24.0.0" });
   native.probe.mockResolvedValue({ code: 0, stdout: "v24.22.1\n", stderr: "" });
-  // The swap owner runs the post-install step while it holds the previous package.
   native.install.mockImplementation(
     async ({ postVerifyStep }: { postVerifyStep?: PackagePostInstallVerifier }) => {
       const manifest = path.join(native.root, "package.json");
@@ -214,7 +211,6 @@ beforeEach(async () => {
     stdout: "ActiveState=active\nMainPID=4242\nNRestarts=0\n",
     stderr: "",
   });
-  // The unit's Gateway (MainPID 4242) listens on a real loopback port and reports startup.
   native.gatewayStarted = true;
   gateway = http.createServer((req, res) =>
     res.end(
@@ -381,7 +377,6 @@ it("refuses a root update before state work for an unrecognized other-account la
         `sudo systemctl stop ${mismatch.mismatch.unitName} && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home.home, "prefix")} openclaw@2026.12.1-beta.2 --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed ${mismatch.mismatch.unitName} || true) && sudo systemctl start ${mismatch.mismatch.unitName}`,
       ),
     );
-    // Load the executable only after argv and its process-exit boundary are isolated.
     await captureCliUncaughtExceptionListener(() => import("../index.js"));
     expect(finalization).toHaveBeenCalledOnce();
     await finalization.mock.calls[0]![0].onError(refusal);
@@ -471,7 +466,6 @@ it("does not inspect activity until the blocking systemctl restart completes", a
 });
 
 it("restores the previous package when the new build does not stay up", async () => {
-  // The first start crash-loops; systemd restarts it under a new MainPID.
   native.unit
     .mockResolvedValueOnce({
       code: 0,

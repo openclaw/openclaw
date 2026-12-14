@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
 import {
   createServer,
@@ -50,13 +50,11 @@ import {
   deliveryQueueDiagnostics,
   rethrowWithDeliveryDiagnostics,
 } from "./delivery-diagnostics.test-support.js";
-import { listenLoopback } from "./gateway-recovery.test-support.js";
+import { listenLoopback, messageText } from "./gateway-recovery.test-support.js";
 
 const MODEL = "mock-openai/progress-fixture";
 const FINAL_MARKER = "TOOL-PROGRESS-FINAL";
 const HEADLINE = "Checking the requested work";
-// Draft progress uses compact tool rows; the Slack Block Kit card uses plain
-// "Exec — detail" rows; native Slack uses task_update chunks.
 const toolRow = /\b(?:Exec|Bash)\b/u;
 const slackCardToolRow = /\b(?:Exec|Bash) — /u;
 const nativeToolTitle = /^(?:Exec|Bash)\b/u;
@@ -255,9 +253,6 @@ function readChunks(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(parsed) ? parsed.map(asRecord) : [];
 }
 
-// Crabline owns ingress, auth, channel metadata and history. Its released local
-// servers lack native Slack streams and normal Discord edits, so this fixture
-// completes those HTTP contracts without replacing the channel or SDK runtime.
 async function startPresentationApi(
   adapter: CrablineAdapter,
   writes: WireWrite[],
@@ -266,10 +261,12 @@ async function startPresentationApi(
     rejectStop = false,
     clearOrigin,
     unidentifiedFinalMarker,
+    onAccepted,
   }: {
     rejectStop?: boolean;
     clearOrigin?: () => Promise<void>;
     unidentifiedFinalMarker?: string;
+    onAccepted?: (write: WireWrite) => void;
   } = {},
 ) {
   const manifest = adapter.manifest;
@@ -281,7 +278,6 @@ async function startPresentationApi(
       const body = parseBody(raw);
       const route = request.url ?? "/";
       const method = request.method ?? "GET";
-      // Tokens are synthetic, but evidence never needs authentication fields.
       const { token: _token, ...visibleBody } = body;
       const wire: WireWrite = { method, route, body: visibleBody };
       writes.push(wire);
@@ -291,6 +287,7 @@ async function startPresentationApi(
           id,
           text: (readStringValue(message?.text ?? message?.content) ?? "").slice(0, 250),
         };
+        response.once("finish", () => onAccepted?.(wire));
       };
       const reply = (result: unknown, status = 200) => {
         response.writeHead(status, { "content-type": "application/json" });
@@ -303,8 +300,6 @@ async function startPresentationApi(
             ? body.ts
             : `1800000000.${String(++nextMessage).padStart(6, "0")}`;
         if (["chat.startStream", "chat.appendStream", "chat.stopStream"].includes(operation)) {
-          // The admitted final waits for this progress stream to start, so route
-          // loss here is deterministic without changing the agent's tool call.
           if (rejectStop && operation === "chat.startStream") {
             await clearOrigin?.();
           }
@@ -402,8 +397,6 @@ async function startPresentationApi(
             unidentifiedFinalMarker &&
             (readStringValue(body.content) ?? "").includes(unidentifiedFinalMarker)
           ) {
-            // Preserve the accepted platform message, but lose its response identity.
-            // Discord's real adapter must report ambiguity, never policy cancellation.
             const { id: _id, ...unidentified } = result;
             responseText = JSON.stringify(unidentified);
             wire.identityOmitted = true;
@@ -568,7 +561,6 @@ function progressConfig(
       ...(channel === "slack" ? { style: compact ? ("compact" as const) : ("card" as const) } : {}),
     },
   };
-  // mutateConfig receives this fixture's own config; preserve unrelated fields.
   const agents = (config.agents ??= {});
   const model = { primary: MODEL, fallbacks: [] };
   agents.defaults = { ...agents.defaults, model };
@@ -587,7 +579,6 @@ function progressConfig(
       streaming: { ...streaming, nativeTransport: native },
     };
   } else {
-    // The first Crabline guild join must not create a separate welcome turn.
     channels.discord = {
       ...channels.discord,
       joinIntro: false,
@@ -669,7 +660,6 @@ async function startTablePresentationFixture(
   const mutationPluginDir = path.join(directory, mutationPluginId);
   if (rejectStop) {
     await writePluginManifest(mutationPluginDir, mutationPluginId);
-    // Mutate through the running Gateway so its session owner publishes the route loss.
     await fs.writeFile(
       path.join(mutationPluginDir, "index.mjs"),
       `import { applySessionEntryPatch, getSessionEntryAsync, listSessionEntriesAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -746,7 +736,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
   let sharedSlackCaseIndex = 0;
 
   afterAll(async () => {
-    // The identical Slack cases run last; startup and every acquired owner stay joined through teardown.
     await Promise.allSettled(sharedSlackFixture ? [sharedSlackFixture] : []);
     await runQaGatewayFixture(async () => {}, ...sharedSlackCleanups.splice(0).toReversed());
   });
@@ -769,11 +758,10 @@ describe("channel progress presentation through an isolated Gateway", () => {
         directory,
       );
       const requests: Array<Record<string, unknown>> = [];
-      let currentCase = "control";
-      let leading = false;
       let previewOffset = 0;
       let nextControlTs: string | undefined;
-      let releaseLeading: (() => void) | undefined;
+      let leadingResponse: PromiseWithResolvers<void> | undefined;
+      const inputMarker = /^FIRST-INPUT\[([a-z-]+)\]:/mu;
       const channelId = dm ? "D12345678" : "C12345678";
       const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
         const body = parseBody(raw);
@@ -800,25 +788,26 @@ describe("channel progress presentation through an isolated Gateway", () => {
           return;
         }
         const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
+        let label: string | undefined;
+        const sourceIndex = messages.findLastIndex((message) => {
+          if (message.role !== "user") {
+            return false;
+          }
+          label = messageText(message).match(inputMarker)?.[1];
+          return label !== undefined;
+        });
+        if (!label) {
+          throw new Error("missing Slack fixture input marker");
+        }
         const toolResults = messages
-          .slice(messages.findLastIndex((message) => message.role === "user") + 1)
+          .slice(sourceIndex + 1)
           .filter((message) => message.role === "tool");
-        const latestInput = JSON.stringify(
-          messages.findLast((message) => message.role === "user")?.content,
-        );
-        const label = leading
-          ? "leading"
-          : latestInput?.includes("FIRST-NEXT-CONTROL")
-            ? "next-control"
-            : currentCase;
         const toolNames = Array.isArray(body.tools)
           ? body.tools.map((tool) => asRecord(asRecord(tool).function).name)
           : [];
         requests.push({ case: label, toolNames, toolResults });
-        if (leading) {
-          await new Promise<void>((resolve) => {
-            releaseLeading = resolve;
-          });
+        if (label === "leading") {
+          await leadingResponse?.promise;
         }
         const needsAck = label !== "control" && label !== "next-control" && label !== "leading";
         const sendProgressTool = compact && needsAck && toolResults.length === 0;
@@ -915,6 +904,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
           return configured;
         },
       });
+      cleanups.push(async () => leadingResponse?.resolve());
       await waitForChannel(gateway, "slack", ["running"]);
       const observations: Array<Record<string, unknown>> = [];
       for (const label of [
@@ -923,20 +913,22 @@ describe("channel progress presentation through an isolated Gateway", () => {
         "thread",
         ...(queued ? ["duplicate", "duplicate-top"] : []),
       ]) {
-        currentCase = label;
         previewOffset = writes.length;
         if (queued) {
-          leading = true;
+          leadingResponse = Promise.withResolvers<void>();
+          const requestOffset = requests.length;
           const first = await injectProviderMessage(
             adapter,
-            "FIRST-SLOW: wait for the next request.",
+            "FIRST-INPUT[leading]: wait for the next request.",
             channelId,
           );
           const firstEvent = asRecord(await first.json()).event;
           asRecord(asRecord(firstEvent).event).channel_type = "im";
           await deliverSlackEvent(adapter, gateway, firstEvent);
-          await waitForFact(() => Boolean(releaseLeading), "slow turn awaiting provider response");
-          leading = false;
+          await waitForFact(
+            () => requests.slice(requestOffset).some((request) => request.case === "leading"),
+            "slow turn awaiting provider response",
+          );
         }
         const offset = writes.length;
         const controlRoot = asRecord(
@@ -945,8 +937,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
         const injected = await injectProviderMessage(
           adapter,
           label === "control"
-            ? "FIRST-CONTROL: give a final answer without tools."
-            : "FIRST-ACK-CASE: send a progress acknowledgement using message final false, then give the final answer.",
+            ? "FIRST-INPUT[control]: give a final answer without tools."
+            : `FIRST-INPUT[${label}]: send a progress acknowledgement using message final false, then give the final answer.`,
           channelId,
           label === "thread" ? String(controlRoot) : undefined,
         );
@@ -984,7 +976,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
             if (label === "ack") {
               const next = await injectProviderMessage(
                 adapter,
-                "FIRST-NEXT-CONTROL: give a final answer without tools.",
+                "FIRST-INPUT[next-control]: give a final answer without tools.",
                 channelId,
               );
               const nextEvent = asRecord(await next.json()).event;
@@ -1006,8 +998,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
             expect(requests.at(-1)?.case).toBe("leading");
             observations.push({ queuedWhileProviderHeld: label, inbound: event });
           } finally {
-            releaseLeading?.();
-            releaseLeading = undefined;
+            leadingResponse?.resolve();
+            leadingResponse = undefined;
           }
         }
         await waitForFact(
@@ -1030,7 +1022,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
                 .some(
                   (write) =>
                     write.route.endsWith("chat.postMessage") &&
-                    write.body.text === "FIRST-FINAL-next-control",
+                    write.body.text === "FIRST-FINAL-next-control" &&
+                    Boolean(write.accepted),
                 ),
             "second queued input final",
           );
@@ -1104,7 +1097,8 @@ describe("channel progress presentation through an isolated Gateway", () => {
         const nextFinal = (ack.wire as WireWrite[]).find(
           (write) =>
             write.route.endsWith("chat.postMessage") &&
-            write.body.text === "FIRST-FINAL-next-control",
+            write.body.text === "FIRST-FINAL-next-control" &&
+            Boolean(write.accepted),
         );
         expect(nextFinal?.body.thread_ts).toBe(nextControlTs);
         const duplicate = observations.find((row) => row.case === "duplicate" && row.posts)!;
@@ -1126,6 +1120,155 @@ describe("channel progress presentation through an isolated Gateway", () => {
     },
     180_000,
   );
+
+  it("posts the final outside a partial preview thread after a message-tool acknowledgement", async () => {
+    const directory = await createDirectory("slack-partial-preack-", cleanups);
+    const accepted = new EventEmitter();
+    const previewText =
+      "PREACK-MODEL-TEXT: I am checking the requested work before acknowledgement.";
+    const ackText = "PREACK-TOOL-ACK";
+    const finalText = "PREACK-ORDINARY-FINAL";
+    let toolReceipt: Record<string, unknown> | undefined;
+    const { writes, adapter, api } = await createPresentationTransport(
+      "slack",
+      cleanups,
+      directory,
+      {
+        onAccepted: (write) => {
+          if (write.accepted?.text === previewText) {
+            accepted.emit("preview", write);
+          }
+        },
+      },
+    );
+    const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
+      if (!request.url?.endsWith("/chat/completions")) {
+        response.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+        return;
+      }
+      const body = parseBody(raw);
+      const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
+      const toolResults = messages.filter((message) => message.role === "tool");
+      const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) =>
+        `data: ${JSON.stringify({
+          id: `chatcmpl-preack-${toolResults.length}`,
+          object: "chat.completion.chunk",
+          model: "progress-fixture",
+          choices: [{ index: 0, delta, finish_reason }],
+        })}\n\n`;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (toolResults.length === 0) {
+        const previewAccepted = once(accepted, "preview", { signal: AbortSignal.timeout(30_000) });
+        response.write(chunk({ role: "assistant", content: previewText }));
+        await previewAccepted;
+        response.end(
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "preack-message-tool",
+                type: "function",
+                function: {
+                  name: "message",
+                  arguments: JSON.stringify({
+                    action: "send",
+                    channel: "slack",
+                    target: "channel:D12345678",
+                    message: ackText,
+                    final: false,
+                  }),
+                },
+              },
+            ],
+          }) +
+            chunk({}, "tool_calls") +
+            "data: [DONE]\n\n",
+        );
+        return;
+      }
+      toolReceipt = parseBody(messageText(toolResults[0]!));
+      response.end(
+        chunk({ role: "assistant", content: finalText }) + chunk({}, "stop") + "data: [DONE]\n\n",
+      );
+    });
+    const owner = createQaGatewayChild();
+    cleanups.push(() => stopQaGatewayFixture(owner));
+    const gateway = await owner.start({
+      ...presentationGatewayOptions(adapter, api, providerBaseUrl),
+      mutateConfig: (config) => {
+        const configured = progressConfig(config, "slack", false, true);
+        const slack = configured.channels!.slack!;
+        slack.replyToMode = "first";
+        slack.replyToModeByChatType = { direct: "first" };
+        slack.streaming = { mode: "partial", nativeTransport: false };
+        slack.dmPolicy = "open";
+        slack.allowFrom = ["*"];
+        slack.joinIntro = false;
+        const qa = configured.agents!.entries!.qa!;
+        delete qa.identity;
+        qa.tools = { ...qa.tools, alsoAllow: [...(qa.tools?.alsoAllow ?? []), "message"] };
+        const provider = configured.models!.providers!["mock-openai"]!;
+        provider.api = "openai-completions";
+        for (const model of provider.models) {
+          model.api = "openai-completions";
+          model.reasoning = false;
+        }
+        return configured;
+      },
+    });
+    await waitForChannel(gateway, "slack", ["running"]);
+    const injected = await injectProviderMessage(
+      adapter,
+      "Show your model-text preamble, then use message(action=send, final=false) for a brief acknowledgement, then return a distinct ordinary final answer.",
+      "D12345678",
+    );
+    const event = asRecord(await injected.json()).event;
+    const inbound = asRecord(asRecord(event).event);
+    inbound.channel_type = "im";
+    await deliverSlackEvent(adapter, gateway, event);
+    await waitForFact(
+      () => writes.some((write) => write.accepted?.text === finalText),
+      "accepted distinct ordinary final",
+    );
+    await waitForFact(async () => {
+      const sessions = await listSessions(gateway);
+      return sessions.length > 0 && sessions.every((session) => session.hasActiveRun === false);
+    }, "partial preack turn settlement");
+    console.log(
+      "SLACK-PARTIAL-PREACK-PROOF " +
+        JSON.stringify({
+          event,
+          toolReceipt,
+          writes,
+          remainingMessages: [...api.messages.entries()],
+        }),
+    );
+    const preview = writes.find((write) => write.accepted?.text === previewText);
+    const ack = writes.find(
+      (write) => write.route === "/api/chat.postMessage" && write.accepted?.text === ackText,
+    );
+    expect(preview).toBeDefined();
+    expect(ack).toBeDefined();
+    expect(writes.indexOf(preview!)).toBeLessThan(writes.indexOf(ack!));
+    expect(preview?.body.thread_ts).toBe(inbound.ts);
+    expect(ack?.body.thread_ts).toBe(inbound.ts);
+    expect(toolReceipt).toMatchObject({
+      deliveryStatus: "sent",
+      result: {
+        receipt: {
+          primaryPlatformMessageId: ack?.accepted?.id,
+          threadId: inbound.ts,
+        },
+      },
+    });
+    const finals = [...api.messages.values()].filter((message) => message.text === finalText);
+    expect(finals).toHaveLength(1);
+    const finalCreation = writes.find(
+      (write) => write.route === "/api/chat.postMessage" && write.accepted?.id === finals[0]!.ts,
+    );
+    expect(finalCreation).toBeDefined();
+    expect(finalCreation?.body.thread_ts).toBeUndefined();
+  }, 150_000);
 
   it("retires unphased Slack previews across tool-only assistant messages", async () => {
     const directory = await createDirectory("slack-preview-", cleanups);
@@ -1226,14 +1369,12 @@ describe("channel progress presentation through an isolated Gateway", () => {
     const remainingMessages = [...api.messages.values()].map((message) => message.text);
     expect(remainingMessages).toEqual([finalText]);
     const modelRequests = (await fs.readFile(requestLog, "utf8")).trim().split("\n").map(parseBody);
-    // The shared provider log also records requests outside Chat Completions.
     const chats = modelRequests.flatMap((request) =>
       Array.isArray(request.messages) ? [request.messages.map(asRecord)] : [],
     );
     const toolResultCounts = chats.map(
       (messages) => messages.filter((message) => message.role === "tool").length,
     );
-    // A direct tool turn ends at its answer: no hidden completion check, no repeated tool.
     expect(toolResultCounts).toEqual([0, 1, 2]);
     expect(chats.at(-1)?.at(-1)?.role).toBe("tool");
   }, 120_000);
@@ -1288,8 +1429,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
             return [];
           }
         });
-    // The shared terminal fixture intentionally requests a direct fallback.
-    // Supply a visible model final over HTTP to exercise automatic-final receipts.
     const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
       const body = parseBody(raw);
       const turn = resolveMockSubagentTurn(normalizeResponsesInput(body.input));
@@ -1323,16 +1462,12 @@ describe("channel progress presentation through an isolated Gateway", () => {
       ].at(-1)?.[1];
       if (requesterCase && !slowRequesterCases.has(requesterCase)) {
         slowRequesterCases.add(requesterCase);
-        // A deliberately slow provider crosses the observer's 30s final-digest
-        // threshold; this is scenario input, not a wait for eventual delivery.
         await sleep(31_000);
       }
       const workerCase = /Subagent terminal reply QA worker:\s*(visible|restart)/i
         .exec(currentText)?.[1]
         ?.toLowerCase();
       if (workerCase) {
-        // Child completion starts another requester run. Keep it pending until
-        // the current observer records its outcome, or that run is superseded.
         await waitForFact(
           () =>
             observerFailures().length ===
@@ -1426,13 +1561,10 @@ describe("channel progress presentation through an isolated Gateway", () => {
         );
       }, `settled ${caseName} task`);
       tasks.push(terminalTask!);
-      // Child-result settlement is not evidence of a visible channel send.
       expect(terminalTask?.deliveryStatus, JSON.stringify(terminalTask)).toBe("delivered");
       if (caseName === "visible") {
         await waitForFact(() => gateway.logs().includes(suppressionLog), "Slack suppression hook");
       }
-      // Delivery settlement does not join the final observer digest. Wait before
-      // admitting another turn on this session so its failure cannot be dropped.
       await waitForFact(
         () => observerFailures().length === (caseIndex + 1) * 2,
         `${caseName} completion observer settled before the next Slack turn`,
@@ -1450,15 +1582,11 @@ describe("channel progress presentation through an isolated Gateway", () => {
       ),
     ).toHaveLength(1);
     expect(new Set(observerFailures().map((failure) => failure.runId)).size).toBe(4);
-    // Isolated completion rejects an error stop reason before observer logging and
-    // records the provider's formatted diagnostic as the cause.
     expect(
       observerFailures().every((failure) =>
         String(failure.error).startsWith("400 synthetic observer failure"),
       ),
     ).toBe(true);
-    // The observer warning carries its run-owned consecutive-failure count;
-    // provider transport starts from overlapping runs cannot be partitioned by warning order.
     expect(observerFailures().every((failure) => failure.consecutiveFailures === 2)).toBe(true);
     expect(new Set(observerEvents.map((event) => event.runId)).size).toBeGreaterThanOrEqual(2);
   }, 240_000);
@@ -1505,8 +1633,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
               requesterSessionId = row.sessionId;
               return true;
             }
-            // Exercise idle announcement delivery, not the active-requester handoff.
-            // The exact admitted session must finish before the child provider replies.
             requesterSettledBeforeWorker = Boolean(
               requesterSessionId &&
               row?.sessionId === requesterSessionId &&
@@ -1543,7 +1669,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
           acceptedRunId &&
           acceptedChildSessionKey
         ) {
-          // A normal final acknowledgement leaves completion with the child.
           parentAcknowledged = true;
           taskRunId = acceptedRunId;
           childSessionKey = acceptedChildSessionKey;
@@ -1604,8 +1729,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
       task = taskRuns[0];
       const run = task;
       delivery = run?.childSessionKey === childSessionKey ? run?.delivery : undefined;
-      // The child Gateway cannot invalidate this process's physical-database queue cache.
-      // Read committed rows directly, retaining the canonical filters and projection.
       const pendingRows = withOpenClawStateDatabaseReadOnly(
         (database) =>
           executeSqliteQuerySync(
@@ -1625,10 +1748,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
           entry.channel === "discord" &&
           entry.lastError === "platform send returned no delivery identity",
       );
-      // Transport recovery can reconcile the queue row independently of child settlement.
       sawUnidentifiedSendInQueue ||= pending?.recoveryState === "unknown_after_send";
-      // Keep IDs from before the send becomes ambiguous, so a later
-      // compacted receipt can still be matched after it loses its session key.
       for (const row of pendingRows) {
         if (
           observedQueueIds.size < 6 &&
@@ -1640,8 +1760,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
           observedQueueIds.add(row.id);
         }
       }
-      // Reuse the existing poll's observations, including transitions that may
-      // disappear from committed state before the deadline.
       const state = {
         execution: task?.execution.status ?? "unobserved",
         delivery: delivery?.status,
@@ -1719,7 +1837,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
     progressCase("slack", true, { compact: true }),
     progressCase("discord", false, { failTool: true }),
     progressCase("discord", true, { failTool: true }),
-    // Keep this static fixture last so no other Gateway overlaps its lifetime.
     progressCase("slack", true),
     progressCase("slack", true, { thread: "reply" }),
     progressCase("slack", true, { thread: "current" }),
@@ -1773,7 +1890,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
       let threadId: string | undefined;
       let inboundMessageId: unknown;
       if (thread !== "root") {
-        // Seed only the provider's root; the Gateway receives the child below.
         const root = asRecord(
           await (
             await injectProviderMessage(adapter, "Original Slack thread", conversationId)
@@ -1854,8 +1970,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
       const slackCard = channel === "slack" && !native && !compact;
       const expectedToolRow = slackCard ? slackCardToolRow : toolRow;
       if (!tools && channel === "slack" && native) {
-        // The quiet native card's one work-summary row names the current
-        // activity; tool calls get no rows of their own.
         const ownRows = progressWrites
           .flatMap(({ body }) => readChunks(body.chunks))
           .filter((chunk) => chunk.type === "task_update" && chunk.id !== "openclaw_summary");
@@ -1866,7 +1980,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
         expect(progressText).toMatch(expectedToolRow);
       }
       if (slackCard) {
-        // The fallback card adds no emoji status or tool chrome.
         expect(progressText).not.toMatch(/🛠️|🔄/u);
       }
       if (failTool) {
@@ -1908,9 +2021,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
         .flatMap((write) => readChunks(write.body.chunks))
         .filter((chunk) => chunk.type === "task_update");
       if (channel === "slack" && native) {
-        // Detailed cards give the exec call its own task row; quiet cards keep
-        // one stable summary row (it may name the running tool). Both
-        // complete with the turn.
         const toolRows = tasks.filter(
           (task) =>
             task.id !== "openclaw_summary" &&
@@ -1936,7 +2046,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
         }
         expect(tasks.at(-1)?.status).toBe("complete");
       }
-      // Portable message rendering is independent of progress mode and tool outcome.
       if (channel === "discord" && tools && !failTool) {
         const text = [
           "QA-PREFIX-REPORT",
@@ -1983,7 +2092,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
         expect(write.accepted?.id).toEqual(expect.any(String));
         const containers = readChunks(write.body.components);
         expect(containers).toHaveLength(1);
-        // Discord wire types are Container (17) and TextDisplay (10).
         expect(containers[0]?.type).toBe(17);
         const displays = readChunks(containers[0]?.components);
         expect(displays.length).toBeGreaterThan(1);

@@ -84,7 +84,6 @@ it("reads the overview's session facts from the index as the entry parser does",
       1000,
     );
   }
-  // Rows the entry parser refuses read as unreadable from the index too, and still write.
   insert.run("agent:main:not-json", "not-json", "{", 1000);
   insert.run(
     "agent:main:moved",
@@ -155,7 +154,6 @@ it("reads the facts only through the covering index, which older readers accept"
       "SCAN session_nodes USING COVERING INDEX session_nodes_usage_creator",
     ]);
   }
-  // Admission of the current schema (and of the builds before it) accepts the index.
   expect(
     collectSqliteSchemaIssues(db, OPENCLAW_AGENT_SCHEMA_SQL, AGENT_SCHEMA_COMPATIBILITY),
   ).toEqual([]);

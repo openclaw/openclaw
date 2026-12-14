@@ -278,7 +278,8 @@ describe("DraftSubmissionFlow", () => {
       if (oversized) {
         expect(showToast).toHaveBeenCalledExactlyOnceWith({
           severity: "error",
-          message: "Too large to send: second.txt",
+          message:
+            "The attachments exceed the size limit (second.txt). Use smaller files or send fewer at once if each fits on its own.",
         });
       } else {
         expect(flow.error).toContain("uploads are disabled");

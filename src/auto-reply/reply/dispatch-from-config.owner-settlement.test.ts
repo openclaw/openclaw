@@ -1,4 +1,3 @@
-// Resolver ownership ends before delivery-only after-clear work.
 import { AsyncResource } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
@@ -400,7 +399,6 @@ describe("dispatchReplyFromConfig owner settlement", () => {
         await resolver.entered;
         predecessor?.complete();
         if (queued) {
-          // Queued preparation owns cleanup without projecting as an executing turn.
           sourceSettlement = captureSessionControllerSettlement(scope);
           expect(sourceSettlement).toBeDefined();
           void sourceSettlement?.then(sourceSettled, sourceSettled);

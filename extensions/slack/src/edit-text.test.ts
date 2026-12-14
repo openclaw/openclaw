@@ -1,4 +1,3 @@
-// Slack tests cover edit fallback text behavior.
 import { describe, expect, it } from "vitest";
 import { buildSlackEditTextPayload } from "./edit-text.js";
 

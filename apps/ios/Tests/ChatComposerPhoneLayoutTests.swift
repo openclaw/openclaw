@@ -6,6 +6,33 @@ import XCTest
 
 @MainActor
 final class ChatComposerPhoneLayoutTests: XCTestCase {
+    func testEditorInsetWithAndWithoutLeadingControls() {
+        let width: CGFloat = 390
+        let controlWidth = CleanChatComposerMetrics.controlTouchSize
+        let editorInset = CleanChatComposerMetrics.editorInlineInset
+        let controlInset = CleanChatComposerMetrics.collapsedControlInset
+        for expanded in [false, true] {
+            for leadingWidth in [0, controlWidth] {
+                let proposals = ComposerWidthProposals()
+                let controller = UIHostingController(rootView: CleanComposerPhoneLayout(
+                    expanded: expanded, trailingControlsSpanRow: false)
+                {
+                    ComposerWidthProbe(proposals: proposals) { Color.clear }
+                    Color.clear.frame(width: leadingWidth, height: controlWidth)
+                    Color.clear.frame(width: controlWidth, height: controlWidth)
+                })
+                _ = controller.sizeThatFits(in: CGSize(width: width, height: 1000))
+                let left = leadingWidth == 0 ? editorInset : controlInset + leadingWidth
+                let right = controlInset + controlWidth + CleanChatComposerMetrics.rowGap
+                let expected = expanded ? width - 2 * editorInset : width - left - right
+                XCTAssertEqual(
+                    Set(proposals.widths.withLock { $0 }),
+                    [expected],
+                    "expanded: \(expanded), leading width: \(leadingWidth)")
+            }
+        }
+    }
+
     func testStackedControlsSkipTheDiscardedWidthProposal() {
         var heights: [CGFloat] = []
         for spansRow in [true, false] {

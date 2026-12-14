@@ -14,7 +14,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver as withGatewayResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
-  McpLoopbackToolCache as ToolCache,
   resolveMcpLoopbackPolicyTools as resolvePolicy,
   resolveMcpLoopbackScopedTools as resolveExact,
 } from "./mcp-http.runtime.js";
@@ -27,8 +26,7 @@ it.for([
   { mode: "policy", boundary: "availability" },
   { mode: "exact", boundary: "final publication" },
   { mode: "policy", boundary: "final publication" },
-  { mode: "cached", boundary: "final publication" },
-  { mode: "cached", boundary: "readiness" },
+  { mode: "exact", boundary: "readiness" },
 ] as const)(
   "revalidates portal catalog facts after $mode $boundary",
   async ({ mode, boundary }, { signal }) => {
@@ -67,7 +65,6 @@ it.for([
         } as unknown as GatewayRequestContext,
         () => projection,
       );
-      const cache = new ToolCache();
       const releaseAvailability = createDeferred();
       let pending: Promise<unknown> | undefined;
       let restore: (() => void) | undefined;
@@ -78,9 +75,8 @@ it.for([
         await withGatewayResolver(
           () => context,
           async () => {
-            const params: Parameters<ToolCache["resolve"]>[0] = {
+            const params: Parameters<typeof resolveExact>[0] = {
               cfg,
-              grantToken: "synthetic-portal-grant",
               isGrantCurrent: () => true,
               signal,
               context: {
@@ -90,12 +86,7 @@ it.for([
                 toolsAllow: publication ? ["portal"] : ["portal", "computer"],
               },
             };
-            const resolve =
-              mode === "cached"
-                ? cache.resolve.bind(cache)
-                : mode === "exact"
-                  ? resolveExact
-                  : resolvePolicy;
+            const resolve = mode === "exact" ? resolveExact : resolvePolicy;
             const primed = await resolve(params);
             expect(primed.tools.map((tool) => tool.name)).toEqual(readiness ? [] : ["portal"]);
             const retained = prepareSessionPortalToolTarget(identity);
@@ -169,7 +160,6 @@ it.for([
         await pending?.catch(() => {});
         restore?.();
         signal.removeEventListener("abort", onAbort);
-        cache.clear();
         projection.dispose();
       }
     });

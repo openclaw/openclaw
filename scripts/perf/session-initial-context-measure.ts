@@ -92,7 +92,6 @@ registerHooks({
   },
 });
 
-// Preserve canonical module identity and normal worker/admission paths on both arms.
 const { SessionManager } = await import("../../src/agents/sessions/session-manager.js");
 const sessionManagerReadInitialContext: typeof import("../../src/agents/sessions/session-manager-current-turn.js").sessionManagerReadInitialContext =
   (await import("../../src/agents/sessions/session-manager-current-turn.js"))
@@ -279,7 +278,6 @@ async function retentionSample(sample: number, withContext: boolean, goldenSha25
   }
   await collect();
   const retainedBytes = process.memoryUsage().heapUsed;
-  // These traversals happen only after the heap reading and return primitive summaries.
   const { shape, refs } = inspectRetained(live, withContext, goldenSha256);
   live.length = 0;
   await collect();

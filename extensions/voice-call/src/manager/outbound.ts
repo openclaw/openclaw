@@ -213,7 +213,6 @@ export async function initiateCall(
         : {}),
     });
 
-    // A callback may establish the canonical ID or finalize the call while dialing awaits.
     await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
         return;
@@ -280,7 +279,6 @@ export async function speak(
       options?.isCurrent,
     );
     if (options?.isCurrent) {
-      // Speech admitted during the write must finish its replay/turn checks before playback.
       await ctx.mutationQueue.enqueue("state", async () => undefined);
       if (!options.isCurrent()) {
         throw new Error("Automatic reply superseded");
@@ -416,7 +414,6 @@ export async function speakInitialMessage(
       return;
     }
 
-    // Clear only after successful playback so transient provider failures can retry.
     if (
       !(await updateCall(ctx, call, (next) => {
         if (next.metadata?.initialMessage === initialMessage) {
@@ -478,7 +475,6 @@ export async function speakInitialMessage(
       if (ctx.isStopping()) {
         throw new Error("Voice Call manager is stopping");
       }
-      // Twilio's Say already owns the following Gather; replacing it cuts playback short.
       if (ctx.provider.name !== "twilio") {
         await ctx.provider.startListening({
           callId: call.callId,

@@ -64,9 +64,6 @@ const GEMINI_PROVIDER_OWNED_HEADER_NAMES = new Set([
   "x-goog-api-key",
 ]);
 
-// Headers validates field syntax, but Undici does not implement Fetch's
-// forbidden-request-header checks. These names can otherwise be consumed,
-// ignored, or rejected only after the request reaches the transport.
 const GEMINI_UNSAFE_REQUEST_HEADER_NAMES = new Set([
   "connection",
   "content-length",
@@ -93,12 +90,6 @@ const GEMINI_FRESHNESS_DAYS: Record<GeminiFreshness, number> = {
 
 const GEMINI_DAY_FRESHNESS_HINT = "Prioritize web sources published in the last 24 hours.";
 
-// Gemini's google_search.time_range_filter accepts second-precision RFC 3339
-// only. Despite the underlying google.protobuf.Timestamp type accepting "0, 3,
-// 6 or 9 fractional digits", the Search grounding endpoint rejects any
-// non-zero fractional component with
-//   "[FIELD_INVALID] Granularity of nano is not supported".
-// Strip the fractional-second component before serializing.
 function toGeminiTimeRangeTimestamp(date: Date): string {
   return date.toISOString().replace(/\.\d+Z$/, "Z");
 }
@@ -194,8 +185,6 @@ export async function executeGeminiSearch(
 
   const { freshness, dateAfter, dateBefore } = parsedTimeFilters;
   let timeRangeFilter: GeminiTimeRangeFilter | undefined;
-  // Gemini rejects 24-hour google_search.timeRangeFilter windows, while
-  // wider freshness windows still preserve the hard grounding contract.
   if (freshness && freshness !== "day") {
     const freshnessStart = new Date(now);
     freshnessStart.setUTCDate(freshnessStart.getUTCDate() - GEMINI_FRESHNESS_DAYS[freshness]);
@@ -451,8 +440,6 @@ export async function executeGeminiSearch(
           ) {
             throwMalformedGeminiResponse();
           }
-          // No answer is not proof of zero search matches. Keep the thrown seam
-          // so explicit selection and automatic fallback retain their behavior.
           const reason = reasons.map((value) => normalizeOptionalString(value)).find(Boolean);
           const detail = reason ? ` (${truncateErrorDetail(reason, 120)})` : "";
           throw new Error(`Gemini search returned no final answer${detail}.`);

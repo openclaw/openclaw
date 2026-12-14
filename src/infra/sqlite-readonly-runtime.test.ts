@@ -78,7 +78,6 @@ it
     const ordinaryExit = kind === "symbol" || kind === "musl" ? 127 : 1;
     await runtime(
       'if [ "$1" = "--version" ]; then echo v26.12.0; exit 0; fi\n' +
-        // Admit the request before exiting so the control observes a worker crash, not EPIPE.
         `echo "${diagnostic(kind, true)}" >&2\n` +
         "printf '%s\\n' '\"ready\"' >&3\n" +
         `dd bs=1 count=1 <&3 >/dev/null 2>&1\nexit ${ordinaryExit}`,
@@ -126,7 +125,6 @@ it("publishes a removed runtime from explicit preparation before another worker 
 it.skipIf(process.platform === "win32").for([false, true])(
   "retains retired reader custody through async diagnosis (cancel=%s)",
   async (cancel, { signal }) => {
-    // Exit before announcing readiness so the parent must diagnose the failed launch.
     const executable = await runtime(
       'if [ "$1" = "--version" ]; then echo v26.12.0; exit 0; fi\nexit 1',
     );

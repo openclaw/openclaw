@@ -353,7 +353,6 @@ describe("models list published transport", () => {
   });
 
   it("names the affected profile and strips private endpoint details from discovery warnings", async () => {
-    // Reuse the URI fixture qualified in the shared net-policy redaction tests.
     const localConfig = configureOllamaEndpoint(
       "https://USER:PASS@inner.example/?access_token=fixture-token#fixture-fragment",
     );

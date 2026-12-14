@@ -70,7 +70,6 @@ it("does not serialize prompts for the default activity and stability listeners"
   completeSimple.mockResolvedValue(assistant);
   using stringify = vi.spyOn(JSON, "stringify");
 
-  // A previous non-isolated test may have installed plugin callbacks from a narrow mock.
   const unrelatedHost = createAiTransportHost({
     plugin: {
       ...createAiTransportHost().plugin,

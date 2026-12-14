@@ -28,7 +28,6 @@ afterAll(async () => {
 afterEach(() => vi.unstubAllEnvs());
 
 async function waitForRootExit(pid: number, signal: AbortSignal) {
-  // Startup is intentionally blocked on private input, so no root exit promise is exposed yet.
   while (existsSync(`/proc/${pid}`)) {
     await delay(10, undefined, { signal }).catch((error: unknown) => {
       throw new Error(`Root ${pid} did not exit before private input was released`, {
@@ -147,7 +146,6 @@ it.skipIf(process.platform !== "linux").for(["consume", "cancel"] as const)(
         ...observed,
       });
       if (operation === "consume") {
-        // The reader writes its receipt before exit; run.wait() joins its inherited output EOF.
         expect(JSON.parse(readFileSync(receipt, "utf8"))).toEqual({
           length: data.length,
           sha256: expectedHash,

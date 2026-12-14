@@ -73,7 +73,6 @@ export function resolveUpstreamForkHarness(
 ): UpstreamForkHarness | undefined {
   const matches: UpstreamForkHarness[] = [];
   for (const { harness } of listRegisteredAgentHarnesses()) {
-    // Dual registration lets one plugin serve old and current hosts; V2 owns this host.
     if (harness.sessionForkV2?.upstreamKinds.includes(link.upstreamKind)) {
       matches.push({ harness, contract: "v2", sessionFork: harness.sessionForkV2 });
     } else if (harness.sessionFork?.upstreamKinds.includes(link.upstreamKind)) {
@@ -83,7 +82,6 @@ export function resolveUpstreamForkHarness(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** Keep source identity and execution authority current until native I/O. */
 export async function prepareUpstreamForkCurrentGuard(params: {
   client: GatewayClient | null;
   commitGuard: () => void;
@@ -143,7 +141,6 @@ export async function prepareUpstreamForkCurrentGuard(params: {
         "required"
         ? "required"
         : undefined;
-    // The fork harness is fixed; a source without a model still obeys sandbox requirements.
     const sourceModel = resolveSessionModelRef(currentConfig, sourceEntry, source.agentId);
     const policyHarness =
       currentForkHarness.harness.executionEnvironment === "host-only"
@@ -176,8 +173,6 @@ export async function prepareUpstreamForkCurrentGuard(params: {
           source.release();
         }
       },
-      // After capture, the child initializer and plugin own rollback independently;
-      // their target, registry, binding, and thread fences replace forward authority.
       assertRollbackCurrent: () => undefined,
     };
   } catch (error) {

@@ -344,7 +344,6 @@ describe("wrapStreamFnTrimToolCallNames", () => {
       return {
         async *[Symbol.asyncIterator]() {
           yield { type: "toolcall_delta", partial };
-          // Later transport deltas can restore the provider id on the same block.
           partialCall.id = "exec_0";
           yield { type: "toolcall_delta", partial };
           yield { type: "done", message };

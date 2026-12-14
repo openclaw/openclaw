@@ -354,8 +354,6 @@ describe("qualified OpenCode replay and native thinking", () => {
               const before = structuredClone(foreign);
               await (await stream(model, foreign, options)).result();
               const foreignBody = await requests.at(-1)!.json();
-              // The native Claude contract may preserve a concrete responseModel across
-              // compatible Claude aliases; this wrapper must not weaken that policy.
               if (route[2] !== "anthropic-messages") {
                 expect(JSON.stringify(foreignBody)).not.toContain("synthetic-opaque-reasoning");
               }
@@ -559,8 +557,6 @@ describe("qualified OpenCode replay and native thinking", () => {
   });
 
   it("keeps explicit native false below catalog effort metadata and infers nothing from names", async () => {
-    // Supply a false native fact at the existing resolver seam. The real bundled
-    // Qwen positive above independently exercises the actual manifest loader.
     vi.spyOn(catalogRuntime, "loadBundledModelIdentityFactsResolver").mockResolvedValue(
       ({ provider }) => (provider === "unrelated" ? undefined : { reasoning: false }),
     );

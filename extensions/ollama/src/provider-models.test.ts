@@ -158,7 +158,6 @@ describe("ollama provider models", () => {
   });
 
   it.each<[name: string, url: string, maxTokens: number, remote?: Partial<OllamaTagModel>]>([
-    // Local output defaults keep half of the 32k local num_ctx cap for the prompt.
     ["local-model", localUrl, 16_384],
     ["minimax-m3", localUrl, 16_384],
     ["kimi-k3", localUrl, 16_384],
@@ -209,7 +208,6 @@ describe("ollama provider models", () => {
           }),
         );
         response.writeHead(503, { "content-type": "text/plain" });
-        // Leave the body open so only real client cancellation can close its socket.
         response.write("ollama unavailable");
         return;
       }
@@ -297,7 +295,6 @@ describe("ollama provider models", () => {
   it.each(["tags", "show"] as const)(
     "bounds %s discovery JSON and cancels oversized streams",
     async (endpoint) => {
-      // Advertise 32 MiB, twice the shared JSON cap, and observe early cancellation.
       const oversized = oversizedJsonResponse({ chunkCount: 32, chunkSize: 1024 * 1024 });
       vi.stubGlobal(
         "fetch",

@@ -15,8 +15,6 @@ import type { MutableRecord } from "./codex-route-types.js";
 
 export type LegacyCodexModelIdentity = string;
 
-// A namespace block ends at the separator; exact model blocks append the model id.
-// This lets one retained dynamic provider stop every downstream route rewrite.
 export function legacyCodexProviderIdentityKey(
   providerId: unknown,
 ): LegacyCodexModelIdentity | undefined {
@@ -358,7 +356,6 @@ export function resolveImplicitDefaultAgentModelRef(cfg: OpenClawConfig, agentId
     allowManifestNormalization: false,
     allowPluginNormalization: false,
   });
-  // Codex route repair migrates state written while the legacy implicit primary ran.
   return fallbackProvider
     ? normalizeProviderModelRef(fallbackProvider.provider, fallbackProvider.model)
     : LEGACY_IMPLICIT_PRIMARY_MODEL_REF;

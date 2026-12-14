@@ -51,8 +51,6 @@ describe("managed removal custody", () => {
     await captureRuntimeConfigAsyncReader()();
     service = new ManagedWorktreeService({ env });
     const withWorktreeGitConfig = checkoutGitOwner.withWorktreeGitConfig;
-    // The native policy captures its functions at module initialization. Route
-    // these synthetic faults through its action boundary, retaining real Git.
     vi.spyOn(checkoutGitOwner, "withWorktreeGitConfig").mockImplementation(
       (cwd, sourceOnly, guard, operation) =>
         withWorktreeGitConfig(cwd, sourceOnly, guard, (policy) =>
@@ -119,6 +117,24 @@ describe("managed removal custody", () => {
     }
   });
 
+  it("preserves a detached checkout whose recorded branch is checked out elsewhere", async () => {
+    const created = await materialize("occupied");
+    await git(created.path, "checkout", "--detach");
+    const other = path.join(path.dirname(created.path), "occupied-elsewhere");
+    await git(repo, "worktree", "add", other, created.branch);
+    await expect(remove(created.id)).rejects.toThrow("is checked out at");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
+  it("preserves a renamed checkout whose recorded branch cannot be re-created", async () => {
+    const created = await materialize("descendant");
+    await git(created.path, "branch", "-m", `${created.branch}/continued`);
+    await expect(remove(created.id)).rejects.toThrow("cannot be re-created");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
   it("preserves retired files through a yielded pass while releasing the checkout name", async () => {
     const created = await materialize("background-delete");
     const queued = await materialize("queued-delete");
@@ -171,6 +187,7 @@ describe("managed removal custody", () => {
     try {
       const removed = await remove(created.id);
       await started.promise;
+      expect(path.basename(retired)).toContain(`.openclaw-removing-${created.id}.`);
       expect(await read(retired)).toBe("base\n");
       expect((await service.gc()).orphansDeleted).toBe(0);
       expect(await read(retired)).toBe("base\n");
@@ -214,7 +231,6 @@ describe("managed removal custody", () => {
     async (state) => {
       const source = repo;
       await fs.writeFile(path.join(source, "second.txt"), "second blob\n");
-      // Cross Git's output buffer boundary and verify the final partial buffer too.
       const batchFiles =
         state === "local" ? Array.from({ length: 257 }, (_, i) => `batch-${i}.txt`) : [];
       for (const name of batchFiles) {
@@ -575,7 +591,6 @@ describe("managed exact-state retirement", () => {
     const branchHead = await exactGit(created.path, "rev-parse", "HEAD");
     await exactGit(created.path, "checkout", "--detach", "HEAD~1");
     const head = await exactGit(created.path, "rev-parse", "HEAD");
-    // Keep native ignore/provisioning policy while HEAD differs from the recorded branch.
     await fs.writeFile(
       path.join(created.path, ".gitignore"),
       "saved.secret\ncache.tmp\nnode_modules/\n",
@@ -623,7 +638,6 @@ describe("managed exact-state retirement", () => {
     expect(await exactGit(repo, "rev-parse", created.branch)).toBe(branchHead);
     expect(removed.recoveryPath).toBeTruthy();
     expect(removed.recoveryRetainedUntil).toBeGreaterThan(Date.now());
-    // The independent snapshot must keep index-only objects alive after losing the retained checkout.
     await discardRecovery(removed.recoveryPath!);
     await exactGit(repo, "prune", "--expire=now");
     expect(await exactGit(repo, "cat-file", "-p", stagedBlob)).toBe("only reachable from index");
@@ -672,7 +686,6 @@ describe("managed exact-state retirement", () => {
       await exactGit(created.path, "checkout", "--detach", "HEAD");
       const index = await indexPath(created.path);
       const original = await fs.readFile(index);
-      // A link extension with a null base id makes Git name a shared index it never reads.
       const body = Buffer.concat([
         original.subarray(0, -20),
         Buffer.from("link\0\0\0\x14"),

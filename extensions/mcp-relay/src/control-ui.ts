@@ -167,7 +167,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     error = undefined;
     notice = undefined;
     if (snapshot) {
-      // The existing rows stay valid while the authoritative reply is pending.
       page.querySelector(".mcp-connected-apps__error")?.remove();
       page.querySelector(".mcp-connected-apps__feedback")!.textContent = t(
         "mcpRelay.connectedApps.loading",
@@ -542,7 +541,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
               }
               revoked = true;
               notice = { key: "mcpRelay.connectedApps.revoked", params: app };
-              // The grant is already gone even if we can't refresh the remaining rows.
               if (snapshot) {
                 snapshot = {
                   ...snapshot,
@@ -568,7 +566,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
   function sync() {
     const connection = host.connection;
     const connectionKey = `${connection.connected}:${connection.canRead}:${connection.canWrite}`;
-    // Session and agent publications do not change this page or its focused controls.
     let needsRender = connectionKey !== renderedConnection;
     renderedConnection = connectionKey;
     const locale = host.locale;
@@ -576,7 +573,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       needsRender = true;
       renderedLocale = locale;
       dates = dateFormat(locale);
-      // English renders now; the translated catalog re-renders the page when it settles.
       void loadMessages(locale)?.then(() => {
         if (!disposed && host.locale === locale) {
           render();
@@ -620,7 +616,6 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
       consent = undefined;
       closeDialog();
       unsubscribe();
-      // A retained focus event can keep the page alive after it is detached.
       page.replaceChildren();
       overlay.replaceChildren();
       page.remove();

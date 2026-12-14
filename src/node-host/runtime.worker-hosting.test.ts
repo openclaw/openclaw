@@ -182,7 +182,6 @@ describe("node-host worker manifest", () => {
     const prepared = await prepareNodeHostRuntime({
       config: { nodeHost: { skills: { enabled: false }, workerRuns } },
       ephemeral: true,
-      // Incomplete ambient transport must not be inspected outside dedicated native hosting.
       env: { PATH: "/usr/bin", IDENTITY_HEADER: "synthetic-unadmitted-header" },
     });
     const runtime = prepared.start({ client });

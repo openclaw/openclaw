@@ -72,7 +72,6 @@ async function assertReclaimed(stale: Lease, timeoutMs = 0) {
   expect(readRow("SELECT owner FROM state_leases")).toEqual({ owner: "replacement" });
 }
 
-/** Models a prior host or recycled PID without replacing the real lease store. */
 function overwriteStartupMigrationLeaseOwner(changes: { host?: string; startedAt?: number }): void {
   withOpenClawStateStartupMigrationCheckpointDatabase(
     (db) => {
@@ -152,11 +151,8 @@ describe("startup migration lease", () => {
       if (!admittedOwner) {
         closeOpenClawStateDatabaseForTest();
       }
-      // Enter before the cached handle's native observer, not from its callback scope.
       const execTarget = admittedOwner ? database : DatabaseSync.prototype;
       const originalExec = execTarget.exec;
-      // Closing a handle leaves process admission warm. The real claim owner must
-      // publish its committed authority before this transaction can write.
       let claimed = false;
       const exec = vi.spyOn(execTarget, "exec").mockImplementation(function (
         this: import("node:sqlite").DatabaseSync,
@@ -252,14 +248,11 @@ describe("startup migration lease", () => {
     await assertReclaimed(stale, STARTUP_MIGRATION_LEASE_TTL_MS);
   });
 
-  // PID numbers are recycled by the OS. Without the start-time guard a stale lease whose PID was
-  // reassigned to an unrelated live process would block startup for the full TTL.
   it.skipIf(process.platform === "win32")(
     "reclaims a startup migration lease whose owner PID was recycled",
     async () => {
       const stale = await acquireLease({ now: () => 1000, owner: "stale" });
 
-      // The owner PID is this live test process; only the recorded start identity is stale.
       overwriteStartupMigrationLeaseOwner({ startedAt: 1 });
 
       await assertReclaimed(stale);

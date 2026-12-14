@@ -140,8 +140,6 @@ describe("V2 decision admission", () => {
       const before = structuredClone(value);
       check(value);
       expect(value).toEqual(before);
-      // Choice/Score categorical distributions require positive mass, including
-      // rounded TypeSafe-style reports. Independent abstention does not.
       for (const answers of [
         { ...value.answers, pick: choice(null, { yes: 0, no: 0 }) },
         { ...value.answers, rank: { type: "score", score: 1.25, probabilities: [0, 0, 0] } },

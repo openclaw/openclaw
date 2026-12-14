@@ -288,7 +288,6 @@ export function AgentTools(
                   reveal(anchorId: string) {
                     group.open = true;
                     setExpanded(true);
-                    // Rows mount lazily when their group opens.
                     onSettled(() => {
                       for (const [details, summary] of toolDetails) {
                         if (details.id === anchorId && details.isConnected) {
@@ -307,7 +306,6 @@ export function AgentTools(
                 setToolGroups((current) => [...current, entry]);
                 return () => setToolGroups((current) => current.filter((item) => item !== entry));
               });
-              // Name order, so a row never moves when its toggle or the preview changes.
               const sortedTools = createMemo(() =>
                 section().tools.toSorted((left, right) => left.label.localeCompare(right.label)),
               );

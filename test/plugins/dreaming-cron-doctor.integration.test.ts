@@ -217,7 +217,6 @@ function createPausedCronService(fixture: Fixture) {
       }
     },
   });
-  // CRUD can arm an unstarted service; suspend automatic ticks during convergence proof.
   cron.pauseScheduling();
   return { cron, logger, mutations, scheduler };
 }
@@ -237,7 +236,6 @@ async function runRegisteredDreamingService(
     logger,
     runtime: createPluginRuntimeMock({ config: { current: () => config } }),
     registerService(service) {
-      // Boot-path starts log failures instead of rejecting; observe them here.
       starts.push(vi.spyOn(service, "start"));
       registry.services.push({
         pluginId: "memory-core",
@@ -261,7 +259,6 @@ async function runRegisteredDreamingService(
   }
   let services: PluginServicesHandle | undefined;
   try {
-    // Gateway boot starts services without the hot-reload candidate deadline.
     services = await startPluginServices({
       scheduler,
       registry,
@@ -778,7 +775,6 @@ describe("host Cron Doctor repair", () => {
       });
       const { cron, logger, mutations, scheduler } = createPausedCronService(fixture);
       try {
-        // Admit existing schedules before isolating the dreaming reconciliation's mutations.
         await cron.list({ includeDisabled: true });
         const before = readRows(fixture.db());
         const previousRevisions = revisions(fixture);

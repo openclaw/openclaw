@@ -18,7 +18,6 @@ import {
 import type { WorkerWorkspaceGitHistory } from "./workspace-result-inventory.js";
 import { workerWorkspaceResultStaging } from "./workspace-result-staging.js";
 
-/** Accepts authenticated transport snapshots through one local journal and result owner. */
 export async function prepareLocalWorkspaceReconciliation(params: {
   request: WorkerLocalWorkspaceReconcileRequest;
   hashMemo: WorkspaceHashMemo;
@@ -58,7 +57,6 @@ export async function prepareLocalWorkspaceReconciliation(params: {
           assertCurrent: () => request.assertCurrent?.(),
         })
       : undefined;
-    // Both transports authenticate the documents before handing them to this owner.
     const inspected =
       snapshot.currentManifestRef === request.baseManifestRef
         ? await runLocal(() =>
@@ -77,8 +75,6 @@ export async function prepareLocalWorkspaceReconciliation(params: {
         snapshot.gitHistory.headCommit !== snapshot.gitHistory.baseCommit);
     const unchanged =
       !needsHistorySettlement && inspected?.conflictPaths.length === 0 ? inspected : undefined;
-    // An applied journal must not be rolled back or applied again. Only the ordinary
-    // unchanged-result fence can finish it without a published result ref.
     if (
       pending?.appliedManifestRef &&
       (pending.currentManifestRef !== pending.appliedManifestRef ||

@@ -6,7 +6,6 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
 
-/** Keep Node startup hooks behind admission without changing the native payload's environment. */
 export function prepareUpdateCommandNativeGate(
   ticket: string,
   sources: ReadonlyArray<NodeJS.ProcessEnv | undefined>,

@@ -28,7 +28,6 @@ import {
 
 describe("private worker launch wire", () => {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterAll(cleanup));
-  // Exercise the real node/client message limit without starting a Gateway or a worker.
   const nodeId = `fixture-node-${'é"\\'.repeat(300)}`;
   const connId = "fixture-connection";
   const { nodeRegistry, nodeWorkerSupervisorTransport } = createNodeRegistryRuntime(
@@ -179,7 +178,6 @@ describe("private worker launch wire", () => {
       if (received) {
         expect(result.ok).toBe(true);
         const [data] = await received;
-        // Drain this send's callbacks before releasing its log capture.
         await new Promise<void>((resolve, reject) => {
           stream.write("", (error) => {
             if (error) {
@@ -278,7 +276,6 @@ describe("private worker launch wire", () => {
 
       await vi.advanceTimersByTimeAsync(11_000);
 
-      // A timeout at the old availability boundary sends cancellation or a duplicate launch.
       expect(sent).toHaveBeenCalledOnce();
       expect(settle(request.payload.id, terminal)).toBe(true);
       expect(await outcome).toEqual(terminal);

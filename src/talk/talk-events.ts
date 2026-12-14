@@ -24,7 +24,6 @@ export type TalkEvent<TPayload = unknown> = SchemaContract<Omit<ProtocolTalkEven
   payload: TPayload;
 };
 
-/** Session context, id, sequence, and the default timestamp are supplied by the sequencer. */
 export type TalkEventInput<TPayload = unknown> = Omit<
   TalkEvent<TPayload>,
   keyof TalkEventContext | "id" | "seq" | "timestamp"
@@ -36,11 +35,8 @@ export type TalkEventSequencer = {
   next<TPayload>(input: TalkEventInput<TPayload>): TalkEvent<TPayload>;
 };
 
-// Turn-scoped event names must carry turnId so mixed audio/text/tool streams can be
-// reconstructed without guessing from sequence order alone.
 const TURN_SCOPED_TALK_EVENT_TYPES = new Set<TalkEventType>(TALK_TURN_SCOPED_EVENT_TYPES);
 
-// Capture-scoped events describe microphone capture lifecycle, which can overlap turns.
 const CAPTURE_SCOPED_TALK_EVENT_TYPES = new Set<TalkEventType>(TALK_CAPTURE_SCOPED_EVENT_TYPES);
 
 function assertTalkEventCorrelation(input: TalkEventInput): void {

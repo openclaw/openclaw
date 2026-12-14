@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { installDistArtifactScripts } from "./dist-artifact-fixture.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -12,11 +13,7 @@ it("preserves SQL guard diagnostics across forward aliases and context-free cons
   fs.mkdirSync(path.join(root, ".git"));
   installDistArtifactScripts(root, ["check-kysely-guardrails.mts"]);
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
-  const write = (file: string, source: string) => {
-    const target = path.join(root, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, source);
-  };
+  const { write } = fixtureFiles(root);
   const violations = {
     "src/constructors.ts": [
       'function nested() { return new Late("first"); }',

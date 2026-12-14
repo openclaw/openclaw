@@ -31,20 +31,20 @@ it("lets task bursts finish and only schedules collection after heap or external
   vi.useFakeTimers();
   const memory = process.memoryUsage();
   let heapUsed = 64 * 1024 * 1024;
-  let external = memory.external;
+  let external = 0;
   vi.spyOn(process, "memoryUsage").mockImplementation(() => ({ ...memory, heapUsed, external }));
 
-  for (const pauseMs of [250, 750, 999]) {
+  for (const pauseMs of [250, 750, 999, 1_050, 1_500]) {
     scheduleWorkerIdleGc();
     await vi.advanceTimersByTimeAsync(pauseMs);
     expect(collect).not.toHaveBeenCalled();
     cancelWorkerIdleGc();
   }
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(5_000);
   expect(collect).not.toHaveBeenCalled();
 
   scheduleWorkerIdleGc();
-  await vi.advanceTimersByTimeAsync(999);
+  await vi.advanceTimersByTimeAsync(4_999);
   expect(collect).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(collect).toHaveBeenCalledExactlyOnceWith(
@@ -62,12 +62,12 @@ it("lets task bursts finish and only schedules collection after heap or external
   heapUsed++;
   scheduleWorkerIdleGc();
   expect(vi.getTimerCount()).toBe(1);
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(5_000);
   expect(collect).toHaveBeenCalledTimes(2);
 
-  // Released buffers need collection even when the preceding JavaScript heap has shrunk.
   cancelWorkerIdleGc();
-  heapUsed = 8 * 1024 * 1024;
+  heapUsed += 33 * 1024 * 1024;
+  scheduleWorkerIdleGc();
   external = 64 * 1024 * 1024;
   scheduleWorkerIdleGc();
   expect(vi.getTimerCount()).toBe(1);
@@ -87,6 +87,15 @@ it("lets task bursts finish and only schedules collection after heap or external
   expect(vi.getTimerCount()).toBe(1);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(collect).toHaveBeenCalledTimes(4);
+
+  heapUsed += 33 * 1024 * 1024;
+  external += 33 * 1024 * 1024;
+  scheduleWorkerIdleGc();
+  external -= 33 * 1024 * 1024;
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(collect).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(collect).toHaveBeenCalledTimes(5);
 });
 
 it("names a forced collection slow enough to delay requests posted to the worker", async () => {
@@ -98,7 +107,6 @@ it("names a forced collection slow enough to delay requests posted to the worker
   }
   const MiB = 1024 * 1024;
   const memory = process.memoryUsage();
-  // Stay above any real heap a previous collection may have recorded.
   const baseline = 64 * 1024 * MiB;
   let heapUsed = baseline;
   vi.spyOn(process, "memoryUsage").mockImplementation(() => ({ ...memory, heapUsed }));
@@ -110,7 +118,7 @@ it("names a forced collection slow enough to delay requests posted to the worker
 
   collectFor(999);
   scheduleWorkerIdleGc();
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.runOnlyPendingTimersAsync();
   expect(collect).toHaveBeenCalledTimes(1);
   await vi.dynamicImportSettled();
   expect(warn).not.toHaveBeenCalled();
@@ -118,7 +126,7 @@ it("names a forced collection slow enough to delay requests posted to the worker
   heapUsed += 128 * MiB;
   collectFor(2_400);
   scheduleWorkerIdleGc();
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.runOnlyPendingTimersAsync();
   expect(collect).toHaveBeenCalledTimes(2);
   await vi.dynamicImportSettled();
   expect(warn).toHaveBeenCalledExactlyOnceWith(

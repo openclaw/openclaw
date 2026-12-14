@@ -11,8 +11,6 @@ const librarySelector = '[data-skill-id="library:' + skillId + '"]';
 const statusSelector = '[data-skill-id="local:settled-status"]';
 const refreshedStatusSelector = '[data-skill-id="local:refreshed-status"]';
 
-// Explicit-only production-bundle scenes; the existing harness owns AB/control,
-// fresh-browser custody, CPU counters, traces, and fixture transport.
 export const skillsReadinessScenarios: InteractionScenario[] = [false, true].flatMap((warm) =>
   [false, true].map((sampleRss) => ({
     id:
@@ -92,8 +90,6 @@ export const skillsReadinessScenarios: InteractionScenario[] = [false, true].fla
       const initialRows = processSession ? await readRendererProcessSnapshot(processSession) : [];
       let sampledPeakRendererRssBytes = initialRows.reduce((sum, row) => sum + row.rssBytes, 0);
       let rssSamples = initialRows.length ? 1 : 0;
-      // Read only owner-validated renderer PIDs. The 25 ms sampler is observational,
-      // not a true peak or a retained-memory/leak measurement.
       const sampling = (async () => {
         if (!processSession) {
           return;
@@ -109,7 +105,6 @@ export const skillsReadinessScenarios: InteractionScenario[] = [false, true].fla
             await delay(25, undefined, { signal: samplingLifetime.signal });
           }
         } catch (error) {
-          // Native timer cancellation is normal completion; other failures invalidate the sample.
           if (!(error instanceof Error && error.name === "AbortError")) {
             throw error;
           }
@@ -124,7 +119,6 @@ export const skillsReadinessScenarios: InteractionScenario[] = [false, true].fla
         const firstContentMs = await page.evaluate((start) => performance.now() - start, started);
         await waitForControlUiRoute(page, { routeId: "skills" });
         const admittedStatusRequests = (await gateway.getRequests("skills.status")).length - before;
-        // A warm cached route can issue no read; an admitted read must publish its new marker.
         if (admittedStatusRequests > 0) {
           await page
             .locator(warm ? refreshedStatusSelector : statusSelector)

@@ -1,20 +1,3 @@
-/**
- * Real SQLite Board snapshot benchmark, with a controlled unrelated writer backlog.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/board-read-admission-measure.ts \
- *   --store-module src/boards/sqlite-board-store.ts --iterations 2000 --samples 200 --hold-ms 20
- * Run base/candidate in AB/BA order. A pristine store-module copy must live beside
- * sqlite-board-store.ts. For an admission change, also copy the baseline
- * openclaw-agent-write-admission.ts beside its source and remap the copied
- * store's admission import to that copy; other dependencies stay identical. Synthetic
- * state (10k session rows, 24 HTML widgets) is created under .local and removed on exit.
- * The held reservation models writer backlog; its artificial delay is not a
- * reproduction of the reported 70-second latency. The callback commits an
- * unrelated session update before releasing the production writer admission.
- * Timing and main-thread sampled allocation are separate warm passes. Worker
- * request duration includes SQLite, presentation and transport; no SQL-only
- * timing is claimed. This measures the store, observer projection and JSON,
- * not RPC authorization, HTML tickets, sockets or model turns.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -81,7 +64,6 @@ try {
     { ...options, storePath: database.path, sessionKey: target.sessionKey },
     { sessionId: "dashboard-session", updatedAt: 1 },
   );
-  // Bulk fixture insertion deliberately excludes per-row runtime publication work.
   const insert = database.db.prepare(
     "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, status) VALUES (?, ?, ?, 1, 'done')",
   );

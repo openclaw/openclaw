@@ -34,7 +34,6 @@ async function withCompanion(
       viewport: { height: 800, width },
     },
     async ({ page }) => {
-      // Desktop side tabs reset on close; Clear remains available in the main pane.
       if (width === 1200 && placement === "main") {
         await page.addInitScript(
           ({ key, companionSessionKey }) =>

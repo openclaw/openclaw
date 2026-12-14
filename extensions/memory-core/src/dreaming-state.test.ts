@@ -80,7 +80,6 @@ test("workspace enumeration isolates corrupt neighbors while preserving order an
   await writeValues(scope, { a: "a", b: "b", c: "c", expired: "expired" });
   await writeValue(foreignWorkspace, "foreign", "foreign");
   await writeValue(foreignNamespace, "other", "other");
-  // Raw fault injection models cold storage, outside the resident owner's lifetime.
   await closeOpenClawStateDatabaseAsync();
   let database = openOpenClawStateDatabase({ env });
   const prefix = `${memoryCoreWorkspaceStateKey(scope.workspaceDir)}:`;
@@ -102,7 +101,6 @@ test("workspace enumeration isolates corrupt neighbors while preserving order an
       .run(scope.namespace, `${keyPrefix}%`);
   corrupt(foreignPrefix);
 
-  // Equal timestamps retain stored-key order: SHA-256(c) sorts before SHA-256(b).
   expect(await readMemoryCoreWorkspaceEntries(scope)).toEqual([
     { key: "c", value: "c" },
     { key: "b", value: "b" },
@@ -180,7 +178,6 @@ test.each(["replacement", "cleanup", "clear"] as const)(
       transactionOpen: boolean;
       entries: Array<{ key: string; value: string }>;
     }>((resolve, reject) => {
-      // Queue after the first durable mutation; initial worker reads can yield before progress.
       observeMutation = () => {
         observeMutation = undefined;
         setImmediate(() => {
@@ -215,7 +212,6 @@ test.each(["replacement", "cleanup", "clear"] as const)(
         const updated = observed.entries.filter((entry) => entry.value === "new");
         expect(updated.length).toBeGreaterThan(0);
         expect(updated.length).toBeLessThan(entries.length);
-        // Obsolete rows cannot disappear before every replacement write commits.
         expect(observed.entries).toContainEqual({ key: "stale", value: "old" });
       } else {
         const remaining = observed.entries.filter((entry) => entry.value === "old");

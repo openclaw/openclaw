@@ -40,11 +40,9 @@ function copyMarkup(key: CopyKey, count?: number): string {
 function copyLabel(key: CopyKey): string {
   return 'data-public-label="' + key + '" aria-label="' + escapeHtml(copyText(key)) + '"';
 }
-// Catalog bytes are fixed for the build, never conversation data; escape the HTML script boundary.
 function scriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll("<", "\\u003c");
 }
-/** Public-reader lifecycle only: login probe, live refresh, and copy controls; never the operator app, socket, or roster. */
 const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   const english=${scriptJson(PUBLIC_SESSION_COPY)},locales=${scriptJson(PUBLIC_SESSION_LOCALES)};
   const supported=${scriptJson(SUPPORTED_LOCALES)},rules=${scriptJson(LOCALE_MATCH_RULES)};
@@ -257,8 +255,6 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
 })();`;
 
 const ENTRY_SCRIPT_HASH = createHash("sha256").update(PUBLIC_SESSION_ENTRY_SCRIPT).digest("base64");
-/** Both public routes serve this document, so they share one policy. Fonts and the
- * font stylesheet are the Control UI's own root assets, served under the same mount. */
 export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 
 const MAX_ITEMS = 51;
@@ -267,14 +263,12 @@ const MAX_DOCUMENT_CHARS = 262_144;
 
 const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true });
 markdown.validateLink = (value) => Boolean(publicSessionLinkHref(value));
-// Images must not contact third parties or load authenticated session media.
 markdown.renderer.rules.image = () =>
   '<span class="omitted">' + copyMarkup("imageOmitted") + "</span>";
 markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
   tokens[index]?.attrSet("rel", "noreferrer noopener nofollow");
   return renderer.renderToken(tokens, index, options);
 };
-// The wrapper hosts the copy control so it stays pinned while a wide block scrolls.
 for (const rule of ["fence", "code_block"] as const) {
   const render = markdown.renderer.rules[rule];
   if (render) {
@@ -282,13 +276,11 @@ for (const rule of ["fence", "code_block"] as const) {
   }
 }
 
-// The Control UI lobster mark; its gradient is declared once per document in `svg.defs`.
 const LOBSTER_MARK = `<svg class="mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><path class="shell" d="M60 10C30 10 15 35 15 55C15 75 30 95 45 100L45 110L55 110L55 100C55 100 60 102 65 100L65 110L75 110L75 100C90 95 105 75 105 55C105 35 90 10 60 10ZM20 45C5 40 0 50 5 60C10 70 20 65 25 55C28 48 25 45 20 45ZM100 45C115 40 120 50 115 60C110 70 100 65 95 55C92 48 95 45 100 45Z"/><path class="feeler" d="M45 15Q35 5 30 8M75 15Q85 5 90 8"/><circle class="eye" cx="45" cy="35" r="6"/><circle class="eye" cx="75" cy="35" r="6"/><circle class="pupil" cx="46" cy="34" r="2.5"/><circle class="pupil" cx="76" cy="34" r="2.5"/></svg>`;
 
 function railIcon(paths: string): string {
   return `<svg class="icon" viewBox="0 0 24 24" focusable="false">${paths}</svg>`;
 }
-// The shell's aria-hidden covers the sidebar wordmark's label.
 const SIDEBAR_WORDMARK = openClawWordmarkSvg
   .replace('class="wordmark" role="img" aria-label="OpenClaw"', 'class="list-brand"')
   .replaceAll("openclaw-wordmark-shell", "openclaw-sidebar-shell");
@@ -301,7 +293,6 @@ function ghostRows(widths: number[]): string {
     .join("");
 }
 
-// Access checks and conversations share the same frame; only the first row changes.
 function renderGhostFrame(heading?: string): string {
   const current = heading
     ? `<div class="list-row list-current"><span class="session-indicator" aria-hidden="true"></span><b data-public-title dir="auto">${heading}</b></div>`
@@ -311,8 +302,6 @@ function renderGhostFrame(heading?: string): string {
 
 const PUBLIC_SESSION_PITCH_HTML = `<section class="colophon" aria-labelledby="openclaw-pitch"><span class="made-mark" aria-hidden="true">${LOBSTER_MARK}</span><div class="made-text"><span>${copyMarkup("madeWith")}</span><h2 id="openclaw-pitch">${copyMarkup("pitchTitle")}</h2></div><div class="made-actions"><a class="button primary" href="https://docs.openclaw.ai/start/getting-started" rel="noreferrer noopener">${copyMarkup("getStarted")}</a><a class="reader-link" href="https://docs.openclaw.ai/start/why-openclaw" rel="noreferrer noopener">${copyMarkup("whyOpenClaw")}</a></div></section>`;
 
-// Self-contained styles use the public page's light/dark tokens and Gateway-hosted fonts.
-// The shared frame leaves the access-check content and unavailable anatomy intact.
 const PUBLIC_SESSION_STYLES = `:root{color-scheme:dark;--bg:#0e1015;--bg-muted:#1f2330;--bg-elevated:#191c24;--hover:#1f2330;--panel:#191c24;--text:#bcbcc0;--text-strong:#f4f4f5;--muted:#8b8b94;--border:#1e2028;--border-strong:#2e3040;--accent:#ff5c5c;--bubble:rgba(255,92,92,.1);--bubble-ink:var(--text);--primary:#d13c3c;--primary-hover:#c22e2e;--link:color-mix(in srgb,#ff7070 85%,#bcbcc0);--ok:#69bf8a;--shell-light:#ff6d5a;--shell-dark:#c2372b;--eye:#050810;--mascot-ground:radial-gradient(closest-side,rgb(0 0 0/.42),rgb(0 0 0/.16) 60%,transparent);--app-content:#0e1015;--app-active-ink:#f4f4f5;--entry-ink:#bcbcc0;--entry-muted:#8e8e97;--entry-wordmark:#f4f4f5;--tile:#1c1e23;--tile-edge:#23252a;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-family:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-synthesis:none;-webkit-font-smoothing:antialiased}
 @media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#faf9f7;--bg-muted:#efebe4;--bg-elevated:#fff;--hover:#efebe4;--panel:#f4f1ec;--text:#403c35;--text-strong:#211e1a;--muted:#6e6960;--border:#e8e4dc;--border-strong:#d6d0c5;--accent:#bd4531;--bubble:color-mix(in srgb,#bd4531 15%,#faf9f7);--bubble-ink:var(--text-strong);--primary:#bd4531;--primary-hover:#a83c29;--link:color-mix(in srgb,#a83c29 85%,#403c35);--ok:#2f9b5a;--shell-light:#ff4d4d;--shell-dark:#991b1b;--app-content:#f8f8f8;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);--app-active-ink:#202020;--entry-ink:#353535;--entry-muted:#5e5e5e;--entry-wordmark:#202020;--tile:#fbfbfb;--tile-edge:#eaeaea}}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg)}a{color:var(--link);text-underline-offset:3px}a:hover{color:var(--text-strong)}a:focus-visible,.button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
@@ -346,14 +335,12 @@ const PUBLIC_SESSION_SHELL_STYLES = `[data-public-session]{--frame-radius:var(--
 @media(max-width:900px){[data-public-unavailable] .topbar{height:56px;padding:0 12px}[data-public-unavailable] .entry-state{top:36%;left:24px;right:24px;width:auto;transform:none}[data-public-unavailable] .entry-state h1{font-size:20px;line-height:26px}}
 @media(max-width:900px),(pointer:coarse){[data-public-unavailable] .button{height:36px;padding:0 16px;border-radius:13px;font-size:14px}}
 ${openClawMascotStyles({
-  // Keep the same mascot through the access check; settled, it looks down at the action.
   busy: "[data-entry-pending] .mascot",
   error:
     '[data-public-unavailable]:is(:not([data-entry-pending]),:has(.login[style*="visible"])) .mascot',
   phone: "@media(max-width:900px)",
 })}`;
 
-// Message prose keeps macOS stem darkening; page chrome remains antialiased.
 const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mix(in srgb,var(--accent) 11%,var(--bg));--reader-soft:color-mix(in srgb,var(--text) 4%,transparent);font-family:"Space Grotesk",-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.6;letter-spacing:-.01em}
 .reader .brand{display:inline-flex;color:var(--text-strong)}.reader .wordmark{display:block;width:auto;height:21px}
 .reader .button{gap:0;display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 12px;border:0;border-radius:calc(10px * var(--reader-radius));background:var(--reader-ghost);color:var(--text-strong);font-size:13px;font-weight:500;text-decoration:none;white-space:nowrap;transition:background .1s ease-out}.reader .button:hover{background:color-mix(in srgb,var(--text) 11%,transparent)}.reader .button.primary{background:var(--accent);color:#fff}.reader .button.primary:hover{background:color-mix(in srgb,var(--accent) 90%,#000)}
@@ -408,7 +395,6 @@ export function renderPublicSessionDocument(params: {
   isLatest?: boolean;
   entryUrl?: string;
   clientAuthBasePath?: string;
-  /** Control UI mount that serves the public `fonts/` root assets. */
   assetBasePath: string;
   unavailable?: boolean;
 }): string {
@@ -422,7 +408,6 @@ export function renderPublicSessionDocument(params: {
   let truncated = params.truncated || projected.length > MAX_ITEMS;
   let remaining = MAX_DOCUMENT_CHARS;
   const entries: { role: "user" | "assistant" | "tools"; html: string; key?: string }[] = [];
-  // Budget newest visible items first, then restore conversational order.
   for (const item of projected.slice(-MAX_ITEMS).toReversed()) {
     if (remaining <= 0) {
       truncated = true;
@@ -491,7 +476,6 @@ export function renderPublicSessionDocument(params: {
     });
   }
   const rows = entries.toReversed().map((entry, index, ordered) => {
-    // Stable across latest-page rollover; expose an opaque digest, not source metadata.
     const key = createHash("sha256")
       .update(entry.key ?? `${entry.role}:${entry.html}`)
       .digest("hex")

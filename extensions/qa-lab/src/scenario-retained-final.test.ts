@@ -54,7 +54,6 @@ async function startRetainedFinalScenario(fault: FinalFault = {}) {
   let deadlineExpired = false;
   let outboundRequests = 0;
 
-  // Hold the real bus deletion/response gap independently from the final send.
   const proxy = createServer((req, res) => {
     dispatchQaHttpRequest(res, async () => {
       let body = (await buffer(req)).toString();
@@ -134,7 +133,6 @@ async function startRetainedFinalScenario(fault: FinalFault = {}) {
     );
   const result = runScenarioFlow({
     scenarioTitle: scenario.title,
-    // This suite owns real channel delivery; mock-server tests own provider observations.
     flow: {
       steps: [
         { ...step, actions: step.actions.slice(0, providerChecks), detailsExpr: "reply.text" },

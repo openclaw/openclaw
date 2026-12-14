@@ -274,7 +274,6 @@ function selectBoundedCodexHistoryTail(
   return selected.toReversed();
 }
 
-/** Projects one terminal Codex history prefix into transcript and Responses API items. */
 export function projectBoundedCodexThreadHistory(params: {
   thread: CodexThread;
   throughTurnId: string | null;
@@ -289,8 +288,6 @@ export function projectBoundedCodexThreadHistory(params: {
   });
   const selected = selectBoundedCodexHistoryTail(projected);
   return {
-    // Failed assistant fragments remain visible in operator transcripts, but
-    // injecting them would permanently replay incomplete model output.
     responseItems: selected
       .filter(
         ({ message }) =>
@@ -304,7 +301,6 @@ export function projectBoundedCodexThreadHistory(params: {
   };
 }
 
-/** Projects only visible local user/assistant messages through the same bounded history policy. */
 export function projectBoundedCodexVisibleSessionHistory(
   entries: readonly SessionTranscriptMessageEntry[],
 ): JsonValue[] {

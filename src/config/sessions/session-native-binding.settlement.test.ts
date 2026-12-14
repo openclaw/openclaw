@@ -119,7 +119,6 @@ it("releases a binding after refusal before worker dispatch and permits a fresh 
     delivery.beforeExecution = rejectDispatch;
     await expect(fixture.remove()).rejects.toBe(refused);
     expect(rejectDispatch).toHaveBeenCalledOnce();
-    // No native command entered, so neither A nor its S participant could execute SQL.
     expect([delivery.dispatched, readiness]).toEqual([0, 0]);
     expect([fixture.readEntry(), fixture.readBinding()]).toEqual([entry, binding]);
 
@@ -189,7 +188,6 @@ it("joins a real pending heartbeat after readiness refusal and enters A and S on
     const count = { ready: 0, sharedDelete: 0, agentCommit: 0 };
     observeNativeGrants((request, facts) => {
       if (facts.kind === "native-binding-ready" && ++count.ready === 1) {
-        // Accept the actual heartbeat immediately before the synchronous readiness decision.
         vi.advanceTimersByTime(21_000);
       }
       if (

@@ -164,7 +164,6 @@ describe("sessions.usage result cache and owner attribution", () => {
               mtime: 1_000 - index,
             })),
           );
-          // The shared session answers in 10 ms; the unshared one in 1,000 ms.
           const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
           for (const [index, sessionId] of sessionIds.entries()) {
             db.prepare(
@@ -187,7 +186,6 @@ describe("sessions.usage result cache and owner attribution", () => {
                   const ms = session.sessionId === sessionIds[0] ? 10 : 1_000;
                   return {
                     ...usageTotals(session.sessionId === sessionIds[0] ? 11 : 23),
-                    // The stored p95 differs from the transcript, so the result shows its source.
                     latency: { count: 1, avgMs: ms, p95Ms: 1, minMs: ms, maxMs: ms },
                   };
                 }),
@@ -219,9 +217,6 @@ describe("sessions.usage result cache and owner attribution", () => {
             );
             expect(ok, JSON.stringify(error)).toBe(true);
             const result = payload as SessionsUsageResult;
-            // The overview sums the store's usage rows in SQL, which this fixture does not
-            // write; its totals are the summed integration suite's. Both views show the rows
-            // the membership allows.
             return {
               keys: result.sessions.map((session) => session.key),
               ...(projectionKind === "detail"
@@ -234,7 +229,6 @@ describe("sessions.usage result cache and owner attribution", () => {
           try {
             const scope = { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env };
             await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
-            // Detail reads the range p95 from the visible sessions' transcripts.
             expect(await list(member.id)).toEqual(usage([keys[0]!], 11, 10));
             expect(await list(outsider.id)).toEqual(usage([], 0));
             expect(await removeSessionMember(scope, member.id)).not.toBeNull();
@@ -575,7 +569,6 @@ describe("usage creator attribution", () => {
 });
 
 it("returns complete overview family usage while other reports occupy worker input capacity", async () => {
-  // The detail regression's reservation; one descriptor per instance would not fit.
   const backgroundBytes = 265_155_910;
   const storePath =
     "/tmp/synthetic-usage-admission/retained-team-shaped-session-cost-usage-fixture/agents/opus/agent/openclaw-agent.sqlite";

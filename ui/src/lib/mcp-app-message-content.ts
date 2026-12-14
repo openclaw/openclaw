@@ -1,6 +1,5 @@
 import type { ContentBlock } from "@modelcontextprotocol/client";
 
-/** Named text is an attachment; only untitled text enters the chat command/parser path. */
 export function mcpAppMessageText(content: readonly ContentBlock[]): string {
   return content
     .flatMap((block) => {

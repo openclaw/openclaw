@@ -8,13 +8,9 @@ import { supportsOpenAIResponsesFastMode } from "../openai-fast-mode.js";
 const log = createSubsystemLogger("llm/providers/stream-wrappers");
 
 type TierRecovery = { rejections: number; until: number; remaining: number };
-// A rejection describes the account/model route, not one run: later turns and rebuilt worker
-// wrappers share the cooldown instead of paying for the same rejection again. Profile ids are
-// per auth store, so the store scope is part of the account identity.
 const routeRecoveries = new Map<string, TierRecovery>();
 const MAX_ROUTE_RECOVERIES = 256;
 
-/** Account observations remain hints; explicit rejections also cool down the route. */
 export function createOpenAIServiceTierObservationWrapper(
   underlying: StreamFn,
   recordObservation: (
@@ -22,6 +18,7 @@ export function createOpenAIServiceTierObservationWrapper(
     observation: Pick<ModelServiceTierObservation, "requestedTier" | "responseTier">,
   ) => boolean,
   attribution: { runId: string; sessionId: string; authScope: string; accountRoute: string },
+  allowedTiers?: readonly string[],
 ): StreamFn {
   return (model, context, options) => {
     if (model.api !== "openai-responses" || !supportsOpenAIResponsesFastMode(model)) {
@@ -36,7 +33,6 @@ export function createOpenAIServiceTierObservationWrapper(
     ]);
     let recovery = routeRecoveries.get(route);
     if (!recovery) {
-      // Forgotten cooldowns only mean those routes probe Ultrafast again.
       if (routeRecoveries.size >= MAX_ROUTE_RECOVERIES) {
         routeRecoveries.clear();
       }
@@ -45,7 +41,11 @@ export function createOpenAIServiceTierObservationWrapper(
     }
     let rejectedTier: string | undefined;
     const observedOptions = { ...options };
-    if (recovery.remaining > 0 && Date.now() < recovery.until) {
+    if (
+      recovery.remaining > 0 &&
+      Date.now() < recovery.until &&
+      (!allowedTiers || (allowedTiers.includes("ultrafast") && allowedTiers.includes("priority")))
+    ) {
       recovery.remaining--;
       observedOptions.onPayload = async (payload, payloadModel) => {
         const replacement = await options?.onPayload?.(payload, payloadModel);
@@ -73,7 +73,6 @@ export function createOpenAIServiceTierObservationWrapper(
           recovery.remaining = 0;
         }
       }
-      // Retain the selected tier across both recovery retries and cooldown calls.
       if (observation.rejected) {
         rejectedTier ??= observation.requestedTier;
       }
@@ -82,7 +81,6 @@ export function createOpenAIServiceTierObservationWrapper(
         return;
       }
       const responseTier = observation.rejected ? undefined : observation.responseTier;
-      // OpenAI can report Fast as "fast" even though the request uses "priority".
       if (requestedTier === "priority" && responseTier === "fast") {
         return;
       }

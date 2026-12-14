@@ -1,10 +1,3 @@
-// Bundle LiveState with esbuild, then run this with Node --expose-gc.
-// --module <live-state.mjs> --root <new fixture directory> [--files 62000]
-// [--pairs 5] [--output <artifact prefix>]. CPU includes start/change/stop;
-// ownerCpu and elapsed cover only start(). Allocation sampling runs separately.
-// Measures the unchanged watcher owner on main vs an already-running worker.
-// Worker bootstrap/storage imports are deliberately excluded: production reuses
-// its existing storage worker. The service regression proves that wiring.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -73,7 +66,6 @@ async function sample(root, allocation = false, profile = false) {
     ? sum((await inspector.post("HeapProfiler.stopSampling")).profile.head)
     : null;
   const cpuProfile = profile ? (await inspector.post("Profiler.stop")).profile : undefined;
-  // Edit a pre-existing nested file and wait for the actual production debounce.
   fs.appendFileSync(path.join(root, "private/artifacts/source-0/original.txt"), "changed\n");
   const timeout = setTimeout(() => {
     throw new Error("Change was not observed");
@@ -126,7 +118,6 @@ if (!isMainThread) {
     samples: [],
   };
   async function run(arm, group, allocation = false, profile = false) {
-    // This sampling pass measures the caller separately from the owner's heap.
     global.gc();
     if (allocation && arm === "B") {
       await inspector.post("HeapProfiler.startSampling", {

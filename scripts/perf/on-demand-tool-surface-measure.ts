@@ -1,12 +1,3 @@
-/**
- * Always-sent tool definition size for a default unsandboxed vision run; synthetic, no Gateway.
- * Builds the real core tool set, applies the real Tool Search or Code Mode catalog, and sums the
- * provider-visible definitions. Run it against a checkout of each revision:
- *   node --import ./scripts/tsx.mjs scripts/perf/on-demand-tool-surface-measure.ts \
- *     --root /path/to/checkout --samples 5
- * Sizes are JSON characters of { name, description, parameters }; tokens are chars / 4.
- * Compaction time covers tool construction excluded; it is not whole-turn latency.
- */
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +18,6 @@ const samples = Number(values.samples);
 const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(samples) && samples > 0);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
-// Never touch a real installation's state; tool construction may open the state database.
 process.env.OPENCLAW_STATE_DIR = mkdtempSync(join(tmpdir(), "openclaw-on-demand-measure-"));
 const load = async <T>(path: string): Promise<T> =>
   (await import(pathToFileURL(resolve(root, path)).href)) as T;
@@ -58,7 +48,6 @@ function surface(mode: Mode) {
         ? { codeMode: false, toolSearch: { enabled: true, mode: "tools" as const } }
         : { codeMode: true, toolSearch: false as const },
   };
-  // The embedded attempt's surface runtime; the opt-in is inert on the baseline.
   const runtime = createAgentHarnessToolSurfaceRuntimeCore({
     config,
     agentId: "main",

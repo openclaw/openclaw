@@ -46,7 +46,6 @@ type ManagerCancellationServices = {
   setSessionState: SetManagerSessionState;
 };
 
-/** Selects cancellation targets before awaiting authority, excluding later arrivals. */
 export async function runManagerCancelSession(
   params: AcpCancelSessionInput & ManagerCancellationServices & { producerOwner: object },
 ): Promise<void> {
@@ -97,7 +96,6 @@ export async function runManagerCancelSession(
   });
 }
 
-/** Cancels only the invocation snapshot, retaining its authority guard through backend effects. */
 async function cancelManagerProducers(params: {
   assertActive?: () => void;
   cfg: OpenClawConfig;
@@ -150,7 +148,6 @@ async function cancelManagerProducers(params: {
   }
 }
 
-/** Sends ACP cancel to a backend that has no OpenClaw turn, such as a persistent runtime. */
 async function cancelIdleManagerSession(
   params: AcpCancelSessionInput & AcpSessionTarget & ManagerCancellationServices,
 ): Promise<void> {
@@ -256,7 +253,6 @@ async function cancelIdleManagerSession(
           acpControl,
         });
       } catch (error) {
-        // Retire only this cache entry; persistent backend state may have another owner.
         if (isCurrentActor() && params.runtimeHandles.get(target)?.handle === handle) {
           params.runtimeHandles.clearIfHandleMatches({ ...target, handle });
         }
@@ -271,7 +267,6 @@ async function cancelIdleManagerSession(
   });
 }
 
-/** Aborts and deduplicates runtime cancellation for one active manager turn. */
 export async function cancelManagerActiveTurn(params: {
   activeTurn: ActiveTurnState;
   reason?: string;
@@ -280,10 +275,8 @@ export async function cancelManagerActiveTurn(params: {
 }): Promise<void> {
   if (!params.activeTurn.cancelPromise) {
     let runtimeCancelStarted = false;
-    // The stream abort and its caller join the same runtime effect.
     const cancellation = withAcpRuntimeErrorBoundary({
       run: async () => {
-        // Yield so reentrant cancellation from the abort below sees the installed promise.
         await (params.revalidate?.() ?? Promise.resolve());
         params.assertCurrent?.();
         params.activeTurn.abortController.abort();
@@ -298,7 +291,6 @@ export async function cancelManagerActiveTurn(params: {
     });
     params.activeTurn.cancelPromise = cancellation;
     void cancellation.catch(() => {
-      // A refused admission can retry; an attempted RPC must retain its possibly applied outcome.
       if (!runtimeCancelStarted && params.activeTurn.cancelPromise === cancellation) {
         params.activeTurn.cancelPromise = undefined;
       }
@@ -307,7 +299,6 @@ export async function cancelManagerActiveTurn(params: {
   await params.activeTurn.cancelPromise;
 }
 
-/** Persists a queued cancellation before publishing its terminal event. */
 export async function publishManagerCancelledTurnBeforeStart(params: {
   input: AcpRunTurnInput;
   target: AcpSessionTarget;
@@ -346,7 +337,6 @@ export async function publishManagerCancelledTurnBeforeStart(params: {
         );
       }
     }
-    // A refused best-effort write must not authorize a stale terminal event.
     const current = await control.readCurrent(input.cfg);
     assertCurrent();
     if (!current.session.acp) {
