@@ -11,9 +11,10 @@ import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 
 function assertSupportedDockerEndpoint(endpoint: string): void {
   let supported = endpoint.startsWith("unix:///") || endpoint.startsWith("npipe:////./pipe/");
-  if (endpoint.startsWith("tcp://")) {
+  if (endpoint.startsWith("tcp://") || endpoint.startsWith("ssh://")) {
     const url = new URL(endpoint);
-    supported = Boolean(url.hostname) && !url.username && !url.password;
+    supported =
+      Boolean(url.hostname) && !url.password && (url.protocol === "ssh:" || !url.username);
   }
   if (!supported || endpoint.length > 4096 || endpoint.includes("\0")) {
     throw new Error("Legacy workspace recovery requires a supported Docker endpoint.");

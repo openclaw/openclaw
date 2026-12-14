@@ -226,7 +226,6 @@ it("detects a legacy bind through a configured-root symlink", async () => {
   const alias = path.join(state.root, "old-root-alias");
   await fs.symlink(root, alias);
   mounts[0]!.Source = alias;
-  await registerLegacy("shared", "docker", false);
   await expect(prepare()).rejects.toThrow("Cannot establish separation");
   expect(legacyExists).toBe(true);
 });
@@ -235,7 +234,6 @@ it("retains a legacy bind whose filesystem identity cannot be resolved", async (
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   mounts[0]!.Source = path.join(state.root, "removed-old-alias");
-  await registerLegacy("shared", "docker", false);
   await expect(prepare()).rejects.toThrow("Cannot establish separation");
   expect(legacyExists).toBe(true);
 });
@@ -250,7 +248,6 @@ it("does not resolve daemon-side symlinks in a different Gateway filesystem", as
     { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
   ]);
   mounts[0]!.Source = "/daemon-data/old";
-  await registerLegacy("shared", "docker", false);
   await expect(prepare()).rejects.toThrow("Cannot establish separation");
   await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
   expect(legacyExists).toBe(true);
@@ -262,7 +259,6 @@ it("requires daemon identity before preparing a new Docker-in-Docker leaf", asyn
   const other = path.join(state.root, "other");
   await fs.mkdir(other);
   mounts[0]!.Source = "/daemon-data/other";
-  await registerLegacy("shared", "docker", false);
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
   ]);
@@ -282,7 +278,9 @@ it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
     Destination: "/explicit",
     RW: false,
   };
-  await registerLegacy("shared", "docker", false);
+  await registerLegacy("shared", "docker", true, {
+    recoveryRoot: path.join(state.root, "previous-root"),
+  });
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
   ]);
@@ -345,7 +343,6 @@ it("requires physical separation evidence for a nested Gateway bind", async () =
   await fs.mkdir(nested, { recursive: true });
   config.agents!.defaults!.sandbox!.workspaceRoot = nested;
   mounts[0]!.Source = "/srv/sandboxes";
-  await registerLegacy("shared", "docker", false, { workspaceDir: gatewayRoot });
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/srv/sandboxes", destination: gatewayRoot, writable: true },
     { type: "bind", source: "/srv/private", destination: nested, writable: true },
@@ -366,7 +363,6 @@ it("checks every Gateway mapping of a legacy parent bind", async () => {
   await fs.mkdir(archive);
   config.agents!.defaults!.sandbox!.workspaceRoot = nested;
   mounts[0]!.Source = "/srv/sandboxes";
-  await registerLegacy("shared", "docker", false, { workspaceDir: archive });
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/srv", destination: gatewayRoot, writable: true },
     { type: "bind", source: "/srv/sandboxes", destination: archive, writable: true },
@@ -450,7 +446,7 @@ it("recovers an unmarked primary workspace before restoring configured read-only
     { Type: "bind", Source: workspace, Destination: "/workspace", RW: false },
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
   await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(workspace);
   expect(legacyExists).toBe(false);
@@ -471,7 +467,7 @@ it("recovers another unmarked primary workspace before restoring read-only shari
     { Type: "bind", Source: other, Destination: "/workspace", RW: false },
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
   await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
@@ -482,7 +478,7 @@ it("uses effective read-only access for a role-required workspace override", asy
   owner.assertCurrent();
   config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
   const scopeKey = "agent:private:main";
-  await registerLegacy(scopeKey, "docker", false);
+  await registerLegacy(scopeKey);
   mounts = [{ Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false }];
   await assertLegacySharedWorkspaceRetired({
     cfg: { ...resolveSandboxConfigForAgent(config, "private"), workspaceAccess: "ro" },
@@ -784,7 +780,7 @@ it("retires a legacy browser root mount outside the image working directory", as
   expect(legacyExists).toBe(false);
 });
 
-async function recordRecovery() {
+async function recordRecovery(recoveryRoot = root) {
   const entry = (await readRegistry()).entries.find(
     (item) => item.containerName === "legacy-shared",
   )!;
@@ -802,7 +798,7 @@ async function recordRecovery() {
       target,
       engineStore: await captureSharedWorkspaceEngineStore(engine),
       id: legacyId,
-      rootDir: root,
+      rootDir: recoveryRoot,
     }),
     undefined,
     true,
@@ -813,7 +809,7 @@ async function registerLegacy(
   scope = "shared",
   backend: "docker" | "podman" = "docker",
   recordIdentity = true,
-  options: { workspaceDir?: string; pinTarget?: boolean } = {},
+  options: { workspaceDir?: string; pinTarget?: boolean; recoveryRoot?: string } = {},
 ) {
   runtimeSessionKey = scope;
   legacyBackend = backend;
@@ -830,7 +826,7 @@ async function registerLegacy(
     lastUsedAtMs: 1,
   });
   if (recordIdentity) {
-    await recordRecovery();
+    await recordRecovery(options.recoveryRoot);
   }
 }
 
@@ -1042,7 +1038,7 @@ it.each(["docker", "podman"] as const)(
     owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
-    await registerLegacy("agent:main:main", backend, backend === "podman", {
+    await registerLegacy("agent:main:main", backend, true, {
       workspaceDir: agentWorkspace,
     });
     mounts[0]!.Source = agentWorkspace;
@@ -1075,6 +1071,24 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
+it.each(["absent", "intentional-sharing"] as const)(
+  "requires physical-generation confirmation on a recorded Docker daemon: %s",
+  async (scenario) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.workspace = agentWorkspace;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
+    await registerLegacy("agent:main:main", "docker", false, {
+      workspaceDir: agentWorkspace,
+    });
+    mounts[0]!.Source = agentWorkspace;
+    legacyExists = scenario !== "absent";
+    await expect(prepare()).rejects.toThrow("physical generation is not recorded");
+    expect((await readRegistry()).entries).toHaveLength(1);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
+
 it("preserves an expressly configured legacy custom bind", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
@@ -1085,7 +1099,10 @@ it("preserves an expressly configured legacy custom bind", async () => {
     workspaceDir: agentWorkspace,
   }).scopeKey;
   await fs.mkdir(generatedDirectory(), { recursive: true });
-  await registerLegacy(scopeKey, "docker", false, { workspaceDir: generatedDirectory() });
+  await registerLegacy(scopeKey, "docker", true, {
+    workspaceDir: generatedDirectory(),
+    recoveryRoot: path.join(state.root, "previous-root"),
+  });
   config.agents!.defaults!.sandbox!.docker = { binds: [`${root}:/intentional-share`] };
   mounts = [
     { Type: "bind", Source: generatedDirectory(), Destination: "/workspace", RW: true },
@@ -1107,7 +1124,10 @@ it("reopens its own legacy workspace with protected skill submounts", async () =
   });
   await fs.mkdir(path.join(layout.workspaceDir, ".agents", "skills"), { recursive: true });
   await fs.mkdir(path.join(layout.workspaceDir, "skills"), { recursive: true });
-  await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: layout.workspaceDir });
+  await registerLegacy(layout.scopeKey, "docker", true, {
+    workspaceDir: layout.workspaceDir,
+    recoveryRoot: path.join(state.root, "previous-root"),
+  });
   mounts = [
     { Type: "bind", Source: layout.workspaceDir, Destination: "/workspace", RW: true },
     ...["skills", ".agents/skills"].map((directory) => ({
@@ -1280,6 +1300,43 @@ it("settles its durable pause receipt after the requester cancels", async () => 
   await expect(recovery!.run()).rejects.toThrow("aborted");
   expect((await readSharedWorkspaceMigrations(root))[0]?.pausedByMigration).toBe(false);
   expect(legacyExists).toBe(true);
+});
+
+it("retains a recovered runtime when cancellation arrives during removal revalidation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  const controller = new AbortController();
+  let cancelDuringRemoval = false;
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (cancelDuringRemoval && args[0] === "info") {
+      cancelDuringRemoval = false;
+      controller.abort();
+    }
+    return await execute(engine, args, options);
+  });
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+    async ({ migration, recovered, remove }) => {
+      await recovered({ ...migration, phase: "recovered", files: [] });
+      cancelDuringRemoval = true;
+      await remove();
+    },
+  );
+  await expect(
+    assertLegacySharedWorkspaceRetired({
+      cfg: resolveSandboxConfigForAgent(config, "private"),
+      config,
+      rootDir: root,
+      workspaceDir: generatedDirectory(),
+      scopeKey: "agent:private:main",
+      assertCurrent: owner.assertCurrent,
+      signal: controller.signal,
+    }),
+  ).rejects.toThrow("aborted");
+  expect(legacyExists).toBe(true);
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
+  expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
 });
 
 it("refuses a different physical generation after the operator preview", async () => {

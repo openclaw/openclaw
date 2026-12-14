@@ -199,6 +199,23 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       }
       if (engine.id === "docker") {
         await validateSharedWorkspaceEngineTarget(engine, target!, params.signal);
+        if (!receipt) {
+          const current = await containerState(engine, runtime.entry.containerName, {
+            strict: true,
+            signal: probeSignal(),
+          });
+          if (current.exists && !current.sharedWorkspaceCutover) {
+            if (
+              current.sessionKey !== runtime.entry.sessionKey ||
+              (runtime.entry.configHash && current.configHash !== runtime.entry.configHash)
+            ) {
+              throw new Error("The legacy sandbox no longer matches its recorded owner.");
+            }
+          }
+          if (!current.exists || !current.sharedWorkspaceCutover) {
+            throw new Error("The legacy sandbox physical generation is not recorded.");
+          }
+        }
       }
     } catch (cause) {
       params.signal?.throwIfAborted();

@@ -184,8 +184,8 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       "Legacy sandbox has no supported immutable engine identity; restore its original engine",
     );
   }
-  await validateSharedWorkspaceEngineTarget(engine, target);
-  const engineStore = await captureSharedWorkspaceEngineStore(engine);
+  await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
+  const engineStore = await captureSharedWorkspaceEngineStore(engine, params.signal);
   if (params.pending && params.pending.engineStore !== engineStore) {
     throw new Error("Original sandbox container store changed; recovery retained");
   }
@@ -214,6 +214,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       async (assertPruneCurrent) => {
         entered = true;
         const assertCurrent = () => {
+          params.signal?.throwIfAborted();
           params.assertCurrent();
           database.assertCurrent();
           assertPruneCurrent();
@@ -278,6 +279,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                   )
                 : [],
             assertCurrent,
+            signal: params.signal,
             assertGenerationCurrent: () =>
               assertSandboxRegistryRetirementCurrent(selected.kind, selected.entry, database),
             retainRegistry: true,
@@ -323,10 +325,13 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 },
                 recovered: record,
                 remove: async () => {
-                  await validateSharedWorkspaceEngineTarget(engine, target);
-                  if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
+                  await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
+                  if (
+                    (await captureSharedWorkspaceEngineStore(engine, params.signal)) !== engineStore
+                  ) {
                     throw new Error("Original sandbox container store changed; recovery retained");
                   }
+                  assertCurrent();
                   await removePhysicalGeneration();
                 },
               }),

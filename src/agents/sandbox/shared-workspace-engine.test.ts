@@ -22,6 +22,8 @@ it.each([
   "tcp://127.0.0.1:2375",
   "tcp://[::1]:2375",
   "tcp://docker:2375",
+  "ssh://docker-user@host1.example.test",
+  "ssh://docker-user@host1.example.test:2222",
 ])("pins and revalidates a selected Docker endpoint: %s", async (endpoint) => {
   vi.stubEnv("DOCKER_CONTEXT", "");
   vi.stubEnv("DOCKER_HOST", endpoint);
@@ -35,16 +37,21 @@ it.each([
   );
 });
 
-it("keeps the selected Docker context for its transport credentials", async () => {
-  vi.stubEnv("DOCKER_CONTEXT", "original");
-  vi.stubEnv("DOCKER_HOST", "tcp://127.0.0.1:9999");
-  vi.mocked(execContainer).mockImplementation(async (_engine, args) => ({
-    code: 0,
-    stderr: "",
-    stdout:
-      args[0] === "context" ? JSON.stringify({ Host: "tcp://127.0.0.1:2376" }) : "original-daemon",
-  }));
-  const target = await captureSharedWorkspaceDockerTarget();
-  expect(target).toEqual({ key: "docker:original-daemon", globalArgs: ["--context", "original"] });
-  expect(bindSharedWorkspaceDockerTarget(target).baseEnv?.DOCKER_CONTEXT).toBeUndefined();
-});
+it.each(["tcp://127.0.0.1:2376", "ssh://docker-user@host1.example.test"])(
+  "keeps the selected Docker context for its transport credentials: %s",
+  async (endpoint) => {
+    vi.stubEnv("DOCKER_CONTEXT", "original");
+    vi.stubEnv("DOCKER_HOST", "tcp://127.0.0.1:9999");
+    vi.mocked(execContainer).mockImplementation(async (_engine, args) => ({
+      code: 0,
+      stderr: "",
+      stdout: args[0] === "context" ? JSON.stringify({ Host: endpoint }) : "original-daemon",
+    }));
+    const target = await captureSharedWorkspaceDockerTarget();
+    expect(target).toEqual({
+      key: "docker:original-daemon",
+      globalArgs: ["--context", "original"],
+    });
+    expect(bindSharedWorkspaceDockerTarget(target).baseEnv?.DOCKER_CONTEXT).toBeUndefined();
+  },
+);
