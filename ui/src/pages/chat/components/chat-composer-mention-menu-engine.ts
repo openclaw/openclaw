@@ -268,19 +268,39 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
   function inviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     const target = draft.target;
     const source = owner.directory;
-    if (!target || !source?.inviteNew) {
+    if (!target || !source?.inviteContext) {
       return;
     }
     owner.close(draft);
+    const context = source.inviteContext;
+    let resolvedBy = source;
     const resolvePerson = async (email: string, profileId: string) => {
+      const current = owner.directory;
+      if (
+        !current ||
+        current.client !== context.gateway.snapshot.client ||
+        !owner.matchesDirectory({
+          ...source,
+          client: current.client,
+          ownerKey: "sessionKey" in source.params ? current.ownerKey : source.ownerKey,
+        })
+      ) {
+        return undefined;
+      }
+      resolvedBy = current;
       results.delete(email);
-      const result = await requestPeople(email, source);
+      const result = await requestPeople(email, current);
       return result.users.find((user) => user.profileId === profileId);
     };
-    void openMentionInviteDialog({ client: source.client, email: target.query, resolvePerson })
+    void openMentionInviteDialog({
+      context,
+      client: source.client,
+      email: target.query,
+      resolvePerson,
+    })
       .then((person) => {
         const textarea = host.getTextarea();
-        if (!person || owner.directory !== source || !textarea) {
+        if (!person || owner.directory !== resolvedBy || !textarea) {
           return;
         }
         const options = person.inviteAccessOptions ?? [];

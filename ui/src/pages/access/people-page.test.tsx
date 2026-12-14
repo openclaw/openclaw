@@ -55,7 +55,16 @@ describe("Access page", () => {
     const onCreate = vi.fn(async () => ({
       email: "friend@example.test",
       url: "https://example.test/#synthetic-invite",
-      expiresAt: 1_800_600_000,
+      expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+      publication: "ready" as const,
+      registration: {
+        gatewayUrl: "wss://gateway.example.test",
+        clawId: "claw-1",
+        rootPub: linked().link.rootPub!,
+        hostname: linked().link.hostname!,
+        inviteId: "saved-id",
+        secretHash: "saved-hash",
+      },
     }));
     disposers.push(
       render(

@@ -132,7 +132,7 @@ export function composerFixture(
               client,
               ownerKey,
               inviteAccessAvailable,
-              inviteNew,
+              inviteContext: inviteNew ? context : undefined,
               members,
               params: { sessionKey: "agent:main:chat" },
             },

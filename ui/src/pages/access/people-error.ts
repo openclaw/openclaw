@@ -1,8 +1,19 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { InvitePublication } from "./types.ts";
 
-export type PeopleErrorAction = "load" | "update" | "approve";
+export type PeopleErrorAction =
+  | "load"
+  | "refresh"
+  | "update"
+  | "approve"
+  | { retryInvite: InvitePublication };
 
-export type PeopleError = { message: string; diagnostic: string; approvalUncertain?: boolean };
+export type PeopleError = {
+  message: string;
+  diagnostic: string;
+  approvalUncertain?: boolean;
+  inviteEnded?: boolean;
+};
 
 export type PeopleOperationError = PeopleError & {
   target: "invite" | "nodes" | `request:${string}` | `member:${string}`;
@@ -10,6 +21,10 @@ export type PeopleOperationError = PeopleError & {
 
 const OWNER_BROWSER =
   "This browser cannot manage access to this claw. Use an approved owner browser.";
+const RETRY_INVITE = "Stay on this page and select Retry to recover the same link.";
+export const INVITE_EXPIRED =
+  "This invitation expired. Create a new invitation if you still want to share access.";
+export const INVITE_USED = "This invitation is already in use or has been used.";
 const MESSAGES: Readonly<Record<string, string>> = {
   no_owner_key: OWNER_BROWSER,
   not_owner:
@@ -32,8 +47,9 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invite_not_pending:
     "This request is no longer waiting for approval. Refresh this page to see its status.",
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
-  invite_used:
-    "This invitation is already in use or has been used. Refresh this page to see its status.",
+  invite_publication_pending: "Your invitation was saved, but the link isn’t ready yet.",
+  invite_registration_unconfirmed: `Could not confirm whether the invitation was saved. ${RETRY_INVITE}`,
+  invite_used: `${INVITE_USED} Refresh this page to see its status.`,
   target_mismatch:
     "This update does not match the current access or invitation. Refresh this page and review the request and its allowed access before making changes.",
   expired:
@@ -67,11 +83,15 @@ function stringField(value: unknown, key: string): string | undefined {
   return undefined;
 }
 
-function errorCode(error: unknown): string | undefined {
+export function peopleErrorCode(error: unknown): string | undefined {
   const details = isRecord(error) ? error.details : undefined;
   return (
     stringField(details, "code") ?? stringField(error, "code") ?? stringField(error, "gatewayCode")
   );
+}
+
+export function isUnconfirmedInviteError(code: string | undefined): boolean {
+  return code === undefined || code === "CLIENT_TIMEOUT" || code === "UNAVAILABLE";
 }
 
 function diagnosticText(
@@ -80,7 +100,11 @@ function diagnosticText(
   redact: (text: string) => string,
 ): string {
   const message = typeof error === "string" ? error : (stringField(error, "message") ?? "");
-  const raw = [code, message].filter(Boolean).join(": ");
+  const detail =
+    code === "invite_publication_pending" && !message
+      ? "Check that the configured OpenClaw ID issuer supports invitation links. Upgrade it if needed."
+      : message;
+  const raw = [code, detail].filter(Boolean).join(": ");
   const safe = redact(
     raw
       .replace(/\b(?:https?|wss?):\/\/[^\s<>"'`]+/gi, "[redacted URL]")
@@ -92,18 +116,53 @@ function diagnosticText(
   return safe.length > 1200 ? `${safe.slice(0, 1199)}…` : safe;
 }
 
+export function inviteGuidance(
+  publication: Exclude<InvitePublication, "ready">,
+  redact: (text: string) => string,
+): PeopleError {
+  const code =
+    publication === "pending" ? "invite_publication_pending" : "invite_registration_unconfirmed";
+  const message =
+    publication === "pending"
+      ? `${MESSAGES[code]} Select Retry to finish setting up the same link.`
+      : MESSAGES[code]!;
+  return { message, diagnostic: diagnosticText(undefined, code, redact) };
+}
+
 export function peopleError(
   error: unknown,
   action: PeopleErrorAction,
   redact: (text: string) => string,
 ): PeopleError {
-  const code = errorCode(error);
+  const code = peopleErrorCode(error);
+  const diagnostic = diagnosticText(error, code, redact);
+  if (
+    typeof action === "object" &&
+    (code === "expired" || code === "invite_used" || code === "invite_unknown")
+  ) {
+    return {
+      message: code === "expired" ? INVITE_EXPIRED : MESSAGES[code]!,
+      diagnostic,
+      inviteEnded: true,
+    };
+  }
+  if (typeof action === "object" && isUnconfirmedInviteError(code)) {
+    return {
+      message:
+        action.retryInvite === "unconfirmed"
+          ? MESSAGES.invite_registration_unconfirmed!
+          : `Your invitation was saved, but we couldn’t check the link. ${RETRY_INVITE}`,
+      diagnostic,
+    };
+  }
   const fallback =
-    action === "load"
-      ? "Could not load people. Refresh this page to try again."
-      : action === "approve"
-        ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
-        : "Could not confirm the access update. Refresh this page and check who has access before making another change.";
+    action === "refresh"
+      ? "Could not update the list of people."
+      : action === "load"
+        ? "Could not load people. Refresh this page to try again."
+        : action === "approve"
+          ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
+          : "Could not confirm the access update. Refresh this page and check who has access before making another change.";
   const message =
     code && Object.hasOwn(MESSAGES, code)
       ? MESSAGES[code]!
@@ -112,7 +171,7 @@ export function peopleError(
         : fallback;
   return {
     message,
-    diagnostic: diagnosticText(error, code, redact),
+    diagnostic,
     ...(action === "approve" && message === fallback ? { approvalUncertain: true } : {}),
   };
 }
