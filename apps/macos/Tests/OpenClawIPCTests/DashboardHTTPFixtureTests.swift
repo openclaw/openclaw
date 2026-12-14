@@ -33,7 +33,7 @@ struct DashboardHTTPFixtureTests {
         }
     }
 
-    @Test func `inert responses do not wait for the main actor`() async {
+    @Test func `inert and raw responses do not wait for the main actor`() async {
         // The child owns the actor stall so parallel suites keep their deadlines.
         await #expect(processExitsWith: .success) {
             try await DashboardHTTPFixtureTests.checkResponseWithBlockedMainActor()
@@ -45,15 +45,27 @@ struct DashboardHTTPFixtureTests {
         defer { fixture.stop() }
         let session = Self.makeSession()
         defer { session.invalidateAndCancel() }
-        try Self.receiveWhileBlockingMainActor(fixture: fixture, session: session)
+        try Self.receiveWhileBlockingMainActor(
+            fixture: fixture,
+            session: session,
+            expectedBody: Data(DashboardHTTPFixture.html.utf8))
+
+        let raw = try await DashboardHTTPFixture.start(rawResponseHandler: { _ in
+            .init(data: Data("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nraw".utf8))
+        })
+        defer { raw.stop() }
+        try Self.receiveWhileBlockingMainActor(fixture: raw, session: session, expectedBody: Data("raw".utf8))
     }
 
-    private static func receiveWhileBlockingMainActor(fixture: DashboardHTTPFixture, session: URLSession) throws {
+    private static func receiveWhileBlockingMainActor(
+        fixture: DashboardHTTPFixture,
+        session: URLSession,
+        expectedBody: Data) throws
+    {
         let completed = DispatchSemaphore(value: 0)
-        let servedHTML = Mutex(false)
-        let expectedBody = Data(DashboardHTTPFixture.html.utf8)
+        let servedResponse = Mutex(false)
         let task = session.dataTask(with: fixture.url()) { data, response, error in
-            servedHTML.withLock {
+            servedResponse.withLock {
                 $0 = error == nil && (response as? HTTPURLResponse)?.statusCode == 200 && data == expectedBody
             }
             completed.signal()
@@ -61,7 +73,7 @@ struct DashboardHTTPFixtureTests {
         task.resume()
         // No actor suspension: accept/read/write must finish on the transport queue.
         try #require(completed.wait(timeout: .now() + 5) == .success)
-        #expect(servedHTML.withLock { $0 })
+        #expect(servedResponse.withLock { $0 })
     }
 
     private static func makeSession() -> URLSession {

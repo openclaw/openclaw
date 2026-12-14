@@ -47,11 +47,11 @@ struct GatewayDiscoverySelectionFlowTests {
             "OPENCLAW_CONFIG_PATH": root.appendingPathComponent("openclaw.json").path,
             "OPENCLAW_STATE_DIR": root.appendingPathComponent("state").path,
         ]) {
-            var unknownRequests: [String] = []
+            let unknownRequests = LockIsolated<[String]>([])
             let unknownBytes = LockIsolated(Data())
             let unknown = try await DashboardHTTPFixture.start(
                 rawResponseHandler: { request in
-                    unknownRequests.append(request)
+                    unknownRequests.withValue { $0.append(request) }
                     return Self.challengeResponse(request)
                 },
                 onPostResponseData: { data in unknownBytes.withValue { $0.append(data) } })
@@ -79,8 +79,8 @@ struct GatewayDiscoverySelectionFlowTests {
             control.cancel(with: .goingAway, reason: nil)
             controlSession.invalidateAndCancel()
             try await unknown.waitUntilIdle("liveness-control disconnect")
-            try #require(unknownRequests.count == 1)
-            unknownRequests.removeAll()
+            try #require(unknownRequests.value.count == 1)
+            unknownRequests.withValue { $0.removeAll() }
             unknownBytes.withValue { $0.removeAll() }
 
             let token = "saved-selection-fixture-token"
@@ -237,7 +237,7 @@ struct GatewayDiscoverySelectionFlowTests {
                 #expect(GatewayDiscoveryPreferences.preferredRouteBinding() == "saved-selection-binding")
                 #expect(model.manualKey == "pending-selection-fixture-key")
                 #expect(try Data(contentsOf: root.appendingPathComponent("openclaw.json")) == before)
-                #expect(unknownRequests.isEmpty)
+                #expect(unknownRequests.value.isEmpty)
                 #expect(Self.clientObjects(unknownBytes.value).isEmpty)
                 #expect(session.requests.value.count == savedRequestCount)
                 #expect(savedMethods.value.count == savedMethodCount)
@@ -253,7 +253,7 @@ struct GatewayDiscoverySelectionFlowTests {
                 try await Self.press("Cancel", in: sheet)
                 try await TestWait.state("trusted-input cancellation") { window.attachedSheet == nil }
                 await cleanup()
-                #expect(unknownRequests.isEmpty)
+                #expect(unknownRequests.value.isEmpty)
                 #expect(Self.clientObjects(unknownBytes.value).isEmpty)
                 #expect(try Data(contentsOf: root.appendingPathComponent("openclaw.json")) == before)
             } catch {
@@ -280,7 +280,7 @@ struct GatewayDiscoverySelectionFlowTests {
         try #require(button.accessibilityPerformPress?() == true)
     }
 
-    private static func challengeResponse(_ request: String) -> DashboardHTTPFixture.RawResponse? {
+    private nonisolated static func challengeResponse(_ request: String) -> DashboardHTTPFixture.RawResponse? {
         guard let key = request.components(separatedBy: "\r\n")
             .first(where: { $0.lowercased().hasPrefix("sec-websocket-key:") })?
             .split(separator: ":", maxSplits: 1).last?
