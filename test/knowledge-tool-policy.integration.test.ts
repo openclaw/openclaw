@@ -290,6 +290,11 @@ it.each([
     occurred_at: "2022-03-02",
   },
   {
+    text: "We need to confirm the annual report is due on 2026-12-16.",
+    kind: "commitment",
+    due_at: "2026-12-16",
+  },
+  {
     text: "Confirm the annual report is due on 2026-12-16.",
     kind: "commitment",
     due_at: "2026-12-16",

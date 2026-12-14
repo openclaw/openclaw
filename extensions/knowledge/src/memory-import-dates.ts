@@ -93,7 +93,7 @@ function statedDates(text: string, kind: RememberItem["kind"]) {
     }
     if (
       /\b(?:before|after|around|approximately|of)\s+$/iu.test(prefix) ||
-      /^(?:please )?(?:confirm|verify|check)\b/iu.test(prefix) ||
+      /\b(?:confirm|verify|check)\s+(?!(?:is|are)\b)/iu.test(prefix) ||
       /^\s*\?|\b(?:if|unless|whether)\b/iu.test(suffix) ||
       /\b(?:not|never|might|could|possibly|perhaps|maybe|if|unless|whether|may(?=\s+\p{L}))\b[^.;!?\n]*$/iu.test(
         prefix,
