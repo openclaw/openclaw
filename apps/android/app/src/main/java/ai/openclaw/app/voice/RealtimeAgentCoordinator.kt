@@ -22,8 +22,7 @@ internal data class RealtimeAgentSession(
 )
 
 private data class RealtimeAgentRun(
-  val callId: String,
-  val session: RealtimeAgentSession,
+  val call: RealtimeAgentPendingCall,
   val agentSessionKey: String,
 )
 
@@ -47,6 +46,7 @@ private class RealtimeAgentPendingCall(
 ) {
   var job: Job? = null
   var failed = false
+  var resultPending = false
 }
 
 private data class RealtimeAgentCacheOverflow(
@@ -89,6 +89,7 @@ internal class RealtimeAgentCoordinator(
   private val correlationJobs = LinkedHashSet<Job>()
   private val runs = LinkedHashMap<String, RealtimeAgentRun>()
   private val pendingCalls = LinkedHashSet<RealtimeAgentPendingCall>()
+  private val openConsults = LinkedHashSet<RealtimeAgentPendingCall>()
   private val earlyCompletions = LinkedHashMap<Pair<String, String?>, RealtimeAgentCompletion>()
 
   // A replacement can reuse the same chat session key, so keep known old run IDs
@@ -156,7 +157,8 @@ internal class RealtimeAgentCoordinator(
           synchronized(lock) {
             activeSession == session &&
               pendingCalls.size + runs.size < maxCachedCompletions &&
-              pendingCalls.add(pendingCall)
+              pendingCalls.add(pendingCall) &&
+              openConsults.add(pendingCall)
           }
         if (accepted) {
           val supervisor = SupervisorJob(parentJob)
@@ -168,7 +170,7 @@ internal class RealtimeAgentCoordinator(
             supervisor.cancel()
             synchronized(lock) { correlationJobs.remove(job) }
             finishPending(pendingCall)
-            notifySettled(session)
+            closeConsult(pendingCall, resultSubmitted = false)
           }
           val shouldStart =
             synchronized(lock) {
@@ -214,7 +216,7 @@ internal class RealtimeAgentCoordinator(
         if (run != null && (sessionKey == null || sessionKey == run.agentSessionKey)) {
           runs.remove(runId)
           retireRunLocked(runId)
-          if (run.session == activeSession) {
+          if (run.call.session == activeSession) {
             dispatch = run to completion
           }
           true
@@ -262,7 +264,7 @@ internal class RealtimeAgentCoordinator(
       }
       // Stable v2026.8.1 Gateways omit the target; newer ACKs own chat correlation
       // while the original session key continues to identify the voice relay.
-      val run = RealtimeAgentRun(callId, session, ack?.get("agentSessionKey").asJsonStringOrNull() ?: session.sessionKey)
+      val run = RealtimeAgentRun(pendingCall, ack?.get("agentSessionKey").asJsonStringOrNull() ?: session.sessionKey)
       if (!isPending(pendingCall)) {
         synchronized(lock) { retireRunLocked(runId) }
         return
@@ -306,6 +308,7 @@ internal class RealtimeAgentCoordinator(
                 null
               }
             }
+          pendingCall.resultPending = errorMessage == null
           RealtimeAgentRunRegistration(
             completion = cached.takeIf { activeSession == session && !duplicate },
             errorMessage = errorMessage,
@@ -379,34 +382,34 @@ internal class RealtimeAgentCoordinator(
     run: RealtimeAgentRun,
     completion: RealtimeAgentCompletion,
   ) {
-    val scope = synchronized(lock) { sessionScope.takeIf { activeSession == run.session } } ?: return
-    scope.launch {
-      try {
+    val call = run.call
+    val scope = synchronized(lock) { sessionScope.takeIf { activeSession == call.session } } ?: return
+    scope
+      .launch {
         when (completion.state) {
           "final" -> {
             val text = ChatEventText.assistantTextFromMessage(completion.message).orEmpty()
             submitResult(
-              run.session,
-              run.callId,
+              call.session,
+              call.callId,
               buildJsonObject { put("text", JsonPrimitive(text)) },
             )
           }
 
           "aborted", "error" -> {
-            submitError(run.session, run.callId, completion.state)
+            submitError(call.session, call.callId, completion.state)
           }
         }
-      } finally {
-        notifySettled(run.session)
-      }
-    }
+      }.invokeOnCompletion { closeConsult(call, resultSubmitted = true) }
   }
 
   private fun failOverflowedCalls(calls: List<RealtimeAgentPendingCall>) {
     calls.forEach { it.job?.cancel() }
     calls.forEach { call ->
       val scope = synchronized(lock) { sessionScope.takeIf { activeSession == call.session } } ?: return@forEach
-      scope.launch { submitError(call.session, call.callId, "tool completion correlation buffer overflow") }
+      scope
+        .launch { submitError(call.session, call.callId, "tool completion correlation buffer overflow") }
+        .invokeOnCompletion { closeConsult(call, resultSubmitted = true) }
     }
   }
 
@@ -471,18 +474,18 @@ internal class RealtimeAgentCoordinator(
 
   fun hasPendingConsult(relaySessionId: String): Boolean =
     synchronized(lock) {
-      val session = activeSession?.takeIf { it.relaySessionId == relaySessionId } ?: return@synchronized false
-      hasPendingConsultLocked(session)
+      activeSession?.relaySessionId == relaySessionId && openConsults.isNotEmpty()
     }
 
-  private fun hasPendingConsultLocked(session: RealtimeAgentSession): Boolean {
-    if (runs.values.any { it.session == session }) return true
-    return pendingCalls.any { it.session == session && !it.failed }
-  }
-
-  private fun notifySettled(session: RealtimeAgentSession) {
-    val settled = synchronized(lock) { activeSession == session && !hasPendingConsultLocked(session) }
-    if (settled) onSettled(session)
+  private fun closeConsult(
+    call: RealtimeAgentPendingCall,
+    resultSubmitted: Boolean,
+  ) {
+    val settled =
+      synchronized(lock) {
+        (resultSubmitted || !call.resultPending) && openConsults.remove(call) && openConsults.isEmpty()
+      }
+    if (settled) onSettled(call.session)
   }
 
   private fun isActive(session: RealtimeAgentSession): Boolean = synchronized(lock) { activeSession == session }
@@ -494,6 +497,7 @@ internal class RealtimeAgentCoordinator(
   private fun clearSessionLocked(): List<RealtimeAgentUnhandledCompletion> {
     runs.keys.forEach(::retireRunLocked)
     activeSession = null
+    openConsults.clear()
     sessionScope?.cancel()
     sessionScope = null
     runs.clear()
@@ -529,7 +533,10 @@ internal class RealtimeAgentCoordinator(
     if (earlyCompletions.size <= maxCachedCompletions) return null
     val unhandled = earlyCompletions.map { (key, cached) -> cached.toUnhandled(key.first) }
     val failedCalls = pendingCalls.filterNot { it.failed }
-    failedCalls.forEach { it.failed = true }
+    failedCalls.forEach {
+      it.failed = true
+      it.resultPending = true
+    }
     earlyCompletions.clear()
     return RealtimeAgentCacheOverflow(unhandled = unhandled, failedCalls = failedCalls)
   }

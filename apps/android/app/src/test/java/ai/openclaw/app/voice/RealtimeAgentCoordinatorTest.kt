@@ -322,6 +322,120 @@ class RealtimeAgentCoordinatorTest {
     }
 
   @Test
+  fun `consult stays pending while its result submit is in flight`() =
+    runTest {
+      val submit = CompletableDeferred<String>()
+      val settled = mutableListOf<RealtimeAgentSession>()
+      val coordinator =
+        coordinator(
+          responses = { method ->
+            if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-1"}"""
+          },
+          onSettled = settled::add,
+        )
+      val session = RealtimeAgentSession("relay-1", "session-1")
+      coordinator.beginSession(session)
+      coordinator.consult("call-1")
+      runCurrent()
+
+      assertTrue(coordinator.complete("session-1", "run-1", "done"))
+      runCurrent()
+      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
+      assertTrue("The result submit has not returned yet", coordinator.hasPendingConsult("relay-1"))
+      assertTrue(settled.isEmpty())
+
+      submit.complete("{}")
+      runCurrent()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertEquals(listOf(session), settled)
+    }
+
+  @Test
+  fun `early final keeps the consult pending until its delayed submit ends`() =
+    runTest {
+      val ack = CompletableDeferred<String>()
+      val submit = CompletableDeferred<String>()
+      val settled = mutableListOf<RealtimeAgentSession>()
+      val coordinator =
+        coordinator(
+          responses = { method -> if (method == "talk.client.toolCall") ack.await() else submit.await() },
+          onSettled = settled::add,
+        )
+      val session = RealtimeAgentSession("relay-1", "session-1")
+      coordinator.beginSession(session)
+      coordinator.consult("call-1")
+      runCurrent()
+
+      assertTrue(coordinator.complete("session-1", "run-early", "early"))
+      ack.complete("""{"runId":"run-early"}""")
+      runCurrent()
+      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
+      assertTrue("The acknowledged call still submits its early result", coordinator.hasPendingConsult("relay-1"))
+      assertTrue(settled.isEmpty())
+
+      submit.complete("{}")
+      runCurrent()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertEquals(listOf(session), settled)
+    }
+
+  @Test
+  fun `overflowed consult stays pending until its error submit ends`() =
+    runTest {
+      val submit = CompletableDeferred<String>()
+      val settled = mutableListOf<RealtimeAgentSession>()
+      val coordinator =
+        coordinator(
+          responses = { method ->
+            if (method == "talk.client.toolCall") CompletableDeferred<String>().await() else submit.await()
+          },
+          onSettled = settled::add,
+          maxCachedCompletions = 1,
+        )
+      val session = RealtimeAgentSession("relay-1", "session-1")
+      coordinator.beginSession(session)
+      coordinator.consult("call-1")
+      runCurrent()
+
+      coordinator.complete("session-1", "run-1", "first")
+      coordinator.complete("session-1", "run-2", "second")
+      runCurrent()
+      assertTrue(calls.single { it.method == "talk.session.submitToolResult" }.params.contains("correlation buffer overflow"))
+      assertTrue("The overflow error has not been delivered yet", coordinator.hasPendingConsult("relay-1"))
+      assertTrue(settled.isEmpty())
+
+      submit.complete("{}")
+      runCurrent()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertEquals(listOf(session), settled)
+    }
+
+  @Test
+  fun `session end drops consults whose result submit never returns`() =
+    runTest {
+      val settled = mutableListOf<RealtimeAgentSession>()
+      val coordinator =
+        coordinator(
+          responses = { method ->
+            if (method == "talk.session.submitToolResult") CompletableDeferred<String>().await() else """{"runId":"run-1"}"""
+          },
+          onSettled = settled::add,
+        )
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+      coordinator.consult("call-1")
+      runCurrent()
+      coordinator.complete("session-1", "run-1", "done")
+      runCurrent()
+      assertTrue(coordinator.hasPendingConsult("relay-1"))
+
+      coordinator.beginSession(RealtimeAgentSession("relay-2", "session-1"))
+      runCurrent()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertFalse(coordinator.hasPendingConsult("relay-2"))
+      assertTrue(settled.isEmpty())
+    }
+
+  @Test
   fun `forced consult reports working then returns gateway errors`() =
     runTest {
       val errors = mutableListOf<String>()

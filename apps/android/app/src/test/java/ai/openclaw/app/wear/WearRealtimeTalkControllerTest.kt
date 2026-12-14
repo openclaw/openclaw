@@ -813,6 +813,75 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `keeps agent working until a delayed consult result submit ends`() =
+    runTest {
+      val submitResponses = mutableListOf<CompletableDeferred<String>>()
+      val earlyToolCallResponse = CompletableDeferred<String>()
+      var toolCalls = 0
+      val controller =
+        testTalkController(
+          requestGateway = { method, _, _ ->
+            when (method) {
+              "talk.session.create" -> """{"relaySessionId":"relay-1"}"""
+              "talk.client.toolCall" -> if (++toolCalls == 1) """{"runId":"run-1"}""" else earlyToolCallResponse.await()
+              "talk.session.submitToolResult" -> CompletableDeferred<String>().also(submitResponses::add).await()
+              else -> """{"ok":true}"""
+            }
+          },
+        )
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      val interimAudio = """{"relaySessionId":"relay-1","type":"audio","audioBase64":"${Base64.encodeToString(ByteArray(4_800), Base64.NO_WRAP)}"}"""
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """{"relaySessionId":"relay-1","type":"toolCall","callId":"call-1","name":"openclaw_agent_consult"}""",
+      )
+      runCurrent()
+      controller.handleGatewayEvent(
+        "chat",
+        """{"sessionKey":"session-a","runId":"run-1","state":"final","message":{"role":"assistant","content":"Done"}}""",
+      )
+      runCurrent()
+      assertEquals(1, submitResponses.size)
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", interimAudio)
+      runCurrent()
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", interimAudio)
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"clear"}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      submitResponses[0].complete("""{"ok":true}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """{"relaySessionId":"relay-1","type":"toolCall","callId":"call-2","name":"openclaw_agent_consult"}""",
+      )
+      runCurrent()
+      controller.handleGatewayEvent(
+        "chat",
+        """{"sessionKey":"session-a","runId":"run-early","state":"final","message":{"role":"assistant","content":"Early"}}""",
+      )
+      earlyToolCallResponse.complete("""{"runId":"run-early"}""")
+      runCurrent()
+      assertEquals(2, submitResponses.size)
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", interimAudio)
+      runCurrent()
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      submitResponses[1].complete("""{"ok":true}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
   fun `keeps an early chat completion until the tool call run id arrives`() =
     runTest {
       val toolCallResponse = CompletableDeferred<String>()
