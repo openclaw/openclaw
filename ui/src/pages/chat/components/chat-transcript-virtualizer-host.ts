@@ -13,7 +13,11 @@ import {
   type TranscriptAnnouncement,
 } from "./chat-transcript-announcement.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
-import { initialTranscriptRect, createPositionRailGutter } from "./chat-transcript-geometry.ts";
+import {
+  initialTranscriptRect,
+  createPositionRailGutter,
+  isTranscriptRangeCommitted,
+} from "./chat-transcript-geometry.ts";
 import { commitTranscriptRows, reconcileTranscriptHeaderMargin } from "./chat-transcript-header.ts";
 import { TranscriptInitialRange } from "./chat-transcript-initial-range.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
@@ -36,9 +40,6 @@ import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.
 import {
   applyPendingScrollOffset,
   cancelPendingScrollRetry,
-  cancelTranscriptScroll,
-  completeTranscriptLayout,
-  canFollowTranscriptEnd,
   type TranscriptScrollRestoreHost,
 } from "./chat-transcript-scroll-restore.ts";
 import { TranscriptSearchReturn } from "./chat-transcript-search-return.ts";
@@ -598,7 +599,12 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   get canFollowEnd(): boolean {
-    return canFollowTranscriptEnd(this.#bookmarkState, this.offsetState, this.callbacks);
+    const command = this.offsetState.scrollCommand;
+    return (
+      !this.#bookmarkState.bookmark &&
+      (!command || command.target === "end") &&
+      (this.callbacks.canFollowEnd?.() ?? true)
+    );
   }
 
   captureBookmark() {
@@ -626,30 +632,69 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   cancelScroll(preserveEnd = false): void {
-    cancelTranscriptScroll(
-      {
-        offsetState: this.offsetState,
-        bookmarkState: this.#bookmarkState,
-        virtualizer: this.virtualizer,
-        initialRange: this.initialRange,
-        endAnchor: this.#endAnchor,
-        clearReadingPosition: () => {
-          this.searchReturn.clear();
-          this.#position.release();
-        },
-        retireReaderShift: () => {
-          if (this.layout.rowShift !== 0) {
-            this.#position.syncVirtual(true);
-          }
-        },
-        scrollRestoreHost: this.#scrollRestoreHost,
-        getScrollElement: () => this.scrollElement,
-        getLifecycle: () => this.#cleanupVirtualizer,
-        measureRowsWithoutScrollAdjustment: () =>
-          this.#presentation.measureRowsWithoutScrollAdjustment(),
-      },
-      preserveEnd,
-    );
+    const command = this.offsetState.scrollCommand;
+    const pendingOffset = this.offsetState.pendingScrollOffset;
+    const unissuedEnd = command?.target === "end" && command.offset === undefined && !pendingOffset;
+    const element = this.scrollElement;
+    const lifecycle = this.#cleanupVirtualizer;
+    this.#bookmarkState.bookmark = undefined;
+    // Retire the old owner before range work can refresh and admit another command.
+    this.offsetState.scrollCommand = null;
+    this.offsetState.pendingScrollOffset = null;
+    cancelPendingScrollRetry(this.#scrollRestoreHost);
+    // Completing a smooth journey can reveal skipped row sizes. Retain its
+    // resting edge before that measurement moves the end; reader input clears it.
+    if (preserveEnd) {
+      this.#endAnchor.capture(element);
+    } else {
+      this.#endAnchor.clear();
+    }
+    this.searchReturn.clear();
+    this.#position.release();
+    if (!preserveEnd || unissuedEnd) {
+      // Retire the vendor target before range work can admit a replacement.
+      // Unissued preparation must not manufacture a native offset target.
+      this.virtualizer.cancelScroll();
+    }
+    if (preserveEnd) {
+      this.initialRange.finishEndWhenSettled();
+    } else {
+      this.initialRange.finishEnd();
+    }
+    if (
+      (!command && !pendingOffset) ||
+      this.offsetState.hasPendingCommand ||
+      element !== this.scrollElement ||
+      lifecycle !== this.#cleanupVirtualizer
+    ) {
+      return;
+    }
+    // Even an unissued smooth journey may have skipped row measurements.
+    // Replay them before reader input; only an issued target needs a native stop.
+    if (command?.behavior === "smooth") {
+      this.#presentation.measureRowsWithoutScrollAdjustment();
+    }
+    if (
+      preserveEnd &&
+      !this.offsetState.hasPendingCommand &&
+      element === this.scrollElement &&
+      lifecycle === this.#cleanupVirtualizer
+    ) {
+      if (this.layout.rowShift !== 0) {
+        this.#position.syncVirtual(true);
+      }
+    }
+    if (
+      !unissuedEnd &&
+      element &&
+      !this.offsetState.hasPendingCommand &&
+      element === this.scrollElement &&
+      lifecycle === this.#cleanupVirtualizer
+    ) {
+      // The measured end owner renews later; a dynamic destination would also
+      // follow new rows before end preparation admits their native geometry.
+      this.virtualizer.scrollToOffset(element.scrollTop, { behavior: "instant" });
+    }
   }
 
   syncMessageRows(
@@ -727,23 +772,107 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  readonly #completeLayout = () =>
-    completeTranscriptLayout({
-      bookmarkState: this.#bookmarkState,
-      isConnected: () => this.connected,
-      scrollElement: this.scrollElement,
-      threadInnerElement: this.#threadInnerElement,
-      callbacks: this.callbacks,
-      readingPosition: this.#position,
-      offsetState: this.offsetState,
-      initialRange: this.initialRange,
-      virtualizer: this.virtualizer,
-      messageReveal: this.#messageReveal,
-      messageElements: this.messageElements,
-      presentation: this.#presentation,
-      renderer: this.renderer,
-      scrollRestoreHost: this.#scrollRestoreHost,
-      scrollToEnd: (options) => this.scrollToEnd(options),
-      invalidate: this.invalidate,
-    });
+  /** One restoration flow owns saved semantic and measured initial positioning. */
+  readonly #completeLayout = () => {
+    const scrollElement = this.scrollElement;
+    const threadInnerElement = this.#threadInnerElement;
+    const rowIndexes = this.initialRange.rowIndexes;
+    const hasRows = rowIndexes.size > 0;
+    if (!this.connected || this.virtualizer.scrollElement !== scrollElement) {
+      return;
+    }
+    // A recorded manual command owns the next frame; an older bookmark must not
+    // reclaim the reader and cancel that command while its history read settles.
+    if (this.callbacks.hasPendingScrollCommand?.()) {
+      this.#bookmarkState.bookmark = undefined;
+      this.#bookmarkState.pending = false;
+      this.offsetState.pendingScrollOffset = null;
+    }
+    const bookmark = this.#bookmarkState.bookmark;
+    if (bookmark) {
+      const sessionId = this.callbacks.getSessionId?.();
+      if (!sessionId) {
+        return;
+      }
+      if (sessionId !== bookmark.sessionId) {
+        this.#bookmarkState.bookmark = undefined;
+        this.offsetState.pendingScrollOffset = null;
+      } else {
+        const rowKey = this.#messageReveal.committed.byKey.get(bookmark.messageKey);
+        const index = rowKey ? rowIndexes.get(rowKey) : undefined;
+        if (rowKey && index !== undefined && scrollElement) {
+          // Pin the recorded message in the current reading-position owner; cached
+          // pixels alone cannot identify a different resident window.
+          this.offsetState.pendingScrollOffset = null;
+          this.initialRange.finish();
+          this.#position.pinMessage(bookmark.messageKey, rowKey, bookmark.offset);
+          this.virtualizer.scrollToIndex(index, { align: "start", behavior: "instant" });
+          // A saved reader owns follow policy even while the initial range is clamped.
+          this.callbacks.onReaderScroll?.(false, "bookmark");
+          this.#bookmarkState.bookmark = undefined;
+          this.invalidate();
+        } else if (
+          !this.#bookmarkState.pending &&
+          this.callbacks.canRestoreBookmark?.() !== false
+        ) {
+          this.#bookmarkState.pending = true;
+          void (
+            this.callbacks.restoreBookmark?.(
+              bookmark,
+              () =>
+                this.#bookmarkState.bookmark === bookmark &&
+                !this.callbacks.hasPendingScrollCommand?.(),
+            ) ?? Promise.resolve(false)
+          ).then((restored) => {
+            if (this.#bookmarkState.bookmark === bookmark) {
+              this.#bookmarkState.pending = false;
+              if (restored === false) {
+                this.#bookmarkState.bookmark = undefined;
+              }
+              if (this.connected && this.callbacks.canRestoreBookmark?.() !== false) {
+                this.invalidate();
+              }
+            }
+          });
+        }
+        return;
+      }
+    }
+    this.#messageReveal.complete(
+      threadInnerElement,
+      this.offsetState,
+      this.virtualizer,
+      rowIndexes,
+    );
+    if (!this.initialRange.pending || !hasRows || !scrollElement?.clientHeight) {
+      return;
+    }
+    const [measured, applyRail] = this.#presentation.measureInitialRows(this.messageElements);
+    if ((this.initialRange.pending && this.initialRange.extend(scrollElement)) || measured) {
+      this.invalidate();
+      return;
+    }
+    if (this.offsetState.pendingScrollOffset) {
+      applyPendingScrollOffset(this.#scrollRestoreHost);
+      return;
+    }
+    if (this.canFollowEnd && !this.offsetState.touchActive) {
+      const behavior = this.offsetState.scrollCommand?.behavior ?? "instant";
+      this.scrollToEnd({ source: "auto", behavior });
+      this.offsetState.syncNativeOffset?.();
+    }
+    if (isTranscriptRangeCommitted(threadInnerElement, this.virtualizer)) {
+      if (
+        this.canFollowEnd &&
+        !this.offsetState.touchActive &&
+        this.callbacks.deferInitialReveal?.()
+      ) {
+        return;
+      }
+      applyRail?.();
+      this.initialRange.complete();
+      this.renderer.syncInitialPosition();
+    }
+    this.invalidate();
+  };
 }
