@@ -396,9 +396,13 @@ describe("cache-TTL tool-result projection", () => {
       const state = newState();
       const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
       const first = project(history, { projectionState: state });
+      const underThreshold = { contextWindowTokens: 100_000 };
       const entries = checkpoint(snapshot(state));
       const expanded = addNewRound(history);
-      const gate = owner === "server" ? { pruneNewRounds: false } : { lastCacheTouchAt: NOW };
+      const gate =
+        owner === "server"
+          ? { pruneNewRounds: false }
+          : { ...underThreshold, lastCacheTouchAt: NOW };
       const live = project(expanded, { projectionState: state, ...gate });
       expect(toolText(live, "old")).toBe(toolText(first, "old"));
       expect(toolText(live, "new")).toBe("b".repeat(5_000));
@@ -409,16 +413,36 @@ describe("cache-TTL tool-result projection", () => {
         expect(toolText(restored, "old")).toBe(toolText(first, "old"));
         expect(toolText(restored, "new")).toBe("b".repeat(5_000));
       } else {
-        const expired = project(expanded, {
-          projectionState: state,
-          lastCacheTouchAt: NOW,
-          now: NOW + 300_000,
-        });
-        expect(toolText(expired, "old")).toBe(toolText(first, "old"));
-        expect(toolText(expired, "new")).toContain("[Tool result trimmed:");
+        const crossed = project(expanded, { projectionState: state, lastCacheTouchAt: NOW });
+        expect(toolText(crossed, "old")).toBe(toolText(first, "old"));
+        expect(toolText(crossed, "new")).toContain("[Tool result trimmed:");
       }
     },
   );
+
+  it.each([
+    ["inside the TTL", NOW - 1_000],
+    ["with no cache touch recorded", null],
+  ])("opens a pruning round once context crosses the soft-trim ratio %s", (_name, touch) => {
+    const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
+    const pruned = project(history, { lastCacheTouchAt: touch, now: NOW });
+    expect(toolText(pruned, "old")).toContain("[Tool result trimmed:");
+  });
+
+  it("keeps a TTL-live session untouched while context stays under the soft-trim ratio", () => {
+    const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
+    const result = project(history, {
+      contextWindowTokens: 100_000,
+      lastCacheTouchAt: NOW - 1_000,
+    });
+    expect(result).toBe(history);
+  });
+
+  it("opens no round when the TTL is disabled", () => {
+    const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
+    const off = { ...settings(), ttlMs: 0 };
+    expect(project(history, { settings: off, lastCacheTouchAt: NOW - 1_000 })).toBe(history);
+  });
 
   it("normalizes TTL, hard-clear, and deny-first tool matching once", () => {
     expect(resolveCacheTtlPruningSettings(undefined)).toBeUndefined();
