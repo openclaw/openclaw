@@ -190,7 +190,7 @@ function formatChatWindowTimestamp(
 function formatChatWindowMessage(
   value: unknown,
   envelope?: EnvelopeFormatOptions,
-  captionInQuote = false,
+  preserveEmpty = false,
 ): string | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -206,12 +206,12 @@ function formatChatWindowMessage(
   const details = [
     messageId ? `#${messageId}` : undefined,
     timestamp,
-    value["is_reply_target"] === true || captionInQuote ? "[reply target]" : undefined,
+    value["is_reply_target"] === true ? "[reply target]" : undefined,
     replyToId ? `->#${replyToId}` : undefined,
   ].filter(Boolean);
   const media = mediaType ? `[${mediaType}${mediaLocator ? ` ${mediaLocator}` : ""}]` : undefined;
   const content = [body, media].filter(Boolean).join(" ");
-  if (!content && !captionInQuote) {
+  if (!content && !preserveEmpty) {
     return undefined;
   }
   return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}${content ? `: ${content}` : ""}`;
@@ -501,24 +501,14 @@ export function buildInboundUserContext(
       replyTarget = {
         entry: target.entry,
         original,
-        renderEdit(historyBody) {
+        renderEdit() {
           const edited = target.readNewerCaption();
           if (!edited) {
             return undefined;
           }
           const rawBody = sanitizePromptBody(edited.body);
           const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
-          if (body === replyToBody) {
-            return undefined;
-          }
-          const renderedHistory = sanitizeTranscriptText(historyBody, "body");
-          const inHistory =
-            body &&
-            (renderedHistory === body ||
-              (historyBody.startsWith(edited.body) && renderedHistory?.startsWith(body + " ")));
-          return inHistory
-            ? { quote: formatReply() }
-            : { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
+          return { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
         },
       };
     }
@@ -620,9 +610,10 @@ export function buildInboundUserContext(
             timestamp_ms: entry.timestamp,
             body,
             media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
+            is_reply_target: captionInQuote,
           },
           envelope,
-          captionInQuote,
+          Boolean(pendingGroupHistory?.retainQueuedRows),
         );
         if (!line || !entry.structuredContext?.length) {
           return line;

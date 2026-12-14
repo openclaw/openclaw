@@ -139,15 +139,12 @@ function readHistoryBlocks(source: InternalFollowupRun) {
         const body = readBody(editable.entry);
         lines[offset + i] = editable.format(body) ?? "";
         if (block === ownBlock && editable.entry === replyTarget?.entry) {
-          const replacement = replyTarget.renderEdit(body);
+          const replacement = replyTarget.renderEdit();
           if (replacement !== undefined) {
             quoteEdit = {
               replacement: replacement.quote,
               rowIndex: offset + i,
-              historyWithoutCaption:
-                replacement.historyWithoutCaption === undefined
-                  ? undefined
-                  : editable.format(replacement.historyWithoutCaption, true),
+              historyWithoutCaption: editable.format(replacement.historyWithoutCaption, true),
             };
           }
         }

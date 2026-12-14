@@ -60,9 +60,7 @@ export type QueuedGroupHistory = Pick<
   replyTarget?: {
     entry: HistoryEntry;
     original: string;
-    renderEdit: (
-      historyBody: string,
-    ) => { quote: string; historyWithoutCaption?: string } | undefined;
+    renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
   };
   active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;

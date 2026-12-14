@@ -139,7 +139,11 @@ describe("Discord native recent history through process context", () => {
       { clientId: "777", token: "fixture" },
       { listeners: [new DiscordMessageUpdateListener()] },
     );
-    const edit = (content: string, revision: string | null, overrides: Partial<APIMessage> = {}) =>
+    const edit = (
+      content: string | undefined,
+      revision: string | null,
+      overrides: Partial<APIMessage> = {},
+    ) =>
       client.dispatchGatewayEvent(GatewayDispatchEvents.MessageUpdate, {
         id: original.id,
         channel_id: original.channel_id,
@@ -212,6 +216,12 @@ describe("Discord native recent history through process context", () => {
       expect(cleared).toContain("<media:image>");
       expect(cleared).not.toMatch(/Removed link preview|Removed description|Thursday|Friday|Saturday/);
       await edit("", "2026-01-01T00:00:09.000900Z");
+      expect(read?.(selected)).toBe(cleared);
+      await edit(undefined, "2026-01-01T00:00:09.000910Z", {
+        embeds: [{ title: "New preview" }],
+      });
+      expect(read?.(selected)).toContain("New preview");
+      await edit(undefined, "2026-01-01T00:00:09.000920Z", { embeds: [] });
       expect(read?.(selected)).toBe(cleared);
       expect(selected.media).toEqual([image]);
       retention.abort();

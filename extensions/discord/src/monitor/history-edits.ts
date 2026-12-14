@@ -3,7 +3,7 @@ import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { type Client, Message } from "../internal/discord.js";
 
-type Edit = GatewayMessageUpdateDispatchData & { content: string; revision: bigint };
+type Edit = GatewayMessageUpdateDispatchData & { revision: bigint };
 type EditListener = (edit: Edit) => void;
 const active = new WeakMap<Client, Map<string, Set<EditListener>>>();
 
@@ -32,7 +32,7 @@ function parseDiscordRevision(value: unknown): bigint | undefined {
 }
 
 export function applyDiscordHistoryEdit(client: Client, edit: GatewayMessageUpdateDispatchData) {
-  if (!edit.author?.id || typeof edit.content !== "string") {
+  if (!edit.author?.id) {
     return;
   }
   const listeners = active.get(client)?.get(edit.channel_id);
@@ -43,7 +43,7 @@ export function applyDiscordHistoryEdit(client: Client, edit: GatewayMessageUpda
   if (revision === undefined) {
     return;
   }
-  const caption = { ...edit, content: edit.content, revision };
+  const caption = { ...edit, revision };
   for (const listener of listeners) {
     listener(caption);
   }
@@ -110,7 +110,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
           }
           current = {
             ...current,
-            content: edit.content,
+            content: edit.content ?? current.content,
             mentions: edit.mentions ?? current.mentions,
             embeds: edit.embeds ?? current.embeds,
             components: edit.components ?? current.components,

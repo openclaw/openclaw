@@ -32,26 +32,33 @@ it.each([
   "multiline",
   "max caption",
   "captionless",
+  "restored quote",
+  "cleared after selection",
+  "cleared before formatting",
   "different row",
   "over history limit",
   "omitted from submission",
 ] as const)("preserves the native reply target when its editable caption is %s", (kind) => {
   const key = `agent:main:discord:channel:quoted-history-${kind.replaceAll(" ", "-")}`;
+  const cleared = kind === "cleared after selection" || kind === "cleared before formatting";
   const target = {
     messageId: "900",
-    body: kind === "captionless" ? "<media:image>" : "Thursday",
+    body:
+      kind === "cleared before formatting" ? "" : kind === "captionless" ? "<media:image>" : "Thursday",
     sender: "Ada",
-    media: [{ path: "/fixture/schedule.png", contentType: "image/png" }],
+    media: cleared ? undefined : [{ path: "/fixture/schedule.png", contentType: "image/png" }],
   };
   const rich = kind === "multiline" || kind === "max caption" || kind === "captionless";
   const edited =
     kind === "unchanged"
       ? undefined
-      : kind === "multiline" || kind === "captionless"
-        ? ["Friday", "after noon"].join(String.fromCharCode(10))
-        : kind === "max caption"
-          ? ["Friday", "A".repeat(1988), "TAIL"].join(String.fromCharCode(10))
-          : "Friday";
+      : cleared
+        ? ""
+        : kind === "multiline" || kind === "captionless"
+          ? ["Friday", "after noon"].join(String.fromCharCode(10))
+          : kind === "max caption"
+            ? ["Friday", "A".repeat(1988), "TAIL"].join(String.fromCharCode(10))
+            : "Friday";
   const history =
     kind === "different row"
       ? [{ ...target, sender: "Other sender", body: "Other message" }]
@@ -66,7 +73,14 @@ it.each([
       SessionTranscriptContext: { historyKind: "recent", historyLimit: 1 },
       ReplyToId: target.messageId,
       ReplyToSender: target.sender,
-      ReplyToBody: kind === "captionless" ? undefined : target.body,
+      ReplyToBody:
+        kind === "captionless"
+          ? undefined
+          : kind === "restored quote"
+            ? "Friday"
+            : kind === "cleared before formatting"
+              ? "Thursday"
+              : target.body,
     },
     undefined,
     undefined,
@@ -82,11 +96,13 @@ it.each([
         readNewerCaption: () =>
           edited === undefined
             ? undefined
-            : { body: edited, historyWithoutCaption: "<media:image>" },
+            : { body: edited, historyWithoutCaption: cleared ? "" : "<media:image>" },
       },
       retainQueuedRows: () => (entry) =>
         entry === target && edited !== undefined
-          ? [edited, "<media:image>"].join(String.fromCharCode(10))
+          ? cleared
+            ? edited
+            : [edited, "<media:image>"].join(String.fromCharCode(10))
           : entry.body,
     },
   );
@@ -110,12 +126,17 @@ it.each([
     const rendered = consumePendingGroupHistory(run)?.text;
     expect(rendered).toContain('"message_id":"900","sender_label":"Ada"');
     expect(rendered?.match(/Thursday|Friday/g)).toEqual(
-      kind === "rendered" || rich
-        ? ["Friday"]
-        : kind === "unchanged"
-          ? ["Thursday", "Thursday"]
-          : ["Thursday"],
+      cleared
+        ? null
+        : kind === "rendered" || kind === "restored quote" || rich
+          ? ["Friday"]
+          : kind === "unchanged"
+            ? ["Thursday", "Thursday"]
+            : ["Thursday"],
     );
+    if (cleared) {
+      expect(rendered).toContain("#900 [reply target] Ada");
+    }
     if (rich) {
       expect(rendered).toContain(JSON.stringify(edited));
       expect(rendered).toContain("#900 [reply target] Ada: <media:image> [image/png]");
