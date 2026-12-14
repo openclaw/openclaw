@@ -175,7 +175,8 @@ final class ChatInterruptedReplyTests: XCTestCase {
          {"role":"assistant","content":"Saved.\n\nTail.","timestamp":3,"__openclaw":{"runId":"r","id":"h2"},
           "openclawAbort":{"aborted":true,"runId":"r"}}]}
         """#)
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        let cache = RecordingCache()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
         defer { model.detachTransport() }
         model.pendingRuns.insert("r")
         let delta = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
@@ -189,6 +190,13 @@ final class ChatInterruptedReplyTests: XCTestCase {
         """#.utf8))
         await model.handleTransportEvent(.chat(abort))?.value
         self.assertSingleStoppedTail(in: model)
+        _ = await model.refreshHistoryAfterRun()
+        await model.pendingCacheWriteTask?.value
+        self.assertSingleStoppedTail(in: model)
+        let recorded = await cache.stored
+        let stored = try XCTUnwrap(recorded)
+        XCTAssertEqual(stored.filter { $0.rawText.contains("Saved.") }.count, 1)
+        XCTAssertEqual(stored.filter(\.isInterruptedReply).map(\.rawText), ["Tail."])
     }
 
     private func assertSingleStoppedTail(in model: OpenClawChatViewModel, line: UInt = #line) {

@@ -621,7 +621,12 @@ extension OpenClawChatViewModel {
                 return message
             }
             guard existing.id != message.id else { return message }
-            return Self.adoptingCanonicalMessage(message, over: existing)
+            let adopted = Self.adoptingCanonicalMessage(message, over: existing)
+            #if os(iOS)
+            return Self.adoptingSavedInterruption(adopted, over: existing, among: incoming, incomingID: message.id)
+            #else
+            return adopted
+            #endif
         }
     }
 
