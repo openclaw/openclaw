@@ -23,7 +23,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import type { InstallPolicyOrigin, InstallPolicySource } from "../../security/install-policy.js";
-import { hasSkillDescription, loadSingleSkillDirectory } from "../loading/local-loader.js";
+import { loadSingleSkillDirectory, mayHaveSkillDescription } from "../loading/local-loader.js";
 import {
   discoverSkillCandidates,
   resolveSkillDiscoveryLimits,
@@ -100,24 +100,19 @@ async function normalizeClawHubInstructions(
       (await pathExists(targetDir)) && !(await pathExists(path.join(targetDir, "SKILL.md")));
     let maxCandidatesPerRoot = discovery.maxCandidatesPerRoot;
     for (;;) {
-      const { candidates, stagedGroupWidth } = discoverSkillCandidates({
+      const scan = discoverSkillCandidates({
         dir: path.dirname(stageDir),
         source,
         stagedGroup: { name: path.basename(targetDir), dir: stageDir },
         limits: { ...discovery, maxCandidatesPerRoot },
         allowedSymlinkTargetRealPaths: [],
       });
-      for (const { skillDir, skillDirRealPath, skillFileStat } of candidates) {
+      for (const { skillDir, skillDirRealPath, skillFileStat } of scan.candidates) {
         if (!isPathInside(stageDir, skillDir)) {
           continue;
         }
         if (skillFileStat?.isFile() && skillFileStat.size > maxBytes) {
-          const previous = path.join(targetDir, path.relative(stageDir, skillDir), "SKILL.md");
-          if (
-            hadNoParent &&
-            (await pathExists(previous)) &&
-            hasSkillDescription(skillDir, skillDirRealPath, maxBytes)
-          ) {
+          if (hadNoParent && mayHaveSkillDescription(skillDir, skillDirRealPath, maxBytes)) {
             return;
           }
           continue;
@@ -134,8 +129,14 @@ async function normalizeClawHubInstructions(
           return;
         }
       }
-      const width = Math.max(stagedGroupWidth ?? 0, defaults.maxCandidatesPerRoot);
-      if ((!stagedGroupWidth && !hadNoParent) || width <= maxCandidatesPerRoot) {
+      if (scan.stagedGroupUnscanned) {
+        if (hadNoParent) {
+          return;
+        }
+        break;
+      }
+      const width = Math.max(scan.stagedGroupWidth ?? 0, defaults.maxCandidatesPerRoot);
+      if ((!scan.stagedGroupWidth && !hadNoParent) || width <= maxCandidatesPerRoot) {
         break;
       }
       maxCandidatesPerRoot = width;

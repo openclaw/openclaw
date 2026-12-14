@@ -124,14 +124,14 @@ function readDeclaredField(
   return undefined;
 }
 
-export function hasSkillDescription(skillDir: string, rootRealPath: string, maxBytes: number) {
+export function mayHaveSkillDescription(skillDir: string, rootRealPath: string, maxBytes: number) {
   const opened = openSkillFile(path.join(skillDir, "SKILL.md"), rootRealPath, true);
   if (!opened.ok) {
     return false;
   }
   try {
     const size = Math.min(opened.stat.size, maxBytes);
-    return Boolean(readDeclaredField(opened.fd, size, "description"));
+    return readDeclaredField(opened.fd, size, "description") !== "";
   } finally {
     fs.closeSync(opened.fd);
   }

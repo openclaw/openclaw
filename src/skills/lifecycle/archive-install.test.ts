@@ -282,6 +282,7 @@ describe("skill archive install", () => {
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
     if (sibling) {
       await fs.mkdir(path.join(workspaceDir, "skills/skills"), { recursive: true });
+      await fs.mkdir(path.join(extractedRoot, "z-assets"));
     }
     await writeSkill(path.join(extractedRoot, child), skillFileContent("Child"));
     const result = await applyExtractedSkillRoot({
@@ -299,6 +300,30 @@ describe("skill archive install", () => {
     } else {
       expect(await fs.readdir(dir)).not.toContain("SKILL.md");
     }
+  });
+
+  it("keeps an updated group when a narrower scan selects a sibling skills root", async () => {
+    const { workspaceDir, extractedRoot, install } = await fixture(skillFileContent("Parent"));
+    await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
+    await writeSkill(path.join(extractedRoot, "child"), skillFileContent("Child"));
+    expect((await install("z-group", { rootMarkers: clawHubMarkers })).ok).toBe(true);
+    const root = path.join(workspaceDir, "skills");
+    await writeSkill(path.join(root, "skills/other"), skillFileContent("Other"));
+    await Promise.all(
+      Array.from({ length: resolveSkillDiscoveryLimits().maxCandidatesPerRoot }, (_, i) =>
+        fs.mkdir(path.join(root, `a${i}`)),
+      ),
+    );
+    const result = await applyExtractedSkillRoot({
+      workspaceDir,
+      extractedRoot,
+      slug: "z-group",
+      mode: "update",
+      rootMarkers: clawHubMarkers,
+      discoveryLimits: { maxCandidatesPerRoot: 1 },
+    });
+    expect(result.ok).toBe(true);
+    expect(await fs.readdir(path.join(root, "z-group"))).not.toContain("SKILL.md");
   });
 
   it.each([
