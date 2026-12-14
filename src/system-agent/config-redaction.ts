@@ -29,13 +29,16 @@ import {
 import { findWildcardHintMatch } from "../config/schema.shared.js";
 import { isSensitiveConfigPath } from "../config/sensitive-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { parseEnvTemplateSecretRef } from "../config/types.secrets.js";
+import {
+  coerceSecretRef,
+  hasLegacySecretRefExtraFields,
+  parseEnvTemplateSecretRef,
+} from "../config/types.secrets.js";
 import { ChannelsSchema } from "../config/zod-schema.channels-config.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
 import {
-  isSecretRef,
   isValidSecretRef,
   SINGLE_VALUE_FILE_REF_ID,
   type SecretRef,
@@ -344,6 +347,10 @@ function isReviewableConfigSecretRef(ref: SecretRef): boolean {
   );
 }
 
+function configObjectSecretRef(value: unknown): SecretRef | null {
+  return isRecord(value) ? coerceSecretRef(value) : null;
+}
+
 function hasSensitiveConfigValue(
   path: string[],
   value: unknown,
@@ -359,10 +366,10 @@ function hasSensitiveConfigValue(
     }
     return redactConfigArgv(value).some((entry, index) => entry !== value[index]);
   }
+  const secretRef = isConfigRecordDestination(path, metadata) ? null : configObjectSecretRef(value);
   if (
-    !isConfigRecordDestination(path, metadata) &&
-    isSecretRef(value) &&
-    !isReviewableConfigSecretRef(value)
+    secretRef &&
+    (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value))
   ) {
     return true;
   }
@@ -513,8 +520,9 @@ export function describeSystemAgentConfigApproval(
       });
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
-    if (!recordDestination && isSecretRef(value)) {
-      if (!isReviewableConfigSecretRef(value)) {
+    const secretRef = recordDestination ? null : configObjectSecretRef(value);
+    if (secretRef) {
+      if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;
         return "<redacted>";
       }
@@ -568,7 +576,7 @@ export function describeSystemAgentConfigApproval(
   if (
     referenceFields.includes(parts.at(-1) ?? "") &&
     !isConfigRecordDestination(parent, metadata) &&
-    (isSecretRef(
+    (configObjectSecretRef(
       getAtPath(getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(), parent).value,
     ) ||
       (classifyConfigPath(parent, metadata) === "always" &&

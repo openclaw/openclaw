@@ -525,6 +525,10 @@ describe("configuration approval evidence", () => {
     expect(configSet("models.providers.openai.apiKey", "${SYNTHETIC_API_KEY}")).toEqual({
       description: 'set config models.providers.openai.apiKey to "${SYNTHETIC_API_KEY}"',
     });
+    const legacy = { source: "env", id: "SYNTHETIC_API_KEY" };
+    expect(configSet("models.providers.openai.apiKey", legacy)).toEqual({
+      description: `set config models.providers.openai.apiKey to ${JSON.stringify(legacy)}`,
+    });
     expect(configSet("models.providers.openai.apiKey", "synthetic-plaintext-secret")).toEqual({
       description: 'set config models.providers.openai.apiKey to "<redacted>"',
     });
@@ -644,6 +648,12 @@ describe("configuration approval evidence", () => {
     expect(configSet("messages.responsePrefix", ref)).toEqual({ unavailable: true });
     expect(isSystemAgentSensitiveConfigValueImpl("messages.responsePrefix", ref)).toBe(true);
     expect(isSystemAgentSensitiveConfigValueImpl("messages", { responsePrefix: ref })).toBe(true);
+    const legacy = { source: ref.source, id: ref.id };
+    expect(configSet("messages.responsePrefix", legacy)).toEqual({ unavailable: true });
+    expect(isSystemAgentSensitiveConfigValueImpl("messages.responsePrefix", legacy)).toBe(true);
+    expect(configSet("messages.responsePrefix", { ...legacy, extra: "synthetic" })).toEqual({
+      unavailable: true,
+    });
     expect(
       describeSystemAgentConfigApproval({
         kind: "config-set-ref",

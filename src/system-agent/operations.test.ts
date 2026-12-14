@@ -395,14 +395,16 @@ describe("system agent operations", () => {
           provider: "default",
           id: source === "exec" ? `vault/${secret}` : `/${secret}`,
         };
-        const command = `config set messages.responsePrefix ${JSON.stringify(ref)}`;
-        const operation = parseSystemAgentOperation(command);
-        expect(redactSensitiveCommandText(command)).not.toContain(secret);
-        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-        const history = new SystemAgentChatHistory();
-        history.seed([{ role: "user", text: command }]);
-        expect(JSON.stringify(history.since(0))).not.toContain(secret);
+        for (const value of [ref, { source, id: ref.id }]) {
+          const command = `config set messages.responsePrefix ${JSON.stringify(value)}`;
+          const operation = parseSystemAgentOperation(command);
+          expect(redactSensitiveCommandText(command)).not.toContain(secret);
+          expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
+          expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
+          const history = new SystemAgentChatHistory();
+          history.seed([{ role: "user", text: command }]);
+          expect(JSON.stringify(history.since(0))).not.toContain(secret);
+        }
       });
     },
   );
