@@ -28,9 +28,6 @@ struct ChatInfoMachine: Equatable {
     }
 
     @MainActor func name(in app: NodeAppModel) async -> String? {
-        struct Params: Encodable {
-            let runtimeId: String?
-        }
         struct Catalog: Decodable {
             struct Environment: Decodable {
                 let id: String
@@ -40,33 +37,44 @@ struct ChatInfoMachine: Equatable {
             let environments: [Environment]
         }
         guard app.isOperatorGatewayConnected,
-              let json = try? String(bytes: JSONEncoder().encode(Params(runtimeId: self.runtimeID)), encoding: .utf8),
-              let data = try? await app.operatorSession.request(method: "environments.list", paramsJSON: json),
+              let data = try? await app.operatorSession.request(method: "environments.list", paramsJSON: "{}"),
               let catalog = try? await GatewayPayloadDecoding.decode(Catalog.self, from: data)
         else { return nil }
         return catalog.environments.first { $0.id == "node:" + self.deviceID }?.label?.trimmedNonEmpty
     }
 
-    @MainActor func stop(in app: NodeAppModel) async throws {
-        struct Params: Encodable {
-            let key: String
-            let agentId: String?
+    @MainActor func stop(in app: NodeAppModel, route: GatewayNodeSessionRoute) async throws {
+        var params: [String: AnyCodable] = ["key": AnyCodable(self.sessionKey)]
+        if let agentID { params["agentId"] = AnyCodable(agentID) }
+        _ = try await app.operatorSession.request(
+            method: "sessions.reclaim",
+            params: params,
+            timeoutMs: 0,
+            ifCurrentRoute: route,
+            reportSocketLoss: true)
+    }
+
+    static func failure(_ error: Error) -> (message: String, retries: Bool) {
+        if let refusal = error as? GatewayResponseError, refusal.missingScope != nil || refusal.code == "FORBIDDEN" {
+            return (String(localized: "This account can’t stop sessions on this device"), false)
         }
-        guard app.isOperatorGatewayConnected,
-              let json = try String(
-                  bytes: JSONEncoder().encode(Params(key: self.sessionKey, agentId: self.agentID)),
-                  encoding: .utf8)
-        else { throw CancellationError() }
-        _ = try await app.operatorSession.request(method: "sessions.reclaim", paramsJSON: json, timeoutSeconds: 120)
+        return (String(localized: "Couldn’t stop this session. Try again."), true)
     }
 }
 
 struct ChatInfoMachineRow: View {
+    private struct Selection {
+        let machine: ChatInfoMachine
+        let route: GatewayNodeSessionRoute
+    }
+
     let machine: ChatInfoMachine
+    let gatewayID: String?
     let current: () -> ChatInfoMachine?
     let disabled: Bool
     @Environment(NodeAppModel.self) private var app
     @State private var name: String?
+    @State private var selection: Selection?
     @State private var confirms = false
     @State private var stopping = false
     @ScaledMetric(relativeTo: .body) private var mark: CGFloat = 19
@@ -107,7 +115,7 @@ struct ChatInfoMachineRow: View {
 
     private var menu: some View {
         Menu {
-            Button(role: .destructive) { self.confirms = true } label: {
+            Button(role: .destructive) { self.select() } label: {
                 Label("Stop Session on Device…", systemImage: "stop.fill")
             }
             .disabled(self.disabled || !self.machine.online)
@@ -138,25 +146,36 @@ struct ChatInfoMachineRow: View {
             format: String(localized: "Workspace changes are saved first. Other sessions on %@ keep running."), name)
     }
 
+    private func select() {
+        let machine = self.machine
+        Task {
+            guard let route = await self.app.operatorSession.currentRoute(ifGatewayID: self.gatewayID) else {
+                self.app.toasts.post(.failure(String(localized: "Couldn’t stop this session. Try again.")))
+                return
+            }
+            self.selection = Selection(machine: machine, route: route)
+            self.confirms = true
+        }
+    }
+
     private func stop() {
-        guard !self.stopping else { return }
-        guard let now = self.current(), now.deviceID == self.machine.deviceID,
-              now.generation == self.machine.generation, now.online
-        else {
+        guard !self.stopping, let selection else { return }
+        self.selection = nil
+        guard !self.disabled, let now = self.current(), now == selection.machine, now.online else {
             self.app.toasts.post(.failure(String(localized: "This session changed. Try again.")))
             return
         }
         self.stopping = true
         Task {
             do {
-                try await now.stop(in: self.app)
+                try await selection.machine.stop(in: self.app, route: selection.route)
                 self.app.toasts.post(OpenClawToast(
                     String(localized: "Session stopped on device"),
                     systemImage: "stop.circle"))
             } catch {
-                self.app.toasts.post(.failure(
-                    String(localized: "Couldn’t stop this session. Try again."),
-                    retry: { self.confirms = true }))
+                let failure = ChatInfoMachine.failure(error)
+                let retry: (@MainActor () -> Void)? = failure.retries ? { self.select() } : nil
+                self.app.toasts.post(.failure(failure.message, retry: retry))
             }
             self.stopping = false
         }

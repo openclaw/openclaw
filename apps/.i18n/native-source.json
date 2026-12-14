@@ -2451,6 +2451,7 @@
     {"path":"apps/ios/Sources/Design/ChatInfoMachine.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7b16d7568b44b005","source":"Session stopped on device"},
     {"path":"apps/ios/Sources/Design/ChatInfoMachine.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9fb991aeb80921d5","source":"Stop this session on %@?"},
     {"path":"apps/ios/Sources/Design/ChatInfoMachine.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.414369c17d220ec8","source":"Stopping…"},
+    {"path":"apps/ios/Sources/Design/ChatInfoMachine.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.41188780149bc36e","source":"This account can’t stop sessions on this device"},
     {"path":"apps/ios/Sources/Design/ChatInfoMachine.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1602ba1e40d5c49f","source":"This session changed. Try again."},
     {"path":"apps/ios/Sources/Design/ChatInfoMachine.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fff08410e9b6edd8","source":"Workspace changes are saved first. Other sessions on %@ keep running."},
     {"path":"apps/ios/Sources/Design/ChatInfoMachine.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.0f66fbd76fc2ddd6","source":"Workspace changes are saved first. Other sessions on the device keep running."},

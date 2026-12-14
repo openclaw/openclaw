@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawChatUI
+import OpenClawKit
 import Testing
 @testable import OpenClaw
 
@@ -36,5 +37,13 @@ struct ChatInfoMachineTests {
         #expect(try ChatInfoMachine(session: self.session(state: "reclaimed", runner: device)) == nil)
         #expect(try ChatInfoMachine(session: self.session(state: "failed", runner: device, recovery: "restart")) == nil)
         #expect(try ChatInfoMachine(session: self.session(state: "active", runner: nil)) == nil)
+    }
+
+    @Test func `a permission refusal says why and offers no retry`() {
+        let refusal = GatewayResponseError(
+            method: "sessions.reclaim", code: "FORBIDDEN", message: "missing scope: operator.write", details: nil)
+        #expect(ChatInfoMachine.failure(refusal).retries == false)
+        let lost = GatewayResponseError(method: "sessions.reclaim", code: "UNAVAILABLE", message: nil, details: nil)
+        #expect(ChatInfoMachine.failure(lost).retries)
     }
 }

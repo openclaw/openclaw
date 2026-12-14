@@ -149,7 +149,8 @@ struct ChatInfoPage: View {
                             if self.visit.environment != nil { Divider().padding(.leading, 47) }
                             ChatInfoMachineRow(
                                 machine: machine,
-                                current: { ChatInfoMachine(session: self.session) },
+                                gatewayID: self.visit.catalogGatewayID,
+                                current: { self.isCurrent ? ChatInfoMachine(session: self.session) : nil },
                                 disabled: self.disabled)
                         }
                     }
