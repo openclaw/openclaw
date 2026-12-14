@@ -1,6 +1,8 @@
 import {
   base64urlToBytes,
   isClawId,
+  isRandomId,
+  isSha256Hex,
   PENDING_REDEMPTION_TTL_SECONDS,
   type InviteAudience,
   type InviteRecord,
@@ -16,11 +18,7 @@ export function decodeInvitePublicationTarget(
   inviteId: unknown,
   secretHash: unknown,
 ): InvitePublicationTarget | AuthorityRefusal {
-  return isClawId(clawId) &&
-    typeof inviteId === "string" &&
-    /^[0-9a-f]{32}$/.test(inviteId) &&
-    typeof secretHash === "string" &&
-    /^[0-9a-f]{64}$/.test(secretHash)
+  return isClawId(clawId) && isRandomId(inviteId) && isSha256Hex(secretHash)
     ? { clawId, inviteId, secretHash }
     : { ok: false, code: "malformed", detail: "clawId, inviteId and secretHash are required" };
 }
