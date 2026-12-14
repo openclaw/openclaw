@@ -125,6 +125,7 @@ withDependencyCacheLock(${JSON.stringify(cache)}, () => {
 });
 writeFileSync(${JSON.stringify(join(entry, "node_modules/tsx/package.json"))}, "{");
 process.on("exit", code => console.error("selected-helper-exit=" + code));
+process.argv[1] = ${JSON.stringify(materializer)};
 await import(${JSON.stringify(pathToFileURL(materializer).href)});
 `,
     );
