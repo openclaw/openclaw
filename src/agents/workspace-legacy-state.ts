@@ -5,7 +5,7 @@ import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveLegacyStateDirs, resolveStateDir } from "../config/paths.js";
 import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
-import { isMissingPathError } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { formatDoctorStateRepairFailure } from "../infra/state-repair-message.js";
@@ -140,7 +140,16 @@ export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boo
 
 export async function isLegacyWorkspaceAttestationDirectory(stateDir: string): Promise<boolean> {
   const directory = path.join(stateDir, LEGACY_WORKSPACE_ATTESTATION_DIRNAME);
-  const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+  const entries = await fs.promises
+    .readdir(directory, { withFileTypes: true })
+    .catch((error: unknown) => {
+      // Without a readable inventory there is no positive authority to remove
+      // this directory, which may itself be a user's workspace.
+      if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+        return [];
+      }
+      throw error;
+    });
   if (entries.length === 0) {
     return false;
   }

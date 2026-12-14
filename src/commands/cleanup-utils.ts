@@ -697,19 +697,41 @@ async function resolveStateCleanupWorkspaces(
   };
 }
 
+function stateCleanupRemovalFootprints(
+  stateEntry: CleanupPathEntry,
+  preservePaths: readonly string[],
+  selected: Awaited<ReturnType<typeof resolveSelectedStateEntries>>,
+) {
+  return [
+    { target: stateEntry, preservePaths },
+    ...selected.removalEntries.map((target) => ({
+      target,
+      preservePaths: target === selected.credentials ? selected.preservedCredentials : [],
+    })),
+  ];
+}
+
 async function assertWorkspaceDependencies(
   workspaces: Awaited<ReturnType<typeof resolveStateCleanupWorkspaces>>,
-  removals: readonly CleanupPathEntry[],
+  removals: ReturnType<typeof stateCleanupRemovalFootprints>,
 ) {
   for (const link of workspaces.unlistedLinks) {
     await assertCleanupUnlistedLinkCurrent(link);
-    if (removals.some((removal) => cleanupEntryMayRemoveUnlistedLink(removal, link))) {
+    if (
+      removals.some(
+        ({ target, preservePaths }) =>
+          cleanupEntryMayRemoveUnlistedLink(target, link) &&
+          // Only whole-subtree exclusions protect every possible leaf name.
+          // Traversal-only entries still let the walker remove children.
+          !preservePaths.some((preserved) => isCleanupEntryInside(preserved, link.parent)),
+      )
+    ) {
       throw new Error(
         `Cannot remove selected state because a preserved workspace needs the link ${shortenHomeInString(link.requested)}. Restore read access to its parent directory and retry.`,
       );
     }
   }
-  const removalRoots = removals.map((removal) => removal.entry);
+  const removalRoots = removals.map(({ target }) => target.entry);
   const disjoint = (candidate: string) =>
     removalRoots.every((root) => !isPathInside(root, candidate) && !isPathInside(candidate, root));
   for (const input of workspaces.dependencies.inputs) {
@@ -774,7 +796,10 @@ export async function removeStateAndLinkedPaths(
       [],
     );
     await assertSelectedCleanupEntriesCurrent(selected);
-    await assertWorkspaceDependencies(workspaces, [stateEntry, ...selected.removalEntries]);
+    await assertWorkspaceDependencies(
+      workspaces,
+      stateCleanupRemovalFootprints(stateEntry, preservePaths, selected),
+    );
     const legacyFailures = preserveDefaultWorkspaces
       ? await removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, true)
       : [];
@@ -869,7 +894,7 @@ export async function removeStateAndLinkedPaths(
       workspaces.entries,
       lockPaths,
     );
-    const removals = [stateEntry, ...selected.removalEntries];
+    const removals = stateCleanupRemovalFootprints(stateEntry, preservePaths, selected);
     await assertSelectedCleanupEntriesCurrent(selected);
     await assertWorkspaceDependencies(workspaces, removals);
     const overlappingPreservePath = preservePaths.find((target) =>

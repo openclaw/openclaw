@@ -56,6 +56,24 @@ describe("legacy workspace reset cleanup", () => {
   });
   const prepare = () => prepareLegacyWorkspaceStateReset(workspaceDir);
 
+  it.each(["EACCES", "EPERM", "EIO"])(
+    "classifies an unavailable marker inventory with %s without granting deletion",
+    async (code) => {
+      const error = Object.assign(new Error("Marker inventory unavailable"), { code });
+      const readdir = vi.spyOn(fs, "readdir").mockRejectedValue(error);
+      try {
+        const classification = isLegacyWorkspaceAttestationDirectory(stateDir);
+        if (code === "EIO") {
+          await expect(classification).rejects.toBe(error);
+        } else {
+          await expect(classification).resolves.toBe(false);
+        }
+      } finally {
+        readdir.mockRestore();
+      }
+    },
+  );
+
   it.each(["hardlink", "oversized"] as const)(
     "does not classify a %s marker as permission to remove a workspace",
     async (kind) => {

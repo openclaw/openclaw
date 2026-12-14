@@ -436,6 +436,105 @@ describe("cleanup path removals", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "revalidates an unlisted link even inside a skipped workspace subtree",
+    async (context) => {
+      if (process.getuid?.() === 0) {
+        context.skip("Root bypasses directory read permissions.");
+        return;
+      }
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture(true);
+      const workspace = path.join(stateDir, "workspace");
+      const parent = path.join(workspace, "private");
+      const link = path.join(parent, "project");
+      const target = path.join(tmpRoot, "project");
+      const replacement = path.join(tmpRoot, "replacement");
+      const trigger = path.join(stateDir, "trigger.txt");
+      await fs.mkdir(parent, { recursive: true });
+      await fs.mkdir(target);
+      await fs.mkdir(replacement);
+      await fs.writeFile(trigger, "Pause selected cleanup");
+      await fs.writeFile(path.join(target, "MEMORY.md"), "Original project notes");
+      await fs.symlink(target, link, "dir");
+      const mode = (await fs.stat(parent)).mode & 0o777;
+      await fs.chmod(parent, 0o333);
+      const pause = pauseRemovalAt(trigger);
+      let operation: Promise<boolean> | undefined;
+      try {
+        await expect(fs.readdir(parent)).rejects.toMatchObject({ code: "EACCES" });
+        operation = remove({}, { preservePaths: [workspace, link] });
+        await Promise.race([
+          pause.started,
+          operation.then(() => {
+            throw new Error("Cleanup completed before the state-removal pause.");
+          }),
+        ]);
+        await fs.unlink(link);
+        await fs.symlink(replacement, link, "dir");
+        pause.resume();
+
+        await expect(operation).rejects.toThrow(/Cannot verify/);
+        await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+        await expect(fs.readlink(link)).resolves.toBe(replacement);
+        await expect(fs.readFile(path.join(target, "MEMORY.md"), "utf8")).resolves.toBe(
+          "Original project notes",
+        );
+      } finally {
+        pause.resume();
+        await operation?.catch(() => {});
+        pause.restore();
+        await fs.chmod(parent, mode);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").for(["state", "credentials"] as const)(
+    "preserves an unlisted link within a workspace skipped by %s removal",
+    async (location, context) => {
+      if (process.getuid?.() === 0) {
+        context.skip("Root bypasses directory read permissions.");
+        return;
+      }
+      const { tmpRoot, stateDir, configPath, runtime, remove } = await cleanupFixture();
+      const selectedRoot = location === "state" ? stateDir : path.join(tmpRoot, "credentials");
+      const workspace = path.join(selectedRoot, "workspace");
+      const parent = path.join(workspace, "private");
+      const link = path.join(parent, "project");
+      const target = path.join(tmpRoot, "project");
+      const discarded = path.join(selectedRoot, "selected-data.txt");
+      const notes = path.join(target, "MEMORY.md");
+      await fs.mkdir(parent, { recursive: true });
+      await fs.mkdir(target);
+      await fs.writeFile(notes, "Retained private project");
+      await fs.writeFile(discarded, "Selected state");
+      await fs.symlink(target, link, "dir");
+      const mode = (await fs.stat(parent)).mode & 0o777;
+      await fs.chmod(parent, 0o111);
+      try {
+        await expect(fs.readdir(parent)).rejects.toMatchObject({ code: "EACCES" });
+        const selected =
+          location === "credentials" ? { oauthDir: selectedRoot, oauthInsideState: false } : {};
+        const options = { preservePaths: [workspace, link] };
+        for (const dryRun of [true, false]) {
+          await expect(
+            remove({ ...selected, configPath: link }, { ...options, dryRun }),
+          ).rejects.toThrow(/Cannot verify/);
+          await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+        }
+        await expect(remove(selected, { ...options, dryRun: true })).resolves.toBe(true);
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(workspace));
+        await expect(fs.readFile(discarded, "utf8")).resolves.toBe("Selected state");
+        await expect(remove(selected, options)).resolves.toBe(true);
+        await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(fs.lstat(discarded)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(fs.readlink(link)).resolves.toBe(target);
+        await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained private project");
+      } finally {
+        await fs.chmod(parent, mode);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "refuses an external config parent redirected to a retained unlisted link during cleanup",
     async (context) => {
       if (process.getuid?.() === 0) {
@@ -1064,6 +1163,38 @@ describe("cleanup path removals", () => {
       );
       await remove();
       await expect(fs.lstat(contentPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves an unlistable attestation-shaped workspace through preview and retries",
+    async (context) => {
+      if (process.getuid?.() === 0) {
+        context.skip("Root bypasses directory read permissions.");
+        return;
+      }
+      const { stateDir, configPath, runtime, remove } = await cleanupFixture();
+      const workspace = path.join(stateDir, "workspace-attestations");
+      const notes = path.join(workspace, "MEMORY.md");
+      await fs.mkdir(workspace);
+      await fs.writeFile(notes, "User notes in an attestation-shaped workspace");
+      const mode = (await fs.stat(workspace)).mode & 0o777;
+      await fs.chmod(workspace, 0o111);
+      try {
+        await expect(fs.readdir(workspace)).rejects.toMatchObject({ code: "EACCES" });
+        const options = { preserveDefaultWorkspaces: true };
+        await expect(remove({}, { ...options, dryRun: true })).resolves.toBe(true);
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(workspace));
+        await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+        await expect(remove({}, options)).resolves.toBe(true);
+        await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(remove({}, options)).resolves.toBe(true);
+        await expect(fs.readFile(notes, "utf8")).resolves.toBe(
+          "User notes in an attestation-shaped workspace",
+        );
+      } finally {
+        await fs.chmod(workspace, mode);
+      }
     },
   );
 
