@@ -8,7 +8,10 @@ import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { LocalSkillLoadDiagnostic } from "./local-loader.js";
-import type { PluginSkillRoot } from "./plugin-skill-root.js";
+import {
+  comparePluginSkillDirNames as compareNames,
+  type PluginSkillRoot,
+} from "./plugin-skill-root.js";
 import { compactSkillPath } from "./skill-paths.js";
 import { tryRealpath } from "./symlink-targets.js";
 import type { ResolvedSkillDiscoveryLimits } from "./workspace-skill-sources.types.js";
@@ -187,7 +190,7 @@ function containsDiscoverableSkill(
       followSymlinks: false,
       maxCandidateDirs: opts.maxCandidateDirs,
     }).dirs;
-    for (const childDir of childDirs.toSorted().slice(0, opts.maxCandidateDirs)) {
+    for (const childDir of childDirs.toSorted(compareNames).slice(0, opts.maxCandidateDirs)) {
       if (candidate.depth === 0 && childDir === opts.skipTopLevelDirName) {
         continue;
       }
@@ -523,7 +526,7 @@ export function discoverSkillCandidates(params: {
     maxCandidateDirs: maxCandidatesPerRoot,
     onDiagnostic: params.onDiagnostic,
   });
-  const childDirs = childDirScan.dirs.toSorted();
+  const childDirs = childDirScan.dirs.toSorted(compareNames);
   const limitedChildren =
     maxSkillsLoadedPerSource === 0 ? [] : childDirs.slice(0, maxCandidatesPerRoot);
   if (
@@ -603,7 +606,7 @@ export function discoverSkillCandidates(params: {
       }
     }
 
-    for (const nestedName of nestedChildren.toSorted().slice(0, maxCandidatesPerRoot)) {
+    for (const nestedName of nestedChildren.toSorted(compareNames).slice(0, maxCandidatesPerRoot)) {
       scanQueue.push({
         skillDir: path.join(candidate.skillDir, nestedName),
         name: `${candidate.name}/${nestedName}`,
@@ -668,7 +671,7 @@ export function* discoverPluginSkills(
   const childDirScan = listChildDirectories(rootDir, {
     maxCandidateDirs: maxCandidatesPerRoot,
   });
-  const childDirs = childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
+  const childDirs = childDirScan.dirs.toSorted(compareNames).slice(0, maxCandidatesPerRoot);
   const windowLength = childDirs.length;
   if (childDirScan.truncated || childDirScan.dirs.length > windowLength) {
     const inWindow = new Set(childDirs);
