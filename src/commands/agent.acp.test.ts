@@ -2,6 +2,7 @@ import path from "node:path";
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import "./agent-command.test-mocks.js";
+import { resolveConfiguredAcpAgentTarget } from "../acp/configured-agent-target.js";
 import * as acpManagerModule from "../acp/control-plane/manager.js";
 import { AcpRuntimeError } from "../acp/runtime/errors.js";
 import { registerAcpRuntimeBackend, unregisterAcpRuntimeBackend } from "../acp/runtime/registry.js";
@@ -420,13 +421,18 @@ async function setupConfiguredAcpAgent(entry: Record<string, unknown> = {}) {
         : { kind: "none", sessionKey },
   } as unknown as ReturnType<typeof acpManagerModule.getAcpSessionManager>);
 
-  return { initializeSession, runTurn };
+  const configuredAcpTarget = resolveConfiguredAcpAgentTarget(configured, "coder");
+  return { initializeSession, runTurn, configuredAcpTarget };
 }
 
 it("runs a configured ACP agent's session through ACP instead of the built-in runtime", () =>
   withAcpSession(async () => {
-    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
-    const result = await runCommand({ sessionKey: "agent:coder:main", json: true });
+    const { initializeSession, runTurn, configuredAcpTarget } = await setupConfiguredAcpAgent();
+    const result = await runCommand({
+      sessionKey: "agent:coder:main",
+      json: true,
+      configuredAcpTarget,
+    });
 
     expect(initializeSession).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -442,67 +448,27 @@ it("runs a configured ACP agent's session through ACP instead of the built-in ru
     expect(result?.payloads).toEqual([{ text: "ACP reply" }]);
   }));
 
-it("keeps a configured ACP agent's turn native when the run selects a model explicitly", () =>
+it("opens a worktree session's configured ACP harness in the session's worktree", () =>
   withAcpSession(async () => {
-    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
-    attemptExecutionMocks.runAgentAttempt.mockRejectedValueOnce(new Error("native attempt"));
-
-    await expect(
-      runCommand({ sessionKey: "agent:coder:main", model: "openai/gpt-5.5" }),
-    ).rejects.toThrow();
-
-    expect(attemptExecutionMocks.runAgentAttempt).toHaveBeenCalled();
-    expect(initializeSession).not.toHaveBeenCalled();
-    expect(runTurn).not.toHaveBeenCalled();
-  }));
-
-it("keeps a saved native model selection native for a configured ACP agent", () =>
-  withAcpSession(async () => {
-    const { initializeSession, runTurn } = await setupConfiguredAcpAgent({
-      providerOverride: "openai",
-      modelOverride: "gpt-5.5",
-      modelOverrideSource: "user",
+    const worktree = path.join(path.dirname(configIoModule.loadConfig().session!.store!), "wt");
+    const { initializeSession, configuredAcpTarget } = await setupConfiguredAcpAgent({
+      spawnedCwd: worktree,
     });
-    attemptExecutionMocks.runAgentAttempt.mockRejectedValueOnce(new Error("native attempt"));
 
-    await expect(runCommand({ sessionKey: "agent:coder:main" })).rejects.toThrow();
+    await runCommand({ sessionKey: "agent:coder:main", configuredAcpTarget });
 
-    expect(attemptExecutionMocks.runAgentAttempt).toHaveBeenCalled();
-    expect(initializeSession).not.toHaveBeenCalled();
-    expect(runTurn).not.toHaveBeenCalled();
-  }));
-
-it("keeps a natively run parent native when a child's completion wakes it", () =>
-  withAcpSession(async () => {
-    const { initializeSession, runTurn } = await setupConfiguredAcpAgent({
-      modelProvider: "openai",
-      model: "gpt-5.5",
-      agentHarnessId: "openclaw",
-    });
-    attemptExecutionMocks.runAgentAttempt.mockRejectedValueOnce(new Error("native attempt"));
-
-    await expect(
-      runCommand({
-        sessionKey: "agent:coder:main",
-        message: "settled child findings",
-        inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
-      }),
-    ).rejects.toThrow();
-
-    expect(attemptExecutionMocks.runAgentAttempt).toHaveBeenCalled();
-    expect(initializeSession).not.toHaveBeenCalled();
-    expect(runTurn).not.toHaveBeenCalled();
+    expect(initializeSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: worktree }));
   }));
 
 it("rejects a disallowed skill reference before placing a configured ACP agent's session", () =>
   withAcpSession(async () => {
-    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
+    const { initializeSession, runTurn, configuredAcpTarget } = await setupConfiguredAcpAgent();
     const error =
       'Skill "hidden" is not available for this agent. Update the skill allowlist or choose an allowed skill.';
     skillExpansionMock.mockReturnValueOnce({ body: "use $hidden", error, skills: [] });
 
     await expect(
-      runCommand({ sessionKey: "agent:coder:main", message: "use $hidden" }),
+      runCommand({ sessionKey: "agent:coder:main", message: "use $hidden", configuredAcpTarget }),
     ).rejects.toThrow(error);
 
     expect(initializeSession).not.toHaveBeenCalled();
@@ -511,11 +477,11 @@ it("rejects a disallowed skill reference before placing a configured ACP agent's
 
 it("rejects an invalid thinking level before placing a configured ACP agent's session", () =>
   withAcpSession(async () => {
-    const { initializeSession, runTurn } = await setupConfiguredAcpAgent();
+    const { initializeSession, runTurn, configuredAcpTarget } = await setupConfiguredAcpAgent();
 
-    await expect(runCommand({ sessionKey: "agent:coder:main", thinking: "bogus" })).rejects.toThrow(
-      "Invalid thinking level",
-    );
+    await expect(
+      runCommand({ sessionKey: "agent:coder:main", thinking: "bogus", configuredAcpTarget }),
+    ).rejects.toThrow("Invalid thinking level");
 
     expect(initializeSession).not.toHaveBeenCalled();
     expect(runTurn).not.toHaveBeenCalled();

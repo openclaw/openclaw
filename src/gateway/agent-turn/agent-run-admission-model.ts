@@ -5,6 +5,8 @@ import {
   resolvePersistedOverrideModelRef,
 } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
+import { resolvePersistedSessionRuntimeId } from "../../agents/session-runtime-compat.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
@@ -59,25 +61,34 @@ export async function resolveAgentRunAdmissionModel(
         provider: effectiveProviderOverride ?? sessionModel.provider,
         model: sessionModel.model,
       };
+  const configuredDefault = resolveSessionConfiguredDefault(
+    runtimeConfig,
+    params.activeSessionAgentId,
+  );
+  const configuredAcpTarget =
+    params.request.modelRun !== true &&
+    params.request.promptMode !== "none" &&
+    !effectiveModelOverride &&
+    !effectiveProviderOverride &&
+    !resolvePersistedSessionRuntimeId(params.sessionEntry) &&
+    (!activeModel ||
+      (activeModel.provider === configuredDefault?.provider &&
+        activeModel.model === configuredDefault.model))
+      ? resolveRunnableConfiguredAcpTarget(runtimeConfig, params.activeSessionAgentId, {
+          ...params.request,
+          sessionKey: params.resolvedSessionKey,
+        })
+      : undefined;
   const modelSelection = {
     effectiveProviderOverride,
     effectiveModelOverride,
     effectiveThinking,
     effectiveAllowModelOverride,
     lifecycleStorePath: params.lifecycleStorePath,
+    configuredAcpTarget,
   };
   if (!activeModel) {
-    if (
-      params.request.modelRun !== true &&
-      params.request.promptMode !== "none" &&
-      resolveRunnableConfiguredAcpTarget(runtimeConfig, params.activeSessionAgentId, {
-        ...params.request,
-        sessionKey: params.resolvedSessionKey,
-        model: effectiveModelOverride,
-        provider: effectiveProviderOverride,
-        sessionEntry: params.sessionEntry,
-      })
-    ) {
+    if (configuredAcpTarget) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};
       return { resolvedRuntime: undefined, providerFacts, modelSelection };
     }

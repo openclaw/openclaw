@@ -1,6 +1,5 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveRunnableConfiguredAcpTarget } from "../../acp/configured-agent-target.js";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
 import {
   formatThinkingLevels,
@@ -329,11 +328,7 @@ export async function prepareAgentCommandExecution(
     assertAcpPreparationCurrent();
     const configuredAcpTarget =
       !isRawModelRun && sessionEntryRaw && acpResolution?.kind === "none"
-        ? resolveRunnableConfiguredAcpTarget(cfg, sessionAgentId, {
-            ...opts,
-            sessionKey,
-            sessionEntry: sessionEntryRaw,
-          })
+        ? opts.configuredAcpTarget
         : undefined;
     const isAcpPlacedSession =
       configuredAcpTarget !== undefined ||
@@ -523,7 +518,7 @@ export async function prepareAgentCommandExecution(
           assertActive: assertAcpPreparationCurrent,
           cfg,
           sessionKey,
-          spec: configuredAcpTarget,
+          spec: resolvedCwd ? { ...configuredAcpTarget, cwd: resolvedCwd } : configuredAcpTarget,
         });
         if (!placed.ok) {
           throw new Error(placed.error);

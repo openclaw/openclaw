@@ -526,6 +526,7 @@ async function executeAgentRun(
                 runtimePluginToolGrant,
                 trustedInternalHandoff: prepared.trustedInternalHandoff,
                 acpTurnSource: params.request.acpTurnSource,
+                configuredAcpTarget: prepared.configuredAcpTarget,
                 internalEvents: params.request.internalEvents,
                 runtimeContextFragments: prepared.userTurn.runtimeContextFragments,
                 inputProvenance: params.inputProvenance,
