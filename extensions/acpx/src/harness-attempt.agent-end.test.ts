@@ -691,6 +691,29 @@ it.each([true, false])(
   },
 );
 
+it("relaunches a fresh Antigravity session without appended instructions when a prompt hook replaces them", async () => {
+  await fs.writeFile(path.join(testState.workspaceDir, "AGENTS.md"), "WORKSPACE-RULE-7");
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_prompt_build", handler: () => ({ systemPrompt: "HOOK-POLICY" }) },
+    ]),
+  );
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = Object.assign(makeRuntime(), {
+    close: vi.fn(async () => {}),
+    advertisesSystemPromptAppend: vi.fn(async () => true),
+  });
+  const result = await runAttempt(makeInput(), runtime, ["agy", "acp"], "antigravity");
+  expect(result.terminal.kind).toBe("ok");
+  expect(runtime.close).toHaveBeenCalledWith(
+    expect.objectContaining({ discardPersistentState: true }),
+  );
+  expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).not.toHaveProperty("sessionOptions");
+  const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+  expect(promptText).toContain("HOOK-POLICY");
+  expect(promptText).not.toContain("WORKSPACE-RULE-7");
+});
+
 it("attaches the turn's tool server to a replacement Antigravity command only when it advertises HTTP MCP", async () => {
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
   const replacement = ["other-acp", "serve"];

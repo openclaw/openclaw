@@ -980,10 +980,10 @@ export async function runAcpHarnessAttempt(params: {
         ? await resolveBootstrap()
         : undefined;
     assertActive();
-    const systemPromptAppend =
+    let systemPromptAppend =
       sessionBootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`).join("\n\n") ||
       undefined;
-    const prepared = await retryStaleHandle(
+    let prepared = await retryStaleHandle(
       (launch: typeof contained) => prepareSession(launch, systemPromptAppend),
       contained,
       closeLoopback,
@@ -1072,6 +1072,19 @@ export async function runAcpHarnessAttempt(params: {
       ctx: { ...turnContext, contextTokenBudget: promptBudget },
       bootstrapContextRunKind: input.bootstrapContextRunKind,
     });
+    if (bootstrapAppended && built.systemPromptReplaced) {
+      await runtime.close({
+        handle: prepared.handle,
+        reason: "prompt-hook-replaced-instructions",
+        discardPersistentState: true,
+      });
+      await abandonPreflight();
+      assertActive();
+      systemPromptAppend = undefined;
+      prepared = await prepareSession(contained, undefined, prepared);
+      antigravity = prepared.advertisesAntigravity;
+      assertActive();
+    }
     const promptToolsAllowed = built.toolsAllow
       ? toolPolicy.createToolPolicyMatcher({ allow: built.toolsAllow })
       : undefined;
