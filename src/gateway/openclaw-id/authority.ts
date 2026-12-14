@@ -318,6 +318,11 @@ export function createOpenClawIdAuthority(
   return {
     load,
 
+    async waitForWrites(): Promise<void> {
+      await queue;
+      assertReadable();
+    },
+
     initializeMemberProfileRoles(): Promise<void> {
       return serialize(async () => {
         const current = await load();

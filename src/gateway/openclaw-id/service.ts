@@ -626,10 +626,11 @@ export function createOpenClawIdService(params: {
     target: InvitePublicationTarget,
     isOwner: () => boolean,
   ): Promise<InvitePublicationResult> => {
+    const checkTarget = inviteTargetCheck(owner, target);
+    await owner.waitForWrites();
     if (!isOwner()) {
       return refusal("not_owner", "only an owner device can retry an invitation");
     }
-    const checkTarget = inviteTargetCheck(owner, target);
     const selected = checkTarget();
     if (!selected.ok || selected.status === "missing") {
       return selected.ok ? { ok: true, status: "missing" } : selected;

@@ -173,14 +173,12 @@ describe("Gateway invites (spec section 6.3)", () => {
         ok: true,
         status: "missing",
       });
-      expect(await service.registerInvite("local_operator", registration)).toMatchObject({
-        ok: false,
-        code: "invite_publication_pending",
-      });
-      expect(await service.retryInvitePublication(target, () => true)).toEqual({
-        ok: true,
-        status: "pending",
-      });
+      const [saved, retry] = await Promise.all([
+        service.registerInvite("local_operator", registration),
+        service.retryInvitePublication(target, () => true),
+      ]);
+      expect(saved).toMatchObject({ ok: false, code: "invite_publication_pending" });
+      expect(retry).toEqual({ ok: true, status: "pending" });
       available = true;
       expect(await service.retryInvitePublication(target, () => false)).toMatchObject({
         ok: false,
