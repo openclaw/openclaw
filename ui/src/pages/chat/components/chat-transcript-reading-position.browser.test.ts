@@ -338,6 +338,39 @@ it("retires a held correction after its row unmounts", () => {
   expect(virtualizer.options.scrollMargin).toBe(0);
 });
 
+it.each([false, true])(
+  "defers reading capture to an explicit offset owner (held correction=%s)",
+  (held) => {
+    const { viewport, rows, position } = readingPosition(200);
+    const { layout, offsetState } = position["host"];
+    const column = rows[0]!.parentElement!;
+    if (held) {
+      const reader = rows[3]!;
+      const top = reader.getBoundingClientRect().top;
+      offsetState.touching = true;
+      rows[0]!.style.height = "160px";
+      position.reconcile();
+      expect(column.style.marginTop).toBe("-40px");
+      expect(reader.getBoundingClientRect().top).toBe(top);
+      offsetState.touching = false;
+    }
+    offsetState.pendingScrollOffset = { offset: 500, stableFrames: 0, zeroMaxFrames: 0 };
+    position.reset();
+    expect(layout.rowShift).toBe(0);
+    expect(column.style.marginTop).toBe("");
+    position.capture();
+    rows[0]!.style.height = held ? "240px" : "200px";
+    viewport.scrollTop = 500;
+    offsetState.pendingScrollOffset = null;
+    position.reconcile();
+    expect(viewport.scrollTop).toBe(500);
+
+    rows[0]!.style.height = held ? "260px" : "220px";
+    position.reconcile();
+    expect(viewport.scrollTop).toBe(520);
+  },
+);
+
 it("keeps a reader scroll that lands between a correction and the next reconcile", async () => {
   const { viewport, rows, position } = readingPosition(200);
   rows[0]!.style.height = "160.375px";

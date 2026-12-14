@@ -20,6 +20,7 @@ import {
   type TestChatPane,
   nativeHistoryMessage,
 } from "./chat-pane.test-support.ts";
+import type { ChatSessionVirtualizerHost } from "./components/chat-transcript-virtualizer-host.ts";
 import { render, renderChatThread } from "./test-helpers/chat-transcript-native.tsx";
 
 it("fills an initially short transcript when its first geometry settles without an unrelated pane update", async () => {
@@ -159,4 +160,48 @@ it("loads older history when upward input interrupts a pending restoration", asy
   render(renderChatThread(nextProps, nextProps.transcript), host);
   pane.transcript.scrollToOffset(0);
   await expect.element(page.getByText("message 1", { exact: true })).toBeVisible();
+
+  const geometry = () =>
+    pane.transcript.renderSession(state.sessionKey, (session) => {
+      const owner = session as unknown as ChatSessionVirtualizerHost;
+      const rows = Array.from(root.querySelectorAll<HTMLElement>(".chat-virtual-row"))
+        .filter((row) => row.dataset.preparedRow !== "true")
+        .map((row) => ({
+          index: Number(row.dataset.index),
+          measured: Number(row.dataset.rowSize),
+          actual: row.getBoundingClientRect().height,
+        }));
+      return {
+        scrolling: owner.virtualizer.isScrolling,
+        pending: owner.offsetState.pendingScrollOffset !== null,
+        rowShift: owner.layout.rowShift,
+        margin: owner.renderer.columnElement?.style.marginTop ?? "",
+        nativeOffset: root.scrollTop,
+        modelOffset: owner.virtualizer.scrollOffset,
+        rows,
+      };
+    });
+  await expect
+    .poll(() => {
+      const current = geometry();
+      return (
+        !current.scrolling &&
+        !current.pending &&
+        current.rowShift === 0 &&
+        current.margin === "" &&
+        current.rows.length > 0 &&
+        current.rows.every((row) => row.actual > 0 && Math.abs(row.measured - row.actual) < 0.5)
+      );
+    })
+    .toBe(true);
+  const settled = vi.fn();
+  pane.transcript.scrollToOffset(300, settled);
+  await expect.poll(() => settled.mock.calls.length).toBe(1);
+  expect(root.scrollTop).toBe(300);
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  if (root.scrollTop !== 300) {
+    console.info("M3_RESTORE_FAILURE", JSON.stringify(geometry()));
+  }
+  expect(root.scrollTop).toBe(300);
 });

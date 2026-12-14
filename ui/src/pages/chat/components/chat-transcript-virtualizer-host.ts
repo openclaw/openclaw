@@ -699,6 +699,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.cancelScroll();
     this.initialRange.finish();
     this.offsetState.pendingScrollOffset = { offset, stableFrames: 0, zeroMaxFrames: 0, onSettled };
+    // Explicit placement retires the previous reader baseline. Publish its owner
+    // first so reset's synchronous geometry callbacks cannot capture it again.
+    this.#position.reset();
     if (this.connected) {
       this.invalidate();
     }

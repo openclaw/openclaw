@@ -228,7 +228,11 @@ export class TranscriptReadingPosition {
 
   capture(): void {
     const element = this.host.scrollElement;
-    if (!element?.clientHeight || (this.anchor?.pinned && this.ownsReader)) {
+    if (
+      !element?.clientHeight ||
+      this.host.offsetState.pendingScrollOffset ||
+      (this.anchor?.pinned && this.ownsReader)
+    ) {
       return;
     }
     const top = element.getBoundingClientRect().top;
