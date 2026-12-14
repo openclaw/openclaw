@@ -372,6 +372,7 @@ function node {
 if ($env:OS -ne 'Windows_NT') {
     function Invoke-CommandFromWindowsSafeDirectory {
         param([string]$CommandPath, [string[]]$Arguments)
+        if ([IO.File]::ReadAllText($npmEntry)) { 'npm-fixture-version' }
         $global:LASTEXITCODE = [int]($CommandPath -notlike '*.cmd' -or [IO.File]::ReadAllText($CommandPath) -cne $npmBytes -or [IO.File]::ReadAllText($npmEntry) -eq 'process.exit(42)')
     }
 }
@@ -384,6 +385,7 @@ function Invoke-NpmCommand {
         "uninstall -g openclaw --prefix $script:NpmPrefix" {
             if ($script:DryUninstall) { return }
             if ($script:UninstallFails) {
+                if ($layout -eq 'empty') { [IO.File]::WriteAllText($npmEntry, '') }
                 if ($layout -eq 'broken') { [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
                 if ($layout -eq 'separate') {
                     if (Test-Path $npmShim) { Remove-Item -LiteralPath $npmShim }
@@ -400,7 +402,7 @@ function Invoke-NpmCommand {
     }
 }
 try {
-    foreach ($layout in @('nested', 'late-error', 'broken', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
+    foreach ($layout in @('nested', 'late-error', 'broken', 'empty', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
         $env:Path = $oldPath
         $env:USERPROFILE = Join-Path $root $layout
         $gitBin = Join-Path $env:USERPROFILE '.local/bin'
@@ -418,13 +420,13 @@ try {
         New-Item -ItemType Directory -Force -Path $script:PackageRoot, (Join-Path $GitDir '.git'), (Split-Path $script:GitEntry), $gitBin | Out-Null
         [IO.File]::WriteAllText((Join-Path $script:PackageRoot 'package.json'), '{"name":"openclaw"}')
         $npmEntry = Join-Path $script:NpmPrefix 'node_modules/openclaw/openclaw.mjs'
-        [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning")')
+        [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning"); console.log("npm-fixture-version")')
         [IO.File]::WriteAllText($script:GitEntry, 'candidate CLI')
         [IO.File]::WriteAllText((Join-Path $GitDir 'package.json'), '{"engines":{"node":">=24.16.0"}}')
         $npmShim = Join-Path $script:NpmPrefix 'openclaw.cmd'
         $crlf = [string][char]13 + [char]10
         $npmBytes = @('@ECHO off', 'GOTO start', ':start', '"%~dp0node.exe" "%~dp0\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf
-        if ($layout -in @('shared', 'broken') -and $env:OS -eq 'Windows_NT') {
+        if ($layout -in @('shared', 'broken', 'empty') -and $env:OS -eq 'Windows_NT') {
             Copy-Item (Microsoft.PowerShell.Core\Get-Command node.exe).Source (Join-Path $script:NpmPrefix 'node.exe')
         }
         [IO.File]::WriteAllText($npmShim, $npmBytes)
@@ -439,8 +441,12 @@ try {
         $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $script:SavedNodeFails = $false
         if ($layout -eq 'shared') {
             [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
-            $null = Main
-            if ($script:InstallExitCode -ne 1 -or [IO.File]::ReadAllText($npmShim) -cne "REM customized$crlf$npmBytes") { throw 'Overwrote custom shared command' }
+            foreach ($bin in @($root, $script:NpmPrefix)) {
+                $env:Path = $bin
+                $null = Main
+                if ($script:InstallExitCode -ne 1 -or [IO.File]::ReadAllText($npmShim) -cne "REM customized$crlf$npmBytes") { throw 'Overwrote custom shared command' }
+                $script:InstallExitCode = 0
+            }
             [IO.File]::WriteAllText($npmShim, $npmBytes)
             $script:InstallExitCode = 0
             $script:OlderCheckout = $true
@@ -486,7 +492,7 @@ try {
             $script:InstallExitCode = 0
             continue
         }
-        if ($layout -eq 'broken') {
+        if ($layout -in @('broken', 'empty')) {
             $script:UninstallFails = $true
             $output = Main 6>&1 | Out-String -Width 4096
             $env:Path = $script:SavedPath
@@ -617,7 +623,7 @@ try {
                 if ($text -ceq $stock) { $savedLaunchers[$batchHash] = $failedOutput }
                 $savedLaunchers[$hash] = $failedOutput
             }
-            [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning")')
+            [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning"); console.log("npm-fixture-version")')
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
         }

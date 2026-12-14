@@ -888,7 +888,8 @@ function Install-Node {
 
 # Check for existing OpenClaw installation
 function Check-ExistingOpenClaw {
-    if (Get-OpenClawCommandPath) {
+    if ((Get-OpenClawCommandPath) -or
+        ($InstallMethod -eq "git" -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".local/bin/openclaw.cmd")))) {
         Write-Host "[*] Existing OpenClaw installation detected" -ForegroundColor Yellow
         return $true
     }
@@ -2734,8 +2735,8 @@ function Switch-OpenClawToGit {
                 $hasShim = Test-NpmOpenClawCmdShim -Path $oldShim -ExpectedLauncher $expectedLauncher
                 if ($hasLauncher -and $hasShim) {
                     try {
-                        Invoke-CommandFromWindowsSafeDirectory -CommandPath $oldShim -Arguments @("--version") | Out-Null
-                        $restoreNpm = $LASTEXITCODE -eq 0
+                        $version = Invoke-CommandFromWindowsSafeDirectory -CommandPath $oldShim -Arguments @("--version")
+                        $restoreNpm = $LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($version)
                     } catch { }
                 }
                 if ($restoreNpm) {
