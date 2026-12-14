@@ -1,4 +1,3 @@
-// Qa Lab tests cover suite runtime flow plugin behavior.
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -86,8 +85,9 @@ function runDefinition(
 async function runTransportFlow(
   env: ReturnType<typeof createQaSuiteRuntimeFlowTestEnv>,
   actions: Parameters<typeof RunScenarioFlow>[0]["flow"]["steps"][number]["actions"],
+  scenarioId = "transport-api",
 ) {
-  const scenario = makeQaSuiteTestScenario("transport-api", { config: { expected: "value" } });
+  const scenario = makeQaSuiteTestScenario(scenarioId, { config: { expected: "value" } });
   if (scenario.execution.kind !== "flow") {
     throw new Error("expected flow scenario");
   }
@@ -138,6 +138,40 @@ describe("qa suite runtime flow", () => {
   });
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("keeps the failing action when two restart assertions report identical text", async () => {
+    const check = (pass: boolean) => ({
+      assert: { expr: String(pass), message: "same diagnostic" },
+    });
+    for (const beforeInbound of [true, false]) {
+      const env = createQaSuiteRuntimeFlowTestEnv();
+      const sequence = [4, beforeInbound ? 4 : 5];
+      Object.defineProperty(env.gateway, "evidenceIdentity", {
+        get: () => ({ bootSequence: sequence.shift() }),
+      });
+      const result = await runTransportFlow(
+        env,
+        [
+          check(!beforeInbound),
+          {
+            sendInbound: {
+              conversation: { id: "restart", kind: "direct" },
+              senderId: "qa",
+              text: "fixture",
+            },
+          },
+          { forEach: { items: [1], item: "checkpoint", actions: [check(false)] } },
+        ],
+        "gateway-restart-multi-live",
+      );
+      expect(result.restartTrace).toMatchObject({
+        gatewayRestarts: beforeInbound ? 0 : 1,
+        failedStep: "Transport operations",
+        failedAction: { id: beforeInbound ? "1.1" : "1.3.1", kind: "assertion" },
+        turn: beforeInbound ? "before-inbound" : "unknown",
+      });
+    }
   });
 
   it("routes scenario injection through a factory-created transport", async () => {
@@ -311,7 +345,6 @@ describe("qa suite runtime flow", () => {
       makeQaSuiteTestScenario("gateway-sentinel-evidence", { config: {} }),
     );
 
-    // Scenario-level details feed keyword classifiers and stay unchanged.
     expect(result.details).toBe("[public:silent] timed out after 60000ms");
     expect(result.steps.map((resultStep) => resultStep.details)).toEqual([
       undefined,

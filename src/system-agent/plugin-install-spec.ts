@@ -26,7 +26,6 @@ export function validateSystemAgentPluginInstallSpec(spec: string): string | nul
   return null;
 }
 
-/** Keep operational credentials private while preserving the reviewed Git host/ref. */
 export function redactSystemAgentPluginInstallSpec(spec: string): string {
   const git = parseGitPluginSpec(spec);
   if (!git) {

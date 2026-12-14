@@ -212,6 +212,7 @@ jobs:
             --policy .release-harness/.github/actions/git-owner/release-ancestry.py
 
       - name: Setup ripgrep for source checks
+        timeout-minutes: 10
         uses: ./.release-harness/.github/actions/setup-ripgrep
 
       - name: Check source, test types, and architecture
@@ -231,6 +232,19 @@ jobs:
             guards|types|lint-core|lint-extensions|lintformat) ;;
             *) echo "Unknown source stage: $SOURCE_STAGE" >&2; exit 1 ;;
           esac
+          registry_script=scripts/check-doctor-deprecation-registry.ts
+          if [[ "$SOURCE_STAGE" == guards && -f "$registry_script" ]] &&
+            grep -q -- '--as-of' "$registry_script"; then
+            # Deadlines reached after this source left main warn instead of blocking publication.
+            main_base="$(git merge-base HEAD refs/remotes/origin/main)"
+            deprecation_as_of="$(TZ=UTC git show -s --date=format-local:%Y-%m-%d --format=%cd "$main_base")"
+            echo "Doctor deprecation deadlines are enforced as of $deprecation_as_of (main merge base $main_base)."
+            if ! pnpm check:doctor-deprecation-registry; then
+              echo "::warning title=Doctor deprecation deadlines::Deadlines reached after this source left main are advisory for release publication."
+            fi
+            export OPENCLAW_RELEASE_DOCTOR_DEPRECATION_AS_OF="$deprecation_as_of"
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=file://$harness_root/scripts/lib/release-doctor-deprecation-clock.mjs"
+          fi
           # Probe target interfaces, never substitute the harness's current inventory.
           check_help="$(pnpm check --help)"
           if grep -qE -- '^[[:space:]]+--stage[[:space:]]' <<< "$check_help" &&
@@ -239,7 +253,7 @@ jobs:
               # Keep preflight and policy in one invocation: policy reuses completed guards.
               guards) pnpm check --include-test-types --include-architecture --stage preflight --stage policy ;;
               types) pnpm check --include-test-types --include-architecture --stage typecheck ;;
-              lint-core) node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
+              lint-core) OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE=1 node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
               lint-extensions) node --import tsx scripts/run-oxlint-shards.mts --only=extensions ;;
               lintformat)
                 # The canonical lint wrapper also owns controller, i18n, and style checks.
@@ -367,7 +381,11 @@ jobs:
 
       - name: Resolve preflight build cache key
         id: preflight_cache_key
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          source_sha="$(git rev-parse HEAD)"
+          timestamp="${OPENCLAW_BUILD_TIMESTAMP:-$(TZ=UTC0 git show -s --date=format-local:%Y-%m-%dT%H:%M:%S.000Z --format=%cd HEAD)}"
+          printf 'sha=%s\ntimestamp=%s\n' "$source_sha" "$timestamp" >> "$GITHUB_OUTPUT"
 
       # setup-node-env may restore a broader build-all snapshot. Clear every
       # preflight cache output first so actions/cache cannot overlay stale or
@@ -390,17 +408,20 @@ jobs:
             packages/*/dist/
             extensions/*/src/host/**/.bundle.hash
             extensions/*/src/host/**/*.bundle.js
-          key: ${{ runner.os }}-npm-preflight-dist-v1-${{ steps.preflight_cache_key.outputs.sha }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: ${{ runner.os }}-npm-preflight-dist-v4-${{ steps.preflight_cache_key.outputs.sha }}-${{ steps.preflight_cache_key.outputs.timestamp }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Build
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
+          OPENCLAW_BUILD_TIMESTAMP: ${{ steps.preflight_cache_key.outputs.timestamp }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
-        run: pnpm build
+          OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1"
+        run: pnpm build:package
 
       - name: Ensure Control UI release artifact
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
+          OPENCLAW_BUILD_TIMESTAMP: ${{ steps.preflight_cache_key.outputs.timestamp }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
         run: |
           set -euo pipefail

@@ -88,7 +88,7 @@ merged `main` PRs cherry-picked before dispatch (pure-data model/catalog
 additions and bundled-runtime bumps require the approved selection scope);
 after dispatch admit only a fix for a required-lane defect unless the operator
 explicitly reopens intake through the
-[owner lifecycle](release-owner.md#prepare-and-admit-hotfixes).
+[owner lifecycle](release-owner.md#prepare-and-admit-backports).
 A second cut (re-basing the candidate on newer
 `main`) requires the approval specified in the parent skill's
 [release authority rules](../SKILL.md#shared-release-boundaries); otherwise cherry-pick
@@ -140,9 +140,11 @@ This example qualifies a final version for beta-first publication. Select
 for the prepared button. A beta prerelease uses the beta profile and soak policy.
 Keep that intended selection on later notes-only parents. This admits committed
 publication source, not registry eligibility or publication authority.
-Publish-purpose dispatches first run the `pnpm release:candidate` release-notes
-and contribution-record gates at the Code SHA and refuse to dispatch on failure.
-A record target lost to a squash merge needs a corrected record and a new Code SHA.
+Publish-purpose dispatches check the selected notes and contribution record at
+the exact Code SHA and refuse a stale audit before dispatch. If validation needs
+a product fix, review the new range and refresh the record before qualifying the
+replacement SHA. A record target lost to a squash merge also needs a corrected
+record and a new candidate SHA.
 
 Record C/Q and independently trusted P. The helper defaults Q=C; on its
 candidate route, `--workflow-sha <Q>` may select a reviewed exact Q
@@ -192,8 +194,7 @@ Its exact npm/OCI descriptors must belong to that SHA and satisfy the selected
 release profile's required gates. No second commit or validation run is needed
 solely to name a Release SHA.
 
-If notes change after Code qualification, including the single refresh that
-credits validation-recovery backports once the final Code SHA is green, use
+If editorial notes change after Code qualification without a product change, use
 `$openclaw-changelog-update` with current main for the canonical PR history and
 commit the selected
 `CHANGELOG/YYYY.M.PATCH.md`, with any matching record and root index updates.
@@ -204,6 +205,20 @@ paths, without renames or deletions, to optionally use
 and fresh Release SHA npm qualification/Docker preparation; it does not reuse
 the earlier package bytes. Any other source change requires fresh product
 qualification.
+
+Before signing a final tag manually, run
+`node scripts/check-release-notes-range.mts <tag> <release-sha> openclaw/openclaw`
+against the exact qualified Release SHA. `pnpm release:stable` runs this check
+before creating its signed tag. Preflight and the publisher still check regular
+stable release notes before publication. Tests, test fixtures, ordinary
+JavaScript or TypeScript comments, selected notes and verified version stamps
+need no notes refresh. The audit may name the parent of a notes-only or
+record-only commit. Review the listed changes and refresh the audit or explain
+an individual omission in the selected contribution record:
+`Not noted for vYYYY.M.PATCH <full commit SHA>: reason`. To acknowledge the whole
+list, copy the `Not noted for ... set-...: <reason>` line printed by the checker
+and supply the reason. The checker still prints every listed change. A different
+set needs a new decision. Neither form waives product qualification.
 
 For either path, final SDK reports cover both
 beta and latest; publication selects the appropriate one. Run release-note,
@@ -410,7 +425,7 @@ explicit publisher inputs override them. The candidate helper retains its
 explicit SDK acknowledgement when needed. Optional Windows source tag and
 candidate-approved digests are supplied together or both omitted.
 
-Wait for the parent's `npm-release` environment approval, successful selected
+Approve the parent's `npm-release` gate as soon as it is pending, then wait for successful selected
 plugin npm publication, then core npm, npm postpublish
 verification, Docker publication, dependency/release evidence, and GitHub
 finalization. ClawHub starts at its existing dispatch point in a separate lane;
@@ -494,7 +509,8 @@ Campaign generation belongs to `$openclaw-release-validation` and is not a
 publish blocker. Requested Discord announcements use
 `$release-openclaw-announcement`; requested X posts use `$release-tweets`.
 Existing explicit posting authorization is required. Beta-only requests end
-after verification and any requested announcement.
+after verification, any requested announcement, and the
+[retrospective](retrospective.md) PR.
 
 For a prerelease-to-final version change, use
 [stable-qualified beta to final](../../../../docs/reference/full-release-validation/evidence.md#stable-qualified-beta-to-final):

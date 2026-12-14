@@ -78,7 +78,6 @@ describe("QA transport session identity", () => {
         server,
         "/v1/responses",
         {
-          // Quoted legacy markers and cache keys are not conversation identities.
           instructions: "Runtime: agent=main | sessionId=quoted-session | channel=qa",
           prompt_cache_key: `unrelated-cache-key:${cacheBoundary}`,
           tools: [{ type: "function", name: "sessions_spawn" }],

@@ -24,7 +24,6 @@ export const WORKBOARD_STATUSES = [
 ] as const;
 
 export const WORKBOARD_PRIORITIES = ["low", "normal", "high", "urgent"] as const;
-/** Built-in launch choices. Persisted execution engines remain an open runtime identifier. */
 export const WORKBOARD_EXECUTION_ENGINES = ["codex", "claude"] as const;
 export const WORKBOARD_EXECUTION_MODES = ["autonomous", "manual"] as const;
 export const WORKBOARD_EXECUTION_STATUSES = [
@@ -176,24 +175,13 @@ export type WorkboardProof = {
   note?: string;
 };
 
-/**
- * A checker's optional verdict on a card's result. It never gates completion, changes
- * proof statuses, or affects dependency scheduling.
- */
 export type WorkboardVerification = {
   id: string;
   recordedAt: number;
-  /** Caller identity Workboard stamped; never taken from the request. */
   checkerId: string;
-  /**
-   * True when the checker matches the card's assignee, session, or claim owner.
-   * False only means no match was found; it does not establish independence.
-   */
   checkedOwnWork: boolean;
-  /** What was checked, in the checker's words. */
   scope: string;
   outcome: WorkboardVerificationOutcome;
-  /** The worker's proof, an artifact, or a run attempt this check covered, when it named one. */
   proofId?: string;
   artifactId?: string;
   runId?: string;
@@ -298,6 +286,7 @@ export type WorkboardChange = {
   revision: number;
   cardsRevision?: number;
   sessionsRevision?: number;
+  references?: string;
 };
 
 export type WorkboardWorkspace = {
@@ -344,7 +333,6 @@ export type WorkboardAutomation = {
   maxRetries?: number;
   scheduledAt?: number;
   summary?: string;
-  /** Written only by workboard_verify; raw metadata patches cannot add entries. */
   verifications?: WorkboardVerification[];
   createdCardIds?: string[];
   dispatchCount?: number;
@@ -379,7 +367,6 @@ export type WorkboardBoardSummary = Omit<WorkboardBoardMetadata, "createdAt" | "
 export type WorkboardOrchestrationSettings = {
   autoDecompose?: boolean;
   autoDecomposePerDispatch?: number;
-  /** Running or claimed cards one owner may hold while starting a card on this board. Default 1. */
   maxActivePerOwner?: number;
   defaultAssignee?: string;
   orchestratorProfile?: string;
@@ -462,6 +449,7 @@ export type {
   WorkboardSessionFacts,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
+  WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardRevision,
   WorkboardSessionsBoardSpec,

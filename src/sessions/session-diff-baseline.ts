@@ -64,8 +64,6 @@ export async function ensureSessionDiffBaseline(params: {
         );
       }
 
-      // New callers share the capture before their first workspace write. An
-      // interrupted capture needs no separate durable claim: no work has begun.
       const persisted = await patchSessionEntryCore(
         { agentId, sessionKey, storePath },
         (current) => {

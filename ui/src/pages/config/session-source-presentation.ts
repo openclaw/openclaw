@@ -7,7 +7,6 @@ export type SessionSourcePresentation = {
   order: number;
 };
 
-// Static display facts are also needed by Settings search before this page loads.
 const presentations = import.meta.glob<SessionSourcePresentation>(
   "../../../../extensions/*/control-ui.session-source.json",
   { eager: true, import: "default" },

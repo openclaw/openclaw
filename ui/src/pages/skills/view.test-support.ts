@@ -1,4 +1,5 @@
 import type { SkillStatusEntry, SkillStatusReport } from "../../api/types.ts";
+import { pathForClawHubSkill, pathForInstalledSkill } from "../../app-route-paths.ts";
 import { createSkillsData } from "./skills-page-state.ts";
 import type { SkillsProps } from "./view-types.ts";
 
@@ -87,10 +88,11 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     readCategories: () => ({ categories: [] }),
     onRetryCategories: () => undefined,
     onCategoryChange: () => undefined,
-    hasNextPage: false,
+    nextPage: null,
     onLoadMore: () => undefined,
     readClawHubSearch: () => read(true, value<string | null>("clawhubSearchError", null)),
     libraryEntries: [],
+    workspaceInventoryVisible: true,
     canUpdate: true,
     canInstall: true,
     loading: state.skillsLoading,
@@ -104,6 +106,8 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     apiKeyConfig: { snapshot: () => ({ config: {} }), error: () => null, retry: () => undefined },
     onInstall: () => undefined,
     listHref: "/skills",
+    installedHref: (key) => pathForInstalledSkill(key, overrides.surface ?? "settings"),
+    clawHubHref: pathForClawHubSkill,
     onDetailOpen: () => undefined,
     onDetailClose: () => undefined,
     onSkillCardRetry: () => undefined,
@@ -115,7 +119,6 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
   } as SkillsProps;
 }
 
-// Keep prototype restoration scoped to each split file's cleanup stack.
 export function createDialogMethodInstaller(restores: Array<() => void>) {
   return function installDialogMethod(
     name: "showModal" | "close",

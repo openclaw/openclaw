@@ -184,6 +184,7 @@ async function runLocalPathSelfServeCase(params: {
   provider?: string;
   model?: string;
   senderIsOwner?: boolean;
+  runtimePolicySessionKey?: string;
 }) {
   const ctx = buildCtx(params.ctx);
   const enableLocalPathSelfServe = vi.fn();
@@ -192,7 +193,12 @@ async function runLocalPathSelfServeCase(params: {
     enableLocalPathSelfServe,
   });
   mocks.initSessionState.mockResolvedValueOnce(
-    createGetReplySessionState({ sessionCtx: ctx, sessionKey: ctx.SessionKey, isGroup: false }),
+    createGetReplySessionState({
+      sessionCtx: ctx,
+      sessionKey: ctx.SessionKey,
+      runtimePolicySessionKey: params.runtimePolicySessionKey,
+      isGroup: false,
+    }),
   );
   mocks.resolveReplyDirectives.mockResolvedValueOnce(
     continueReply(ctx, {
@@ -263,6 +269,7 @@ describe("getReplyFromConfig message hooks", () => {
     AccountId: "default",
     SenderId: "42",
   } as const;
+  const sandboxDocumentPolicyKey = "agent:main:telegram:default:direct:42";
   const sandboxDocumentConfig: OpenClawConfig = {
     agents: { defaults: { sandbox: { mode: "non-main", scope: "agent" } }, entries: { main: {} } },
   };
@@ -275,6 +282,7 @@ describe("getReplyFromConfig message hooks", () => {
       const enable = await runLocalPathSelfServeCase({
         ctx: sandboxDocumentCtx,
         cfg: sandboxDocumentConfig,
+        runtimePolicySessionKey: sandboxDocumentPolicyKey,
       });
       expect(enable.mock.calls).toEqual(staged ? [[expect.any(Array), stagedPaths]] : []);
       expect(stageMedia).toHaveBeenCalledWith(expect.objectContaining({ agentId: "main" }));
@@ -298,6 +306,7 @@ describe("getReplyFromConfig message hooks", () => {
         MediaRemoteHost: "user@gateway-host",
       },
       cfg: sandboxDocumentConfig,
+      runtimePolicySessionKey: sandboxDocumentPolicyKey,
     });
 
     expect(stageMedia).toHaveBeenCalledExactlyOnceWith(

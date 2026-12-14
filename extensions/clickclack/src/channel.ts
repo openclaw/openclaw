@@ -17,6 +17,7 @@ import {
   CLICKCLACK_CHANNEL_ID,
   clickClackConfigAdapter,
   clickClackMeta,
+  clickClackSecurity,
   DEFAULT_ACCOUNT_ID,
 } from "./channel-config.js";
 import { clickClackConfigSchema } from "./config-schema.js";
@@ -92,6 +93,7 @@ export const clickClackPlugin: ChannelPlugin<ResolvedClickClackAccount> = create
     reload: { configPrefixes: ["channels.clickclack"] },
     configSchema: clickClackConfigSchema,
     config: clickClackConfigAdapter,
+    security: clickClackSecurity,
     setupContract: clickClackSetupContract,
     setupWizard: clickClackSetupWizard,
     secrets: {

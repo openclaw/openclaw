@@ -1,6 +1,5 @@
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 
-/** Immutable transcript identity issued by the SQLite append transaction. */
 export type TranscriptEntryAnchor = Readonly<{
   agentId: string;
   sessionId: string;
@@ -37,14 +36,12 @@ export function sameTranscriptEntryAnchor(
   );
 }
 
-/** Current user row bound to one recorder-owned logical turn. */
 export type TranscriptTurnAdmission = TranscriptEntryAnchor &
   Readonly<{
     logicalTurnId: string;
     role: "user";
   }>;
 
-/** Capture only the scalar identity; message payloads have separate deep-copy ownership. */
 export function snapshotTranscriptEntryAnchor(
   anchor: TranscriptEntryAnchor,
 ): TranscriptEntryAnchor {
@@ -72,7 +69,6 @@ export function snapshotTranscriptTurnAdmission(
   };
 }
 
-/** Exact accepted transcript range, inclusive of admission and terminal. */
 export type TranscriptTurnBoundary = Readonly<{
   admission: TranscriptTurnAdmission;
   terminal: TranscriptEntryAnchor;

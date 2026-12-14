@@ -11,7 +11,7 @@ import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import { isModernModelRef } from "./test-helpers/live-model-dynamic-candidates.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
-const baseModel = (overrides: Partial<Model> = {}): Model =>
+const baseModel = (overrides: Partial<Model>): Model =>
   makeProviderModelFixture({
     id: "glm-4.7",
     api: "openai-completions",
@@ -21,7 +21,6 @@ const baseModel = (overrides: Partial<Model> = {}): Model =>
   });
 
 beforeEach(() => {
-  // Ignore stale dist manifests left by earlier builds.
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.join(process.cwd(), "extensions"));
   resolveProviderRuntimePlugin.mockReset().mockReturnValue(undefined);
 });
@@ -77,7 +76,6 @@ describe("normalizeModelCompat", () => {
     const normalized = normalizeModelCompat(model);
     expect(normalized).not.toBe(model);
     expect(model.compat).toBeUndefined();
-    // Azure OpenAI declares strict tool support; an unknown endpoint does not.
     expect(normalized.compat).toMatchObject({
       supportsDeveloperRole: false,
       supportsUsageInStreaming: false,

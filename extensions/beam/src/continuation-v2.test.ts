@@ -290,7 +290,7 @@ it("checks the admitted request lifetime for status", async () => {
   await gate.entered.promise;
   gate.release.resolve();
   await expect(inFlight).resolves.toMatchObject({ state: "accepted" });
-  guest.assertCurrent("visitor-access"); // The HTTP route admits this GET before calling the service.
+  guest.assertCurrent("visitor-access");
   const beforeRead = checked.length;
   const refreshesBeforeRead = guestRefreshes;
   expect(await f.service().status(source, request.requestId, guest)).toMatchObject({

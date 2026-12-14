@@ -113,6 +113,13 @@ describe("shared question panel", () => {
     redraw();
   }
 
+  async function mountSubmission(prompt = gatewayPrompt()) {
+    const onSubmit = vi.fn();
+    drawGateway(prompt, { onSubmit });
+    await panelIn(container);
+    return onSubmit;
+  }
+
   function drawUncontrolled(options: Parameters<typeof createGatewayQuestionPanelProps>[1]) {
     drawPanel(createGatewayQuestionPanelProps(gatewayPrompt(), options));
     return panelIn(container);
@@ -199,9 +206,7 @@ describe("shared question panel", () => {
         },
       ],
     });
-    const onSubmit = vi.fn();
-    drawGateway(prompt, { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission(prompt);
 
     expect(container.querySelector('[role="radio"] .oc-radio')).not.toBeNull();
     expect(container.querySelector('[role="radio"] kbd')).not.toBeNull();
@@ -220,14 +225,14 @@ describe("shared question panel", () => {
     container.querySelector<HTMLButtonElement>('[role="radio"]')?.click();
     flush();
 
-    expect(container.querySelector(".chat-question-panel__prompt")?.textContent).toBe(
+    expect(container.querySelector(".chat-question-panel__prompt")?.textContent?.trim()).toBe(
       "Which extras should I include?",
     );
     expect(container.querySelector(".chat-question-panel__progress")?.textContent).toBe("2/2");
     expect(document.activeElement).toBe(container.querySelector(".chat-question-panel"));
     container.querySelector<HTMLButtonElement>(".chat-question-panel__back")?.click();
     flush();
-    expect(container.querySelector(".chat-question-panel__prompt")?.textContent).toBe(
+    expect(container.querySelector(".chat-question-panel__prompt")?.textContent?.trim()).toBe(
       "Where should I send it?",
     );
     container.querySelector<HTMLButtonElement>('[role="radio"]')?.click();
@@ -274,9 +279,7 @@ describe("shared question panel", () => {
         },
       ],
     });
-    const onSubmit = vi.fn();
-    drawGateway(prompt, { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission(prompt);
     expect(container.querySelectorAll(".chat-question-panel__thumbnail")).toHaveLength(2);
     const image = container.querySelector<HTMLImageElement>(".chat-question-panel__thumbnail img");
     expect(image?.getAttribute("src")).toBe("data:image/png;base64,aW1hZ2U=");
@@ -369,9 +372,7 @@ describe("shared question panel", () => {
         },
       ],
     });
-    const onSubmit = vi.fn();
-    drawGateway(prompt, { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission(prompt);
     const hosts = container.querySelector<HTMLInputElement>(".chat-question-panel__hosts")!;
     const secret = container.querySelector<HTMLInputElement>('input[type="password"]')!;
 
@@ -530,9 +531,7 @@ describe("shared question panel", () => {
   });
 
   it("supports numeric selection and Enter submission while focused", async () => {
-    const onSubmit = vi.fn();
-    drawGateway(gatewayPrompt(), { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission();
     const group = container.querySelector<HTMLElement>(".chat-question-panel")!;
 
     group.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }));
@@ -546,9 +545,7 @@ describe("shared question panel", () => {
   });
 
   it("leaves modified numeric shortcuts to the browser", async () => {
-    const onSubmit = vi.fn();
-    drawGateway(gatewayPrompt(), { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission();
     const group = container.querySelector<HTMLElement>(".chat-question-panel")!;
 
     group.dispatchEvent(new KeyboardEvent("keydown", { key: "2", ctrlKey: true, bubbles: true }));
@@ -600,15 +597,13 @@ describe("shared question panel", () => {
     expect([...updated].map((radio) => radio.tabIndex)).toEqual([-1, 0]);
     expect(updated[1]?.getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(updated[1]);
-    expect(container.querySelector(".chat-question-panel__prompt")?.textContent).toBe(
+    expect(container.querySelector(".chat-question-panel__prompt")?.textContent?.trim()).toBe(
       "Which format should I use?",
     );
   });
 
   it("leaves IME Ctrl+Enter editing to the textarea", async () => {
-    const onSubmit = vi.fn();
-    drawGateway(gatewayPrompt(), { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission();
     const other = container.querySelector<HTMLTextAreaElement>("textarea")!;
     other.value = "A draft that is not ready";
     other.dispatchEvent(new InputEvent("input", { bubbles: true }));
@@ -627,9 +622,7 @@ describe("shared question panel", () => {
   });
 
   it("uses Ctrl+Enter in Other to submit a multiline answer", async () => {
-    const onSubmit = vi.fn();
-    drawGateway(gatewayPrompt(), { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission();
     const other = container.querySelector<HTMLTextAreaElement>(".chat-question-panel__other")!;
 
     other.value = "Markdown table\nInclude the tradeoffs.";
@@ -688,9 +681,7 @@ describe("shared question panel", () => {
 
   it("keeps a typed answer distinct from an identical option across remounts", async () => {
     const prompt = gatewayPrompt();
-    const onSubmit = vi.fn();
-    drawGateway(prompt, { onSubmit });
-    await panelIn(container);
+    const onSubmit = await mountSubmission(prompt);
     const other = container.querySelector<HTMLTextAreaElement>(".chat-question-panel__other")!;
     other.value = "Compact";
     other.dispatchEvent(new InputEvent("input", { bubbles: true }));

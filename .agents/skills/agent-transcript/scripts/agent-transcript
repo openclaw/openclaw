@@ -346,6 +346,11 @@ function recountEntries(stats, entries) {
 }
 
 function renderSession(file, options = {}) {
+  const rawLimit = options.maxChars ?? options["max-chars"];
+  const maxChars = rawLimit === undefined ? DEFAULT_MAX_CHARS : Number(rawLimit);
+  if (rawLimit !== undefined && (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit) || !Number.isSafeInteger(maxChars))) {
+    throw new Error("--max-chars requires a nonnegative integer");
+  }
   const rows = readJsonl(file);
   const agent = detectAgent(file, rows);
   const stats = {
@@ -404,7 +409,6 @@ function renderSession(file, options = {}) {
   }
   const renderedItems = coalesceEntries(items);
   recountEntries(stats, renderedItems);
-  const maxChars = Number(options.maxChars || DEFAULT_MAX_CHARS);
   let joined = renderedItems.join("\n\n");
   if (joined.length > maxChars) joined = `${joined.slice(0, maxChars).trimEnd()}\n\n...[transcript truncated to ${maxChars} chars]`;
   const headerBits = [options.title, options.url].filter(Boolean).join(" | ");

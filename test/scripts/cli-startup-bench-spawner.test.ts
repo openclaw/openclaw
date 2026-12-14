@@ -15,13 +15,13 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-const stats = (value: number) => ({ avg: value, p50: value, p95: value, min: value, max: value });
+const stats = (value: number) => ({ avg: value, max: value });
 const writeReport = (file: string, cases: unknown[]) =>
   fs.writeFileSync(file, JSON.stringify({ primary: { cases } }));
 const measuredCase = (id: string, name: string, maxRssMb: number | null = 10) => ({
   id,
   name,
-  samples: [{ ms: 10, firstOutputMs: 5, maxRssMb, exitCode: 0, signal: null }],
+  samples: [{ maxRssMb, exitCode: 0, signal: null }],
   summary: {
     durationMs: stats(10),
     firstOutputMs: stats(5),
@@ -352,7 +352,7 @@ describe("CLI startup benchmark script spawners", () => {
         firstOutputBudgetMs: 20,
         exitBudgetMs: 20,
       },
-      samples: [{ ms: 10, firstOutputMs: 10, maxRssMb: 100, exitCode: 0, signal: null }],
+      samples: [{ maxRssMb: 100, exitCode: 0, signal: null }],
       summary: {
         durationMs: stats(10),
         firstOutputMs: stats(10),

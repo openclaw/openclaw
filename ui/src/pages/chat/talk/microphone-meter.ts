@@ -6,17 +6,12 @@ import { subscribeDocumentVisibility } from "../../../lib/reactive/platform.ts";
 export type MicrophoneMeterStatus = "listening" | "connecting" | "thinking";
 type MotionSource = { read(): boolean; subscribe(notify: (value: boolean) => void): () => void };
 const FRAME_INTERVAL = 1_000 / 30;
-// Listening is a timeline: every step the newest level enters on the right and
-// older levels slide left, so the strip shows recent speech across its width.
 const STEP_MS = 60;
-// Levels arrive about every 100 ms; easing between them keeps neighbors related.
 const LEVEL_EASE_MS = 90;
 const THINKING_RAMP_MS = 400;
-// Bar geometry matches the resting dots drawn by .agent-chat__voice-activity in CSS.
 const BAR_WIDTH = 2;
 const BAR_PITCH = 4;
 
-/** One status/source lifetime; this owner never touches audio capture or playback. */
 export function createMicrophoneMeter(
   host: HTMLElement,
   canvas: HTMLCanvasElement,
@@ -31,13 +26,11 @@ export function createMicrophoneMeter(
   }
   const statusAt = performance.now();
   const thinking = status === "thinking";
-  // Newest level last; one slot beyond the visible bars slides in from the right edge.
   let history: number[] = [];
   let level: number | undefined;
   let eased = 0;
   let peak = 0;
   let steppedAt = statusAt;
-  // The loop stops in silence; the next sound must not count that pause as missed steps.
   let idle = false;
   let ratio = 1;
   let width = 0;
@@ -63,7 +56,6 @@ export function createMicrophoneMeter(
       frame = window.requestAnimationFrame(draw);
     }
   };
-  // Thinking: two slow waves drift across the strip, strongest in the middle.
   const thinkingValue = (now: number, index: number) => {
     const time = (now - statusAt) / 1_000;
     const position = (index / Math.max(1, history.length - 2)) * 2 - 1;
@@ -78,7 +70,6 @@ export function createMicrophoneMeter(
     if (Math.abs(target - eased) < 0.005) {
       eased = target;
     }
-    // Catch up after paused frames without replaying every missed step.
     const steps = Math.min(history.length, Math.floor((now - steppedAt) / STEP_MS));
     if (steps <= 0) {
       return;
@@ -86,7 +77,6 @@ export function createMicrophoneMeter(
     steppedAt = steps === history.length ? now : steppedAt + steps * STEP_MS;
     for (let count = 0; count < steps; count += 1) {
       history.shift();
-      // A short syllable between steps still reaches the timeline.
       history.push(count === 0 ? Math.max(eased, peak) : eased);
     }
     peak = 0;
@@ -110,14 +100,12 @@ export function createMicrophoneMeter(
     if (!thinking) {
       advance(now, elapsed);
     }
-    // A silent timeline holds still; the next sound starts a fresh step.
     const quiet = !thinking && eased === 0 && peak === 0 && history.every((value) => value === 0);
     if (quiet) {
       steppedAt = now;
     }
     const minHeight = BAR_WIDTH;
     const maxHeight = Math.max(minHeight, height - 2);
-    // Sub-pixel slide between steps; thinking stays in place.
     const offset = thinking ? 0 : Math.min(1, (now - steppedAt) / STEP_MS) * BAR_PITCH;
     context!.setTransform(ratio, 0, 0, ratio, 0, 0);
     context!.clearRect(0, 0, width, height);
@@ -128,7 +116,6 @@ export function createMicrophoneMeter(
       if (x + BAR_WIDTH < 0 || x > width) {
         continue;
       }
-      // Levels are loudness-compressed; the curve keeps ordinary speech below full height.
       const barHeight = minHeight + (maxHeight - minHeight) * Math.min(1, value) ** 1.8;
       context!.beginPath();
       context!.roundRect(x, (height - barHeight) / 2, BAR_WIDTH, barHeight, BAR_WIDTH / 2);
@@ -138,7 +125,6 @@ export function createMicrophoneMeter(
       painted = true;
       canvas.dataset.ready = "";
     }
-    // Silence settles into a still row of dots; the host's CSS mask fades both ends.
     if (thinking || !quiet || (level ?? 0) > 0) {
       schedule();
     } else {
@@ -146,16 +132,13 @@ export function createMicrophoneMeter(
     }
   }
   const refresh = () => {
-    // Resizing clears the bitmap; keep the CSS dots until its next paint.
     painted = false;
     delete canvas.dataset.ready;
     ratio = Math.max(1, window.devicePixelRatio || 1);
     width = host.offsetWidth;
     height = host.offsetHeight;
-    // The timeline fills whatever width the composer gives it, centered like the CSS dots.
     const count = Math.max(1, Math.floor((width - BAR_WIDTH) / BAR_PITCH) + 1);
     firstX = (width - (count - 1) * BAR_PITCH - BAR_WIDTH) / 2;
-    // Keep the newest levels when the width changes; new slots on the left start silent.
     history = [...Array.from({ length: count + 1 }, () => 0), ...history].slice(-(count + 1));
     canvas.width = Math.ceil(width * ratio);
     canvas.height = Math.ceil(height * ratio);
@@ -168,7 +151,6 @@ export function createMicrophoneMeter(
   let stopResolution: (() => void) | undefined;
   const observeResolution = () => {
     stopResolution?.();
-    // Display changes can change DPR without changing the viewport's CSS size.
     const query = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
     stopResolution =
       query &&
@@ -185,8 +167,6 @@ export function createMicrophoneMeter(
       schedule();
     }
   };
-  // Readiness belongs to this canvas, so retiring a keyed predecessor cannot
-  // hide its successor. The host stays in place.
   const stops = [
     subscribeDocumentVisibility(document, (next) => {
       visible = next;
@@ -206,8 +186,6 @@ export function createMicrophoneMeter(
     () => stopResolution?.(),
   ];
   observeResolution();
-  // ResizeObserver supplies initial geometry; eager setup would allocate and
-  // paint the bitmap again when that first observation arrives.
   return {
     setLevel(next: number) {
       if (thinking || level === next) {

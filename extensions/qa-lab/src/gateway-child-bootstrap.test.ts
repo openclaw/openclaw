@@ -14,7 +14,6 @@ import { inspectLinuxProcessGroup, isQaPosixProcessGroupAlive } from "./posix-pr
 import { runQaCli } from "./qa-cli-process.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
-// Observe bootstrap writes on both builtin surfaces, retaining native passthrough.
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<
     typeof import("node:fs") & { default: typeof import("node:fs") }
@@ -24,7 +23,6 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 const nativeFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
-// RPC is outside these process-lifetime tests. HTTP readiness and all processes stay real.
 vi.mock("./gateway-rpc-client.js", () => ({
   startQaGatewayRpcClient: async () => ({ request: async () => ({}), stop: async () => {} }),
 }));
@@ -45,8 +43,6 @@ type FixtureRecord = {
   profile?: string | null;
 };
 
-// The fixture never contacts a provider or stores auth. Its independent failsafes
-// and the parent watchdog also bound cleanup when the production owner is broken.
 const fixtureSource = String.raw`
 import fs from "node:fs";
 import http from "node:http";
@@ -238,7 +234,6 @@ async function fixture(phase: string, mode: string) {
           .map((line) => JSON.parse(line))
       : [];
   const pidAlive = (pid: number) => {
-    // Inspect independently of the production group probe, excluding zombie orphans.
     const state = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
     if (state.error) {
       throw state.error;
@@ -283,7 +278,6 @@ async function fixture(phase: string, mode: string) {
   const watchdog = realTimeout(killFixtures, 20_000);
   cleanups.push(async () => {
     try {
-      // Close admission first, then independently kill children even if stop hangs.
       const stopping = owner.stop();
       killFixtures();
       await bounded(Promise.all([...pending, stopping]));
@@ -345,7 +339,6 @@ async function progressingRepair(bootstrapPhase?: "repair") {
   const f = await fixture("repair", "progress");
   const lifetime = ownLifetime();
   const registration = vi.spyOn(lifetime, "register");
-  // Registration happens synchronously during runCli; inspect its child after starting.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const command = f.runCli(lifetime, ["update", "repair"], { bootstrapPhase });
   await f.ready();
@@ -775,7 +768,6 @@ it.each([
     }
     expect(cleaned).toEqual(shared ? ["gateway", "provider", "lab"] : ["gateway", "provider"]);
   } finally {
-    // Release the synthetic hold and join the fixture before retiring its mocks.
     startup.reject(new Error("synthetic pending-start release"));
     await Promise.allSettled([startup.promise, pending]);
     vi.doUnmock("vitest");

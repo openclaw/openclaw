@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { CronJob } from "../cron/types.js";
 import {
@@ -354,7 +362,6 @@ describe("cron stream output", () => {
       fake.inputs[0]?.onStdout?.(`${"x".repeat(100)}\n`);
     }
     expect(watchers.inspect("stream-job")).toMatchObject({
-      // Raw intake is bounded at 4x the batch cap between drains.
       bufferedOutputBytes: 4_096,
       bufferedOutputSegments: 1,
     });

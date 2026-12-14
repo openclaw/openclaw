@@ -1,7 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { type ReplyPayload, setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import type { VerboseLevel } from "../../../auto-reply/thinking.js";
 import { formatToolAggregateParts } from "../../../auto-reply/tool-meta.js";
+import { hasMeaningfulAutomationResult } from "../../../infra/agent-run-registry.automation.js";
 import { formatInlineCodeSpan } from "../../../shared/markdown-code.js";
+import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { resolveToolDisplay } from "../../tool-display.js";
 import {
   isExecLikeToolName,
@@ -14,14 +17,12 @@ function formatWarningToolLabel(
   metas: string[] | undefined,
   markdown: boolean,
 ): string {
-  // Keep the tool label even for compact shell details so warnings name the failed tool.
   const { label } = resolveToolDisplay({ name: toolName });
   const { detail } = formatToolAggregateParts(toolName, metas, { markdown });
   return detail ? `${label}: ${detail}` : label;
 }
 
-/** Always warn when a tool failure would otherwise leave the user with no reply. */
-export function buildFailureWarning(params: {
+function buildFailureWarning(params: {
   lastToolError: ToolErrorSummary;
   hasUserFacingReply: boolean;
   verboseLevel?: VerboseLevel;
@@ -32,6 +33,19 @@ export function buildFailureWarning(params: {
   }
   const includeDetails = params.verboseLevel === "full";
   const toolName = params.lastToolError.dispatchedToolName ?? params.lastToolError.toolName;
+  const { errorCode, meta } = params.lastToolError;
+  if (isSkillReadRecoveryMessage(params.lastToolError.error)) {
+    return `⚠️ ${params.lastToolError.error}`;
+  }
+  if (
+    !includeDetails &&
+    toolName === "knowledge_remember" &&
+    errorCode === "knowledge_publication_conflict" &&
+    meta?.length === 36 &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(meta)
+  ) {
+    return `⚠️ Knowledge save failed. Inspect request ${meta} with knowledge_mutation.`;
+  }
   const validationErrorSummary = summarizeToolValidationError(params.lastToolError);
   const failureVerb =
     params.lastToolError.executionStarted === false && !validationErrorSummary
@@ -91,6 +105,32 @@ export function buildFailureWarning(params: {
     params.useMarkdown,
   );
   return `⚠️ ${toolSummary} ${failureVerb}${errorSuffix}`;
+}
+
+/** The run's tool-failure warning payload, unless a user-facing reply already answered it. */
+export function createToolFailureWarningPayload(params: {
+  lastToolError: ToolErrorSummary;
+  hasUserFacingReply: boolean;
+  runId?: string;
+  runStopReason?: string;
+  verboseLevel?: VerboseLevel;
+  useMarkdown: boolean;
+}): ReplyPayload | undefined {
+  if (params.runStopReason === "restart") {
+    return setReplyPayloadMetadata({ text: "Gateway restarting…" }, { hostNotice: true });
+  }
+  const text = buildFailureWarning({
+    lastToolError: params.lastToolError,
+    hasUserFacingReply: params.hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
+    verboseLevel: params.verboseLevel,
+    useMarkdown: params.useMarkdown,
+  });
+  return text
+    ? setReplyPayloadMetadata(
+        { text, isError: true },
+        { toolErrorWarning: { toolName: params.lastToolError.toolName } },
+      )
+    : undefined;
 }
 
 function formatExecLikeFailureSubject(meta: string | undefined, markdown: boolean): string {

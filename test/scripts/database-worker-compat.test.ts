@@ -132,6 +132,8 @@ it.each([
   ],
   ["escaped callback", fromBarrel("export function callback() { return oldQuery; }")],
   ["shorthand callback escape", fromBarrel("export const callbacks = { oldQuery };")],
+  ["property value escape", fromBarrel("export const callbacks = { query: oldQuery };")],
+  ["computed property call", fromBarrel("export const values = { [oldQuery()]: 1 };")],
   ["escaped namespace", fromBarrel("export const api = legacy;", "* as legacy")],
   [
     "unregistered deprecated wrapper",
@@ -380,7 +382,6 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
             },
           },
         );
-        // The compiler getter installs a callable on the instance; observe that path too.
         Object.defineProperty(this, "getTypeAtLocation", { configurable: true, value: observed });
         return observed;
       },
@@ -447,23 +448,28 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
     expect(unresolved).toHaveLength(1);
     expect(unresolved[0]?.getText()).toBe("lookupMany");
     expect(unresolved[0]?.getSourceFile().fileName).toMatch(/unrelated\.ts$/);
+    const project = facts.get("project")!;
+    const sourceRegistration = facts.get("sources-registration")!;
     const before = facts.get("binding-forwarding")!;
     const after = facts.get("reference-prefetch")!;
     const complete = facts.get("graph-classification")!;
     expect(before.timingSample).toBe("current");
     expect(after.timingSample).toBe("current");
     expect(complete.timingSample).toBe("current");
+    const sourceRequests = Number(sourceRegistration.requestCount) - Number(project.requestCount);
     const referenceRequests = Number(after.requestCount) - Number(before.requestCount);
     console.info(
       "database member query work",
       JSON.stringify({
         patterns: queries.length,
         members: members.length,
+        sourceRequests,
         referenceRequests,
+        sourceRegistration,
         complete,
       }),
     );
-    // A growing multi-file inventory must not require a round trip per receiver/member.
+    expect(sourceRequests).toBeLessThan(consumers.length);
     expect(referenceRequests).toBeLessThan(consumers.length);
     expect(
       batches.mock.calls.every((generators: readonly unknown[]) => generators.length <= 256),
@@ -858,7 +864,6 @@ it("reuses raw compiler symbols across graph phases without freezing forwarded b
           }) as Checker["getSymbolAtLocation"],
           { gen: query.gen.bind(query) },
         );
-        // The real getter installs its method on the instance; retain that contract.
         Object.defineProperty(this, "getSymbolAtLocation", { configurable: true, value: observed });
         return observed;
       },
@@ -886,10 +891,13 @@ export function ${first}() { return read(); }`,
       );
     const phases: string[] = [];
     expectClosed(
-      scan("readKernel(); return readKernel();", (phase) => {
-        phases.push(phase);
-        throw new Error("observer failed");
-      }),
+      scan(
+        'void [{ readKernel: 1 }, { "readKernel": 2 }]; readKernel(); return readKernel();',
+        (phase) => {
+          phases.push(phase);
+          throw new Error("observer failed");
+        },
+      ),
     );
     expect(phases).toEqual([
       "inputs",
@@ -910,6 +918,11 @@ export function ${first}() { return read(); }`,
         (node) => node.parent && ts.isShorthandPropertyAssignment(node.parent),
       ),
     ).toBe(false);
+    expect(
+      [...counts.keys()].filter(
+        (node) => node.parent && ts.isPropertyAssignment(node.parent) && node.parent.name === node,
+      ),
+    ).toEqual([]);
     expect(
       [...counts.keys()].filter((node) => node.getText() === "readKernel").length,
     ).toBeGreaterThan(1);

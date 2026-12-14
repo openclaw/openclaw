@@ -23,13 +23,11 @@ it.each([false, true])(
   "preserves history through case-variant agent paths (foreign winner: %s)",
   async (foreignWinner) => {
     await withOpenClawTestState({ prefix: "doctor-agent-path-alias-" }, async (state) => {
-      // Seed deletion history first; aliases in fresh state correctly block maintenance.
       openOpenClawStateDatabase({ env: state.env });
       const agentPath = (id: string, ...parts: string[]) => state.statePath("agents", id, ...parts);
       const upperDirectory = agentPath("BA-EA");
       const lowerDirectory = agentPath("ba-ea");
       fs.mkdirSync(upperDirectory, { recursive: true });
-      // Exercise native case aliases on macOS and the same physical alias on case-sensitive hosts.
       if (!fs.existsSync(lowerDirectory)) {
         fs.symlinkSync(upperDirectory, lowerDirectory, "junction");
       }

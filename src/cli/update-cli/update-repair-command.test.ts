@@ -189,8 +189,6 @@ describe("update repair ledger recovery", () => {
       const db = new DatabaseSync(journal);
       fs.chmodSync(journal, 0o600);
       try {
-        // Released in-anchor receipts belong to their original helper. The
-        // public command must report pending recovery before finalization.
         db.exec("CREATE TABLE package_activation (slot INTEGER, phase TEXT, descriptor_json TEXT)");
         db.prepare("INSERT INTO package_activation VALUES (1, ?, ?)").run(
           phase,
@@ -279,7 +277,7 @@ describe("update repair ledger recovery", () => {
         expect(tagLookup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tag }));
       }
       const runStatus = await readUpdateRunStatus();
-      if (runStatus.runStatusError !== undefined) {
+      if ("runStatusError" in runStatus) {
         throw new Error(runStatus.runStatusError);
       }
       const lastRun = runStatus.lastRun!;
@@ -774,8 +772,6 @@ describe("update repair ledger recovery", () => {
             admission.mockRestore();
             expect(mocks.readiness).toHaveBeenCalledOnce();
             expect(getUpdateRun(created.runId)).toEqual(before);
-            // The real broker enters this factory after candidate selection but before
-            // dispatching the writer, so another commit can still change repair eligibility.
             if (change === "selected post-core marker") {
               recordUpdateRunStep(created.runId, {
                 step: "finalize:plugins",

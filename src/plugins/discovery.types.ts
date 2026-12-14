@@ -8,19 +8,15 @@ import type { OpenClawPackageManifest, PackageManifest } from "./package-manifes
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
-/** One potential plugin root discovered before manifest validation and registry normalization. */
 export type PluginCandidate = {
   idHint: string;
-  /** Discovery-owned identity for one entry in a multi-entry package pack. */
   effectivePluginId?: string;
   diagnosticIdHint?: string;
   source: string;
   setupSource?: string;
   rootDir: string;
   origin: PluginOrigin;
-  /** Retains explicit load-path precedence when physical aliases merge their provenance. */
   configSelected?: true;
-  /** An intentional source overlay must not execute its packaged peer. */
   sourcePreferred?: true;
   format?: PluginFormat;
   bundleFormat?: PluginBundleFormat;
@@ -40,8 +36,26 @@ export type PluginCandidate = {
   rawPackageManifest?: PackageManifest;
 };
 
-/** Discovery candidates plus warnings/errors emitted while scanning roots. */
 export type PluginDiscoveryResult = {
   candidates: PluginCandidate[];
   diagnostics: PluginDiagnostic[];
+};
+
+export type PluginDirectoryDiscoveryParams = {
+  dir: string;
+  rootRealPath: string | undefined;
+  origin: PluginOrigin;
+  workspaceDir?: string;
+  installOwner?: string;
+  installOwnerAmbiguous?: true;
+  requireBuiltRuntimeEntry?: boolean;
+  managedPluginDirs?: Set<string>;
+};
+
+export type ConfiguredPluginDiscoveryParams = {
+  loadPaths: readonly string[];
+  inspectingPreviousArtifact?: boolean;
+  deduplicate?: boolean;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
 };

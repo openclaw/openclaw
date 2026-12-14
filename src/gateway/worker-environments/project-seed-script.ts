@@ -31,12 +31,10 @@ type ProjectSeedScriptInput = {
   repository?: { directory?: string; url: string };
 };
 
-/** Only immutable Git content and non-secret preparation metadata enter the machine image. */
 export function createProjectSeedScript(input: ProjectSeedScriptInput): string {
   if (input.preparation?.setupEnv) {
     PreparedSetupEnvironment.parse(input.preparation.setupEnv);
   }
-  // Bootstrap can install a toolchain before Node performs the full seed-path admission.
   return `set -eu
 if [ -n "\${HOME:-}" ] && { [ -L "$HOME/.openclaw-worker" ] || [ -L "$HOME/.openclaw-worker/git-seeds" ]; }; then
   echo 'Project seed directory escaped its owner' >&2

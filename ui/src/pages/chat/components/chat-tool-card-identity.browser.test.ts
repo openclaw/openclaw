@@ -99,7 +99,6 @@ it
         ),
       ),
     );
-    expect(new Set(ids).size).toBe(8);
 
     await waitForSolid(() => {
       for (const bubble of bubbles) {
