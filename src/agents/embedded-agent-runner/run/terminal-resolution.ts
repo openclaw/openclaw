@@ -5,7 +5,6 @@ import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   getReplyPayloadMetadata,
   retainSilentFinalPayloads,
-  setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -14,7 +13,6 @@ import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -58,7 +56,6 @@ import {
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import type { EmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
 import { attachEmbeddedFinalPresentation } from "./final-presentation.js";
-import { resolveFinalAssistantVisibleText } from "./helpers.js";
 import {
   classifyAssistantTurn,
   countSettledTurnDeliveryPayloads,
@@ -75,11 +72,11 @@ import {
   resolveIncompleteTurnPayloadText,
   resolveRunLivenessState,
   shouldRetryMissingAssistantTurn,
-  TRUNCATED_REPLY_NOTICE_TEXT,
 } from "./incomplete-turn-resolution.js";
 import type { SourceReplyRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
@@ -565,11 +562,11 @@ async function completeEmbeddedRun(
     input.runParams.onSuccessfulAuthProfile?.(input.authProfileId);
   }
   const continuationPending = !error && input.continuationPending;
-  const hasPartialAssistantText =
-    input.attempt.assistantTexts.some((text) => text.trim().length > 0) ||
-    resolveFinalAssistantVisibleText(input.attemptAssistant) !== undefined;
-  const isTruncatedPartialReply =
-    stopReason === "length" && !hasAttemptTerminalState(input.attempt) && hasPartialAssistantText;
+  const truncatedPartialReply = isTruncatedPartialReply({
+    stopReason,
+    attempt: input.attempt,
+    attemptAssistant: input.attemptAssistant,
+  });
   const isMissingReplyNotice = isHostMissingReplyNoticeText(input.incompleteTurnText);
   const isReasoningFailureNotice =
     errorCode === REASONING_DISABLED_ERROR_CODE ||
@@ -611,25 +608,8 @@ async function completeEmbeddedRun(
         ? input.payloadsForTerminalPath
         : input.emptyAssistantReplyIsSilent
           ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
-          : isTruncatedPartialReply && input.payloadsForTerminalPath?.length
-            ? [
-                ...input.payloadsForTerminalPath,
-                setReplyPayloadMetadata(
-                  { text: TRUNCATED_REPLY_NOTICE_TEXT },
-                  {
-                    hostNotice: true,
-                    sourceReplyTranscriptMirror:
-                      (input.runParams.messageChannel ?? input.runParams.messageProvider) ===
-                        INTERNAL_MESSAGE_CHANNEL && input.runParams.sessionKey
-                        ? {
-                            sessionKey: input.runParams.sessionKey,
-                            text: TRUNCATED_REPLY_NOTICE_TEXT,
-                            idempotencyKey: `${input.runParams.runId}:truncated-reply`,
-                          }
-                        : undefined,
-                  },
-                ),
-              ]
+          : truncatedPartialReply && input.payloadsForTerminalPath?.length
+            ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
             : input.payloadsForTerminalPath;
   const sourceFinal = input.attempt.messagingToolSourceReplyPayloads?.findLast(
     (payload) => payload.sourceReplyFinal === true && payload.text?.trim(),
