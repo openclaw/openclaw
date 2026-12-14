@@ -428,8 +428,7 @@ still need this process, the native hard-exit watchdog is rearmed for 15 seconds
 the final drain. A planned restart first writes its boot outcome. Unsettled cleanup, a
 blocked main thread, or a hung exit then ends with `SIGKILL`, and stderr names the close
 steps still pending when the watchdog was armed. A duplicate `SIGTERM` during shutdown is logged once and
-ignored. An update request that upgrades a restart already shutting down keeps that
-restart's deadline. That signal exit is accepted, and the supervisor starts
+ignored. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
 
 A previously recorded supervisor cleanup failure is reported as retained resources

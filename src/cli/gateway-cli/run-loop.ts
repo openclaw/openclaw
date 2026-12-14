@@ -98,7 +98,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let activeRestartRequest: GatewayRunSignalRequest | null = null;
   const updateSuccessor = new GatewayUpdateSuccessor(gatewayLog, eagerLifecycleRuntime);
   let foregroundUpdateClosed = false;
-  let forceActiveRestartExit: ((keepDeadline?: boolean) => void) | null = null;
+  let forceActiveRestartExit: (() => void) | null = null;
   let installationReplacement: GatewayInstallationReplacement | undefined;
   let pendingRestartCompletion: GatewayBootLifecycleCompletion | undefined;
   let bootCompletion: Promise<void> | undefined;
@@ -595,21 +595,17 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     let shutdownDeadline: number | undefined;
     let hardExitWatchdog: ShutdownHardExitWatchdog | null = null;
     let shutdownFailure: ShutdownFailure | undefined;
-    const armForceExitTimer = (phase: "admission" | "shutdown", deadline?: number) => {
+    const armForceExitTimer = (phase: "admission" | "shutdown") => {
       if (
         forceExitTimer ||
         (getManagedUpdateOwner() ? phase === "admission" : updateSuccessor.waitingForStop)
       ) {
         return;
       }
-      shutdownDeadline = Math.min(
-        deadline ?? Infinity,
-        performance.now() +
-          (restartIntent?.requireFreshProcess
-            ? Math.min(budget.timeoutMs, 10_000)
-            : budget.timeoutMs),
-      );
-      const deadlineMs = Math.max(0, shutdownDeadline - performance.now());
+      const deadlineMs = restartIntent?.requireFreshProcess
+        ? Math.min(budget.timeoutMs, 10_000)
+        : budget.timeoutMs;
+      shutdownDeadline = performance.now() + deadlineMs;
       forceExitTimer = setTimeout(() => {
         hardExitWatchdog?.reportPending();
         const exitCode =
@@ -642,10 +638,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     };
     requestWatchdogs.add(clearForceExitTimer);
     if (action === "restart") {
-      forceActiveRestartExit = (keepDeadline = false) => {
-        const deadline = keepDeadline ? shutdownDeadline : undefined;
+      forceActiveRestartExit = () => {
         clearForceExitTimer();
-        armForceExitTimer("admission", deadline);
+        armForceExitTimer("admission");
       };
     }
 
@@ -833,11 +828,17 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
             }
           },
         );
-        // The request deadline also bounds a planned restart's boot write, started by finishLoop.
-        await bootCompletion?.catch(() => undefined);
         if (!forcedExitStarted && cleanup.canClearRequestWatchdogs()) {
-          clearForceExitTimer();
-          requestWatchdogs.delete(clearForceExitTimer);
+          const clearRequestWatchdog = () => {
+            clearForceExitTimer();
+            requestWatchdogs.delete(clearForceExitTimer);
+          };
+          // The request deadline also bounds a planned restart's boot write, started by finishLoop.
+          if (bootCompletion) {
+            void bootCompletion.then(clearRequestWatchdog, clearRequestWatchdog);
+          } else {
+            clearRequestWatchdog();
+          }
         }
       }
     })().finally(() => {
@@ -933,8 +934,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           pendingStartupRequest = upgradedRequest;
         } else {
           activeRestartRequest = upgradedRequest;
-          // A later restart request must not grant a fresh shutdown budget.
-          forceActiveRestartExit?.(true);
+          forceActiveRestartExit?.();
         }
         gatewayLog.info(`received ${signal} during shutdown; upgrading to ${restartReason}`);
         return;
