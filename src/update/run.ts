@@ -17,8 +17,10 @@ import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
+import { gitReleaseSlot } from "../infra/git-release-paths.js";
 import { createGitReleaseDirs } from "../infra/git-release.js";
 import { readGitHead } from "../infra/git-root.js";
+import { writeTextAtomic } from "../infra/json-files.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -143,15 +145,7 @@ export async function prepareUpdate(params: {
   let gitCheckout: string | undefined;
   let undoPinChannel = false;
   let fallback: { releaseRoot: string; checkout: string } | undefined;
-  const attachSelection = async (checkout?: string) => {
-    const { launcher } = await attachLauncher({
-      prefix,
-      runningRoot: fallback?.releaseRoot ?? serving.root,
-      selected: serving.selection,
-      convertService: false,
-      env,
-    });
-    fallback = undefined;
+  const forwardCheckout = async (checkout: string | undefined, launcher: string) => {
     if (checkout) {
       try {
         await markForwarding(checkout, launcher, prefix);
@@ -162,15 +156,18 @@ export async function prepareUpdate(params: {
       }
     }
   };
-  const finishPublication = async (trial: Trial | null, checkout = fallback?.checkout) => {
-    if (fallback || legacyPendingTrialSchema.safeParse(trial).success) {
-      try {
-        await attachSelection(checkout);
-      } catch (error) {
-        await writeTrial(trial, prefix);
-        throw error;
-      }
-    }
+  const attachSelection = async () => {
+    const { launcher } = await attachLauncher({
+      prefix,
+      runningRoot: fallback?.releaseRoot ?? serving.root,
+      selected: serving.selection,
+      convertService: false,
+      env,
+    });
+    fallback = undefined;
+    return launcher;
+  };
+  const finishPublication = async (trial: Trial | null) => {
     undoPinChannel = false;
     const superseded = trial?.phase === "pending" ? trial.runId : undefined;
     if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
@@ -217,7 +214,15 @@ export async function prepareUpdate(params: {
       if (deferred) {
         await writeTrial(null, prefix);
       }
-      await finishPublication(deferred, gitCheckout);
+      if (fallback || legacyPendingTrialSchema.safeParse(deferred).success) {
+        try {
+          await forwardCheckout(gitCheckout, await attachSelection());
+        } catch (error) {
+          await writeTrial(deferred, prefix);
+          throw error;
+        }
+      }
+      await finishPublication(deferred);
     }
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
@@ -758,11 +763,21 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving);
-      if (fallback && !historical) {
-        await attachSelection(fallback.checkout);
+      const rebuilt = fallback;
+      const oldLauncher = historical
+        ? { source: await fs.readFile(launcher, "utf8"), mode: (await fs.stat(launcher)).mode }
+        : null;
+      if (priorTarget) {
+        await attachSelection();
+        if (!historical) {
+          await forwardCheckout(rebuilt?.checkout, launcher);
+        }
       }
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
+        if (historical && !isDeepStrictEqual(trial, await readTrial(prefix))) {
+          throw new Error("The pending update changed during preparation.");
+        }
         await createTrialPending(
           {
             runId: params.runId,
@@ -777,9 +792,20 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        if ((!firstSwitch && !priorTarget) || (await readTrial(prefix))?.target !== trialTarget) {
+        const stored = await readTrial(prefix);
+        if (oldLauncher && isDeepStrictEqual(stored, trial)) {
+          await writeTextAtomic(launcher, oldLauncher.source, { mode: oldLauncher.mode & 0o777 });
+          if (rebuilt) {
+            await fs.unlink(gitReleaseSlot(prefix));
+            fallback = rebuilt;
+          }
+        }
+        if ((!firstSwitch && !priorTarget) || stored?.target !== trialTarget) {
           throw error;
         }
+      }
+      if (historical) {
+        await forwardCheckout(rebuilt?.checkout, launcher);
       }
       await finishPublication(trial);
       return {

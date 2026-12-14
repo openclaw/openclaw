@@ -858,49 +858,65 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it("keeps the candidate when the nested launcher starts immediately after publication", async () => {
-    const { prefix, serving, checkout, targetSha, slot } = await selectedRelease(
-      "lib/node_modules/openclaw",
-    );
-    const launcher = path.join(prefix, "openclaw-launcher.mjs");
-    await fs.writeFile(
-      launcher,
-      legacyLauncherSource.replace(
-        'path.join(prefix, "openclaw")',
-        'path.join(prefix, "lib", "node_modules", "openclaw")',
-      ),
-    );
-    await fs.writeFile(path.join(serving, "dist/index.js"), "console.log('old');");
-    const publish = updateStore.createTrialPending;
-    let candidate = "";
-    vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
-      const trial = await publish(...args);
-      candidate = path.resolve(prefix, trial.target);
-      await fs.writeFile(
-        path.join(candidate, "dist/index.js"),
-        "process.on('message', () => process.exit(0)); console.log('new');",
+  it.each([false, true])(
+    "keeps the candidate when the nested launcher starts after publication (deferred: %s)",
+    async (deferred) => {
+      const { prefix, serving, checkout, targetSha, slot } = await selectedRelease(
+        "lib/node_modules/openclaw",
       );
-      const gateway = spawn(node, [launcher, "gateway"]);
-      try {
-        await once(gateway.stdout, "data", { signal: AbortSignal.timeout(10_000) });
-      } finally {
-        await stopChildProcess(gateway, 5_000);
+      const launcher = path.join(prefix, "openclaw-launcher.mjs");
+      await fs.writeFile(
+        launcher,
+        legacyLauncherSource.replace(
+          'path.join(prefix, "openclaw")',
+          'path.join(prefix, "lib", "node_modules", "openclaw")',
+        ),
+      );
+      await fs.writeFile(path.join(serving, "dist/index.js"), "console.log('old');");
+      if (deferred) {
+        await fs.writeFile(
+          path.join(prefix, "releases/.trial"),
+          JSON.stringify({
+            pending: true,
+            previous: await fs.readlink(slot),
+            target: "../../releases/deferred/lib/node_modules/openclaw",
+            version: servingVersion,
+            createdAt: Date.now(),
+            attempts: 0,
+          }),
+        );
       }
-      return trial;
-    });
-    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-    const result = await prepareUpdate({
-      runId,
-      runningRoot: checkout,
-      runningVersion: targetVersion,
-      channel: "dev",
-      sha: targetSha,
-      node,
-    });
-    expect(result.status).toBe("pending");
-    expect(await readTrial()).toMatchObject({ runId, phase: "trial", attempts: 1 });
-    expect(await fs.realpath(slot)).toBe(await fs.realpath(candidate));
-  });
+      const publish = updateStore.createTrialPending;
+      let candidate = "";
+      vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
+        const trial = await publish(...args);
+        candidate = path.resolve(prefix, trial.target);
+        await fs.writeFile(
+          path.join(candidate, "dist/index.js"),
+          "process.on('message', () => process.exit(0)); console.log('new');",
+        );
+        const gateway = spawn(node, [launcher, "gateway"]);
+        try {
+          await once(gateway.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+        } finally {
+          await stopChildProcess(gateway, 5_000);
+        }
+        return trial;
+      });
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      const result = await prepareUpdate({
+        runId,
+        runningRoot: checkout,
+        runningVersion: targetVersion,
+        channel: "dev",
+        sha: targetSha,
+        node,
+      });
+      expect(result.status).toBe("pending");
+      expect(await readTrial()).toMatchObject({ runId, phase: "trial", attempts: 1 });
+      expect(await fs.realpath(slot)).toBe(await fs.realpath(candidate));
+    },
+  );
 
   const servingScenarios = [
     "serving",
