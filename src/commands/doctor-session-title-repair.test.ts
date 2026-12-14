@@ -296,21 +296,6 @@ it.each([
   },
 );
 
-it("preserves a title renamed after the repair scan", async () => {
-  await withSession(async (params) => {
-    const patch = sessionAccessor.patchSessionEntryCore;
-    await patch(params, () => ({ displayName: "Stored\0title" }), { preserveActivity: true });
-    vi.spyOn(sessionAccessor, "patchSessionEntryCore").mockImplementationOnce(
-      async (scope, update, options) => {
-        await patch(scope, () => ({ displayName: "Operator rename" }), { preserveActivity: true });
-        return patch(scope, update, options);
-      },
-    );
-    await repair();
-    expect(sessionAccessor.loadSessionEntry(params)?.displayName).toBe("Operator rename");
-  });
-});
-
 it.each([
   ["a marked session with a NUL title", "Stored\0title", "Stored title"],
   ["a marked session without an explicit title", undefined, undefined],

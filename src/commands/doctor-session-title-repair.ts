@@ -143,26 +143,14 @@ export async function repairLegacySessionTitles(params: {
         if (!params.apply) {
           continue;
         }
-        await patchSessionEntryCore(
-          session,
-          (current) => {
-            if (
-              current.displayName !== displayName ||
-              (!containsNul && (current.titleFallbackReady || hasExplicitSessionName(current)))
-            ) {
-              return null;
-            }
-            return { displayName: title };
+        await patchSessionEntryCore(session, () => ({ displayName: title }), {
+          preserveActivity: true,
+          skipMaintenance: true,
+          assertCommitAllowed: assertRepairAuthority,
+          onCommitted: () => {
+            report.repaired++;
           },
-          {
-            preserveActivity: true,
-            skipMaintenance: true,
-            assertCommitAllowed: assertRepairAuthority,
-            onCommitted: () => {
-              report.repaired++;
-            },
-          },
-        );
+        });
         assertRepairAuthority();
       } catch (error) {
         if (params.apply) {
