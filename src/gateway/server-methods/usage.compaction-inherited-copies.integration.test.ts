@@ -304,7 +304,7 @@ it("bills inherited summary charges once after two child rewrites copy them", as
       });
       let previous = chargeIds(manager);
       let reply = replyId;
-      for (const round of [1, 2]) {
+      for (let round = 0; round < 2; round += 1) {
         expect((await rewriteReply(manager, reply, 100)).changed).toBe(true);
         reply = rewrittenReplyId(manager, reply);
         const next = chargeIds(manager);
@@ -315,7 +315,6 @@ it("bills inherited summary charges once after two child rewrites copy them", as
           "supersedesEntryId" in next.receipt ? next.receipt.supersedesEntryId : undefined,
         ]).toEqual([previous.compaction.id, previous.receipt.id]);
         previous = next;
-        console.log("INHERITED " + JSON.stringify({ round, rewritten: true }));
       }
       const split = {
         [scope.sessionId]: { totalTokens: 1_160, totalCost: 0.57 },
@@ -332,9 +331,6 @@ it("bills inherited summary charges once after two child rewrites copy them", as
       await SessionManager.openAsync(child);
       await SessionManager.openAsync(scope);
       const reopened = { totals: await report(), sessions: await perSession(usage) };
-      console.log(
-        "INHERITED " + JSON.stringify({ selectors, live, rebuilt, reopened, keys: keys.length }),
-      );
       expect(
         [scope.sessionId, child.sessionId].map((id) => keys.some((key) => key.includes(`:${id}:`))),
       ).toEqual([true, true]);

@@ -542,7 +542,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       fromExtension || !compactionResult.summaryUsage
         ? undefined
         : { provider: model.provider, model: model.id, ...compactionResult.summaryUsage };
-    const checkpointEntryId = generateSessionEntryId();
+    let attemptedEntryId = generateSessionEntryId();
     let appending = false;
     let charged = false;
     try {
@@ -632,6 +632,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           assertContextReplacementActive?.();
         };
         const preparedIdle = completedCompaction === idle?.result ? idle : undefined;
+        attemptedEntryId = (preparedIdle ? options.itemId : undefined) ?? attemptedEntryId;
         const append = () =>
           withSessionCompactionEntryUsage(this.sessionManager, summaryUsage, () =>
             this.sessionManager.appendCompactionAsync(
@@ -642,7 +643,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               fromExtension,
               { itemId: options.itemId },
               tokensAfter,
-              preparedIdle ? options.itemId : checkpointEntryId,
+              attemptedEntryId,
             ),
           );
         const target = this.sessionManager.getSessionTarget();
@@ -683,10 +684,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           }
           if (typeof checkpoint === "string") {
             if (checkpoint === "unselected") {
+              charged = true;
               return unselectedCheckpoint;
             }
             throw error;
           }
+          charged = true;
           if ("entry" in checkpoint) {
             recovered = checkpoint;
             entryId = checkpoint.entry.id;
@@ -720,7 +723,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       if (summaryUsage && !charged) {
         await this.settleDiscardedSummaryUsage(
           summaryUsage,
-          appending ? checkpointEntryId : undefined,
+          appending ? attemptedEntryId : undefined,
         );
       }
     }

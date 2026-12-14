@@ -633,25 +633,19 @@ async function summarizeIdleSession(params: {
       };
     },
     signal,
-    onFailedUsage: (summaryUsage) =>
-      recordIdleSummaryAttempts(source, {
+    onFailedUsage: async (summaryUsage) => {
+      await recordIdleSummaryAttempts(source, {
         provider: model.provider,
         model: model.model,
         ...summaryUsage,
-      }),
+      });
+    },
   }).catch((error: unknown) => {
     if (!failure && !signal.aborted) {
       log.warn(`Prompt cache idle summary failed: ${formatErrorMessage(error)}`);
     }
     return undefined;
   });
-  if (result?.summaryUsage && (failure || endedAt === undefined)) {
-    await recordIdleSummaryAttempts(source, {
-      provider: model.provider,
-      model: model.model,
-      ...result.summaryUsage,
-    });
-  }
   if (failure) {
     return failure;
   }
@@ -694,10 +688,20 @@ async function recordIdleSummaryAttempts(
     return "not recorded";
   }
   const before = new Set(receiptIds(manager));
+  const key = candidateKey(source.agentId, source.sessionKey);
   try {
-    await withSessionManagerWrite(manager, () =>
-      manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt),
-    );
+    await withSessionManagerWrite(manager, async () => {
+      const scheduled = state.candidates.get(key);
+      try {
+        return await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt);
+      } finally {
+        if (scheduled) {
+          state.candidates.set(key, scheduled);
+        } else {
+          state.candidates.delete(key);
+        }
+      }
+    });
     return "recorded";
   } catch (error) {
     log.warn(`Prompt cache idle summary attempts were not recorded: ${formatErrorMessage(error)}`);
@@ -970,11 +974,6 @@ async function processCandidate(
     });
     if (recorded !== "not recorded") {
       delete produced.summaryUsage;
-    }
-    if (current) {
-      state.candidates.set(key, current);
-    } else {
-      state.candidates.delete(key);
     }
   }
   if (

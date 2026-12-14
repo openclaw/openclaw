@@ -1257,6 +1257,59 @@ describe("idle summary held by keep-warm", () => {
     expect(sent).not.toContain("remember copper");
   });
 
+  it("charges an unreceipted held summary once when its commit acknowledgement failed", async () => {
+    const f = await idleSession();
+    const summaryUsage = {
+      usage: {
+        input: 30,
+        output: 5,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 35,
+        cost: { input: 0.003, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.005 },
+      },
+    };
+    Object.assign(expectDefined(heldFor(f.manager), "held summary").result, { summaryUsage });
+    const runId = "held-summary-unreceipted";
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { ...f.scope, sessionEntry: undefined },
+      input: { text: "what is the codeword?", timestamp: 20, idempotencyKey: `${runId}:user` },
+    });
+    await recorder.stageApproved!({ runId, assertCurrent: () => {} });
+    const first = await fixture({
+      history: guardSessionManager(f.manager, {
+        runId,
+        preparedUserTurnMessage: await recorder.resolveMessage(),
+        preparedUserTurnTranscriptRecorder: recorder,
+      }),
+      recorder,
+      config: idleOn,
+    });
+    const appendCompaction = f.manager.appendCompactionAsync.bind(f.manager);
+    vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+      await appendCompaction(...args);
+      throw new Error("checkpoint acknowledgement failed");
+    });
+
+    await first.submit("what is the codeword?");
+    expect(completedCompactions(first.events)).toHaveLength(1);
+    const reopened = await SessionManager.openAsync(f.scope);
+    expect(compactionEntries(reopened)).toEqual([
+      expect.objectContaining({
+        summary: heldSummary,
+        usage: expect.objectContaining({ input: 30, output: 5 }),
+      }),
+    ]);
+    expect(
+      reopened
+        .getEntries()
+        .filter(
+          (entry) => entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
+        ),
+    ).toEqual([]);
+    expect(requests).toHaveLength(0);
+  });
+
   it.each([false, true])(
     "rebuilds only when prompt metadata adopts a later assistant after request assembly: %s",
     async (interveningAssistant) => {
