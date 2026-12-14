@@ -12,6 +12,7 @@ registerEnglishCatalog(registerChatMediaEnglish);
 export type VideoPreviewProps = {
   key: string;
   src: string;
+  native: boolean;
   label: string;
   onOpen: () => void;
 };
@@ -27,6 +28,7 @@ export function MessageVideoPreview(props: VideoPreviewProps): JSX.Element {
 function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
   const presented = useContext(ContentPresentation);
   const [posterFailed, setPosterFailed] = createSignal(false);
+  const withoutPoster = () => !props.native || posterFailed();
   const downloadLabel = () => t("chat.mediaPlayer.download", { filename: props.label });
   let button!: HTMLButtonElement;
   function VideoPoster(childProps: {
@@ -118,7 +120,7 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
         onClick={() => props.onOpen()}
       >
         <Show
-          when={presented() && !posterFailed()}
+          when={presented() && !withoutPoster()}
           fallback={<span class="chat-message-image chat-video-preview__placeholder" />}
         >
           <VideoPoster getTarget={() => button} onFailed={() => setPosterFailed(true)} />
@@ -126,13 +128,13 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
         <span class="chat-video-preview__play" aria-hidden="true">
           <Icon name="play" />
         </span>
-        <Show when={posterFailed()}>
+        <Show when={withoutPoster()}>
           <span class="chat-video-preview__filename" aria-hidden="true" title={props.label}>
             {props.label}
           </span>
         </Show>
       </button>
-      <Show when={posterFailed()}>
+      <Show when={withoutPoster()}>
         <a
           class="chat-video-preview__download chat-assistant-attachment-card__action"
           href={props.src}

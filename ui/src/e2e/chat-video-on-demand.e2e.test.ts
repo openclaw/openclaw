@@ -19,6 +19,50 @@ const sessionKey = "agent:main:video-on-demand";
 const otherKey = "agent:main:other-video-session";
 
 suite.define(() => {
+  it("keeps mixed video previews inside a narrow chat with separate Play and Download targets", () =>
+    suite.withPage(
+      { viewport: { width: 940, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const labels = [
+          "First long screen recording.mov",
+          "Second long screen recording.mov",
+          "Third recording.mp4",
+        ];
+        const content = labels.map((label, index) => ({
+          type: "attachment",
+          attachment: {
+            kind: "video",
+            label,
+            mimeType: index === 2 ? "video/mp4" : "video/quicktime",
+            playback: index === 2 ? "native" : "transcode",
+            url: `https://media.example/${index}`,
+          },
+        }));
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [createControlUiSessionRow(sessionKey, "Compare recordings", 1)],
+          sessionTranscripts: { [sessionKey]: { messages: [{ role: "user", content }] } },
+        });
+        await page.route("https://media.example/**", (route) => route.abort());
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const gallery = page.locator(".chat-group.user .chat-message-images");
+        await expectBrowser(gallery.locator(".chat-video-preview")).toHaveCount(3);
+        const row = (await gallery.boundingBox())!;
+        expect(row.width).toBeLessThan(392);
+        for (const label of labels) {
+          const play = gallery.getByRole("button", { name: `Play: ${label}`, exact: true });
+          const download = gallery.getByRole("link", { name: `Download ${label}`, exact: true });
+          await expectBrowser(download).toHaveAttribute("download", label);
+          const bounds = (await play.boundingBox())!;
+          expect(bounds.x).toBeGreaterThanOrEqual(row.x - 1);
+          expect(bounds.x + bounds.width).toBeLessThanOrEqual(row.x + row.width + 1);
+          expect(bounds.height).toBeCloseTo(bounds.width, 0);
+          await play.click({ trial: true });
+          await download.click({ trial: true });
+        }
+      },
+    ));
+
   it.each(["converted", "native-gallery"] as const)(
     "plays %s only after activation and releases it on navigation",
     async (scenario) => {
@@ -185,6 +229,14 @@ suite.define(() => {
               return bounds !== null && bounds.x >= 0 && bounds.x + bounds.width <= 391;
             })
             .toBe(true);
+          if (scenario === "converted") {
+            await page.setViewportSize({ width: 320, height: 844 });
+            const title = tile.getByText(label, { exact: true });
+            await expectBrowser(title).toBeVisible();
+            await expect
+              .poll(() => title.evaluate((node) => node.scrollWidth <= node.clientWidth))
+              .toBe(true);
+          }
         },
       );
     },

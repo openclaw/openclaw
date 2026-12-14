@@ -76,6 +76,7 @@ type AttachmentProps = {
 export type MessageAttachmentProps = AttachmentProps & {
   item: AssistantAttachmentItem;
   presentation?: "inline" | "card" | "preview";
+  gallery?: boolean;
   onPlay?: () => void;
 };
 
@@ -218,6 +219,7 @@ export function MessageAttachment(props: MessageAttachmentProps): SolidJSX.Eleme
             onOpenSidebar={props.onOpenSidebar}
             onAssistantAttachmentLoaded={props.onAssistantAttachmentLoaded}
             presentation={props.presentation}
+            gallery={props.gallery}
             onPlay={props.onPlay}
             admission={admission}
           />
@@ -369,6 +371,7 @@ function AttachmentContent(
   props: AttachmentProps & {
     item: AttachmentItem;
     presentation?: "inline" | "card" | "preview";
+    gallery?: boolean;
     onPlay?: () => void;
     admission?: AttachmentAdmission;
   },
@@ -517,9 +520,9 @@ function AttachmentContent(
           ready() &&
           props.presentation === "preview" &&
           attachment().kind === "video" &&
-          model().media?.playback === "native" &&
           model().safeAttachmentUrl &&
-          model().openAttachmentSidebar
+          (props.gallery || model().media?.playback === "native") &&
+          (props.onPlay || model().openAttachmentSidebar)
         }
       >
         <MessageVideoPreview
@@ -537,6 +540,7 @@ function AttachmentContent(
             225,
           ])}
           src={model().safeAttachmentUrl!}
+          native={model().media?.playback === "native"}
           label={attachment().label}
           onOpen={() => (props.onPlay ?? model().openAttachmentSidebar)?.()}
         />
