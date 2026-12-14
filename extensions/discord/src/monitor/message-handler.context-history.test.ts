@@ -176,18 +176,18 @@ describe("Discord native recent history through process context", () => {
             mediaList: [],
             historyEdits,
           });
-          const payload = result?.ctxPayload;
-          expect(payload?.InboundHistory?.map((row) => row.messageId)).toEqual(["899", "900"]);
-          expect(payload?.InboundHistory?.[1]?.body).toBe("REST caption");
-          const selected = payload!.InboundHistory![0]!;
-          expect(selected.body).toContain("Friday");
-          expect(selected.media).toEqual([image]);
+          const finalized = result?.ctxPayload;
+          expect(finalized?.InboundHistory?.map((row) => row.messageId)).toEqual(["899", "900"]);
+          expect(finalized?.InboundHistory?.[1]?.body).toBe("REST caption");
+          const row = finalized!.InboundHistory![0]!;
+          expect(row.body).toContain("Friday");
+          expect(row.media).toEqual([image]);
           return {
-            payload,
-            selected,
+            payload: finalized,
+            selected: row,
             read: historyEdits
-              .replyOptions(payload!, 20)
-              ?.retainQueuedRows?.(() => [selected], retention.signal),
+              .replyOptions(finalized!, 20)
+              ?.retainQueuedRows?.(() => [row], retention.signal),
           };
         } finally {
           stop();
