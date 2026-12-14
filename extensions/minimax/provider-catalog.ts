@@ -24,11 +24,11 @@ export function buildMinimaxProvider(env?: NodeJS.ProcessEnv): ModelProviderConf
   };
 }
 
-// Plan-only rows stay out of the stock roster; live discovery supplies their metadata.
-export function buildMinimaxStaticProvider(env?: NodeJS.ProcessEnv): ModelProviderConfig {
+// Seed for strict account discovery only: plan-only rows enrich listings that include them.
+export function buildMinimaxDiscoveryProvider(env?: NodeJS.ProcessEnv): ModelProviderConfig {
   const provider = buildMinimaxProvider(env);
   return {
     ...provider,
-    models: provider.models.filter((model) => model.id !== DEEPSEEK_FLASH_MODEL_ID),
+    models: [...provider.models, buildMinimaxApiModelDefinition(DEEPSEEK_FLASH_MODEL_ID)],
   };
 }

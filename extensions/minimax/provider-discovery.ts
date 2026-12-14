@@ -1,5 +1,5 @@
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildMinimaxStaticProvider } from "./provider-catalog.js";
+import { buildMinimaxProvider } from "./provider-catalog.js";
 
 const minimaxProviderDiscovery: ProviderPlugin[] = ["minimax", "minimax-portal"].map((id) => ({
   id,
@@ -8,7 +8,7 @@ const minimaxProviderDiscovery: ProviderPlugin[] = ["minimax", "minimax-portal"]
   auth: [],
   staticCatalog: {
     order: "simple",
-    run: async (ctx) => ({ providers: { [id]: buildMinimaxStaticProvider(ctx.env) } }),
+    run: async (ctx) => ({ providers: { [id]: buildMinimaxProvider(ctx.env) } }),
   },
 }));
 

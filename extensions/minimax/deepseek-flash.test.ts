@@ -5,19 +5,13 @@ import {
 import { describe, expect, it } from "vitest";
 import minimaxPlugin from "./index.js";
 import { buildMinimaxApiModelDefinition } from "./model-definitions.js";
-import { buildMinimaxProvider, buildMinimaxStaticProvider } from "./provider-catalog.js";
+import { buildMinimaxDiscoveryProvider, buildMinimaxProvider } from "./provider-catalog.js";
 import {
   DEEPSEEK_FLASH_THINKING_LEVELS,
   MINIMAX_TEXT_MODEL_ORDER,
 } from "./provider-models.js";
 
 describe("DeepSeek-Flash MiniMax catalog", () => {
-  it("lists DeepSeek-Flash after MiniMax-M3.1-Flash", () => {
-    expect(MINIMAX_TEXT_MODEL_ORDER.indexOf("DeepSeek-Flash")).toBeGreaterThan(
-      MINIMAX_TEXT_MODEL_ORDER.indexOf("MiniMax-M3.1-Flash"),
-    );
-  });
-
   it("uses 393216 max tokens, plan cost, and a row-owned thinking ladder", () => {
     const model = buildMinimaxApiModelDefinition("DeepSeek-Flash");
     expect(model.maxTokens).toBe(393_216);
@@ -27,12 +21,10 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
   });
 
   it("keeps DeepSeek-Flash metadata for live discovery but out of stock static catalogs", async () => {
-    expect(buildMinimaxProvider().models.map((model) => model.id)).toContain("DeepSeek-Flash");
-    expect(buildMinimaxStaticProvider().models.map((model) => model.id)).not.toContain(
+    expect(MINIMAX_TEXT_MODEL_ORDER).not.toContain("DeepSeek-Flash");
+    expect(buildMinimaxProvider().models.map((model) => model.id)).not.toContain("DeepSeek-Flash");
+    expect(buildMinimaxDiscoveryProvider().models.map((model) => model.id)).toContain(
       "DeepSeek-Flash",
-    );
-    expect(buildMinimaxStaticProvider().models.map((model) => model.id)).toContain(
-      "MiniMax-M3.1-Flash",
     );
 
     const { providers } = await registerProviderPlugin({

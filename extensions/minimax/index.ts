@@ -49,8 +49,8 @@ import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
 import {
+  buildMinimaxDiscoveryProvider,
   buildMinimaxProvider,
-  buildMinimaxStaticProvider,
   resolveMinimaxCatalogBaseUrl,
 } from "./provider-catalog.js";
 import {
@@ -61,7 +61,6 @@ import {
 import { buildMinimaxSpeechProvider } from "./speech-provider-factory.js";
 import { createMiniMaxWebSearchProvider } from "./src/minimax-web-search-provider.js";
 import {
-  DEEPSEEK_FLASH_MODEL_ID,
   isMinimaxM31ModelId,
   isMinimaxLegacyThinkingModel,
   MINIMAX_M31_MODEL_ID,
@@ -159,9 +158,8 @@ function resolveMinimaxDynamicModel(params: {
   ctx: ProviderResolveDynamicModelContext;
 }): ProviderRuntimeModel | undefined {
   const normalizedModelId = params.ctx.modelId.trim().toLowerCase();
-  // Plan-only rows only enrich account listings that include them.
   const catalogModelId = MINIMAX_TEXT_MODEL_ORDER.find(
-    (id) => id !== DEEPSEEK_FLASH_MODEL_ID && id.toLowerCase() === normalizedModelId,
+    (id) => id.toLowerCase() === normalizedModelId,
   );
   if (!catalogModelId) {
     return undefined;
@@ -186,7 +184,7 @@ async function resolveApiCatalog(ctx: ProviderCatalogContext): Promise<ProviderC
       outcomes: [{ provider: API_PROVIDER_ID, profileId: auth.profileId, status: "unavailable" }],
     };
   }
-  const defaults = buildMinimaxProvider(ctx.env);
+  const defaults = buildMinimaxDiscoveryProvider(ctx.env);
   const providerConfig = {
     ...defaults,
     baseUrl: getProviderBaseUrl(ctx.config, API_PROVIDER_ID) ?? defaults.baseUrl,
@@ -249,7 +247,7 @@ async function resolvePortalCatalog(ctx: ProviderCatalogContext): Promise<Provid
   const explicitBaseUrl = normalizeOptionalString(explicitProvider?.baseUrl);
 
   const providerConfig = {
-    ...buildMinimaxProvider(ctx.env),
+    ...buildMinimaxDiscoveryProvider(ctx.env),
     ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
     apiKey,
   };
@@ -376,9 +374,7 @@ export default definePluginEntry({
       },
       staticCatalog: {
         order: "simple",
-        run: async (ctx) => ({
-          providers: { [API_PROVIDER_ID]: buildMinimaxStaticProvider(ctx.env) },
-        }),
+        run: async (ctx) => ({ providers: { [API_PROVIDER_ID]: buildMinimaxProvider(ctx.env) } }),
       },
       resolveUsageAuth: async (ctx) => {
         const portalOauth = await ctx.resolveOAuthToken({ provider: PORTAL_PROVIDER_ID });
@@ -408,7 +404,7 @@ export default definePluginEntry({
       },
       staticCatalog: {
         run: async (ctx) => ({
-          providers: { [PORTAL_PROVIDER_ID]: buildMinimaxStaticProvider(ctx.env) },
+          providers: { [PORTAL_PROVIDER_ID]: buildMinimaxProvider(ctx.env) },
         }),
       },
       auth: [createMinimaxOAuthMethod("global"), createMinimaxOAuthMethod("cn")],
