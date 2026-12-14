@@ -61,6 +61,13 @@ function shouldSkipReplyPart(
   );
 }
 
+function approvedCaption(block: FollowupStreamedPart) {
+  return (
+    (block.delivery?.status === "pending" ? block.delivery.captionRemainder : undefined) ??
+    block.approvedText
+  );
+}
+
 function remainingStreamText(
   text: string,
   blocks: readonly FollowupStreamedPart[],
@@ -87,14 +94,12 @@ function remainingStreamText(
     if (
       typeof source === "string" ? candidate !== source : sha256Hex(candidate) !== source.digest
     ) {
-      if (block.delivery?.status === "rejected") {
+      if (block.delivery?.status === "rejected" || block.approvedText === "") {
         return "";
       }
       continue;
     }
-    const approved =
-      (block.delivery?.status === "pending" ? block.delivery.captionRemainder : undefined) ??
-      block.approvedText;
+    const approved = approvedCaption(block);
     if (shouldSkipReplyPart(block.delivery, target)) {
       chars.fill("", offset, end);
     } else if (end > offset && approved !== undefined) {
@@ -118,19 +123,39 @@ function resolveSelfReplyParts(
   if (!blocks.length && !finals.length) {
     return [reply];
   }
+  const parts: FollowupReplyPart[] = finals.length ? [...finals] : [reply];
+  const listed = new Set(
+    parts.flatMap((part) => part.mediaUrls ?? []).map(normalizeMediaReferenceForComparison),
+  );
   const covered = new Set<string>();
   for (const block of blocks) {
-    for (const [index, url] of block.mediaUrls.entries()) {
+    const mediaUrls = block.mediaUrls.filter((url, index) => {
+      const key = normalizeMediaReferenceForComparison(url);
       if (shouldSkipReplyPart(block.delivery, target, index)) {
-        covered.add(normalizeMediaReferenceForComparison(url));
+        covered.add(key);
+        return false;
       }
+      if (listed.has(key)) {
+        return false;
+      }
+      listed.add(key);
+      return true;
+    });
+    const caption =
+      !reply.text &&
+      block.mediaUrls.length &&
+      !shouldSkipReplyPart(block.delivery, target) &&
+      !finals.some((part) => part.text || part.delivery?.status === "rejected")
+        ? (approvedCaption(block) ?? "")
+        : "";
+    if (mediaUrls.length || caption) {
+      parts.push({ text: caption, mediaUrls, audioAsVoice: block.audioAsVoice });
     }
   }
   const streamedOnly =
     finals.length > 0 && !finals.some((part) => part.text || part.delivery?.status === "rejected");
   const missing = remainingStreamText(reply.text, blocks, target, streamedOnly);
   const original = reply.text.replace(/\s+/gu, "");
-  const parts: readonly FollowupReplyPart[] = finals.length ? finals : [reply];
   const outstanding = parts.map(({ text: caption, mediaUrls, audioAsVoice, delivery }) => ({
     text: shouldSkipReplyPart(delivery, target)
       ? ""
@@ -217,8 +242,8 @@ export async function runSessionsSendA2AFlow(params: {
       sameSessionSourceReply &&
       wait.terminalReply?.disposition === "empty" &&
       !wait.terminalReply.code &&
-      params.reply?.finalParts?.some((part) => part.mediaUrls?.length) &&
-      params.reply.finalParts.every((part) => !part.text)
+      (params.reply?.finalParts?.some((part) => part.mediaUrls?.length) ||
+        params.reply?.streamedParts?.some((part) => part.mediaUrls.length))
     ) {
       reply = "";
     } else {

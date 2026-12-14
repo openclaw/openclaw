@@ -179,22 +179,39 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
-  it("retries a retained file when the text snapshot is empty", async () => {
-    await runFlow({
-      ...topic,
-      reply: {
-        status: "ok",
-        terminalReply: { disposition: "empty" },
-        finalParts: [{ text: "", mediaUrls: [file] }],
-      },
-    });
-    expect(gatewayCalls.filter((c) => c.method === "send")).toHaveLength(1);
-    expect(requireGatewayCall("send").params).toMatchObject({
-      message: "",
-      mediaUrls: [file],
-      threadId: "554",
-    });
-  });
+  it.each(["final", "block", "rewritten", "removed", "added final", "added block"])(
+    "retries a retained file (%s)",
+    async (mode) => {
+      const rewritten = mode === "rewritten";
+      const removed = mode === "removed";
+      const final = mode.endsWith("final");
+      const added = mode.startsWith("added");
+      await runFlow({
+        ...topic,
+        reply: {
+          ...(rewritten || removed
+            ? visibleReply("Original")
+            : { status: "ok" as const, terminalReply: { disposition: "empty" as const } }),
+          streamedParts: final
+            ? []
+            : [
+                {
+                  sourceText: mode.endsWith("block") ? "" : "Original",
+                  approvedText: added || rewritten ? "Revised" : removed ? "" : undefined,
+                  mediaUrls: [file],
+                },
+              ],
+          finalParts:
+            final || rewritten ? [{ text: added ? "Revised" : "", mediaUrls: [file] }] : [],
+        },
+      });
+      const sends = gatewayCalls.filter((c) => c.method === "send").map((c) => c.params);
+      expect(sends).toMatchObject([
+        ...(rewritten ? [{ message: "Revised", threadId: "554" }] : []),
+        { message: added ? "Revised" : "", mediaUrls: [file], threadId: "554" },
+      ]);
+    },
+  );
 
   it("keeps a hook-removed caption out of a file retry after a media block", async () => {
     await runFlow({

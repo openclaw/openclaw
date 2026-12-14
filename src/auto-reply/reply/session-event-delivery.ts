@@ -33,6 +33,11 @@ type SessionEventDeliveryParams = Pick<
   | "assertCurrent"
 >;
 
+function suppressedText(text: string) {
+  const source = text.replace(/\s+/gu, "");
+  return { length: Array.from(source).length, digest: sha256Hex(source) };
+}
+
 function createRetainedAnswer() {
   const finalParts: FollowupReplyPart[] = [];
   const streamedParts: FollowupStreamedPart[] = [];
@@ -53,11 +58,13 @@ function createRetainedAnswer() {
     const { text, mediaUrls, hasText } = resolveSendableOutboundReplyParts(payload);
     let part: FollowupReplyPart | FollowupStreamedPart;
     if (kind === "block") {
+      const original =
+        metadata?.blockSourceText ?? metadata?.blockTextBeforeHook ?? sourceText ?? text;
+      const removed = !hasText && metadata?.blockTextBeforeHook !== undefined;
       part = {
-        sourceText: hasText || sourceText ? (metadata?.blockSourceText ?? sourceText ?? text) : "",
-        ...(hasText && metadata?.blockSourceText !== undefined && metadata.blockSourceText !== text
-          ? { approvedText: text }
-          : {}),
+        sourceText: removed ? suppressedText(original) : hasText || sourceText ? original : "",
+        ...(removed || (hasText && original !== text) ? { approvedText: removed ? "" : text } : {}),
+        audioAsVoice: payload.audioAsVoice,
         assistantMessageIndex: metadata?.assistantMessageIndex,
         assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
         mediaUrls,
@@ -72,8 +79,7 @@ function createRetainedAnswer() {
       if (outcome.status === "rejected") {
         if ("sourceText" in part && typeof part.sourceText === "string") {
           delete part.approvedText;
-          const source = part.sourceText.replace(/\s+/gu, "");
-          part.sourceText = { length: Array.from(source).length, digest: sha256Hex(source) };
+          part.sourceText = suppressedText(part.sourceText);
         } else if ("text" in part) {
           part.text = "";
         }

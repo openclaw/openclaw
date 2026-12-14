@@ -44,6 +44,9 @@ export async function runReplyPayloadSendingHook(
     return null;
   }
   const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
+  if (params.kind === "block" && originalText !== payload.text) {
+    setReplyPayloadMetadata(payload, { blockTextBeforeHook: originalText ?? "" });
+  }
   const metadata = getReplyPayloadMetadata(params.payload);
   if (
     params.kind === "final" &&

@@ -241,6 +241,7 @@ export type ReplyPayloadMetadata = {
   assistantMessageStartIndex?: number;
   precedingInputAnswer?: true;
   blockSourceText?: string;
+  blockTextBeforeHook?: string;
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
   blockReplySources?: readonly BlockReplySource[];
