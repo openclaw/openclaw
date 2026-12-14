@@ -11,13 +11,13 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { resolveExternalCliAuthOverlayScopeFromSelection } from "./auth-profiles/external-cli-auth-selection.js";
 import { createEmptyAuthProfileStore } from "./auth-profiles/runtime-snapshot-owner.js";
 import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";
 import { createNativeModelOwnedRuntimeModel } from "./defaults.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
+import { loadRunAuthProfileStore } from "./embedded-agent-runner/run/auth-plan.js";
 import {
   preparePluginHarnessToolPolicies,
   resolvePluginHarnessPolicyToolsAllow,
@@ -28,11 +28,6 @@ import type {
   AgentHarnessSessionRuntimeOwnership,
   AgentHarnessSideQuestionParamsV2,
 } from "./harness/types.js";
-import {
-  ensureAuthProfileStoreAsync,
-  ensureAuthProfileStoreWithoutExternalProfilesAsync,
-} from "./model-auth.js";
-import { isOpenAIProvider } from "./openai-routing.js";
 import {
   acquirePublishedPreparedModelRuntime,
   type PreparedModelRuntimeSnapshot,
@@ -60,43 +55,22 @@ export async function prepareSideForkRuntimeAuth(params: {
   authProfileIdSource?: "auto" | "user";
   harnessId?: string;
   harnessAuthBootstrap?: AgentHarness["authBootstrap"];
+  inheritedAuthDir?: string;
 }) {
   const { model } = params;
-  const storeOptions = { profileId: params.authProfileId, allowKeychainPrompt: false };
-  const loadStore = async (externalCliProviderIds?: readonly string[]) =>
-    externalCliProviderIds
-      ? await ensureAuthProfileStoreAsync(params.agentDir, {
-          ...storeOptions,
-          externalCliProviderIds,
-        })
-      : await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, storeOptions);
-  let store: AuthProfileStore;
-  let ignoreAutoPreferredProfile = false;
-  if (isOpenAIProvider(model.provider)) {
-    store = await loadStore(["openai"]);
-  } else {
-    const selection = {
-      provider: model.provider,
-      cfg: params.cfg,
-      agentId: params.agentId,
-      modelId: model.id,
-      workspaceDir: params.workspaceDir,
-      userPinnedAuthProfileId:
-        params.authProfileIdSource === "user" ? params.authProfileId : undefined,
-    };
-    let externalCliAuthScope = resolveExternalCliAuthOverlayScopeFromSelection(selection);
-    store = await loadStore(externalCliAuthScope.providerIds);
-    if (!externalCliAuthScope.providerIds) {
-      externalCliAuthScope = resolveExternalCliAuthOverlayScopeFromSelection({
-        ...selection,
-        store,
-      });
-      if (externalCliAuthScope.providerIds) {
-        store = await loadStore(externalCliAuthScope.providerIds);
-      }
-    }
-    ignoreAutoPreferredProfile = externalCliAuthScope.ignoreAutoPreferredProfile;
-  }
+  const { store, preferredProfileId } = await loadRunAuthProfileStore({
+    provider: model.provider,
+    modelId: model.id,
+    modelApi: model.api,
+    config: params.cfg,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+    authProfileId: params.authProfileId,
+    authProfileIdSource: params.authProfileIdSource,
+    inheritedAuthDir: params.inheritedAuthDir,
+    pluginHarnessOwnsTransport: Boolean(params.harnessId && params.harnessId !== "openclaw"),
+  });
   const authParams = {
     provider: model.provider,
     modelId: model.id,
@@ -108,10 +82,7 @@ export async function prepareSideForkRuntimeAuth(params: {
     env: process.env,
     workspaceDir: params.workspaceDir,
     authProfileStore: store,
-    sessionAuthProfileId:
-      ignoreAutoPreferredProfile && params.authProfileIdSource !== "user"
-        ? undefined
-        : params.authProfileId,
+    sessionAuthProfileId: preferredProfileId,
     sessionAuthProfileSource: params.authProfileIdSource,
     harnessId: params.harnessId,
     harnessRuntime: params.harnessId,
@@ -288,6 +259,7 @@ export async function resolveRuntimeModel(params: {
       authProfileIdSource: authSelection?.source,
       harnessId: params.harnessId,
       harnessAuthBootstrap: params.harnessAuthBootstrap,
+      inheritedAuthDir: preparedModelRuntime.inheritedAuthDir,
     });
   model = await materializeSideForkRuntimeModel({
     abortSignal: params.abortSignal,

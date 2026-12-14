@@ -363,6 +363,7 @@ export async function runSessionSideFork(
               authProfileIdSource: runtime.authProfileIdSource,
               harnessId: selectedHarness.id,
               harnessAuthBootstrap: selectedHarness.authBootstrap,
+              inheritedAuthDir: preparedModelRuntime.inheritedAuthDir,
             });
       const runtimeAuthPreparation = authPreparation?.preparation ?? runtime.runtimeAuthPreparation;
       const selectedAuthProfileStore = authPreparation?.store ?? runtime.authProfileStore;
