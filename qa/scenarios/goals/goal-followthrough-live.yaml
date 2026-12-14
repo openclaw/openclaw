@@ -136,7 +136,7 @@ flow:
                   if (!message.text.includes(config.doneMarker)) return;
                   doneFiles.set(cursor, fs.readFile(artifactPath, "utf8").then(async (contents) => {
                     const stat = await fs.stat(artifactPath);
-                    return { contents, at: Math.max(stat.mtimeMs, stat.ctimeMs) };
+                    return { contents, stat };
                   }).catch(() => undefined));
                 });
                 try {
@@ -291,11 +291,15 @@ flow:
         - set: firstDoneFile
           value:
             expr: await doneFiles.get(deadlineMarker.cursor)
+        - set: publication
+          value:
+            expr: "firstDoneFile?.contents === artifact ? firstDoneFile.stat : artifactStat"
+        - assert:
+            expr: publication.mtimeMs >= continueInbound.timestamp
+            message: goal published the artifact before continue arrived
         - set: publishedAt
           value:
-            expr: >-
-              firstDoneFile?.contents === artifact && firstDoneFile.at >= continueInbound.timestamp
-                ? Math.min(firstDoneFile.at, finalWriteAt) : finalWriteAt
+            expr: Math.max(publication.mtimeMs, publication.ctimeMs)
         - assert:
             expr: finalWriteAt <= completionAt && publishedAt <= artifactDeadline
             message:
