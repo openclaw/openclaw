@@ -188,7 +188,7 @@ describe("handleBtwCommand", () => {
     const startedAt = Date.now();
     const clock = vi.spyOn(Date, "now");
     onTestFinished(() => clock.mockRestore());
-    runBtwSideQuestionMock.mockImplementation(async (input) => {
+    runSessionSideForkMock.mockImplementation(async (input) => {
       lookup = {
         token: input.messageActionTurnCapability,
         agentId: "main",

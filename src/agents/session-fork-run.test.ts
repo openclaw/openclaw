@@ -56,8 +56,24 @@ it("admits a fork only when the source group's policy exposes every fork tool", 
 
   await expect(fork(groupTools(["exec"]))).resolves.toEqual({
     workspaceDir: state.workspaceDir,
+    tools,
   });
   await expect(fork(groupTools(["skill_workshop"]))).resolves.toBeUndefined();
+});
+
+it("adds only the optional tools the source policy allows", async () => {
+  const source = await groupSession();
+
+  await expect(
+    prepareSessionFork({
+      config: groupTools(["read"]),
+      source,
+      tools: [],
+      optionalTools: ["read", "ls"],
+      model,
+      workspaceDir: state.workspaceDir,
+    }),
+  ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools: ["ls"] });
 });
 
 it("applies wildcard sender restrictions although a fork has no sender", async () => {
@@ -101,8 +117,8 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
         models: { providers: { "acp-antigravity": { baseUrl: "http://127.0.0.1:1", models: [] } } },
       },
     ),
-  ).resolves.toEqual({ workspaceDir: state.workspaceDir });
-  await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir });
+  ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
+  await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
 });
 
 describe("assertSessionForkRunSucceeded", () => {
