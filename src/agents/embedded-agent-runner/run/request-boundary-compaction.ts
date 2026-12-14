@@ -136,7 +136,6 @@ export function createRequestBoundaryCompaction(params: {
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
   let failed = false;
-  let compactionError: Error | undefined;
   const engineBoundary =
     params.engineRequest &&
     createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
@@ -256,8 +255,8 @@ export function createRequestBoundaryCompaction(params: {
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
-    ): Promise<void> => {
-      compactionError = undefined;
+    ): Promise<Error | undefined> => {
+      let compactionError: Error | undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
@@ -282,9 +281,10 @@ export function createRequestBoundaryCompaction(params: {
       });
       assertActive();
       if (!compacted) {
-        return;
+        return compactionError;
       }
       await finishCompaction(compacted, idle);
+      return undefined;
     };
     const manager = params.session.sessionManager;
     const idle = idleKey
@@ -419,7 +419,7 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = () => {
+    const continueWithoutCompaction = (compactionError?: Error) => {
       if (overWindow) {
         if (compactionError !== undefined) {
           throw compactionError;
@@ -437,7 +437,7 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    await compact(
+    const compactionError = await compact(
       overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
@@ -481,6 +481,6 @@ export function createRequestBoundaryCompaction(params: {
     );
     failed = true;
     log.warn("Request-boundary compaction committed nothing; continuing without it");
-    return continueWithoutCompaction();
+    return continueWithoutCompaction(compactionError);
   };
 }

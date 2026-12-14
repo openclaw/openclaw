@@ -501,6 +501,20 @@ describe("warm text compaction at the request boundary", () => {
     expect(resumed.session.sessionId).toBe(sessionId);
   });
 
+  it("does not reuse a fitting request's compaction error on a later oversized request", async () => {
+    const selectedModel = { ...model };
+    const f = await fixture({ model: selectedModel });
+    replies = ["billing-error", "billing-error"];
+
+    await expect(f.prepareRequest()).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+    selectedModel.contextWindow = 8_000;
+
+    await expect(f.prepareRequest()).rejects.toThrow("Context overflow");
+    expect(requests).toHaveLength(2);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
   it("preserves credential resolution errors before an oversized summary request", async () => {
     const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
     const failure = new Error("Authentication failed: credentials expired");
