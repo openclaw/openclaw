@@ -38,6 +38,9 @@ export function buildUnresolvedBlockedPreludeSteps(
         ]
       : []),
     ...(invocationPurpose === "doctor" ? ["transcript-directives"] : []),
+    ...(mode === "doctor" && invocationPurpose === "doctor"
+      ? ["worker-placement-execution-mode"]
+      : []),
     ...(mode === "doctor"
       ? ["profile-workspace", "plugin-migration-preparation", "orphan-session-keys"]
       : []),
@@ -388,6 +391,15 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   }
   if (params.mode !== "doctor") {
     return steps;
+  }
+  if (params.invocationPurpose === "doctor") {
+    steps.push(
+      sharedStep("worker-placement-execution-mode", [stateDatabase], [stateDatabase], async () => {
+        const { migrateWorkerPlacementExecutionMode } =
+          await import("../commands/doctor-worker-placement-execution-mode.js");
+        return await migrateWorkerPlacementExecutionMode(stateEnv);
+      }),
+    );
   }
   const profileParams = { config: params.config, env: params.env, homedir: params.homedir };
   const profileWorkspace = (
