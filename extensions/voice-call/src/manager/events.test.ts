@@ -29,7 +29,7 @@ import { endCall, speakInitialMessage } from "./outbound.js";
 import { MAX_CALL_REPLAY_KEYS } from "./replay-keys.js";
 import { persistCallRecord } from "./store.js";
 import * as callStore from "./store.js";
-import { waitForFinalTranscript } from "./timers.js";
+import { startMaxDurationTimer, waitForFinalTranscript } from "./timers.js";
 
 const logSpy = vi.hoisted(() => {
   const logEntries: string[] = [];
@@ -537,6 +537,56 @@ describe("processEvent (functional)", () => {
       success: true,
     });
     expect(hangupCall).toHaveBeenCalledTimes(2);
+    expect(call.endReason).toBe("timeout");
+    expect(ctx.activeCalls.size).toBe(0);
+  });
+
+  it("hangs up again at the call limit when the hangup after a carrier error fails late", async () => {
+    const work: Promise<unknown>[] = [];
+    const limitJoined = createDeferred<void>();
+    const firstHangup = createDeferred<void>();
+    const hangupCall = vi
+      .fn<(input: HangupCallInput) => Promise<void>>()
+      .mockImplementationOnce(() => firstHangup.promise)
+      .mockResolvedValue(undefined);
+    const { ctx, call, send } = fixture(
+      { direction: "inbound" },
+      {
+        provider: createProvider({ name: "telnyx", hangupCall }),
+        trackCallWork: (promise) => {
+          work.push(promise);
+          if (work.length === 2) {
+            limitJoined.resolve();
+          }
+        },
+      },
+    );
+
+    await send({
+      type: "call.error",
+      providerCallId: "provider-1",
+      error: "Telnyx media stream failed: connection_failed",
+      hangup: true,
+    });
+    startMaxDurationTimer({
+      ctx,
+      callId: call.callId,
+      timeoutMs: 1,
+      onTimeout: (id) => endCall(ctx, id, { reason: "timeout" }),
+    });
+    await limitJoined.promise;
+
+    expect(hangupCall).toHaveBeenCalledOnce();
+    expect(ctx.activeCalls.get(call.callId)).toBe(call);
+    firstHangup.reject(new Error("Telnyx API error: 503"));
+    await Promise.all(work);
+
+    expect(hangupCall).toHaveBeenCalledTimes(2);
+    expect(hangupCall).toHaveBeenLastCalledWith({
+      callId: call.callId,
+      providerCallId: "provider-1",
+      reason: "timeout",
+    });
     expect(call.endReason).toBe("timeout");
     expect(ctx.activeCalls.size).toBe(0);
   });

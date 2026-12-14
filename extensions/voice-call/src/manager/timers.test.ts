@@ -15,6 +15,7 @@ function timerContext(maxDurationSeconds = 5, transcriptTimeoutMs = 1_000) {
     trackCallWork: vi.fn(),
     activeCalls: new Map([["call-1", { id: "call-1", state: "active" }]]),
     maxDurationTimers: new Map(),
+    endCallOperations: new Map<string, Promise<{ success: boolean; error?: string }>>(),
     transcriptWaiters: new Map(),
     config: { maxDurationSeconds, transcriptTimeoutMs },
   };
@@ -42,7 +43,7 @@ describe("voice-call manager timers", () => {
     await vi.advanceTimersByTimeAsync(5_000);
 
     expect(ctx.activeCalls.get("call-1")).toEqual({ id: "call-1", state: "active" });
-    expect(onTimeout).toHaveBeenCalledWith("call-1");
+    expect(onTimeout).toHaveBeenCalledExactlyOnceWith("call-1");
     expect(warn).toHaveBeenCalledWith(
       "[voice-call] Failed to end max-duration call call-1: carrier unavailable",
     );
@@ -51,6 +52,35 @@ describe("voice-call manager timers", () => {
     startMaxDurationTimer({ ctx: ctx as never, callId: "call-1", onTimeout });
     clearMaxDurationTimer(ctx as never, "call-1");
     expect(ctx.maxDurationTimers.has("call-1")).toBe(false);
+  });
+
+  it("ends the call itself when a pending hangup it joined fails", async () => {
+    const ctx = timerContext();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pending = Promise.resolve({ success: false, error: "carrier unavailable" });
+    ctx.endCallOperations.set("call-1", pending);
+    const onTimeout = vi
+      .fn<(callId: string) => Promise<{ success: boolean; error?: string }>>()
+      .mockImplementationOnce(() => pending)
+      .mockImplementationOnce(async () => ({ success: true }));
+
+    startMaxDurationTimer({ ctx: ctx as never, callId: "call-1", onTimeout });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(onTimeout).toHaveBeenCalledTimes(2);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("does not hang up again when the pending hangup it joined succeeds", async () => {
+    const ctx = timerContext();
+    const pending = Promise.resolve({ success: true });
+    ctx.endCallOperations.set("call-1", pending);
+    const onTimeout = vi.fn(() => pending);
+
+    startMaxDurationTimer({ ctx: ctx as never, callId: "call-1", onTimeout });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(onTimeout).toHaveBeenCalledOnce();
   });
 
   it.each([
