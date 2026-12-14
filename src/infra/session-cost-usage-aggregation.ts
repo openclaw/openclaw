@@ -23,6 +23,8 @@ export async function refreshCostUsageCacheForAgent(params: {
   maxFiles?: number;
   onMissingTranscripts?: () => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
+  forkRecount?: string[];
+  onForkRecount?: (forks: string[] | undefined) => void;
   storePath?: string;
   sessionFiles?: string[];
   startMs?: number;
@@ -35,6 +37,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   try {
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
+    let forkRecount = params.forkRecount;
     do {
       const operation = {
         kind: "refresh",
@@ -46,6 +49,7 @@ export async function refreshCostUsageCacheForAgent(params: {
             : sessionFiles,
         startMs: params.startMs,
         rebuildRows: params.rebuildRows,
+        ...(forkRecount?.length ? { forkRecount } : {}),
       } satisfies Parameters<typeof runUsageCostWorker>[1];
       const result = await runUsageCostWorker(prepared, operation, params.waitForRefresh);
       if (result.kind === "busy") {
@@ -68,7 +72,9 @@ export async function refreshCostUsageCacheForAgent(params: {
           });
         }
       }
+      forkRecount = result.forkRecount;
       if (params.maxFiles !== undefined) {
+        params.onForkRecount?.(forkRecount);
         if (result.remainingFiles?.length) {
           params.onRemaining?.(result.remainingFiles);
         }
