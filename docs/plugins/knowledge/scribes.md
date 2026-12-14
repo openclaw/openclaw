@@ -102,7 +102,6 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
-
   **MEMORY.md and saved memories** includes this agent’s eligible memories from
   [Memory (LanceDB)](/plugins/memory-lancedb) when available. The import copies
   the original text into private Knowledge without sending it to the Scribe.
