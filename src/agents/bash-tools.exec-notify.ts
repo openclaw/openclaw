@@ -253,7 +253,13 @@ export async function maybeNotifyOnExit(
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
     const wake = SessionFollowupCompletion.takeCommandWake(session);
-    const notice = await notifyOnExit(session, status, subagentSession, resolveGatewayContext, wake);
+    const notice = await notifyOnExit(
+      session,
+      status,
+      subagentSession,
+      resolveGatewayContext,
+      wake,
+    );
     if (wake) {
       void Promise.resolve(notice?.settled).then(wake.release, wake.release);
     }
