@@ -826,6 +826,7 @@ type WrapperCleanupProof =
       kind: "escaped";
       outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" | "failed";
       sameGroup?: boolean;
+      receiptFailure?: boolean;
     }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
@@ -914,6 +915,7 @@ async function runWrapperCleanupProof(
   const signalExit = outcome === "signalExit";
   const ownerExit = outcome === "ownerExit";
   const failedWriter = outcome === "failed";
+  const receiptFailure = proof.kind === "escaped" && proof.receiptFailure;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const drainInterrupt = proof.kind === "drainInterrupt";
   const denyGroup = proof.kind === "drainInterrupt" && proof.denyGroup;
@@ -1020,6 +1022,12 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       fs.writeFileSync(${JSON.stringify(runSpawnedPath)}, "spawned");
     }
     const child = spawn(command, args, options);
+    if (${receiptFailure} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
+      const receiptPath = fs.readlinkSync("/proc/self/fd/" + options.stdio[3]) + "/writers-" + args[1] + ".closed";
+      child.on("message", (message) => {
+        if (message !== "ready") fs.mkdirSync(receiptPath);
+      });
+    }
     if (${ownerExit} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
       child.on("message", (message) => {
         if (message !== "ready") child.kill("SIGKILL");
@@ -1511,6 +1519,32 @@ child.once("exit", (code, signal) => {
           if (preparationIdentity) {
             expect(isProcessAlive(preparationIdentity.pid)).toBe(false);
           }
+        } else if (receiptFailure) {
+          expect(output, output).toContain(
+            "[crabbox] child cleanup failed: Managed command exited while its process group remained active",
+          );
+          expect(output).toContain("[crabbox] staging writer ownership failed: EEXIST");
+          expect(output).toContain("child cleanup is unverified; temporary source retained");
+          expect(output).toContain(identity!.cwd);
+          await waitForOwnedPidsToExit([identity!.parentPid, descendantPid], testSignal);
+          const stage = path.dirname(path.dirname(identity!.cwd));
+          const receipt = readJson(path.join(stage, "staging.json"));
+          const closurePath = path.join(stage, `writers-${receipt.writerGeneration}.closed`);
+          expect(lstatSync(closurePath).isDirectory()).toBe(true);
+          expect(readJson(claimPath).repoRoot).toBe(identity!.cwd);
+          expectFileBytes(identity!.cwd, capturePath, captureBytes);
+          expect(existsSync(retained)).toBe(false);
+          const inspected = spawnSync(
+            nodeExecPath,
+            [wrapperPath, "staging", "inspect", receipt.id],
+            { cwd: producer, env, encoding: "utf8", timeout: 10_000 },
+          );
+          expect(inspected.status, inspected.stderr).toBe(0);
+          expect(JSON.parse(inspected.stdout)).toMatchObject({
+            id: receipt.id,
+            recovered: false,
+            eligible: false,
+          });
         } else if (proof.kind === "escaped" && !lateWriter) {
           expect(output).toContain("child cleanup failed");
           if (signalExit || ownerExit || failedWriter) {
@@ -7050,6 +7084,12 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
           { kind: "escaped" as const, outcome: "signalExit" as const },
           { kind: "escaped" as const, outcome: "ownerExit" as const },
           { kind: "escaped" as const, outcome: "failed" as const },
+          {
+            kind: "escaped" as const,
+            outcome: "failed" as const,
+            sameGroup: true,
+            receiptFailure: true,
+          },
           { kind: "escaped" as const, outcome: "interrupted" as const },
         ]
       : []),
