@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { carriesCompactionSummaryUsage } from "../../sessions/compaction-attempt-receipt.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
 import { installSessionActorMemoryEntry } from "./session-actor-memory-entry-install.js";
 import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js";
@@ -288,14 +287,8 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
             if (seq !== null) {
               copies.push({ sourceSeq: found.row.rawSeq, seq });
             }
-          } else {
-            const source = original.get(entry.id)?.source;
-            if (source && carriesCompactionSummaryUsage(source)) {
-              Object.assign(entry, { supersedesEntryId: source.id });
-            }
-            if (!events.appendRaw(entry).appended) {
-              throw new Error("Transcript rewrite entry was not appended");
-            }
+          } else if (!events.appendRaw(entry).appended) {
+            throw new Error("Transcript rewrite entry was not appended");
           }
         }
         if (userCopies.size) {

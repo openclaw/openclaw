@@ -1,10 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   CommittedCompactionAppend,
   PreparedCompactionAppend,
 } from "../../config/sessions/session-compaction-persistence.types.js";
-import type { Usage } from "../../llm/types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
@@ -79,68 +77,6 @@ export function getSessionCompactionPersistenceAsync(
   return current?.active && current.manager === manager ? current.persist : undefined;
 }
 
-export type CompactionEntryUsage = { usage: Usage; provider?: string; model?: string };
-
-type CompactionUsageInvocation = { manager: object; summaryUsage?: CompactionEntryUsage };
-
-const usageInvocation = resolveGlobalSingleton(
-  Symbol.for("openclaw.sessionCompactionEntryUsage"),
-  () => new AsyncLocalStorage<CompactionUsageInvocation>(),
-);
-
-export async function withSessionCompactionEntryUsage<T>(
-  manager: object,
-  summaryUsage: CompactionEntryUsage | undefined,
-  append: () => Promise<T>,
-): Promise<T> {
-  if (!summaryUsage) {
-    return await usageInvocation.exit(append);
-  }
-  const current: CompactionUsageInvocation = { manager, summaryUsage };
-  try {
-    return await usageInvocation.run(current, append);
-  } finally {
-    delete current.summaryUsage;
-  }
-}
-
-function isStoredUsage(value: unknown): value is Usage {
-  const usage = asOptionalObjectRecord(value);
-  const cost = asOptionalObjectRecord(usage?.cost);
-  return (
-    usage !== undefined &&
-    cost !== undefined &&
-    typeof cost.total === "number" &&
-    ["input", "output", "cacheRead", "cacheWrite", "totalTokens"].every(
-      (key) => typeof usage[key] === "number",
-    )
-  );
-}
-
-export function readCompactionEntryUsage(entry: CompactionEntry): CompactionEntryUsage | undefined {
-  const usage = "usage" in entry ? entry.usage : undefined;
-  if (!isStoredUsage(usage)) {
-    return undefined;
-  }
-  const provider = "provider" in entry ? entry.provider : undefined;
-  const model = "model" in entry ? entry.model : undefined;
-  return {
-    usage,
-    ...(typeof provider === "string" ? { provider } : {}),
-    ...(typeof model === "string" ? { model } : {}),
-  };
-}
-
-export function readSessionCompactionEntryUsage(manager: object): CompactionEntryUsage | undefined {
-  const current = usageInvocation.getStore();
-  if (current?.manager !== manager) {
-    return undefined;
-  }
-  const { summaryUsage } = current;
-  delete current.summaryUsage;
-  return summaryUsage;
-}
-
 export function createSessionCompactionEntry(
   parentId: string | null,
   summary: string,
@@ -151,8 +87,7 @@ export function createSessionCompactionEntry(
   metadata?: CompactionEntry["__openclaw"],
   tokensAfter?: number,
   id = generateSessionEntryId(),
-  summaryUsage?: CompactionEntryUsage,
-): CompactionEntry & Partial<CompactionEntryUsage> {
+): CompactionEntry {
   return {
     type: "compaction",
     id,
@@ -165,6 +100,5 @@ export function createSessionCompactionEntry(
     fromHook,
     ...(tokensAfter !== undefined ? { tokensAfter } : {}),
     ...(metadata?.runId || metadata?.itemId ? { __openclaw: metadata } : {}),
-    ...summaryUsage,
   };
 }

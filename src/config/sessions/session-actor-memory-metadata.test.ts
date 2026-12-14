@@ -1,5 +1,4 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../sessions/compaction-attempt-receipt.js";
 import type { SessionActorStorage } from "./session-actor-contract.js";
 import { authority, memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
 import {
@@ -155,63 +154,6 @@ describe("memory actor metadata storage", () => {
       appendMode: "side",
     });
     expect(anchors().map(([entryId]) => entryId)).toEqual(["copied-user"]);
-  });
-
-  it("marks rewritten summary-usage copies as superseding their source and leaves other copies unmarked", async () => {
-    const { storage, raw, user } = await fixture();
-    await raw(header);
-    await user("user-1", "First");
-    const usage = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12 };
-    const rows = [
-      { type: "compaction", id: "compaction", summary: "Summary", firstKeptEntryId: "user-1" },
-      {
-        type: "custom",
-        id: "receipt",
-        customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
-        data: { usage, provider: "fixture", model: "usage-model" },
-      },
-      { type: "custom", id: "opaque", customType: "opaque", data: { kept: true } },
-    ];
-    let parentId = "user-1";
-    for (const row of rows) {
-      await raw(
-        JSON.stringify({
-          ...row,
-          ...(row.type === "compaction" ? { usage, tokensBefore: 10 } : {}),
-          parentId,
-          timestamp: "1970-01-01T00:00:00.003Z",
-        }),
-      );
-      parentId = row.id;
-    }
-    const before = await hydrate(storage);
-    const sources = rows.map(({ id }) => {
-      const source = before.events.find((event) => isIndexedSessionEntry(event) && event.id === id);
-      assert(isIndexedSessionEntry(source), `Expected ${id}`);
-      return source;
-    });
-    let copyParent = "user-1";
-    const entries: Array<(typeof sources)[number]> = [];
-    const copySources: Array<[string, (typeof sources)[number]]> = [];
-    for (const source of sources) {
-      const copy = { ...source, id: `${source.id}-copy`, parentId: copyParent };
-      copyParent = copy.id;
-      entries.push(copy);
-      copySources.push([copy.id, source]);
-    }
-    await commitMemory(storage, "session.transcript.rewrite", {
-      scope,
-      appendParentId: "opaque",
-      version: before.version,
-      entries,
-      sources: copySources,
-    });
-    const copies = (await hydrate(storage)).events.slice(-3);
-    expect(copies).toEqual([
-      expect.objectContaining({ id: "compaction-copy", supersedesEntryId: "compaction" }),
-      expect.objectContaining({ id: "receipt-copy", supersedesEntryId: "receipt" }),
-      expect.not.objectContaining({ supersedesEntryId: expect.anything() }),
-    ]);
   });
 
   it("replaces only an exact suffix, preserves opaque custom data, and invalidates old cursors", async () => {

@@ -29,13 +29,12 @@ import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-by
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
-import type { AssistantHistoryMessage, Usage } from "../llm/types.js";
+import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../sessions/compaction-attempt-receipt.js";
 import {
   isCompletionReportInputProvenance,
   isHostGeneratedInputProvenance,
@@ -84,6 +83,7 @@ import {
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
+import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
   prepareSessionFork,
@@ -102,19 +102,16 @@ import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import {
   collectCheckpointMessages,
   runCheckpointCompaction,
-  type CheckpointCompactionResult,
   type CheckpointReply,
 } from "./sessions/compaction/checkpoint.js";
 import { prepareAgentCompactionWork } from "./sessions/compaction/preparation.js";
 import { createCompactionRequestBudget } from "./sessions/compaction/request-budget.js";
-import type { CompactionEntryUsage } from "./sessions/session-compaction-persistence.js";
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
-import { withSessionManagerWrite } from "./sessions/session-manager-write-admission.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
 import { resolveTranscriptPolicy } from "./transcript-policy.js";
-import { hasBillableUsage, type NormalizedUsage } from "./usage.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type NormalizedUsage } from "./usage.js";
 
 const log = createSubsystemLogger("agents/prompt-cache-keep-warm");
 
@@ -665,35 +662,6 @@ function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number
   return read > 0 && (usage?.cacheWrite ?? 0) <= read && read >= promptTokens / 2;
 }
 
-function forkRunUsage(usage: NormalizedUsage | undefined): Usage | undefined {
-  if (!hasBillableUsage(usage)) {
-    return undefined;
-  }
-  const input = usage.input ?? 0;
-  const output = usage.output ?? 0;
-  const cacheRead = usage.cacheRead ?? 0;
-  const cacheWrite = usage.cacheWrite ?? 0;
-  const unpriced = !usage.cost || usage.costStatus === "unavailable";
-  return {
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    totalTokens: usage.total ?? input + output + cacheRead + cacheWrite,
-    ...(usage.contextUsage ? { contextUsage: usage.contextUsage } : {}),
-    cost: {
-      input: usage.cost?.input ?? 0,
-      output: usage.cost?.output ?? 0,
-      cacheRead: usage.cost?.cacheRead ?? 0,
-      cacheWrite: usage.cost?.cacheWrite ?? 0,
-      total: usage.cost?.total ?? 0,
-      ...(unpriced ? { status: "unavailable" as const } : {}),
-      ...(usage.costStatus === "complete" ? { status: "complete" as const } : {}),
-      ...(usage.cost?.totalOrigin ? { totalOrigin: usage.cost.totalOrigin } : {}),
-    },
-  };
-}
-
 type SlotOutcome =
   | {
       ok: false;
@@ -709,7 +677,7 @@ type SlotOutcome =
       ok: true;
       usage: NormalizedUsage | undefined;
       summary?: {
-        result: CheckpointCompactionResult;
+        result: CompactionResult;
         endedAt: number;
         expiresAt: number;
         personalProfile?: string;
@@ -777,6 +745,7 @@ async function summarizeIdleSession(params: {
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
   let expiresAt = params.expiresAt;
+  const billed: Record<string, unknown>[] = [];
   const result = await runCheckpointCompaction({
     preparation,
     source: {
@@ -831,28 +800,35 @@ async function summarizeIdleSession(params: {
       }
       const { meta } = outcome.result;
       const text = meta.finalAssistantMessageRawText ?? "";
-      const billed = forkRunUsage(meta.agentMeta?.usage);
+      const forkUsage = meta.agentMeta?.usage;
+      const cost =
+        forkUsage?.cost && forkUsage.costStatus !== "unavailable"
+          ? { ...forkUsage.cost, status: forkUsage.costStatus }
+          : { total: 0, status: "unavailable" as const };
       return {
         content: text ? [{ type: "text", text }] : [],
         stopReason: meta.stopReason === "stop" ? "stop" : "error",
         errorMessage: meta.stopReason,
-        ...(billed ? { usage: billed, provider: model.provider, model: model.model } : {}),
+        ...(forkUsage ? { usage: { ...forkUsage, cost } } : {}),
       };
     },
     signal,
-    onFailedUsage: async (summaryUsage) => {
-      await recordIdleSummaryAttempts(source, {
+    recordUsage: (summaryUsage) =>
+      billed.push({
+        usage: summaryUsage,
         provider: model.provider,
         model: model.model,
-        ...summaryUsage,
-      });
-    },
+        timestamp: Date.now(),
+      }),
   }).catch((error: unknown) => {
     if (!failure && !signal.aborted) {
       log.warn(`Prompt cache idle summary failed: ${formatErrorMessage(error)}`);
     }
     return undefined;
   });
+  if (billed.length > 0) {
+    await recordIdleSummaryUsage(source, billed);
+  }
   if (failure) {
     return failure;
   }
@@ -875,52 +851,23 @@ async function summarizeIdleSession(params: {
   };
 }
 
-async function recordIdleSummaryAttempts(
-  source: NonNullable<Plan["source"]>,
-  receipt: CompactionEntryUsage,
-): Promise<"recorded" | "not recorded" | "unknown"> {
-  const receiptIds = (manager: SessionManager) =>
-    manager
-      .getEntries()
-      .flatMap((entry) =>
-        entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
-          ? [entry.id]
-          : [],
-      );
-  let manager: SessionManager;
-  try {
-    manager = await SessionManager.openAsync(source);
-  } catch (error) {
-    log.warn(`Prompt cache idle summary attempts were not recorded: ${formatErrorMessage(error)}`);
-    return "not recorded";
-  }
-  const before = new Set(receiptIds(manager));
+async function recordIdleSummaryUsage(
+  source: TranscriptEntryAnchor,
+  receipts: Record<string, unknown>[],
+): Promise<void> {
   const key = candidateKey(source.agentId, source.sessionKey);
+  const scheduled = state.candidates.get(key);
   try {
-    await withSessionManagerWrite(manager, async () => {
-      const scheduled = state.candidates.get(key);
-      try {
-        return await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt);
-      } finally {
-        if (scheduled) {
-          state.candidates.set(key, scheduled);
-        } else {
-          state.candidates.delete(key);
-        }
-      }
-    });
-    return "recorded";
+    const manager = await SessionManager.openAsync(source);
+    for (const receipt of receipts) {
+      await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt);
+    }
   } catch (error) {
-    log.warn(`Prompt cache idle summary attempts were not recorded: ${formatErrorMessage(error)}`);
-  }
-  try {
-    const reopened = await SessionManager.openAsync(source);
-    return receiptIds(reopened).some((id) => !before.has(id)) ? "recorded" : "not recorded";
-  } catch (error) {
-    log.warn(
-      `Prompt cache idle summary attempt record could not be confirmed: ${formatErrorMessage(error)}`,
-    );
-    return "unknown";
+    log.warn(`Prompt cache idle summary usage was not recorded: ${formatErrorMessage(error)}`);
+  } finally {
+    if (scheduled) {
+      state.candidates.set(key, scheduled);
+    }
   }
 }
 
@@ -1223,17 +1170,6 @@ async function processCandidate(
     output: usage?.output ?? 0,
   });
   const current = state.candidates.get(key);
-  const produced = outcome.summary?.result;
-  if (produced?.summaryUsage) {
-    const recorded = await recordIdleSummaryAttempts(source, {
-      provider: model.provider,
-      model: model.model,
-      ...produced.summaryUsage,
-    });
-    if (recorded !== "not recorded") {
-      delete produced.summaryUsage;
-    }
-  }
   if (
     preparation &&
     outcome.summary &&

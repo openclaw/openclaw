@@ -25,10 +25,7 @@ import { SessionManager } from "../../plugin-sdk/agent-sessions.js";
 import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createRunToolUsageRecorder } from "../tool-usage-recorder.js";
-import {
-  withSessionCompactionEntryUsage,
-  withSessionCompactionPersistenceAsync,
-} from "./session-compaction-persistence.js";
+import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import * as actorAppend from "./session-manager-actor-append.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import * as persistenceReceipt from "./session-manager-persistence-error.js";
@@ -186,84 +183,6 @@ it("commits every awaited entry family in call order with stable ids, ancestry, 
     expect(reopened.getEntries()).toEqual(manager.getEntries());
     expect(reopened.getLeafId()).toBe(manager.getLeafId());
     expect(reopened.getLabel(seed)).toBe("bookmark");
-  });
-});
-
-it("persists the summary calls' provider accounting on a compaction entry", async () => {
-  await withFixture("compaction-usage", async ({ manager, seed, reopen }) => {
-    const usage = {
-      input: 100,
-      output: 20,
-      cacheRead: 5,
-      cacheWrite: 0,
-      totalTokens: 125,
-      cost: { input: 0.004, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.005 },
-    };
-    const billed = await withSessionCompactionEntryUsage(
-      manager,
-      { usage, provider: "anthropic", model: "claude-fixture" },
-      () => manager.appendCompactionAsync("Summary", seed, 120, undefined, false, undefined, 20),
-    );
-    expect(manager.getEntry(billed)).toMatchObject({
-      type: "compaction",
-      usage,
-      provider: "anthropic",
-      model: "claude-fixture",
-    });
-    const plain = await manager.appendCompactionAsync("Plain", billed, 80);
-    const plainEntry = manager.getEntry(plain);
-    expect(plainEntry).toMatchObject({ type: "compaction" });
-    expect(plainEntry).not.toHaveProperty("usage");
-    expect(plainEntry).not.toHaveProperty("provider");
-    expect(plainEntry).not.toHaveProperty("model");
-    const reopened = await reopen();
-    expect(reopened.getEntry(billed)).toMatchObject({
-      usage,
-      provider: "anthropic",
-      model: "claude-fixture",
-    });
-  });
-});
-
-it("bills only the first compaction appended under one summary's usage", async () => {
-  await withFixture("compaction-usage-once", async ({ manager, seed, reopen }) => {
-    const usage = {
-      input: 100,
-      output: 20,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 120,
-      cost: { input: 0.004, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.005 },
-    };
-    let deferred: Promise<string> | undefined;
-    const [billed, nested] = await withSessionCompactionEntryUsage(
-      manager,
-      { usage, provider: "anthropic", model: "claude-fixture" },
-      async () => {
-        const first = await manager.appendCompactionAsync("Summary", seed, 120);
-        const second = await manager.appendCompactionAsync("Nested", first, 100);
-        deferred = Promise.resolve().then(async () => {
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 0);
-          });
-          return await manager.appendCompactionAsync("Deferred", second, 90);
-        });
-        return [first, second] as const;
-      },
-    );
-    const late = await expectDefined(deferred, "Expected deferred compaction");
-    expect(manager.getEntry(billed)).toMatchObject({ usage, provider: "anthropic" });
-    for (const id of [nested, late]) {
-      expect(manager.getEntry(id)).not.toHaveProperty("usage");
-      expect(manager.getEntry(id)).not.toHaveProperty("provider");
-    }
-    const reopened = await reopen();
-    expect(
-      reopened
-        .getEntries()
-        .filter((entry) => entry.type === "compaction" && "usage" in entry)
-        .map((entry) => entry.id),
-    ).toEqual([billed]);
   });
 });
 

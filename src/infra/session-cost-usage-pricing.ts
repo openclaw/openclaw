@@ -4,12 +4,12 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { calculateUsageCost } from "../../packages/llm-core/src/usage-cost.js";
 import type { NormalizedUsage, UsageLike } from "../agents/usage.js";
-import { hasRecordedUsageCost, normalizeUsage } from "../agents/usage.js";
-import { isToolCallContentType } from "../chat/tool-content.js";
 import {
-  isCompactionAttemptReceiptEntry,
-  readCompactionAttemptReceipt,
-} from "../sessions/compaction-attempt-receipt.js";
+  COMPACTION_ATTEMPT_CUSTOM_TYPE,
+  hasRecordedUsageCost,
+  normalizeUsage,
+} from "../agents/usage.js";
+import { isToolCallContentType } from "../chat/tool-content.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import { scanJsonObjectFields } from "../state/json-predicate-fields.js";
 import type { CostBreakdown, ParsedTranscriptEntry } from "./session-cost-usage.types.js";
@@ -46,8 +46,10 @@ const isCodeModeControlCall = (name: string, args: unknown): boolean => {
   );
 };
 
-const parseTimestamp = (entry: Record<string, unknown>): Date | undefined => {
-  const message = entry.message as Record<string, unknown> | undefined;
+const parseTimestamp = (
+  entry: Record<string, unknown>,
+  message = entry.message as Record<string, unknown> | undefined,
+): Date | undefined => {
   const messageTimestamp = asFiniteNumber(message?.timestamp);
   if (messageTimestamp !== undefined) {
     const parsed = new Date(messageTimestamp);
@@ -76,8 +78,6 @@ const usageEventFields = [
   "supersedesEntryId",
   "inheritedThrough",
   "timestamp",
-  "customType",
-  "data",
   "message",
   "usage",
   "provider",
@@ -109,15 +109,10 @@ export function readLargeUsageCostTranscriptRecord(json: string, includeTools = 
   const readFields = (fields: typeof root.last) =>
     Object.fromEntries([...fields].map(([key, token]) => [key, JSON.parse(token.text) as unknown]));
   const message = root.last.get("message");
-  const data = root.last.get("data");
   root.last.delete("message");
-  root.last.delete("data");
   const event: Record<string, unknown> = readFields(root.last);
-  if (data?.kind === "object" && isCompactionAttemptReceiptEntry(event)) {
-    event.data = JSON.parse(data.text) as unknown;
-  }
   if (message?.kind !== "object") {
-    return { event, usage: parseUsageCostTranscriptRecord(event) };
+    return { event, usage: null };
   }
   const { last: fields } = scanJsonObjectFields(message.text, usageMessageFields);
   const content = fields.get("content");
@@ -163,13 +158,8 @@ export const parseUsageCostTranscriptRecord = (
   entry: Record<string, unknown>,
   visitContent?: (visit: (block: unknown) => void) => void,
 ): ParsedTranscriptEntry | null => {
-  const receipt = readCompactionAttemptReceipt(entry);
-  const compactionSummary =
-    receipt !== undefined ||
-    (entry.type === "compaction" && asOptionalObjectRecord(entry.usage) !== undefined);
-  const message: Record<string, unknown> | undefined = compactionSummary
-    ? {}
-    : (entry.message as Record<string, unknown> | undefined);
+  const receipt = entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE;
+  const message = (receipt ? entry.data : entry.message) as Record<string, unknown> | undefined;
   if (!message || typeof message !== "object") {
     return null;
   }
@@ -187,21 +177,20 @@ export const parseUsageCostTranscriptRecord = (
   }
   const role = roleRaw === "user" || roleRaw === "assistant" ? roleRaw : undefined;
   const isStandaloneToolResult = roleRaw === "tool" || roleRaw === "toolResult";
-  if (!role && !isStandaloneToolResult && !compactionSummary) {
+  if (!role && !isStandaloneToolResult && !receipt) {
     return null;
   }
 
-  const usageRaw = (message.usage ?? receipt?.usage ?? entry.usage) as UsageLike | undefined;
+  const usageRaw =
+    (message.usage as UsageLike | undefined) ?? (entry.usage as UsageLike | undefined);
   const reported = usageRaw?.usageReport?.state === "unavailable" ? undefined : usageRaw;
   const usage = reported ? (normalizeUsage(reported) ?? undefined) : undefined;
 
   const provider =
     (typeof message.provider === "string" ? message.provider : undefined) ??
-    receipt?.provider ??
     (typeof entry.provider === "string" ? entry.provider : undefined);
   const model =
     (typeof message.model === "string" ? message.model : undefined) ??
-    receipt?.model ??
     (typeof entry.model === "string" ? entry.model : undefined);
 
   const costBreakdown = extractCostBreakdown(reported);
@@ -246,7 +235,7 @@ export const parseUsageCostTranscriptRecord = (
 
   return {
     role,
-    timestamp: parseTimestamp(entry),
+    timestamp: parseTimestamp(entry, message),
     durationMs,
     usage,
     costTotal: costBreakdown?.total,

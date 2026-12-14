@@ -8,8 +8,6 @@ import {
   type SessionTranscriptTree,
   type SessionTranscriptTreeNode,
 } from "../config/sessions/transcript-tree.js";
-import { carriesCompactionSummaryUsage } from "../sessions/compaction-attempt-receipt.js";
-import { collectCompactionChargeTimes } from "./session-cost-usage-charge-time.js";
 import type { ParsedTranscriptEntry, UsageRollupTiming } from "./session-cost-usage.types.js";
 
 export function projectUsageScanFields(
@@ -26,9 +24,6 @@ export function projectUsageScanFields(
   const supersedes = readNonBlankString(event.supersedesEntryId);
   if (supersedes) {
     record.supersedesEntryId = supersedes;
-  }
-  if (carriesCompactionSummaryUsage(event)) {
-    record.compactionCharge = true;
   }
 }
 
@@ -184,29 +179,15 @@ export function selectBilledUsageEntries(
     records,
     (record) => record.usageEntry?.role === "user",
   );
-  const charges = collectCompactionChargeTimes(records, (record) =>
-    record.usageEntry?.timestamp?.getTime(),
-  );
-  const emitted = billed.flatMap((record) => {
-    if (!record.usageEntry) {
-      return [];
-    }
-    const chargedAt = charges.chargedAt(record);
-    const entry =
-      chargedAt === undefined
-        ? record.usageEntry
-        : { ...record.usageEntry, timestamp: new Date(chargedAt) };
-    return [{ record, entry }];
-  });
-  const entries = emitted.map(({ entry }) => entry);
+  const entries = billed.flatMap((record) => (record.usageEntry ? [record.usageEntry] : []));
   if (!userTurnOf) {
     return { entries, visibleLeafId };
   }
   const userTimestamps = new WeakMap<ParsedTranscriptEntry, number>();
-  for (const { record, entry } of emitted) {
+  for (const record of billed) {
     const userTurn = userTurnOf.get(record)?.usageEntry?.timestamp?.getTime();
-    if (userTurn !== undefined) {
-      userTimestamps.set(entry, userTurn);
+    if (record.usageEntry && userTurn !== undefined) {
+      userTimestamps.set(record.usageEntry, userTurn);
     }
   }
   const activeUserTimestamp = activeUserTurn?.usageEntry?.timestamp?.getTime();

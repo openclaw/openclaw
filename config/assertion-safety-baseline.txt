@@ -1840,7 +1840,7 @@ src/infra/restart-handoff.ts	1
 src/infra/restart-sentinel.ts	1
 src/infra/restart-stale-pids.ts	2
 src/infra/retry-policy.ts	3
-src/infra/session-cost-usage-pricing.ts	3
+src/infra/session-cost-usage-pricing.ts	4
 src/infra/session-sqlite-migration-readers.ts	2
 src/infra/sqlite-file-generation.ts	7
 src/infra/sqlite-files.ts	1

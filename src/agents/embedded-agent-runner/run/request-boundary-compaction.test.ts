@@ -1,6 +1,6 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import type { Model, ProviderReplayState, StreamFn, Usage } from "@openclaw/llm-core";
+import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,6 @@ import * as transcriptAnchors from "../../../config/sessions/session-transcript-
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../../sessions/compaction-attempt-receipt.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -49,7 +48,6 @@ import { checkpointText } from "../../sessions/compaction/checkpoint.test-suppor
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { setSessionModelUsageSink } from "../../sessions/session-model-usage.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import {
   createToolResultPromptProjectionState,
@@ -703,42 +701,17 @@ describe("warm text compaction at the request boundary", () => {
   it("continues without compacting when warm and cold both fail", async () => {
     replies = ["length", "done", "done"];
     const f = await fixture();
-    const runUsage: Usage[] = [];
-    setSessionModelUsageSink(f.sessionManager, (usage) => runUsage.push(usage));
     const before = f.sessionManager.getEntries().length;
     await f.submit();
     expect(requests.map(isSummaryRequest)).toEqual([true, true, true, false]);
     expect(f.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
-    const added = f.sessionManager.getEntries().slice(before);
     expect(
-      added.flatMap((entry) =>
-        entry.type === "message"
-          ? [entry.message.role]
-          : entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
-            ? []
-            : [entry.type],
-      ),
-    ).toEqual(["user", "assistant"]);
+      f.sessionManager
+        .getEntries()
+        .slice(before)
+        .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
+    ).toEqual(["user", "custom", "custom", "custom", "assistant"]);
     expect(hookCalls).toEqual(["hooks:before"]);
-
-    expect(runUsage).toHaveLength(3);
-    const receipts = added.flatMap((entry) =>
-      entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
-        ? [entry.data]
-        : [],
-    );
-    expect(receipts).toEqual([
-      {
-        provider: model.provider,
-        model: model.id,
-        usage: expect.objectContaining({
-          input: runUsage.reduce((sum, usage) => sum + usage.input, 0),
-          output: runUsage.reduce((sum, usage) => sum + usage.output, 0),
-        }),
-      },
-    ]);
-    const lastRequest = JSON.stringify(requests.at(-1));
-    expect(lastRequest).not.toContain(COMPACTION_ATTEMPT_CUSTOM_TYPE);
   });
 
   it("abandons a cold summary request that never answers at the compaction timeout", async () => {
@@ -755,14 +728,8 @@ describe("warm text compaction at the request boundary", () => {
       f.sessionManager
         .getEntries()
         .slice(before)
-        .map((entry) =>
-          entry.type === "message"
-            ? entry.message.role
-            : entry.type === "custom"
-              ? entry.customType
-              : entry.type,
-        ),
-    ).toEqual(["user", COMPACTION_ATTEMPT_CUSTOM_TYPE, "assistant"]);
+        .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
+    ).toEqual(["user", "custom", "assistant"]);
   });
 
   it("keeps a summary that streams past the compaction timeout while output arrives", async () => {
@@ -1090,108 +1057,6 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
   });
 
-  it.each([false, true])(
-    "adopts a held summary after its production receipt unless a reply intervened: %s",
-    async (intervening) => {
-      const f = await idleSession();
-      const production = {
-        provider: model.provider,
-        model: model.id,
-        usage: { input: 30, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 35 },
-      };
-      await f.manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, production);
-      if (intervening) {
-        await f.manager.appendMessageAsync(
-          createAssistant(model, [{ type: "text", text: "a later reply" }], "stop", 11),
-        );
-      }
-      await f.submit("what is the codeword?");
-      const held = compactionEntries(f.manager).filter(
-        (entry) => entry.type === "compaction" && entry.summary === heldSummary,
-      );
-      expect(held).toEqual(
-        intervening ? [] : [expect.not.objectContaining({ usage: expect.anything() })],
-      );
-      if (!intervening) {
-        expect(requests).toHaveLength(0);
-      }
-      expect(
-        f.manager
-          .getEntries()
-          .filter(
-            (entry) =>
-              entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
-          )
-          .map((entry) => (entry.type === "custom" ? entry.data : undefined))
-          .slice(0, 1),
-      ).toEqual([production]);
-    },
-  );
-
-  it("settles each summary the final budget rejects once, keeping the idle production receipt", async () => {
-    const { scope, manager } = await storedManager();
-    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
-    const tailId = await manager.appendMessageAsync(
-      createAssistant(model, [{ type: "text", text: "Kept detail. ".repeat(3_000) }], "stop", 5),
-    );
-    await manager.appendMessageAsync({ role: "user", content: "anything else?", timestamp: 6 });
-    const anchorId = await manager.appendMessageAsync(
-      createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10),
-    );
-    const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: anchorId! });
-    const production = {
-      provider: model.provider,
-      model: model.id,
-      usage: { input: 30, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 35 },
-    };
-    await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, production);
-    promptCacheKeepWarmState.held
-      .prepare(idleKey, manager.getSessionTarget()!, source!.storePath)
-      .hold({
-        source: source!,
-        route: { provider: model.provider, model: model.id },
-        expiresAt: Date.now() - 60_000,
-        endedAt: Date.now() - 6 * 60_000,
-        result: {
-          summary: `${heldSummary}\n${"Checkpoint detail. ".repeat(600)}`,
-          firstKeptEntryId: tailId!,
-          tokensBefore: 150_000,
-        },
-      });
-    const f = await fixture({ history: manager, config: idleOn });
-    await f.submit(`new request ${"word ".repeat(18_000)}`).catch(() => undefined);
-    const summaryRequests = requests.filter(isSummaryRequest).length;
-    expect(summaryRequests).toBeGreaterThan(0);
-    expect(
-      f.events.some(
-        (event) =>
-          event.type === "compaction_end" &&
-          event.outcome.status === "failed" &&
-          "reason" in event.outcome &&
-          /exceeds the foreground request budget/u.test(event.outcome.reason),
-      ),
-    ).toBe(true);
-    expect(compactionEntries(manager)).toEqual([]);
-    expect(
-      manager
-        .getEntries()
-        .filter(
-          (entry) => entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
-        )
-        .map((entry) => (entry.type === "custom" ? entry.data : undefined)),
-    ).toEqual([
-      production,
-      {
-        provider: model.provider,
-        model: model.id,
-        usage: expect.objectContaining({
-          input: 30 * summaryRequests,
-          output: 5 * summaryRequests,
-        }),
-      },
-    ]);
-  });
-
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
     const f = await idleSession();
     const held = heldFor(f.manager);
@@ -1271,59 +1136,6 @@ describe("idle summary held by keep-warm", () => {
     expect(sent.split("what is the codeword?")).toHaveLength(2);
     expect(sent).not.toContain("Old detail");
     expect(sent).not.toContain("remember copper");
-  });
-
-  it("charges an unreceipted held summary once when its commit acknowledgement failed", async () => {
-    const f = await idleSession();
-    const summaryUsage = {
-      usage: {
-        input: 30,
-        output: 5,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 35,
-        cost: { input: 0.003, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.005 },
-      },
-    };
-    Object.assign(expectDefined(heldFor(f.manager), "held summary").result, { summaryUsage });
-    const runId = "held-summary-unreceipted";
-    const recorder = createUserTurnTranscriptRecorder({
-      target: { ...f.scope, sessionEntry: undefined },
-      input: { text: "what is the codeword?", timestamp: 20, idempotencyKey: `${runId}:user` },
-    });
-    await recorder.stageApproved!({ runId, assertCurrent: () => {} });
-    const first = await fixture({
-      history: guardSessionManager(f.manager, {
-        runId,
-        preparedUserTurnMessage: await recorder.resolveMessage(),
-        preparedUserTurnTranscriptRecorder: recorder,
-      }),
-      recorder,
-      config: idleOn,
-    });
-    const appendCompaction = f.manager.appendCompactionAsync.bind(f.manager);
-    vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
-      await appendCompaction(...args);
-      throw new Error("checkpoint acknowledgement failed");
-    });
-
-    await first.submit("what is the codeword?");
-    expect(completedCompactions(first.events)).toHaveLength(1);
-    const reopened = await SessionManager.openAsync(f.scope);
-    expect(compactionEntries(reopened)).toEqual([
-      expect.objectContaining({
-        summary: heldSummary,
-        usage: expect.objectContaining({ input: 30, output: 5 }),
-      }),
-    ]);
-    expect(
-      reopened
-        .getEntries()
-        .filter(
-          (entry) => entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
-        ),
-    ).toEqual([]);
-    expect(requests).toHaveLength(0);
   });
 
   it.each([false, true])(

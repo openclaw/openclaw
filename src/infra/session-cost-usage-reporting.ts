@@ -33,7 +33,6 @@ import {
   loadCapturedSessionCostSummariesFromCache,
   runUsageReportAfterRefresh,
 } from "./session-cost-usage-cache-runtime.js";
-import { collectCompactionChargeTimes, readEntryTime } from "./session-cost-usage-charge-time.js";
 import {
   renderSessionLogPreview,
   usageTimestampMatcher,
@@ -242,11 +241,11 @@ export async function loadSessionUsageTimeSeries(
     const prepareCost = () =>
       (pricing ??= createUsageCostResolver({ config: scoped.config, agentDir }));
     const points: Array<Omit<SessionUsageTimePoint, "cumulativeTokens" | "cumulativeCost">> = [];
-    const records = await readMemoryUsageEvents(sessionFile, memory);
-    const charges = collectCompactionChargeTimes(records, readEntryTime);
-    for (const record of selectBilledTranscriptEvents(records)) {
+    for (const record of selectBilledTranscriptEvents(
+      await readMemoryUsageEvents(sessionFile, memory),
+    )) {
       const entry = await parseUsageCostTranscriptEntryAsync(record, prepareCost);
-      const timestamp = charges.chargedAt(record) ?? entry?.timestamp?.getTime();
+      const timestamp = entry?.timestamp?.getTime();
       if (entry?.usage && timestamp && matchesTimestamp(timestamp)) {
         points.push({
           timestamp,

@@ -3,7 +3,6 @@ import type {
   SessionLeafControl,
   SessionMessageEntry,
 } from "../../agents/sessions/session-manager-types.js";
-import { carriesCompactionSummaryUsage } from "../../sessions/compaction-attempt-receipt.js";
 import {
   deferOpenClawAgentPostCommitPublication,
   openOpenClawAgentDatabase,
@@ -150,14 +149,8 @@ export function prepareTranscriptRewriteSync(
             if (entry.message.role === "user" && readMessageIdempotencyKey(entry.message)) {
               userCopies.set(source.id, entry);
             }
-          } else {
-            const source = sources.get(entry.id);
-            if (source && carriesCompactionSummaryUsage(source)) {
-              Object.assign(entry, { supersedesEntryId: source.id });
-            }
-            if (!appendTranscriptEventInTransaction(current, resolved, entry, preparation)) {
-              throw new Error("Transcript rewrite entry was not appended");
-            }
+          } else if (!appendTranscriptEventInTransaction(current, resolved, entry, preparation)) {
+            throw new Error("Transcript rewrite entry was not appended");
           }
         }
         moveCopiedCollectionReceipts(current, resolved, userCopies, preparation?.readReceiptCounts);

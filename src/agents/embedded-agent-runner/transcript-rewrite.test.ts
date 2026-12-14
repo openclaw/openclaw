@@ -23,18 +23,11 @@ import { replaceTranscriptEventsSync } from "../../config/sessions/session-acces
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
-import {
-  projectUsageScanFields,
-  selectBilledUsageEntries,
-} from "../../infra/session-cost-usage-inherited.js";
-import { parseUsageCostTranscriptRecord } from "../../infra/session-cost-usage-pricing.js";
-import type { ParsedTranscriptEntry } from "../../infra/session-cost-usage.types.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
-import { withSessionCompactionEntryUsage } from "../sessions/session-compaction-persistence.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
@@ -660,77 +653,6 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       expect(rewrittenIdentity).toEqual(identity);
     },
   );
-
-  it("keeps the compaction's billed usage accounting after a rewrite", async () => {
-    const { directory, target } = await persistedTarget("compaction-accounting-rewrite");
-    const manager = SessionManager.open(target, directory);
-    const toolResultEntryId = appendReadExchange(manager, "x".repeat(8_000));
-    const keptAssistantEntryId = manager.appendMessage(assistant("keep me", 4));
-    const usage = {
-      input: 600,
-      output: 20,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 620,
-      cost: {
-        input: 0.0006,
-        output: 0.00004,
-        cacheRead: 0,
-        cacheWrite: 0,
-        total: 0.00064,
-        status: "complete" as const,
-      },
-    };
-    await withSessionCompactionEntryUsage(
-      manager,
-      { usage, provider: "proof", model: "proof-model" },
-      () =>
-        manager.appendCompactionAsync(
-          "summary",
-          keptAssistantEntryId,
-          123,
-          undefined,
-          undefined,
-          { runId: "run-original" },
-          45,
-        ),
-    );
-    await waitForSessionTranscriptProjection(target);
-
-    const billedCostTotal = async () => {
-      const events = await loadTranscriptEvents(target);
-      const records = events.map((event) => {
-        const record: Record<string, unknown> & { usageEntry: ParsedTranscriptEntry | null } = {
-          usageEntry: null,
-        };
-        if (isRecord(event)) {
-          record.usageEntry = parseUsageCostTranscriptRecord(event);
-          projectUsageScanFields(event, record);
-        }
-        return record;
-      });
-      const { entries } = selectBilledUsageEntries(records);
-      return entries.reduce((total, entry) => total + (entry.costTotal ?? 0), 0);
-    };
-    const before = await billedCostTotal();
-    expect(before).toBeCloseTo(0.00064, 8);
-
-    const result = await rewrite(
-      manager,
-      toolResultEntryId,
-      toolResult("read", "[externalized file_123]", 3),
-    );
-    expect(result.changed).toBe(true);
-    await waitForSessionTranscriptProjection(target);
-
-    const reopened = SessionManager.open(target, directory);
-    const compaction = expectDefined(
-      reopened.getBranch().find((entry) => entry.type === "compaction"),
-      "rewritten compaction entry",
-    );
-    expect(compaction).toMatchObject({ usage, provider: "proof", model: "proof-model" });
-    expect(await billedCostTotal()).toBeCloseTo(before, 8);
-  });
 
   it("keeps one active suffix after repeated successful rewrites (with reset)", async () => {
     const { directory: dir, target } = await persistedTarget("rewrite-reset");

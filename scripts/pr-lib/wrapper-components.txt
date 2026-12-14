@@ -513,7 +513,6 @@ src/infra/sql-query-compiler.ts
 src/process/supervisor/cleanup-budget.ts
 src/sessions/communication-admission.ts
 src/sessions/communication-policy.ts
-src/sessions/compaction-attempt-receipt.ts
 src/config/sessions/session-actor-command.ts
 src/config/sessions/session-actor-entry-fields.ts
 src/config/sessions/session-actor-context-metadata.ts

@@ -6,10 +6,6 @@ import type {
 } from "../../context-engine/types.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../session-raw-append-message.js";
-import {
-  readCompactionEntryUsage,
-  withSessionCompactionEntryUsage,
-} from "../sessions/session-compaction-persistence.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 
@@ -73,16 +69,14 @@ async function appendBranchEntry(params: {
     }
     case "compaction": {
       const { __openclaw: identity } = entry;
-      return withSessionCompactionEntryUsage(sessionManager, readCompactionEntryUsage(entry), () =>
-        sessionManager.appendCompactionAsync(
-          entry.summary,
-          remapEntryId(entry.firstKeptEntryId, rewrittenEntryIds) ?? entry.firstKeptEntryId,
-          entry.tokensBefore,
-          entry.details,
-          entry.fromHook,
-          { runId: identity?.runId, ...identity },
-          entry.tokensAfter,
-        ),
+      return sessionManager.appendCompactionAsync(
+        entry.summary,
+        remapEntryId(entry.firstKeptEntryId, rewrittenEntryIds) ?? entry.firstKeptEntryId,
+        entry.tokensBefore,
+        entry.details,
+        entry.fromHook,
+        { runId: identity?.runId, ...identity },
+        entry.tokensAfter,
       );
     }
     case "reset":

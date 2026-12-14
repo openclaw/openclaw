@@ -8,7 +8,6 @@ import {
   isSessionTranscriptLeafControl,
   scanSessionTranscriptNavigation,
 } from "../config/sessions/transcript-tree.js";
-import { CompactionChargeTimes } from "./session-cost-usage-charge-time.js";
 import {
   billedDisplacedLeafId,
   claimUsageBillingPaths,
@@ -18,7 +17,7 @@ import { parseUsageCostTranscriptRecord } from "./session-cost-usage-pricing.js"
 import type { ParsedTranscriptEntry, UsageRollupTiming } from "./session-cost-usage.types.js";
 
 type RecordFields = Record<string, unknown> & { seq: number };
-type UsageRow = { seq: number; usage: string; ts: number | null; prior_user?: number | null };
+type UsageRow = { usage: string; ts: number | null; prior_user?: number | null };
 type StagedRecord = [number, string, string | null, number | null, number, number, string | null];
 
 function key(id: string | null): string | null {
@@ -38,7 +37,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
   `);
   const prepare = (sql: string) => database.prepare(sql); // sqlite-allow-raw: private bulk replay.
   const insert = prepare("INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?)");
-  const charges = new CompactionChargeTimes<number>();
   let staged: StagedRecord[] = [];
   let stagedBytes = 0;
   const flush = () => {
@@ -62,9 +60,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
     let canonical = false;
     if (isRecord(event)) {
       projectUsageScanFields(event, fields);
-      if (fields.compactionCharge === true) {
-        charges.add(seq, fields, usage?.timestamp?.getTime());
-      }
       canonical = isCanonicalSessionTranscriptEntry(fields);
       for (const name of ["id", "parentId", "targetId", "appendParentId", "appendMode"] as const) {
         if (
@@ -109,16 +104,15 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
 
   function* usageEntries(sql: string, timing?: UsageRollupTiming) {
     let emitted = 0;
-    // SAFETY: each internal query selects seq, non-null usage, ts, and optionally prior_user.
+    // SAFETY: each internal query selects non-null usage, ts, and optionally prior_user.
     for (const row of prepare(sql).iterate() as Iterable<UsageRow>) {
       if (emitted++ % 1024 === 0) {
         checkProgress?.();
       }
       // SAFETY: append serialized a ParsedTranscriptEntry with its date stored separately.
       const entry = JSON.parse(row.usage) as ParsedTranscriptEntry;
-      const ts = charges.chargedAt(row.seq) ?? row.ts;
-      if (ts !== null) {
-        entry.timestamp = new Date(ts);
+      if (row.ts !== null) {
+        entry.timestamp = new Date(row.ts);
       }
       if (row.prior_user != null) {
         timing?.userTimestamps.set(entry, row.prior_user);
@@ -153,7 +147,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       return {
         visibleLeafId,
         entries: usageEntries(
-          "SELECT seq, usage, ts FROM records WHERE canonical = 1 AND usage IS NOT NULL ORDER BY seq",
+          "SELECT usage, ts FROM records WHERE canonical = 1 AND usage IS NOT NULL ORDER BY seq",
         ),
       };
     },
@@ -265,7 +259,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
           ).get() !== undefined;
         return {
           visibleLeafId: nav.leafId ?? undefined,
-          entries: usageEntries("SELECT seq, usage, ts FROM records WHERE 0"),
+          entries: usageEntries("SELECT usage, ts FROM records WHERE 0"),
           timing: undefined,
           visibility: hasPath
             ? ("active" as const)
@@ -353,12 +347,11 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         entries: usageEntries(
           flat
             ? `
-          SELECT r.seq, r.usage, r.ts FROM records r LEFT JOIN reachable f USING (seq)
+          SELECT r.usage, r.ts FROM records r LEFT JOIN reachable f USING (seq)
           WHERE r.usage IS NOT NULL AND coalesce(f.inherited, 0) = 0 ORDER BY r.seq
         `
             : `
-          SELECT r.seq, r.usage, r.ts, f.prior_user FROM reachable f JOIN nodes n USING (seq)
-          JOIN records r USING (seq)
+          SELECT r.usage, r.ts, f.prior_user FROM reachable f JOIN nodes n USING (seq) JOIN records r USING (seq)
           WHERE ${eligible} AND f.inherited = 0 AND r.usage IS NOT NULL
           ORDER BY f.first_seed, f.depth
         `,
