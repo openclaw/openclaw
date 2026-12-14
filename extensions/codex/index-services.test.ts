@@ -2,8 +2,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import { CodexAppServerClient } from "./src/app-server/client.js";
+import { getSharedCodexAppServerClientState } from "./src/app-server/shared-client-lifecycle.js";
 import { useCodexWorkerProvisioningFixture } from "./src/node-app-server-command.test-support.js";
 
 const provisionWorker = useCodexWorkerProvisioningFixture();
@@ -11,6 +13,7 @@ const provisionWorker = useCodexWorkerProvisioningFixture();
 function registerServices(pluginConfig: Record<string, unknown>) {
   const registerService = vi.fn();
   const registerAgentHarness = vi.fn<OpenClawPluginApi["registerAgentHarness"]>();
+  const registerRuntimeLifecycle = vi.fn<OpenClawPluginApi["registerRuntimeLifecycle"]>();
   const config: OpenClawConfig = {
     agents: { entries: { main: {} } },
     plugins: { entries: { codex: { enabled: true, config: pluginConfig } } },
@@ -29,11 +32,13 @@ function registerServices(pluginConfig: Record<string, unknown>) {
       }),
       registerService,
       registerAgentHarness,
+      registerRuntimeLifecycle,
     }),
   );
   return {
     services: registerService.mock.calls.map(([service]) => service),
     harness: registerAgentHarness.mock.calls[0]?.[0],
+    lifecycles: registerRuntimeLifecycle.mock.calls.map(([lifecycle]) => lifecycle),
   };
 }
 
@@ -46,6 +51,47 @@ function registeredService(id: string, stoppable = true) {
 }
 
 describe("Codex plugin services", () => {
+  afterEach(() => {
+    getSharedCodexAppServerClientState().liveClients.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("disposes build-scoped shared app-server clients on plugin retirement", async () => {
+    const closeAndWait = vi
+      .spyOn(CodexAppServerClient.prototype, "closeAndWait")
+      .mockImplementation(async function (this: CodexAppServerClient) {
+        getSharedCodexAppServerClientState().liveClients.delete(this);
+        return { exited: true, cleanup: "closed" };
+      });
+    const client = Object.create(CodexAppServerClient.prototype) as CodexAppServerClient;
+    getSharedCodexAppServerClientState().liveClients.add(client);
+    const { lifecycles } = registerServices({});
+    const lifecycle = lifecycles.find((entry) => entry.id === "codex-app-server-clients");
+    expect(lifecycle).toBeDefined();
+
+    await lifecycle?.cleanup({ reason: "reset", sessionKey: "agent:main:main" });
+    await lifecycle?.cleanup({ reason: "delete", sessionKey: "agent:main:main" });
+    expect(closeAndWait).not.toHaveBeenCalled();
+
+    await lifecycle?.cleanup({ reason: "restart" });
+    expect(closeAndWait).toHaveBeenCalledOnce();
+    expect(getSharedCodexAppServerClientState().liveClients.size).toBe(0);
+  });
+
+  it("fails plugin retirement when a retired app-server child does not exit", async () => {
+    vi.spyOn(CodexAppServerClient.prototype, "closeAndWait").mockResolvedValue({
+      exited: false,
+      cleanup: "uncertain",
+    });
+    const client = Object.create(CodexAppServerClient.prototype) as CodexAppServerClient;
+    getSharedCodexAppServerClientState().liveClients.add(client);
+    const { lifecycles } = registerServices({});
+    const lifecycle = lifecycles.find((entry) => entry.id === "codex-app-server-clients");
+    expect(lifecycle).toBeDefined();
+
+    await expect(lifecycle?.cleanup({ reason: "restart" })).rejects.toThrow(/did not exit/i);
+  });
+
   it("registers the worker placement contract before runtime config is prepared", () => {
     const { configVersion } = provisionWorker();
     try {

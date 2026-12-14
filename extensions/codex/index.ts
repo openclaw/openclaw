@@ -219,6 +219,21 @@ export default definePluginEntry({
       start: () => (sessionCatalogEnabled ? sessionCatalogControlFactory.start() : undefined),
       stop: () => sessionCatalogControlFactory.stop(),
     });
+    api.registerRuntimeLifecycle({
+      id: "codex-app-server-clients",
+      description: "Closes this Codex build's shared app-server clients when the plugin retires.",
+      cleanup: async ({ reason }) => {
+        if (reason === "reset" || reason === "delete") {
+          return;
+        }
+        const { disposeSharedCodexAppServerClients } =
+          await import("./src/app-server/shared-client.js");
+        const results = await disposeSharedCodexAppServerClients();
+        if (results.some((result) => !result.exited)) {
+          throw new Error("Codex app-server child did not exit before plugin retirement completed");
+        }
+      },
+    });
     if (sessionCatalogEnabled) {
       registerCodexSessionCatalog({
         api,

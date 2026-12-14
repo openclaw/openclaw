@@ -89,6 +89,7 @@ import {
   type CodexAppServerClientProcessIdentity,
 } from "./spawn-identity.js";
 import { CodexAdoptedThreadActiveError } from "./thread-lifecycle-errors.js";
+import type { CodexAppServerCloseResult } from "./transport.js";
 
 export {
   clearSharedCodexAppServerClientIfCurrentAndUnclaimed,
@@ -988,9 +989,9 @@ export async function clearSharedCodexAppServerClientIfCurrentAndWait(
   return true;
 }
 
-export async function clearSharedCodexAppServerClientAndWait(
+export async function disposeSharedCodexAppServerClients(
   options?: Parameters<CodexAppServerClient["closeAndWait"]>[0],
-): Promise<void> {
+): Promise<CodexAppServerCloseResult[]> {
   const state = getSharedCodexAppServerClientState();
   const lifetime = state.startup;
   lifetime.controller.abort();
@@ -1003,8 +1004,9 @@ export async function clearSharedCodexAppServerClientAndWait(
     while (lifetime.pending.size > 0) {
       await Promise.allSettled(lifetime.pending);
     }
-    await closing;
+    const results = await closing;
     await nativeHookRelayUnregisterQueue.flush();
+    return results;
   } finally {
     if (state.startup === lifetime) {
       state.startup = createCodexAppServerStartupLifetime();
@@ -1012,8 +1014,14 @@ export async function clearSharedCodexAppServerClientAndWait(
   }
 }
 
+export async function clearSharedCodexAppServerClientAndWait(
+  options?: Parameters<CodexAppServerClient["closeAndWait"]>[0],
+): Promise<void> {
+  await disposeSharedCodexAppServerClients(options);
+}
+
 resolveGlobalSingleton(
   codexBuildSymbol("openclaw.codexAppServerClientDisposer"),
-  () => clearSharedCodexAppServerClientAndWait,
+  () => disposeSharedCodexAppServerClients,
   (dispose) => dispose(),
 );
