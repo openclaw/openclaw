@@ -26,13 +26,15 @@ import {
   discoverDatabases,
   expectedVersion,
   floorRaisingDatabases,
-  hasLegacySessionSources,
   isUpgradeRestorePath,
   outdatedDatabases,
   stateUpgradeRefusal,
   type DatabaseTarget,
 } from "./state-upgrade-databases.js";
-import { hasStartupLegacyStateSources } from "./state-upgrade-legacy.js";
+import {
+  hasStartupLegacyStateSources,
+  hasStartupSessionImportSources,
+} from "./state-upgrade-legacy.js";
 import {
   beginStateUpgradeRestore,
   pruneGenerations,
@@ -143,7 +145,7 @@ export async function upgradeStateDirectory(params: {
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
-      discoverDatabases(stateDir, snapshot.config, env, "startup"),
+      discoverDatabases(stateDir, snapshot.config, env),
     ),
   );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
@@ -654,7 +656,7 @@ export async function upgradeStateDirectory(params: {
                   if (
                     (postSessionPluginMigration &&
                       postSessionPluginMigration.step.requiredness !== "not-required") ||
-                    (await hasLegacySessionSources(stateDir, mandatoryConfig, env))
+                    (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env))
                   ) {
                     const { noteSessionTranscriptHealth } =
                       await import("../commands/doctor-session-transcripts.js");

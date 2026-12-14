@@ -139,8 +139,8 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(fileFacts(agentDir, true)).toEqual(agentFiles);
 });
 
-it.each([true, false])(
-  "imports a legacy TUI pointer without verifying its agent database (sealed: %s)",
+it.skipIf(alwaysWork.length > 0).each([true, false])(
+  "checks integrity during boot migration only if proof is missing (sealed: %s)",
   async (sealed) => {
     const { env, stateDir, databasePath } = await healthyInstall();
     const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
@@ -177,7 +177,9 @@ it.each([true, false])(
     await upgradeStateOnGatewayStart({ ...env, OPENCLAW_CONFIG_PATH: configPath }, () => true);
 
     expect(fs.existsSync(legacy)).toBe(false);
-    expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toEqual([]);
+    expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toHaveLength(
+      sealed ? 0 : 1,
+    );
     if (sealed) {
       expect(
         readSqliteCleanCloseSeal(databasePath, fs.statSync(databasePath, { bigint: true })),

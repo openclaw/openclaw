@@ -40,10 +40,7 @@ import {
   detectLegacyDeviceIdentity,
   hasLegacyDeviceIdentityPath,
 } from "../infra/state-migrations.device-identity-repair.js";
-import {
-  detectLegacyExecApprovals,
-  detectStartupLegacyExecApprovals,
-} from "../infra/state-migrations.exec-approvals.js";
+import { detectLegacyExecApprovals } from "../infra/state-migrations.exec-approvals.js";
 import { resolveLegacyStateMigrationOwner } from "../infra/state-migrations.legacy-owner.js";
 import { inspectLegacyAgentDir } from "../infra/state-migrations.legacy-sessions.js";
 import { detectLegacyManagedOutgoingImages } from "../infra/state-migrations.managed-outgoing-images.js";
@@ -130,7 +127,6 @@ export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  purpose: "startup" | "preflight" = "preflight",
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
@@ -251,22 +247,20 @@ export async function discoverDatabases(
     return inventory;
   }
 
-  const legacySources = await inspectLegacyStateSources(stateDir, config, env, inventory, purpose);
+  const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
   return {
     ...inventory,
-    targets:
-      legacySources === "present" ? targets : targets.filter((target) => target.version !== 0),
-    legacySources: legacySources !== "absent",
+    targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
+    legacySources,
   };
 }
 
-export async function inspectLegacyStateSources(
+export async function hasLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   { targets, registeredAgents }: StateUpgradeInventory,
-  purpose: "startup" | "preflight",
-): Promise<"present" | "absent" | "inspection-failed"> {
+): Promise<boolean> {
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
   if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
@@ -290,10 +284,7 @@ export async function inspectLegacyStateSources(
       detectLegacyApnsRegistrations(doctorSources).hasLegacy ||
       detectLegacyDeviceAuth(doctorSources).hasLegacy ||
       detectLegacyDeviceIdentity({ stateDir }).sources.some(hasLegacyDeviceIdentityPath) ||
-      (purpose === "startup"
-        ? await detectStartupLegacyExecApprovals(doctorSources)
-        : detectLegacyExecApprovals(doctorSources)
-      ).hasLegacy ||
+      detectLegacyExecApprovals(doctorSources).hasLegacy ||
       detectLegacyMcpOAuthStores(doctorSources).hasLegacy ||
       detectLegacyManagedOutgoingImages(doctorSources).hasLegacy ||
       detectLegacyWebPush(doctorSources).hasLegacy ||
@@ -330,7 +321,17 @@ export async function inspectLegacyStateSources(
     throw error;
   });
 
-  hasLegacySource ||= await hasLegacySessionSources(stateDir, config, env);
+  if (!hasLegacySource) {
+    const sessionStores = [
+      ...resolveConfiguredSessionStoreTargets(config, env).map((target) => target.storePath),
+      ...(await resolveAgentSessionDirs(stateDir)).map((dir) => path.join(dir, "sessions.json")),
+    ];
+    hasLegacySource = sessionStores.some(
+      (storePath) =>
+        listExistingRetiredStateFiles([storePath]).length > 0 ||
+        listUnreferencedJsonlFiles(storePath, []).length > 0,
+    );
+  }
   if (!hasLegacySource) {
     const authSources = resolveSharedAuthMigrationSources(config, env);
     hasLegacySource =
@@ -391,9 +392,6 @@ export async function inspectLegacyStateSources(
         { agentDatabases: true },
       );
       if (inspection.status === "failed") {
-        if (purpose === "startup") {
-          return "inspection-failed";
-        }
         throw new Error(inspection.warning);
       }
       if (inspection.status === "payload") {
@@ -402,23 +400,7 @@ export async function inspectLegacyStateSources(
       }
     }
   }
-  return hasLegacySource ? "present" : "absent";
-}
-
-export async function hasLegacySessionSources(
-  stateDir: string,
-  config: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-): Promise<boolean> {
-  const sessionStores = [
-    ...resolveConfiguredSessionStoreTargets(config, env).map((target) => target.storePath),
-    ...(await resolveAgentSessionDirs(stateDir)).map((dir) => path.join(dir, "sessions.json")),
-  ];
-  return sessionStores.some(
-    (storePath) =>
-      listExistingRetiredStateFiles([storePath]).length > 0 ||
-      listUnreferencedJsonlFiles(storePath, []).length > 0,
-  );
+  return hasLegacySource;
 }
 
 export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>
