@@ -85,7 +85,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   }
   const state = await containerState(engine, pending?.id ?? entry.containerName, { strict: true });
   params.assertCurrent();
-  if (!state.exists) {
+  if (!state.exists && pending?.phase !== "recovered") {
     return {
       containerName: entry.containerName,
       engine: engine.displayName,

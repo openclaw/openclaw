@@ -22,10 +22,10 @@ let backendCalls = 0;
 const unusedCommand = async () => {
   throw new Error("This fixture never executes a sandbox command");
 };
-const restoreBackend = registerSandboxBackend("docker", async (params) => {
+const restoreBackend = registerSandboxBackend("sdk-owner-proof", async (params) => {
   backendCalls++;
   return {
-    id: "docker",
+    id: "sdk-owner-proof",
     runtimeId: `synthetic-${params.sessionKey}`,
     runtimeLabel: "synthetic SDK owner proof",
     workdir: "/workspace",
@@ -36,6 +36,7 @@ const restoreBackend = registerSandboxBackend("docker", async (params) => {
 const runtime = createPluginRuntime();
 function makeConfig(mode: "all" | "off"): OpenClawConfig {
   const sandbox = {
+    backend: "sdk-owner-proof",
     mode,
     scope: "session",
     workspaceAccess: "rw",

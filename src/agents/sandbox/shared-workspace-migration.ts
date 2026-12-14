@@ -1,3 +1,4 @@
+import net from "node:net";
 import path from "node:path";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -37,6 +38,27 @@ import {
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
+
+async function absentDockerSocket(detail: string, signal: AbortSignal): Promise<boolean> {
+  const endpoint =
+    /^Cannot connect to the Docker daemon at (unix:\/\/\/[^\n]+)\. Is the docker daemon running\?$/u.exec(
+      detail,
+    )?.[1];
+  if (!endpoint) {
+    return false;
+  }
+  return await new Promise<boolean>((resolve) => {
+    const socket = net.createConnection({ path: endpoint.slice("unix://".length), signal });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      socket.destroy();
+      resolve(error.code === "ENOENT" || error.code === "ECONNREFUSED");
+    });
+  });
+}
 
 function intentionalWorkspaceSource(runtime: SharedWorkspaceRuntime, config?: OpenClawConfig) {
   if (!config || !runtime.entry.workspaceDir) {
@@ -200,9 +222,10 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       if (
         cause instanceof SandboxContainerEngineNotFoundError ||
         (!/permission denied|access denied|unauthorized|forbidden/iu.test(detail) &&
-          /(?:dial|connect|socket)[^\n]*(?:no such file or directory|connection refused)/iu.test(
+          (/(?:dial|connect|socket)[^\n]*(?:no such file or directory|connection refused)/iu.test(
             detail,
-          ))
+          ) ||
+            (await absentDockerSocket(detail, signal))))
       ) {
         return undefined;
       }

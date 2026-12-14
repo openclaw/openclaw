@@ -214,6 +214,9 @@ it("restores a runtime paused by a cancelled recovery", async () => {
 it("captures tmpfs through the trusted helper only after pausing the target", async () => {
   archiveExit.code = 0;
   const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  if (!initial.exists) {
+    throw new Error("Missing recovery fixture runtime");
+  }
   vi.mocked(containerState).mockResolvedValue({ ...initial, running: true, readOnlyRoot: false });
   const events: string[] = [];
   vi.mocked(startSharedWorkspaceRecoveryHelper).mockImplementationOnce(async () => {
@@ -289,6 +292,9 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
 
 it("retains a stopped writable root until trusted capture is possible", async () => {
   const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  if (!initial.exists) {
+    throw new Error("Missing recovery fixture runtime");
+  }
   vi.mocked(containerState).mockResolvedValue({ ...initial, readOnlyRoot: false });
   const remove = vi.fn();
   await expect(
@@ -362,6 +368,7 @@ it("resumes the runtime when admission is cancelled during archive validation", 
   const controller = new AbortController();
   const remove = vi.fn();
   const resume = vi.fn(async () => {});
+  // oxlint-disable-next-line typescript/unbound-method -- The spy invokes the saved method with its Parser receiver.
   const original = Parser.prototype.next;
   const next = vi.spyOn(Parser.prototype, "next").mockImplementation(function (this: Parser) {
     const event = original.call(this);

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -397,6 +398,33 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
+it("does not mistake a reachable Docker socket for an absent daemon", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  config.agents!.defaults!.sandbox!.backend = "ssh";
+  const socketPath = path.join(state.root, "engine.sock");
+  const server = net.createServer((socket) => socket.destroy());
+  await new Promise<void>((resolve) => {
+    server.listen(socketPath, resolve);
+  });
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "docker" && args[0] === "info") {
+      throw new Error(
+        `Cannot connect to the Docker daemon at unix://${socketPath}. Is the docker daemon running?`,
+      );
+    }
+    return await execute(engine, args, options);
+  });
+  try {
+    await expect(prepare()).rejects.toThrow("Cannot inspect a selected sandbox engine");
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
 it("preserves the configured read-only agent workspace bind of its own legacy runtime", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
@@ -503,7 +531,7 @@ it.each(["permission denied", "unauthorized", "unexpected engine failure"])(
   },
 );
 
-it.each(["missing-command", "missing-socket"])(
+it.each(["missing-command", "missing-socket", "docker-27"])(
   "allows admission when the optional Docker endpoint is %s",
   async (reason) => {
     using owner = acquireSandboxGatewayOwner(state.root);
@@ -515,7 +543,11 @@ it.each(["missing-command", "missing-socket"])(
       if (engine.id === "docker" && args[0] === "info") {
         throw reason === "missing-command"
           ? new SandboxContainerEngineNotFoundError(engine, new Error("ENOENT"))
-          : new Error("dial unix /tmp/absent.sock: connect: no such file or directory");
+          : new Error(
+              reason === "docker-27"
+                ? `Cannot connect to the Docker daemon at unix://${path.join(state.root, "absent.sock")}. Is the docker daemon running?`
+                : "dial unix /tmp/absent.sock: connect: no such file or directory",
+            );
       }
       return await execute(engine, args, options);
     });
@@ -902,6 +934,33 @@ it("settles a pending recovery after the operator removes the original generatio
   expect((await readRegistry()).entries).toEqual([]);
   expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+});
+
+it("revalidates recovered archives before named cleanup of an absent generation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+    async ({ migration, recovered, remove }) => {
+      await recovered({ ...migration, phase: "recovered", files: [] });
+      await remove();
+      throw new Error("receipt publication interrupted");
+    },
+  );
+  await expect(prepare()).rejects.toThrow("receipt publication interrupted");
+  expect(legacyExists).toBe(false);
+  vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValue(
+    new Error("archive verification failed"),
+  );
+  const recovery = await prepareLegacySharedWorkspaceRecreation({
+    containerName: "legacy-shared",
+    browser: false,
+    assertCurrent: owner.assertCurrent,
+  });
+  expect(recovery?.id).toBe(legacyId);
+  await expect(recovery!.run()).rejects.toThrow("archive verification failed");
+  expect((await readRegistry()).entries).toHaveLength(1);
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
 });
 
 it("retains a pending recovery when the original generation was renamed", async () => {
