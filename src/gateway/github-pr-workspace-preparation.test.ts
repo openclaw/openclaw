@@ -18,6 +18,12 @@ import {
   overrideCommands,
 } from "./github-publication.test-support.js";
 
+vi.mock("../agents/sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/sandbox/container-engine.js")>()),
+  execContainer: (await import("../agents/sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
+
 describe("existing PR preparation through the registered agent action", () => {
   installGitHubPublicationTestHarness({
     creatorEmail: "publication-guest@example.test",

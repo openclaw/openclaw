@@ -2539,9 +2539,10 @@ const reviewedOperations = new Map([
           "insertSandboxRegistryRowIfMissingInDatabase",
           "readRegistryRows",
           "readSandboxRegistryRowInDatabase",
+          "readSharedWorkspaceMigrationsInDatabase",
         ],
         evidence:
-          "Registry mutations, including reservation and removal-intent selection, run only through sandboxRegistryOperations in registry-write.worker.ts; insertIfMissing delegates to registry-import.worker.ts. Read helpers run through openclaw-state-read-handlers.ts in the read worker. Synchronous sandbox effect checks consume registry-currentness.ts facts maintained by committed receipts.",
+          "Registry mutations, including reservation and removal-intent selection, run only through sandboxRegistryOperations in registry-write.worker.ts; insertIfMissing delegates to registry-import.worker.ts. Read helpers, including readSharedWorkspaceMigrationsInDatabase via sandboxRegistry.workspaceMigrations, run through openclaw-state-read-handlers.ts in the read worker. Synchronous sandbox effect checks consume registry-currentness.ts facts maintained by committed receipts.",
       },
     ],
   ],

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { onTestFinished, beforeEach, describe, expect, it } from "vitest";
+import { onTestFinished, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -23,6 +23,12 @@ import {
   normalizeWebchatReplyMediaPathsForDisplay,
 } from "./chat-reply-media.js";
 import { seedWebchatReplyMediaScope } from "./chat-reply-media.test-support.js";
+
+vi.mock("../../agents/sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/container-engine.js")>()),
+  execContainer: (await import("../../agents/sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
 
 const TEST_SESSION_KEY = "agent:main:webchat:direct:user";
 

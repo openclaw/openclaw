@@ -136,7 +136,10 @@ export async function hasSandboxPersistentExecCustody(params: {
   containerId?: string;
 }): Promise<boolean> {
   const store = createSandboxPersistentExecStore();
-  const records = await store.list(params);
+  const records = await store.list({
+    containerName: params.containerName,
+    containerId: params.containerId,
+  });
   return (
     records.length > 0 ||
     [...active.values()].some(

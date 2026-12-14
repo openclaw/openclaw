@@ -517,25 +517,46 @@ function readSandboxRegistryRowInDatabase(
 
 const SHARED_WORKSPACE_MIGRATION_KIND = "sandbox-shared-workspace-v1";
 
-function parseSharedWorkspaceMigration(raw: string): SharedWorkspaceMigration {
-  const value: unknown = JSON.parse(raw);
+function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMigration {
   if (
     !isRecord(value) ||
     typeof value.key !== "string" ||
-    !["pending", "recovered", "completed"].includes(String(value.phase)) ||
+    (value.phase !== "pending" && value.phase !== "recovered" && value.phase !== "completed") ||
     typeof value.rootDir !== "string" ||
-    !["container", "browser"].includes(String(value.kind)) ||
+    (value.kind !== "container" && value.kind !== "browser") ||
     typeof value.containerName !== "string" ||
     typeof value.createdAtMs !== "number" ||
     typeof value.id !== "string" ||
     !/^[a-f0-9]{64}$/u.test(value.id) ||
-    !["docker", "podman"].includes(String(value.engineId)) ||
+    (value.engineId !== "docker" && value.engineId !== "podman") ||
     typeof value.recoveryDirectory !== "string" ||
-    !Array.isArray(value.files)
+    !Array.isArray(value.files) ||
+    !value.files.every(
+      (file: unknown) =>
+        isRecord(file) &&
+        typeof file.path === "string" &&
+        typeof file.bytes === "number" &&
+        typeof file.sha256 === "string",
+    ) ||
+    (value.engineTarget !== undefined &&
+      (!isRecord(value.engineTarget) ||
+        typeof value.engineTarget.key !== "string" ||
+        !Array.isArray(value.engineTarget.globalArgs) ||
+        !value.engineTarget.globalArgs.every((arg: unknown) => typeof arg === "string"))) ||
+    (value.engineStore !== undefined && typeof value.engineStore !== "string") ||
+    (value.pausedByMigration !== undefined && typeof value.pausedByMigration !== "boolean")
   ) {
+    return false;
+  }
+  return true;
+}
+
+function parseSharedWorkspaceMigration(raw: string): SharedWorkspaceMigration {
+  const value: unknown = JSON.parse(raw);
+  if (!isSharedWorkspaceMigration(value)) {
     throw new Error("Invalid shared workspace migration receipt; recovery retained");
   }
-  return value as SharedWorkspaceMigration;
+  return value;
 }
 
 export function writeSharedWorkspaceMigrationInDatabase(
@@ -596,21 +617,28 @@ export function writeSharedWorkspaceMigrationInDatabase(
   return migration;
 }
 
+function readSharedWorkspaceMigrationsInDatabase(
+  db: EngineConnection,
+  rootDir?: string,
+): SharedWorkspaceMigration[] {
+  return executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
+      .selectFrom("migration_sources")
+      .select("report_json")
+      .where("migration_kind", "=", SHARED_WORKSPACE_MIGRATION_KIND)
+      .$if(rootDir !== undefined, (query) => query.where("source_path", "=", rootDir!))
+      .where("status", "!=", "completed"),
+  ).rows.map((row) => parseSharedWorkspaceMigration(row.report_json));
+}
+
 export const sandboxRegistryReadOperations = {
   "sandboxRegistry.workspaceMigrations": (
     { rootDir }: { rootDir?: string },
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.workspaceMigrations" as const,
-    migrations: executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
-        .selectFrom("migration_sources")
-        .select("report_json")
-        .where("migration_kind", "=", SHARED_WORKSPACE_MIGRATION_KIND)
-        .$if(rootDir !== undefined, (query) => query.where("source_path", "=", rootDir!))
-        .where("status", "!=", "completed"),
-    ).rows.map((row) => parseSharedWorkspaceMigration(row.report_json)),
+    migrations: readSharedWorkspaceMigrationsInDatabase(db, rootDir),
   }),
   "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.list" as const,

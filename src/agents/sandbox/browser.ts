@@ -57,6 +57,7 @@ import {
   issueNoVncObserverToken,
 } from "./novnc-auth.js";
 import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
+import type { SandboxBrowserRegistryEntry } from "./registry.types.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import { validateNetworkMode } from "./validate-sandbox-security.js";
@@ -347,9 +348,8 @@ async function ensureSandboxBrowserContainer(
     }
   }
 
-  const registryEntry = {
+  const registryEntry: Omit<SandboxBrowserRegistryEntry, "cdpPort"> = {
     containerName,
-    workspaceLayoutVersion: undefined as 1 | undefined,
     sessionKey: params.scopeKey,
     workspaceDir: params.workspaceDir,
     createdAtMs: now,

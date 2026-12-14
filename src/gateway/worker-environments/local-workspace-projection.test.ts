@@ -89,6 +89,12 @@ import {
 } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 
+vi.mock("../../agents/sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/container-engine.js")>()),
+  execContainer: (await import("../../agents/sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
+
 const checkpointLog = vi.hoisted(() => vi.fn<(message: string) => void>());
 // mock-isolation: capture checkpoint diagnostics before imports create the owner logger.
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {

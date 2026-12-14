@@ -9,6 +9,12 @@ import { createConfig as createCustodyConfig } from "./sandbox/context-custody.t
 import { resolveSandboxContext } from "./sandbox/context.js";
 import { resolveSubagentSessionAttachmentRootDir } from "./subagents/subagent-attachment-paths.js";
 
+vi.mock("./sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sandbox/container-engine.js")>()),
+  execContainer: (await import("./sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
+
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("isolates a session attachment projection from sibling agent-scoped sessions", async () => {

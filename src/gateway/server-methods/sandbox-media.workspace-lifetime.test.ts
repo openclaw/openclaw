@@ -21,6 +21,12 @@ import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-ident
 import * as workerAuthority from "../../infra/worker-mutation-authority.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
+vi.mock("../../agents/sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/container-engine.js")>()),
+  execContainer: (await import("../../agents/sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
+
 const initializeRepository = useManagedWorktreeTestRepository();
 afterEach(() => vi.restoreAllMocks());
 
