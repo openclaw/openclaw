@@ -38,6 +38,7 @@ const loadTalkAgentExecution = createLazyRuntimeModule(async () => {
     runtime,
     { withTalkConsultPublishedRuntime },
     { createAgentRunMediaCustody, resolveAgentRunMediaRequesterContext },
+    { isIncognitoAgentRun },
   ] = await Promise.all([
     import("../../agents/agent-command.js"),
     import("../../agents/admitted-run-context.js"),
@@ -45,10 +46,12 @@ const loadTalkAgentExecution = createLazyRuntimeModule(async () => {
     import("../../runtime.js"),
     import("./client-agent-runtime-dispatch.js"),
     import("../agent-turn/agent-run-media.js"),
+    import("../agent-turn/agent-run-diagnostics.js"),
   ]);
   return {
     agentCommandFromGatewayIngress: agentCommand.agentCommandFromGatewayIngress,
     createAgentRunMediaCustody,
+    isIncognitoAgentRun,
     resolveAgentRunMediaRequesterContext,
     attachAgentCommandAdmissionFacts: admissionFacts.attachAgentCommandAdmissionFacts,
     closeAdmittedRunDelegatedAuthority: admission.closeAdmittedRunDelegatedAuthority,
@@ -282,7 +285,10 @@ export function createTalkClientAgentRuntime(params: {
             };
             const media = await execution.createAgentRunMediaCustody({
               options: commandOptions,
-              incognito: false,
+              incognito: execution.isIncognitoAgentRun(
+                sessionKey,
+                params.getPreparedSessionEntry?.()?.incognito,
+              ),
               session: {
                 agentId,
                 cfg: config,

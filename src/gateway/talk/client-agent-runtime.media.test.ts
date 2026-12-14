@@ -12,15 +12,20 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
+  appendTranscriptMessage,
   appendTranscriptMessageSync,
+  loadTranscriptEvents,
   loadTranscriptEventsSync,
   publishTranscriptUpdate,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
 import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
@@ -102,12 +107,15 @@ async function runMediaOnlyTalkConsult(
     caption?: string;
     abortSignal?: AbortSignal;
     inspectedImageUrls?: string[];
+    incognitoEntry?: true;
+    store?: string;
   } = {},
 ) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: { workspace: state.workspaceDir } } },
     plugins: { enabled: false },
     ...(caller.tools ? { tools: caller.tools } : {}),
+    ...(caller.store ? { session: { store: caller.store } } : {}),
   };
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
@@ -117,7 +125,15 @@ async function runMediaOnlyTalkConsult(
   const runId = "talk-realtime-relay-consult-media";
   const { storePath } = await loadSessionEntryAsync(sessionKey, { agentId });
   const scope = { agentId, sessionId, sessionKey, storePath };
-  const sessionEntry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
+  if (caller.store) {
+    expect(storePath).toBe(caller.store);
+  }
+  const sessionEntry = {
+    sessionId,
+    lifecycleRevision: "initial",
+    updatedAt: 1,
+    ...(caller.incognitoEntry ? { incognito: true as const } : {}),
+  };
   await replaceSessionEntry(scope, sessionEntry);
   expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
 
@@ -192,6 +208,7 @@ async function runMediaOnlyTalkConsult(
   const deliveries = new Map<string, string>();
   const runtime = createTalkClientAgentRuntime({
     config: cfg,
+    getPreparedSessionEntry: () => sessionEntry,
     onChatMediaDelivered: (deliveredRunId, delivery) => deliveries.set(deliveredRunId, delivery),
   });
   const result = await runtime.runEmbeddedAgent({
@@ -224,28 +241,50 @@ async function runMediaOnlyTalkConsult(
   };
 }
 
-it("delivers a media-only Talk consult answer to the chat as a managed image", () =>
-  withOpenClawTestState({ label: "talk-consult-media" }, async (state) => {
+it.each(["default", "custom"] as const)(
+  "delivers a media-only Talk consult answer to the chat as a managed image (%s store)",
+  (store) =>
+    withOpenClawTestState({ label: "talk-consult-media" }, async (state) => {
+      const imagePath = path.join(state.workspaceDir, "chart.png");
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+
+      const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+        state,
+        [{ path: imagePath }],
+        store === "custom" ? { store: path.join(state.stateDir, "custom-talk.sqlite") } : {},
+      );
+
+      expect(displayContent).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "image",
+            url: expect.stringContaining("/api/chat/media/outgoing/"),
+          }),
+        ]),
+      );
+      expect(JSON.stringify(displayContent)).not.toContain("MEDIA:");
+      expect(managedImages).toHaveLength(1);
+      expect(chatMediaDelivery).toBe("complete");
+    }),
+);
+
+it("speaks the caption of a Talk reply on a chat marked incognito and leaves its image out of the chat", () =>
+  withOpenClawTestState({ label: "talk-consult-media-incognito-entry" }, async (state) => {
     const imagePath = path.join(state.workspaceDir, "chart.png");
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
 
-    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
-      state,
-      [{ path: imagePath }],
-    );
+    const { result, chatMediaDelivery, displayContent, managedImages } =
+      await runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
+        caption: "Here is the chart.",
+        incognitoEntry: true,
+      });
 
-    expect(displayContent).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "image",
-          url: expect.stringContaining("/api/chat/media/outgoing/"),
-        }),
-      ]),
-    );
-    expect(JSON.stringify(displayContent)).not.toContain("MEDIA:");
-    expect(managedImages).toHaveLength(1);
-    expect(chatMediaDelivery).toBe("complete");
+    expect(result.payloads?.[0]?.text).toBe("Here is the chart.");
+    expect(chatMediaDelivery).toBeUndefined();
+    expect(displayContent).toBeUndefined();
+    expect(managedImages).toEqual([]);
   }));
 
 it("does not report chat media delivery when the attachment fails", () =>
@@ -365,6 +404,101 @@ it("keeps a captioned Talk reply when the managed media record cannot be written
     ]);
     expect(JSON.stringify(displayContent)).not.toContain("/api/chat/media/outgoing/");
     expect(managedImages).toEqual([]);
+  }));
+
+it("speaks the caption of an incognito Talk reply and leaves its image out of the chat", () =>
+  withOpenClawTestState({ label: "talk-consult-media-incognito" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    const agentId = "main";
+    const actorAuthority = { assertCurrent() {}, authorize() {} };
+    const owner = memorySessionActorOwners.get({
+      agentId,
+      path: resolveIncognitoOpenClawAgentSqlitePath({ agentId, env: state.env }),
+    });
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+      plugins: { enabled: false },
+      session: { store: owner.path },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:dashboard:incognito-talk-media";
+    const sessionId = "talk-media-incognito";
+    const runId = "talk-realtime-relay-consult-incognito";
+    const scope = { agentId, sessionId, sessionKey, storePath: owner.path };
+    const actor = await owner.acquire(
+      { database: owner.identity, sessionKey },
+      { assertCurrent() {}, assertReadable() {} },
+    );
+    const sessionEntry = {
+      sessionId,
+      incognito: true as const,
+      lifecycleRevision: "initial",
+      updatedAt: Date.now(),
+    };
+    try {
+      await actor.storage!.mutate(
+        { type: "session.entry.create", input: { entry: sessionEntry } },
+        actorAuthority,
+      );
+      const caption = "Here is the chart.";
+      model.run.mockImplementationOnce(async (options) => {
+        const message = runAgentHarnessBeforeMessageWriteHook({
+          message: attachSessionTranscriptRunId(
+            makeAgentAssistantMessage({
+              content: [{ type: "text", text: `${caption}\nMEDIA:${imagePath}` }],
+            }),
+            runId,
+          ),
+          prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
+        });
+        assert(message, "Expected the consult final message");
+        await appendTranscriptMessage(scope, { eventId: "final", message });
+        const payloads = [{ text: caption, mediaUrls: [imagePath] }];
+        await options.beforeTerminalDelivery?.({
+          payloads,
+          sessionId,
+          lifecycleRevision: sessionEntry.lifecycleRevision,
+          storePath: owner.path,
+        });
+        return { payloads, meta: { durationMs: 0, terminalReply: { disposition: "visible" } } };
+      });
+      const deliveries = new Map<string, string>();
+      await runWithSessionActorStorage(
+        { actor, authority: actorAuthority, agentId, path: owner.path },
+        async () => {
+          const runtime = createTalkClientAgentRuntime({
+            config: cfg,
+            getPreparedSessionEntry: () => sessionEntry,
+            onChatMediaDelivered: (deliveredRunId, delivery) =>
+              deliveries.set(deliveredRunId, delivery),
+          });
+          const result = await runtime.runEmbeddedAgent({
+            runId,
+            sessionId,
+            sessionKey,
+            agentId,
+            sessionTarget: scope,
+            workspaceDir: state.workspaceDir,
+            prompt: "Show me the chart here in the app",
+            messageProvider: "webchat",
+            timeoutMs: 5_000,
+          });
+
+          expect(model.run).toHaveBeenCalledOnce();
+          expect(result.payloads?.[0]?.text).toBe(caption);
+          expect(deliveries.get(runId)).toBeUndefined();
+          const events = await loadTranscriptEvents(scope);
+          expect(JSON.stringify(events)).not.toContain("/api/chat/media/outgoing/");
+        },
+      );
+      expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
+    } finally {
+      await actor.release();
+      memorySessionActorOwners.closeDatabase(owner);
+    }
   }));
 
 it("keeps the attachment whose ownership committed when a later ownership write fails", () =>
