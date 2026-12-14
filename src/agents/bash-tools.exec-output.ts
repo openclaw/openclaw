@@ -44,7 +44,7 @@ export type ExecProcessOutcome =
 
 export const EXEC_NO_OUTPUT_PLACEHOLDER = "(no output)";
 export const EXEC_MANUAL_COLLECTION_FOLLOW_UP =
-  "Nothing delivers its result after this turn; if you need it, collect it with process poll before finishing.";
+  "Automatic completion wake is unavailable after ending this turn. If the task needs this result, use poll with a timeout to collect it before ending the turn, unless another continuation is already arranged.";
 const RUN_WAITS_FOR_EXIT_FOLLOW_UP =
   "If you finish before it exits, this run waits for it and gives you its result.";
 export const MAX_EXEC_YIELD_MS = 120_000;
@@ -88,7 +88,7 @@ export function deliversExecResult(session: ExitWakeFacts): boolean {
 export function buildBackgroundExecFollowUp(
   session: ExitWakeFacts,
   requestedYieldMs: number | undefined,
-  otherRunning: number,
+  otherRunning: string[],
 ): string {
   const exitWake = describeExitWake(session);
   return [
@@ -98,8 +98,7 @@ export function buildBackgroundExecFollowUp(
       : session.runWaitsForExit
         ? RUN_WAITS_FOR_EXIT_FOLLOW_UP
         : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
-    otherRunning > 0 &&
-      `${otherRunning} other ${otherRunning === 1 ? "command" : "commands"} running here (process list).`,
+    otherRunning.length > 0 && `Also running here: ${otherRunning.join(", ")}.`,
   ]
     .filter(Boolean)
     .join(" ");

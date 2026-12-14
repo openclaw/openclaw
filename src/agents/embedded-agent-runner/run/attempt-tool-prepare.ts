@@ -435,6 +435,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
         oneShotCliRun: attempt.oneShotCliRun,
+        ...(attempt.oneShotCliRun ? { runWaitsForJobs: true as const } : {}),
         toolSearchCatalogRef,
         codeModeSkills,
         installedSkills: params.installedSkills,

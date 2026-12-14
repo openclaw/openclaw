@@ -653,8 +653,7 @@ test("tells a woken conversation to end its wait and names its other running com
       "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now; do not poll it or start it again.",
     );
     const second = runningSession((await exec("second-waiter", waitForRelease(release))).details);
-    expect(second.followUp).toContain("1 other command running here (process list).");
-    expect(second.followUp).not.toContain(first.sessionId);
+    expect(second.followUp).toContain(`Also running here: ${first.sessionId}.`);
     const processTool = createProcessTool({ scopeKey: sessionKey });
     const idlePollText = async (sessionId: string) => {
       const result = await processTool.execute("idle-poll", { action: "poll", sessionId });

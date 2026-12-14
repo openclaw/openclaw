@@ -115,6 +115,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  runWaitsForJobs?: true;
 };
 
 export type PluginCodingToolsOptions = Omit<

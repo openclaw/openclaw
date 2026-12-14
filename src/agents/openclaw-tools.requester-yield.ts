@@ -60,7 +60,6 @@ export function createRequesterYieldCallback(params: {
   requesterAgentId: string;
   requesterTurnRunId?: string;
   processScopeKey?: string;
-  oneShotCliRun?: boolean;
   swarmCollector?: boolean;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
@@ -205,15 +204,13 @@ export function createRequesterYieldCallback(params: {
     return pendingChildren.length > 0 ? { pendingChildren } : false;
   };
   return async (intent, signal) => {
-    if (params.oneShotCliRun) {
-      const { awaitRunJobs } = await import("./bash-tools.process.js");
-      const exitedExecs = await awaitRunJobs(processScopeKey, {
-        signal,
-        watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
-      });
-      if (exitedExecs.length > 0) {
-        return { exitedExecs };
-      }
+    const { awaitRunJobs } = await import("./bash-tools.process.js");
+    const exitedExecs = await awaitRunJobs(processScopeKey, {
+      signal,
+      watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
+    });
+    if (exitedExecs.length > 0) {
+      return { exitedExecs };
     }
     const result = await claimCompletion(intent);
     if (

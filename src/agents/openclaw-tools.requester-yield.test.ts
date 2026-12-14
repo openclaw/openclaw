@@ -610,14 +610,13 @@ describe("requester yield ownership", () => {
     expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
   });
 
-  it("keeps a one-shot run's yield in the turn until its running job exits", async () => {
+  it("keeps a yield in the turn until a job its run waits for exits", async () => {
     const job = backgroundProcess("agent:main:main");
     job.runWaitsForExit = true;
     const onYield = vi.fn();
     const tool = createYieldToolForTurn({
       requesterSessionKey: "agent:main:main",
       processScopeKey: "agent:main:main",
-      oneShotCliRun: true,
       claimYieldCompletion: () => true,
       onYield,
     });

@@ -1,7 +1,7 @@
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import { listRunningSessions } from "./bash-process-registry.js";
+import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import {
   buildBackgroundExecFollowUp,
   type ExecDroppedOutputFacts,
@@ -32,11 +32,10 @@ export function buildExecRunningResult(
   warnings: readonly string[],
 ): AgentToolResult<ExecToolDetails> {
   const { session, startedAt } = run;
-  const otherRunning = session.scopeKey
-    ? listRunningSessions().filter(
-        (other) => other !== session && other.scopeKey === session.scopeKey,
-      ).length
-    : 0;
+  const otherRunning = listActiveProcessSessionReferences({
+    scopeKey: session.scopeKey,
+    exclude: session,
+  }).map((other) => other.sessionId);
   const followUp = buildBackgroundExecFollowUp(session, yieldMs, otherRunning);
   const deadlineAtMs = session.processActivity?.deadlineAtMs;
   const deadline =

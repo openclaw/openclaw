@@ -18,7 +18,6 @@ import {
   deleteSession,
   getFinishedSession,
   getSession,
-  hasDeliveredExit,
   listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
@@ -233,12 +232,13 @@ export function collectFinishedProcess(
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
+      delete finished.runWaitsForExit;
       acknowledgeNotifyOnExitFrom(finished, reader);
     },
   };
 }
 
-/** A run waits for its finite jobs: until one exits, then it collects every unseen exit. */
+/** A run waits for its uncollected finite jobs: until one exits, then it collects every exited one. */
 export async function awaitRunJobs(
   scopeKey: string | undefined,
   params: { signal?: AbortSignal; watchdogAttempt?: SessionControllerWatchdogAttempt } = {},
@@ -249,8 +249,7 @@ export async function awaitRunJobs(
         scopeKey !== undefined &&
         session.scopeKey === scopeKey &&
         session.runWaitsForExit === true &&
-        session.backgrounded &&
-        !hasDeliveredExit(session),
+        session.backgrounded,
     );
   const exited = () => jobs().filter((session) => session.exited && !session.finalizing);
   const running = jobs().filter((session) => !session.exited || session.finalizing);
@@ -261,15 +260,18 @@ export async function awaitRunJobs(
       isCurrent: () => signal?.aborted !== true,
     });
     const aborted = createDeferredCore();
-    signal?.addEventListener("abort", aborted.resolve, { once: true });
+    const onAbort = () => aborted.resolve();
+    signal?.addEventListener("abort", onAbort, { once: true });
     try {
       await Promise.race([aborted.promise, ...running.map(waitForExecSession)]);
     } finally {
-      signal?.removeEventListener("abort", aborted.resolve);
+      signal?.removeEventListener("abort", onAbort);
       wait?.close();
     }
   }
-  return signal?.aborted ? [] : exited().map((session) => collectFinishedProcess(session, session));
+  return signal?.aborted
+    ? []
+    : exited().map((session) => collectFinishedProcess(session, session, {}));
 }
 
 function finishedPollResult(

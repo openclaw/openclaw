@@ -229,9 +229,9 @@ describe("sessions_yield tool", () => {
     const claimYield = vi.fn(() => true);
     const { onYield, tool } = setup({ sessionId: "child-session", claimYield });
     await tool.execute("private-text", { message: 'waitFor: "message"' });
-    expect(claimYield).toHaveBeenLastCalledWith(undefined);
+    expect(claimYield).toHaveBeenLastCalledWith(undefined, undefined);
     await tool.execute("explicit-message", { waitFor: "message" });
-    expect(claimYield).toHaveBeenLastCalledWith({ waitFor: "message" });
+    expect(claimYield).toHaveBeenLastCalledWith({ waitFor: "message" }, undefined);
     const invalid = await tool.execute("invalid-intent", { waitFor: "anything" });
     expect(invalid.details).toMatchObject({ status: "error" });
     expect(claimYield).toHaveBeenCalledTimes(2);
