@@ -207,8 +207,6 @@ struct ChatActivityPill: Equatable, Identifiable {
         case goal
         case progress
         case pullRequest(String)
-        /// Your turn waits for the session creator's approval. A notice, not a control.
-        case approvalWaiting
         /// Someone's suggestion waits for the owner.
         case suggestion(String)
 
@@ -269,7 +267,6 @@ struct ChatActivityInput {
     var goalOperationLabel: String?
     var plan: ChatActivityPlan?
     var pullRequests: OpenClawSessionPullRequestSnapshot?
-    var waitsForCreatorApproval = false
     var suggestions: [OpenClawSessionSuggestion] = []
     var canResolveSuggestions = false
 }
@@ -279,9 +276,6 @@ enum ChatActivityRules {
     /// (ui/src/pages/chat/components/chat-activity-pills.tsx). While an approval waits, only the Goal stays.
     static func pills(_ input: ChatActivityInput) -> [ChatActivityPill] {
         var pills: [ChatActivityPill] = []
-        if input.waitsForCreatorApproval {
-            pills.append(self.approvalWaiting())
-        }
         if let suggestion = input.suggestions.first {
             pills.append(self.suggestion(suggestion, opens: input.canResolveSuggestions))
         }
@@ -333,21 +327,6 @@ enum ChatActivityRules {
         case .usageLimited: String(localized: "Goal usage limit")
         case .budgetLimited: String(localized: "Goal budget reached")
         }
-    }
-
-    /// Your turn is waiting for the session creator (ui/src/pages/chat/session-approval-notice.tsx).
-    static func approvalWaiting() -> ChatActivityPill {
-        let label = String(localized: "Waiting for the session creator’s approval")
-        var pill = ChatActivityPill(
-            kind: .approvalWaiting,
-            symbol: "hourglass",
-            label: label,
-            count: nil,
-            badge: nil,
-            labelTone: .muted,
-            accessibilityLabel: label)
-        pill.isPassive = true
-        return pill
     }
 
     /// The oldest pending suggestion, with who sent it. It opens the decision only for an owner.

@@ -56,24 +56,46 @@ struct ChatSessionParticipationTests {
         #expect(state.pending.map(\.id) == ["late"])
     }
 
-    @Test func `notices lead the pills and open nothing`() {
+    @Test func `a suggestion notice leads the pills and opens nothing`() {
         var input = ChatActivityInput()
-        input.waitsForCreatorApproval = true
         input.suggestions = [OpenClawSessionSuggestion(
             id: "s-1", sessionKey: "s", agentId: "main",
             author: OpenClawSessionPerson(id: "obviyus", label: "obviyus"),
             text: "Rerun it", createdAt: 1, state: "pending")]
         let pills = ChatActivityRules.pills(input)
-        #expect(pills.map(\.kind) == [.approvalWaiting, .suggestion("s-1")])
-        #expect(pills.allSatisfy { $0.isPassive })
-        #expect(pills[1].personInitial == "O")
+        #expect(pills.map(\.kind) == [.suggestion("s-1")])
+        let allPassive = pills.allSatisfy(\.isPassive)
+        #expect(allPassive)
+        #expect(pills[0].personInitial == "O")
     }
 
-    @Test func `the approval notice reads as a status line without a final period`() {
-        let pill = ChatActivityRules.approvalWaiting()
-        #expect(pill.label == "Waiting for the session creator’s approval")
-        #expect(!pill.label.hasSuffix("."))
-        #expect(pill.accessibilityLabel == pill.label)
+    @Test func `waiting for the creator is a narrow strip line without a button`() {
+        let status = OpenClawChatViewModel.participantApprovalStatus()
+        #expect(status.text == "Waiting for the creator’s approval")
+        #expect(!status.text.hasSuffix("."))
+        #expect(status.action == nil)
+        #expect(!status.isWide)
+        #expect(status.systemImage == "hourglass")
+        #expect(status.tone == .info)
+    }
+
+    @Test @MainActor func `the connection outranks waiting for the creator, which comes back after it`() {
+        let now = ContinuousClock.now
+        let strip = OpenClawChatStatusStrip(now: { now }, voiceOverRunning: { false })
+        strip.post(OpenClawChatViewModel.participantApprovalStatus())
+        strip.post(OpenClawChatStatus(
+            id: "connection",
+            priority: OpenClawChatStatusPriority.reconnecting,
+            text: "Reconnecting…",
+            tone: .progress,
+            scope: .app))
+        #expect(strip.current?.id == "connection")
+        strip.clear("connection")
+        #expect(strip.current?.id == OpenClawChatViewModel.participantApprovalStripID)
+        strip.chatDidChange()
+        #expect(strip.current?.id == OpenClawChatViewModel.participantApprovalStripID)
+        strip.clear(OpenClawChatViewModel.participantApprovalStripID)
+        #expect(strip.current == nil)
     }
 
     @Test func `only an owner's suggestion pill opens the decision`() {

@@ -2,8 +2,14 @@ import { safeParseJson } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionStateNotice } from "../../../sessions/session-state-events.kernel.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
-import { normalizeSubagentRunState } from "./subagent-delivery-state.js";
-import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
+import {
+  normalizeSubagentRunState,
+  shouldPreserveSubagentForMaintenance,
+} from "./subagent-delivery-state.js";
+import type {
+  SubagentRunSqliteRow,
+  SubagentRunSqliteWriteRow,
+} from "./subagent-registry.store.row.js";
 import type {
   SubagentRegistryWrite,
   SubagentRegistryWriteReceipt,
@@ -39,7 +45,7 @@ export function isCanonicalSubagentRunRecord(value: unknown): value is Canonical
   );
 }
 
-export function rowToSubagentRunRecord(row: SubagentRunSqliteRow): SubagentRunRecord | null {
+export function rowToSubagentRunRecord(row: SubagentRunSqliteWriteRow): SubagentRunRecord | null {
   const stored = row.payload_json ? safeParseJson(row.payload_json) : undefined;
   const payload =
     isRecord(stored) &&
@@ -92,6 +98,7 @@ export function bindSubagentRunRecord(entry: SubagentRunRecord): SubagentRunSqli
     requester_session_key: normalized.requesterSessionKey,
     requester_store_path: normalized.requesterStorePath ?? null,
     controller_store_path: normalized.controllerStorePath ?? null,
+    maintenance_protected: shouldPreserveSubagentForMaintenance(normalized) ? 1 : 0,
     created_at: normalized.createdAt,
     payload_json: JSON.stringify(
       normalized.completionTarget === "parent" ? { parentCompletion: normalized } : normalized,

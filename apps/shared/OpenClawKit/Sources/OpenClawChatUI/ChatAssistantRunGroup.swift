@@ -193,6 +193,8 @@ extension ChatTranscriptRow {
             let runs = work.messages.map(\.workRunID)
             guard let first = runs.first, let first, runs.allSatisfy({ $0 == first }) else { return nil }
             return first
+        case let .delegatedActivity(activity):
+            return activity.runID
         case .systemNotice, .historyDivider:
             return nil
         }
