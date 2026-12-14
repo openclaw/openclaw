@@ -11,15 +11,18 @@ const written = vi.hoisted(() => ({
   active: undefined as OpenClawConfig | undefined,
 }));
 
-vi.mock("./gateway-approval-broker.js", () => ({
+vi.mock("./gateway-approval-broker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-approval-broker.js")>()),
   createGatewayApprovalBroker: () => broker,
 }));
-vi.mock("../tools/gateway-caller-context.js", () => ({
+vi.mock("../tools/gateway-caller-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../tools/gateway-caller-context.js")>()),
   createAdmittedGatewayToolCallerIdentity: () => undefined,
   withGatewayToolCallerIdentity: async (_identity: unknown, run: () => Promise<unknown>) =>
     await run(),
 }));
-vi.mock("../../config/mutate.js", () => ({
+vi.mock("../../config/mutate.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/mutate.js")>()),
   mutateConfigFileWithRetry: async (params: { mutate: (draft: OpenClawConfig) => void }) => {
     const draft: OpenClawConfig = { agents: { entries: { main: { name: "Main" } } } };
     params.mutate(draft);
@@ -30,7 +33,8 @@ vi.mock("../../config/mutate.js", () => ({
     }, 150);
   },
 }));
-vi.mock("../../config/runtime-snapshot.js", () => ({
+vi.mock("../../config/runtime-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/runtime-snapshot.js")>()),
   readRuntimeConfig: () => written.active ?? { agents: { entries: { main: { name: "Main" } } } },
 }));
 
