@@ -1582,12 +1582,15 @@ suite.define(() => {
               await chat(gateway, runId, "error", { errorMessage: notice, errorDetail: cause });
               const row = page.locator(".chat-run-failure-row");
               const actions = row.locator(".chat-run-failure__action");
+              const actionButton = row.getByRole("button", { name: action, exact: true });
               await row.getByText(title, { exact: true }).waitFor();
-              const liveActions = await actions.allTextContents();
+              await actionButton.waitFor();
+              expect(await actions.allTextContents()).toEqual([action]);
               expect(await gateway.getRequests("chat.send")).toHaveLength(1);
               await page.reload();
               await row.getByText(title, { exact: true }).waitFor();
               await paragraph(page, partial).waitFor();
+              await actionButton.waitFor();
               if (reason === "server_error" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
                 for (const width of [1280, 320]) {
                   const frame = await takeControlUiScreenshotFrame(page, row, [row], {
@@ -1601,7 +1604,6 @@ suite.define(() => {
                 }
                 await page.setViewportSize({ width: 1280, height: 900 });
               }
-              expect(liveActions).toEqual([action]);
               expect(await actions.allTextContents()).toEqual([action]);
               expect(await gateway.getRequests("chat.send")).toHaveLength(0);
               expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
@@ -1611,7 +1613,7 @@ suite.define(() => {
                 return;
               }
               await gateway.deferNext("chat.send");
-              await row.getByRole("button", { name: action, exact: true }).click();
+              await actionButton.click();
               expect(await gateway.waitForRequest("chat.send")).toMatchObject({
                 params: { idempotencyKey: "retry:" + runId },
               });
