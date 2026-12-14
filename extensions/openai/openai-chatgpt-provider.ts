@@ -20,6 +20,7 @@ import {
   uniqueValues,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  canonicalizeCodexResponsesBaseUrl,
   isOpenAIApiBaseUrl,
   isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
@@ -522,7 +523,12 @@ export function buildOpenAICodexProviderHooks(): Required<
       // partial compat. Supply the provider defaults before the row's fields.
       const id = normalizeLowercaseStringOrEmpty(model.id);
       const defaults = OPENAI_MANIFEST_MODELS.find((entry) => entry.id === id)?.compat;
-      return defaults ? { ...model, compat: { ...defaults, ...model.compat } } : model;
+      return {
+        ...model,
+        // The runner compares this donor with the already normalized request route.
+        baseUrl: canonicalizeCodexResponsesBaseUrl(model.baseUrl),
+        ...(defaults ? { compat: { ...defaults, ...model.compat } } : {}),
+      };
     },
     preferRuntimeResolvedModel: (ctx) => {
       if (!isOpenAIProvider(ctx.provider)) {

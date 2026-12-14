@@ -229,12 +229,22 @@ describe("OpenAI dynamic model capabilities", () => {
     { name: "no catalog", compat: undefined },
     { name: "an explicit cache policy", compat: { cachesInstructions: true } },
     { name: "explicit system role", compat: { supportsDeveloperRole: false } },
-    { name: "a custom relay", compat: undefined, relay: true },
-  ])("scopes ChatGPT defaults for configured rows with $name", ({ compat, relay }) => {
+    {
+      name: "the legacy ChatGPT URL",
+      compat: undefined,
+      baseUrl: "https://chatgpt.com/backend-api",
+    },
+    {
+      name: "a custom relay",
+      compat: undefined,
+      baseUrl: "https://relay.example/backend-api",
+      relay: true,
+    },
+  ])("scopes ChatGPT defaults for configured rows with $name", ({ compat, baseUrl, relay }) => {
     const id = "gpt-6.2-astra";
     const route = {
       api: "openai-chatgpt-responses",
-      baseUrl: relay ? "https://relay.example/v1" : "https://chatgpt.com/backend-api/codex",
+      baseUrl: baseUrl ?? "https://chatgpt.com/backend-api/codex",
     } as const;
     const row: ProviderRuntimeModel = {
       ...route,
@@ -256,7 +266,11 @@ describe("OpenAI dynamic model capabilities", () => {
       providerConfig: { ...route, models: [] },
       modelRegistry: modelRegistry([row]),
     });
-    expect(model).toMatchObject({ ...route, maxTokens: 512 });
+    expect(model).toMatchObject({
+      api: route.api,
+      baseUrl: relay ? route.baseUrl : "https://chatgpt.com/backend-api/codex",
+      maxTokens: 512,
+    });
     if (relay) {
       expect(model?.compat).toBeUndefined();
     } else {
