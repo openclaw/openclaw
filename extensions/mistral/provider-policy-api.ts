@@ -83,6 +83,16 @@ export function resolveMistralReasoningCompat(
   const bundled = model.id === undefined ? undefined : BUNDLED_REASONING_EFFORT_MAPS.get(model.id);
   const rowLevels = readEffortMap(model.thinkingLevelMap);
   const authored = readEffortMap(compat?.reasoningEffortMap);
+  const accepted = readSupportedReasoningEfforts(compat);
+  if (
+    !accepted &&
+    authored?.off === "none" &&
+    Object.keys(authored).length === 1 &&
+    bundled?.off === "none" &&
+    Object.entries(rowLevels ?? {}).every(([level, effort]) => effort === bundled[level])
+  ) {
+    return { supportsReasoningEffort: true, reasoningEffortMap: authored };
+  }
   if (rowLevels || authored) {
     const levels: Record<string, string> = { ...bundled, ...rowLevels, ...authored };
     if (compat?.adaptiveThinking === true && levels.adaptive === undefined) {
@@ -90,7 +100,6 @@ export function resolveMistralReasoningCompat(
     }
     return { supportsReasoningEffort: true, reasoningEffortMap: levels };
   }
-  const accepted = readSupportedReasoningEfforts(compat);
   if (accepted) {
     const levels = Object.entries(bundled ?? {}).filter(
       ([level, effort]) => accepted.includes(effort) && (level !== "off" || effort === "none"),
@@ -123,10 +132,12 @@ export function resolveThinkingProfile(
     const bundled = manifest.modelCatalog.providers.mistral.models.find(
       (row) => row.id === context.modelId,
     )?.compat;
-    if (bundled?.defaultThinkingLevel) {
+    const bundledMap = BUNDLED_REASONING_EFFORT_MAPS.get(context.modelId);
+    if (bundledMap) {
+      const defaultLevel = bundled?.defaultThinkingLevel ?? "high";
       const configured = readEffortMap(context.compat?.reasoningEffortMap);
-      const mapping = reasoningEffortMap ?? BUNDLED_REASONING_EFFORT_MAPS.get(context.modelId);
-      const adaptive = context.compat?.adaptiveThinking ?? bundled.adaptiveThinking;
+      const mapping = reasoningEffortMap ?? bundledMap;
+      const adaptive = context.compat?.adaptiveThinking ?? bundled?.adaptiveThinking;
       const candidates = ["off", ...ENABLED_THINKING_LEVELS, "adaptive"] as const;
       const levels = candidates
         .filter((level) => {
@@ -134,7 +145,7 @@ export function resolveThinkingProfile(
             return false;
           }
           if (
-            bundled.thinkingLevels &&
+            bundled?.thinkingLevels &&
             !bundled.thinkingLevels.includes(level) &&
             !configured?.[level]
           ) {
@@ -158,8 +169,7 @@ export function resolveThinkingProfile(
       }
       return {
         levels,
-        defaultLevel:
-          levels.find(({ id }) => id === bundled.defaultThinkingLevel)?.id ?? levels.at(-1)?.id,
+        defaultLevel: levels.find(({ id }) => id === defaultLevel)?.id ?? levels.at(-1)?.id,
       };
     }
     if (accepted?.length) {

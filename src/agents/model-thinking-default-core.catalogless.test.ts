@@ -74,6 +74,44 @@ it("keeps the Mistral reasoning profile for a configured proxy row without a map
   );
 });
 
+it.each([
+  {
+    model: "zai-glm-5-4",
+    overrides: { thinkingLevelMap: { medium: "max" } },
+    levels: ["low", "medium", "high", "max"],
+    defaultLevel: "high",
+  },
+  {
+    model: "deepseek-v4-1-flash-1017",
+    overrides: { compat: { reasoningEffortMap: { off: "none" } } },
+    levels: ["off"],
+    defaultLevel: "off",
+  },
+])(
+  "preserves configured Mistral choices for $model",
+  ({ model, overrides, levels, defaultLevel }) => {
+    const cfg: OpenClawConfig = {
+      models: {
+        providers: {
+          mistral: {
+            api: "openai-completions",
+            baseUrl: "https://api.mistral.ai/v1",
+            models: [{ ...savedRow(model), ...overrides }],
+          },
+        },
+      },
+    };
+    const params = { cfg, provider: "mistral", model };
+    const catalog = buildThinkingCatalog(params);
+    const profile = resolveThinkingProfile({ ...params, catalog });
+    expect(profile.defaultLevel).toBe(defaultLevel);
+    expect(profile.levels.map(({ id }) => id).filter((id) => id !== "ultra")).toEqual(levels);
+    if (overrides.thinkingLevelMap) {
+      expect(catalog.find((row) => row.id === model)?.thinkingLevelMap?.medium).toBe("max");
+    }
+  },
+);
+
 it("lets the selected runtime row win over the bundled fallback", async () => {
   const loadRuntimeCatalog = async () => [
     { provider: "deepseek", id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", reasoning: false },
