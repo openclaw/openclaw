@@ -42,6 +42,8 @@ export async function resolveSignalGroupHistoryContext(params: {
 }) {
   const { deps, entry, groupId, fromLabel, envelopeOptions } = params;
   const history = createChannelHistoryWindow({ historyMap: deps.groupHistories });
+  const capturedHistory =
+    deps.historyLimit > 0 ? [...(deps.groupHistories.get(groupId) ?? [])] : [];
   const body = history.buildPendingContext({
     historyKey: groupId,
     limit: deps.historyLimit,
@@ -63,14 +65,15 @@ export async function resolveSignalGroupHistoryContext(params: {
     historyKey: groupId,
     limit: deps.historyLimit,
   });
-  const images = await fetchSignalHistoryImages(deps, entry, groupId);
-  return { body, inboundHistory, media: [...(entry.media ?? []), ...images] };
+  const images = await fetchSignalHistoryImages(deps, entry, groupId, capturedHistory);
+  return { body, inboundHistory, capturedHistory, media: [...(entry.media ?? []), ...images] };
 }
 
 async function fetchSignalHistoryImages(
   deps: SignalEventHandlerDeps,
   turn: SignalInboundEntry,
   groupId: string,
+  capturedHistory: readonly SignalHistoryEntry[],
 ): Promise<ChannelInboundMediaInput[]> {
   if (
     !turn.wasMentioned ||
@@ -80,7 +83,7 @@ async function fetchSignalHistoryImages(
   ) {
     return [];
   }
-  const entries = deps.groupHistories.get(groupId)?.slice(-deps.historyLimit) ?? [];
+  const entries = capturedHistory.slice(-deps.historyLimit);
   const timestamp = turn.timestamp ?? Date.now();
   const effectiveGroupAllow =
     turn.channelIngress?.at(-1)?.senderAccess.effectiveGroupAllowFrom ?? [];

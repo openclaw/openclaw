@@ -554,6 +554,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       historyKey,
       historyLimit,
       channelHistories,
+      capturedHistory: historyKey && historyLimit > 0 ? (turnHistories.get(historyKey) ?? []) : [],
       pinnedMainDmOwner,
       botLoopProtection,
       turnAdoptionLifecycle,

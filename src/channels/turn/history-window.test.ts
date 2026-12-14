@@ -62,4 +62,29 @@ describe("createChannelHistoryWindow", () => {
     history.clear({ historyKey: "room-1", limit: 3 });
     expect(history.buildInboundHistory({ historyKey: "room-1", limit: 3 })).toEqual([]);
   });
+
+  it("preserves unseen rows across empty, evicted and overlapping captures", () => {
+    const historyMap = new Map<string, HistoryEntry[]>();
+    const history = createChannelHistoryWindow({ historyMap });
+    const options = { historyKey: "room", limit: 2 };
+    const record = (body: string) =>
+      history.record({ ...options, entry: { sender: "Alice", body } });
+    const read = () => history.buildInboundHistory(options)?.map((entry) => entry.body);
+    record("first");
+    history.clear({ ...options, capturedEntries: [] });
+    expect(read()).toEqual(["first"]);
+    const first = [...historyMap.get("room")!];
+    record("second");
+    const overlapping = [...historyMap.get("room")!];
+    record("fresh");
+    history.clear({ ...options, capturedEntries: first });
+    expect(read()).toEqual(["second", "fresh"]);
+    history.clear({ ...options, capturedEntries: overlapping });
+    expect(read()).toEqual(["fresh"]);
+    history.clear({ ...options, capturedEntries: first });
+    expect(read()).toEqual(["fresh"]);
+    historyMap.delete("room");
+    history.clear({ ...options, capturedEntries: overlapping });
+    expect(historyMap.has("room")).toBe(false);
+  });
 });

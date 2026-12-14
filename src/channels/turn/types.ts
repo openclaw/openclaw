@@ -247,6 +247,7 @@ export type ChannelTurnRecordOptions = {
 };
 
 export type ChannelTurnHistoryFinalizeOptions = {
+  capturedEntries?: readonly HistoryEntry[];
   isGroup?: boolean;
   historyKey?: string;
   historyMap?: Map<string, HistoryEntry[]>;

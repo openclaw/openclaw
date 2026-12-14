@@ -890,6 +890,8 @@ export async function handleFeishuMessage(params: {
 
     let combinedBody = body;
     const historyKey = groupHistoryKey;
+    const capturedHistory =
+      isGroup && historyKey && historyLimit > 0 ? [...(chatHistories?.get(historyKey) ?? [])] : [];
 
     if (isGroup && historyKey && chatHistories) {
       const channelHistory = createChannelHistoryWindow({ historyMap: chatHistories });
@@ -1319,6 +1321,7 @@ export async function handleFeishuMessage(params: {
         onAdopted: () => {
           if (isGroup && historyKey && chatHistories) {
             createChannelHistoryWindow({ historyMap: chatHistories }).clear({
+              capturedEntries: capturedHistory,
               historyKey,
               limit: historyLimit,
             });
@@ -1547,6 +1550,7 @@ export async function handleFeishuMessage(params: {
           isGroup,
           historyKey,
           historyMap: chatHistories,
+          capturedEntries: capturedHistory,
           limit: historyLimit,
         },
         dispatcherOptions,

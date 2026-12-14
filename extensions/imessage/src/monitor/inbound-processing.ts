@@ -815,6 +815,10 @@ export async function buildIMessageInboundContext(params: {
     envelope: envelopeOptions,
   });
 
+  const capturedHistory =
+    decision.isGroup && decision.historyKey && params.historyLimit > 0
+      ? [...(params.groupHistories.get(decision.historyKey) ?? [])]
+      : [];
   let combinedBody = body;
   if (!decision.isGroup && params.dmHistory?.body) {
     combinedBody = `${params.dmHistory.body}\n\n${combinedBody}`;
@@ -942,5 +946,5 @@ export async function buildIMessageInboundContext(params: {
     },
   });
 
-  return { ctxPayload, fromLabel, chatTarget, imessageTo, inboundHistory };
+  return { ctxPayload, fromLabel, chatTarget, imessageTo, inboundHistory, capturedHistory };
 }

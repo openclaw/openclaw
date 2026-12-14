@@ -630,6 +630,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
             isGroup: isGuildMessage,
             historyKey: messageChannelId,
             historyMap: ctx.guildHistories,
+            capturedEntries: processContext.capturedHistory,
             limit: ctx.historyLimit,
           },
       replyOptions: {

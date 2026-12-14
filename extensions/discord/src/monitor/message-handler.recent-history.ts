@@ -31,10 +31,10 @@ export async function recoverDiscordChannelHistory(params: {
   isCurrent: () => boolean;
   mode: ContextVisibilityMode;
   isSenderAllowed: Parameters<typeof filterDiscordHistoryEntriesForContext>[0]["isSenderAllowed"];
-}): Promise<DiscordHistoryEntry[]> {
+}): Promise<{ entries: DiscordHistoryEntry[]; capturedEntries: DiscordHistoryEntry[] }> {
   const { ctx, isCurrent } = params;
   if (ctx.historyLimit <= 0 || !isCurrent()) {
-    return [];
+    return { entries: [], capturedEntries: [] };
   }
   const excludedIds = new Set([ctx.message.id, ...(ctx.sourceMessageIds ?? [])]);
   if (ctx.canonicalMessageId) {
@@ -58,7 +58,7 @@ export async function recoverDiscordChannelHistory(params: {
         limit,
       })) as APIMessage[]; // SAFETY: Discord's list-messages route returns APIMessage[].
       if (!isCurrent()) {
-        return [];
+        return { entries: [], capturedEntries: [] };
       }
       const window = page.slice(0, limit);
       remaining -= window.length;
@@ -118,7 +118,7 @@ export async function recoverDiscordChannelHistory(params: {
             })
           : null;
         if (needsPluralKitLookup && !isCurrent()) {
-          return [];
+          return { entries: [], capturedEntries: [] };
         }
         const sender = resolveDiscordSenderIdentity({
           author: message.author!,
@@ -137,7 +137,7 @@ export async function recoverDiscordChannelHistory(params: {
           if (!member) {
             member = await getGuildMember(ctx.client.rest, guildId, row.author.id);
             if (!isCurrent()) {
-              return [];
+              return { entries: [], capturedEntries: [] };
             }
             members.set(row.author.id, member);
           }
@@ -181,17 +181,24 @@ export async function recoverDiscordChannelHistory(params: {
       before = nextBefore;
     }
     if (!isCurrent()) {
-      return [];
+      return { entries: [], capturedEntries: [] };
     }
-    return filterDiscordHistoryEntriesForContext({
+    const selectedEntries = filterDiscordHistoryEntriesForContext({
       entries: entries.toReversed(),
       mode: params.mode,
       isSenderAllowed: params.isSenderAllowed,
     }).slice(-ctx.historyLimit);
+    return {
+      entries: selectedEntries,
+      capturedEntries: selectedEntries.flatMap((entry) => {
+        const cached = cachedMedia.get(entry.messageId);
+        return cached ? [cached] : [];
+      }),
+    };
   } catch (error) {
     ctx.runtime.error(
       danger(`discord: recent history omitted for ${ctx.messageChannelId}: ${String(error)}`),
     );
-    return [];
+    return { entries: [], capturedEntries: [] };
   }
 }
