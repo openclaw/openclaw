@@ -2947,16 +2947,12 @@ bounded_probe_output() {
     local label="$1"
     shift
     local timeout_seconds="${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
-    local output_file status_file timeout_file pid watchdog status
+    local output_file timeout_file pid watchdog status=0
     output_file="$(mktemp)"
-    status_file="$(mktemp)"
     timeout_file="$(mktemp)"
-    TMPFILES+=("$output_file" "$status_file" "$timeout_file")
+    TMPFILES+=("$output_file" "$timeout_file")
 
-    (
-        "$@" >"$output_file" 2>/dev/null
-        printf '%s' "$?" >"$status_file"
-    ) &
+    "$@" >"$output_file" 2>/dev/null &
     pid="$!"
 
     (
@@ -2978,26 +2974,20 @@ bounded_probe_output() {
             sleep 0.1 &
             wait "$!"
             kill -9 "$pid" 2>/dev/null || true
-            printf 'timeout' >"$status_file"
         fi
     ) &
     watchdog="$!"
 
-    wait "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || status=$?
     kill "$watchdog" 2>/dev/null || true
     wait "$watchdog" 2>/dev/null || true
 
-    status="$(cat "$status_file" 2>/dev/null || true)"
-    if [[ -s "$timeout_file" || "$status" == "timeout" ]]; then
+    if [[ -s "$timeout_file" ]]; then
         echo "Warning: timed out during installer finalization check: ${label}" >&2
         return 124
     fi
-
     cat "$output_file" 2>/dev/null || true
-    if [[ -n "$status" && "$status" =~ ^[0-9]+$ ]]; then
-        return "$status"
-    fi
-    return 1
+    return "$status"
 }
 
 warn_openclaw_not_found() {
