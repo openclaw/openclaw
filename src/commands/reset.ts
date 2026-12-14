@@ -86,7 +86,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   if (scope === "config+creds+sessions") {
     const { preflightOpenClawDatabaseSchemas } =
       await import("../state/openclaw-database-preflight.js");
-    const env = process.env;
+    const env = previewPlan?.env ?? process.env;
     const schemas = await preflightOpenClawDatabaseSchemas(
       {
         env,
@@ -173,6 +173,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     const workspaceFailures = await removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
       dryRun,
       removeStateRows: !stateRemoved,
+      env: cleanupPlan.env,
     });
     failed = !stateRemoved || workspaceFailures.length > 0;
   }

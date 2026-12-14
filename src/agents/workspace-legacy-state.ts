@@ -6,6 +6,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveLegacyStateDirs, resolveStateDir } from "../config/paths.js";
 import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { formatDoctorStateRepairFailure } from "../infra/state-repair-message.js";
@@ -53,9 +54,10 @@ export function resolveLegacyWorkspaceSourcePaths(
   workspaceDir: string,
   options?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
 ): LegacyWorkspaceSourcePaths {
+  const workspacePath = resolveUserPath(workspaceDir, options?.env, options?.homedir);
   const sources = createLegacyWorkspaceSourcePaths(
-    workspaceDir,
-    resolveCanonicalWorkspacePath(workspaceDir),
+    workspacePath,
+    resolveCanonicalWorkspacePath(workspacePath),
     options,
   );
   sources.siblingAttestationPaths = uniqueSiblingPaths(sources.siblingAttestationPaths);
@@ -72,7 +74,7 @@ function createLegacyWorkspaceSourcePaths(
     stateDirOnly?: boolean;
   },
 ): LegacyWorkspaceSourcePaths {
-  const workspacePath = path.resolve(resolveUserPath(workspaceDir));
+  const workspacePath = path.resolve(resolveUserPath(workspaceDir, options?.env));
   const canonicalIdentity = createWorkspaceStateIdentity(
     normalizeWorkspaceIdentityPath(canonicalDirectoryPath),
   );
@@ -86,7 +88,9 @@ function createLegacyWorkspaceSourcePaths(
   // authorize claims inside the state root selected for this operation.
   const stateDirs = [
     options?.stateDir ?? resolveStateDir(env, options?.homedir),
-    ...(options?.stateDirOnly ? [] : resolveLegacyStateDirs(options?.homedir)),
+    ...(options?.stateDirOnly
+      ? []
+      : resolveLegacyStateDirs(options?.homedir ?? (() => resolveRequiredHomeDir(env)))),
   ];
   return {
     workspacePath,
@@ -321,11 +325,12 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
-  options?: { stateDir: string; stateDirOnly?: boolean },
+  options?: { stateDir: string; stateDirOnly?: boolean; env?: NodeJS.ProcessEnv },
 ): Promise<LegacyWorkspaceResetPlan> {
+  const workspacePath = resolveUserPath(workspaceDir, options?.env);
   const sources = createLegacyWorkspaceSourcePaths(
-    workspaceDir,
-    await resolveCanonicalWorkspacePathAsync(workspaceDir),
+    workspacePath,
+    await resolveCanonicalWorkspacePathAsync(workspacePath),
     options,
   );
   if (options?.stateDirOnly) {

@@ -1,5 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { hasNodeErrorCode, isPathInside } from "@openclaw/fs-safe/path";
 import type { AgentsDeleteResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
@@ -17,7 +18,7 @@ import {
   prepareWorkspaceStateDeletion,
 } from "../agents/workspace-state-store.js";
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
-import { resolveGatewayLockDir } from "../config/paths.js";
+import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -26,6 +27,7 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import {
   lstatIfExists,
   pathEntryExists as pathExists,
@@ -37,7 +39,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-preflight.types.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
+import { shortenHomeInString, shortenHomePath } from "../utils.js";
 import {
   assertCleanupUnlistedLinkCurrent,
   captureCleanupPath,
@@ -64,14 +66,16 @@ type CleanupResolvedPaths = {
   oauthDir: string;
   configInsideState: boolean;
   oauthInsideState: boolean;
+  env?: NodeJS.ProcessEnv;
 };
 
-type StateCleanupPaths = Pick<CleanupResolvedPaths, "configPath" | "stateDir">;
+type StateCleanupPaths = Pick<CleanupResolvedPaths, "configPath" | "stateDir" | "env">;
 type AgentSessionCleanup = StateCleanupPaths & { cfg: OpenClawConfig };
 
 type RemovalOptions = {
   dryRun?: boolean;
   label?: string;
+  env?: NodeJS.ProcessEnv;
 };
 
 type StateRemovalOptions = {
@@ -172,7 +176,7 @@ export function buildCleanupPlan(params: {
   };
 }
 
-function isUnsafeRemovalTarget(target: string): boolean {
+function isUnsafeRemovalTarget(target: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!target.trim()) {
     return true;
   }
@@ -181,7 +185,7 @@ function isUnsafeRemovalTarget(target: string): boolean {
   if (resolved === root) {
     return true;
   }
-  const home = resolveHomeDir();
+  const home = resolveEffectiveHomeDir(env, os.homedir);
   return (
     Boolean(home && resolved === path.resolve(home)) ||
     isPathInside(resolved, path.resolve(process.cwd()))
@@ -217,7 +221,7 @@ async function existingPaths(paths: readonly string[]): Promise<string[]> {
 
 async function acquireStateCleanupOwnership(cleanup: StateCleanupPaths) {
   const env = {
-    ...process.env,
+    ...(cleanup.env ?? process.env),
     OPENCLAW_CONFIG_PATH: cleanup.configPath,
     OPENCLAW_STATE_DIR: cleanup.stateDir,
   };
@@ -273,7 +277,7 @@ async function removePathPreserving(
   const resolved = path.resolve(target);
   const label = opts?.label ?? resolved;
   const displayLabel = shortenHomeInString(label);
-  if (isUnsafeRemovalTarget(resolved)) {
+  if (isUnsafeRemovalTarget(resolved, opts?.env)) {
     runtime.error(`Refusing to remove unsafe path: ${displayLabel}`);
     return { ok: false };
   }
@@ -302,7 +306,7 @@ async function removePathPreserving(
           path.join(resolved, entry),
           preservePaths,
           runtime,
-          { preserveEntries },
+          { preserveEntries, env: opts?.env },
         );
         if (!result.ok) {
           return result;
@@ -548,7 +552,7 @@ async function resolveSelectedStateEntries(
       : undefined;
   if (credentials) {
     assertCleanupEntryOutsideLocks(credentials, cleanup.oauthDir, lockPaths);
-    if (isUnsafeRemovalTarget(credentials)) {
+    if (isUnsafeRemovalTarget(credentials, cleanup.env)) {
       throw new Error(
         `Cannot remove credentials at ${shortenHomeInString(cleanup.oauthDir)} because the selected path is unsafe. Select the actual credentials directory and retry.`,
       );
@@ -679,7 +683,12 @@ async function removeSelectedStateEntries(
       selected.credentials.entry,
       selected.preservedCredentials,
       runtime,
-      { dryRun, label: cleanup.oauthDir, preserveEntries: selected.preservedCredentialEntries },
+      {
+        dryRun,
+        label: cleanup.oauthDir,
+        preserveEntries: selected.preservedCredentialEntries,
+        env: cleanup.env,
+      },
     );
     if (!result.ok) {
       throw new Error("Failed to remove the selected credentials directory.");
@@ -842,7 +851,9 @@ async function assertWorkspaceDependencies(
     ...(selected.retainedConfigDependencies?.inputs ?? []),
   ];
   for (const link of inputs.flatMap((input) =>
-    input.links.filter((link): link is CleanupUnlistedLink => link.kind === "unlisted"),
+    input.links.filter(
+      (dependencyLink): dependencyLink is CleanupUnlistedLink => dependencyLink.kind === "unlisted",
+    ),
   )) {
     await assertCleanupUnlistedLinkCurrent(link);
     if (
@@ -931,13 +942,16 @@ export async function removeStateAndLinkedPaths(
       selected,
     );
     const legacyFailures = preserveDefaultWorkspaces
-      ? await removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, true)
+      ? await removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, true, {
+          env: cleanup.env,
+        })
       : [];
     if (opts.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
         stateDirs: [...new Set([requestedStateDir, stateDir])],
         preservePaths: [...new Set([...preservePaths, ...requestedPreservePaths])],
         dryRun: true,
+        env: cleanup.env,
       })) {
         runtime.log(
           terminalText`[dry-run] remove completion registration from ${shortenHomeInString(profilePath)}`,
@@ -948,12 +962,12 @@ export async function removeStateAndLinkedPaths(
       preservePaths.length > 0 || preserveEntries.length > 0 ? stateDir : cleanup.stateDir,
       preservePaths,
       runtime,
-      { dryRun: true, label: cleanup.stateDir, preserveEntries },
+      { dryRun: true, label: cleanup.stateDir, preserveEntries, env: cleanup.env },
     );
     await removeSelectedStateEntries(selected, cleanup, runtime, true, () => {});
     return stateRemoval.ok && legacyFailures.length === 0 && !selected.retainedConfigDependencies;
   }
-  if (isUnsafeRemovalTarget(requestedStateDir)) {
+  if (isUnsafeRemovalTarget(requestedStateDir, cleanup.env)) {
     runtime.error(`Refusing to remove unsafe path: ${shortenHomeInString(cleanup.stateDir)}`);
     return false;
   }
@@ -975,7 +989,7 @@ export async function removeStateAndLinkedPaths(
   };
   try {
     const stateDir = lock.stateDir;
-    if (isUnsafeRemovalTarget(stateDir)) {
+    if (isUnsafeRemovalTarget(stateDir, cleanup.env)) {
       throw new Error(`Refusing to remove unsafe path: ${shortenHomeInString(stateDir)}`);
     }
     const stateEntry = await captureCleanupPath(stateDir);
@@ -983,7 +997,7 @@ export async function removeStateAndLinkedPaths(
     const lockDirs = [...new Set(lockPaths.map((lockPath) => path.dirname(lockPath)))];
     lock.assertCurrent();
     const databasePath = resolveOpenClawStateSqlitePath({
-      ...process.env,
+      ...(cleanup.env ?? process.env),
       OPENCLAW_STATE_DIR: stateDir,
     });
     if (resolveIdentityPathViaExistingAncestorSync(databasePath) !== databasePath) {
@@ -1043,9 +1057,10 @@ export async function removeStateAndLinkedPaths(
       // The same discovered identities own preservation and legacy cleanup;
       // using only the vanished config roster would leave blocking claims.
       legacyFailures = await lock.run(() =>
-        removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, false, () =>
-          admission.assertCurrent(),
-        ),
+        removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, false, {
+          env: cleanup.env,
+          assertCurrent: () => admission.assertCurrent(),
+        }),
       );
     }
     await assertSelectedCleanupEntriesCurrent(selected);
@@ -1060,6 +1075,7 @@ export async function removeStateAndLinkedPaths(
           ),
         ],
         assertCurrent: () => admission.assertCurrent(),
+        env: cleanup.env,
       })) {
         runtime.log(
           terminalText`Removed completion registration from ${shortenHomeInString(profilePath)}`,
@@ -1074,7 +1090,7 @@ export async function removeStateAndLinkedPaths(
       stateDir,
       [...preservePaths, ...lockPaths],
       runtime,
-      { label: cleanup.stateDir, preserveEntries },
+      { label: cleanup.stateDir, preserveEntries, env: cleanup.env },
     );
     if (!stateRemoval.ok) {
       throw new Error("Failed to remove non-preserved OpenClaw state while ownership was held.");
@@ -1122,6 +1138,7 @@ type WorkspaceRemovalOptions = {
   removeStateRows?: boolean;
   removeWorkspace?: (workspace: string) => Promise<boolean>;
   retainedState?: Pick<CleanupResolvedPaths, "configPath" | "stateDir">;
+  env?: NodeJS.ProcessEnv;
 };
 
 export async function removeWorkspaceDirs(
@@ -1166,10 +1183,11 @@ async function removeWorkspaceEntries(
     const legacyPlan = await attempt(legacyLabel, () =>
       prepareLegacyWorkspaceStateReset(
         workspace,
-        legacyContext
+        legacyContext || opts?.env
           ? {
-              stateDir: legacyContext.stateDir,
-              stateDirOnly: legacyContext.stateDirOnly.has(workspace),
+              stateDir: legacyContext?.stateDir ?? resolveStateDir(opts?.env),
+              stateDirOnly: legacyContext?.stateDirOnly.has(workspace),
+              env: opts?.env,
             }
           : undefined,
       ),
@@ -1181,7 +1199,11 @@ async function removeWorkspaceEntries(
       ? { ok: true }
       : opts?.removeWorkspace
         ? { ok: (await attempt(workspace, () => opts.removeWorkspace!(workspace))) === true }
-        : await removePath(workspace, runtime, { dryRun: opts?.dryRun, label: workspace });
+        : await removePath(workspace, runtime, {
+            dryRun: opts?.dryRun,
+            label: workspace,
+            env: opts?.env,
+          });
     if (!result.ok) {
       failures.add(workspace);
       continue;
@@ -1217,12 +1239,12 @@ async function removePreservedWorkspaceState(
   stateDir: string,
   runtime: RuntimeEnv,
   dryRun: boolean,
-  assertCurrent?: () => void,
+  options?: { assertCurrent?: () => void; env?: NodeJS.ProcessEnv },
 ): Promise<string[]> {
   return removeWorkspaceEntries(
     workspaceTargets.map(({ path: workspacePath }) => workspacePath),
     runtime,
-    { dryRun, preserveWorkspace: true },
+    { dryRun, preserveWorkspace: true, env: options?.env },
     {
       stateDir,
       stateDirOnly: new Set(
@@ -1230,7 +1252,7 @@ async function removePreservedWorkspaceState(
           .filter((target) => target.stateDirOnly)
           .map(({ path: workspacePath }) => workspacePath),
       ),
-      assertCurrent,
+      assertCurrent: options?.assertCurrent,
     },
   );
 }
@@ -1240,7 +1262,7 @@ export async function removeAgentSessions(
   runtime: RuntimeEnv,
 ): Promise<void> {
   await withStateCleanupOwnership(cleanup, false, () =>
-    removeAgentSessionStores(cleanup.cfg, runtime, false),
+    removeAgentSessionStores(cleanup.cfg, runtime, false, [], cleanup.env),
   );
 }
 
@@ -1255,7 +1277,7 @@ export async function removeConfigCredentialsAndSessions(
     const skippedPaths = skipped.map((db) => db.path);
     if (!skipped.some((db) => db.kind === "state")) {
       try {
-        await removeAgentSessionStores(cleanup.cfg, runtime, dryRun, skippedPaths);
+        await removeAgentSessionStores(cleanup.cfg, runtime, dryRun, skippedPaths, cleanup.env);
       } catch (error) {
         runtime.error(`Failed to reset session history: ${String(error)}`);
         removed = false;
@@ -1280,7 +1302,7 @@ export async function removeConfigCredentialsAndSessions(
         }
         lock.assertCurrent();
       }
-      const result = await removePath(entry, runtime, { dryRun, label: target });
+      const result = await removePath(entry, runtime, { dryRun, label: target, env: cleanup.env });
       removed &&= result.ok;
     }
     return removed;

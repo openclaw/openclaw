@@ -8,6 +8,7 @@ import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertWorkspaceStateMigrationReady,
+  LEGACY_WORKSPACE_ATTESTATION_HEADER,
   resolveLegacyWorkspaceSourcePaths,
   WORKSPACE_DOCTOR_CLAIM_SUFFIX,
 } from "../agents/workspace-legacy-state.js";
@@ -296,6 +297,74 @@ it("previews a missing config with dotenv paths loaded once into the private env
   expect(await fs.readFile(dotenv, "utf8")).toBe(bytes);
   await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it.for(["state", "workspace", "full", "unsafe-home"] as const)(
+  "uses captured state and home for %s preview without mutating their claims",
+  async (scope) => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    state.envVars.OPENCLAW_HOME = undefined;
+    state.envVars.OPENCLAW_STATE_DIR = undefined;
+    state.applyEnv();
+    const selectedHome = state.path("preview-home");
+    const selectedState = path.join(selectedHome, "preview-state");
+    const workspace =
+      scope === "unsafe-home" ? selectedHome : path.join(selectedState, "workspace-main");
+    await fs.mkdir(workspace, { recursive: true });
+    const note = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(note, "Retain workspace bytes during preview");
+    await state.writeConfig({
+      env: { vars: { OPENCLAW_HOME: selectedHome, OPENCLAW_STATE_DIR: selectedState } },
+      agents: {
+        ownership: "explicit",
+        entries: { main: { workspace: scope === "unsafe-home" ? "~" : workspace } },
+      },
+    });
+    const env = { ...process.env, OPENCLAW_HOME: selectedHome, OPENCLAW_STATE_DIR: selectedState };
+    const selected = resolveLegacyWorkspaceSourcePaths(workspace, { env }).stateDirAttestationPaths;
+    const decoys = resolveLegacyWorkspaceSourcePaths(workspace).stateDirAttestationPaths;
+    for (const claim of [...selected, ...decoys]) {
+      await fs.mkdir(path.dirname(claim), { recursive: true });
+      await fs.writeFile(
+        claim,
+        `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n2026-07-15T11:00:00.000Z\n`,
+      );
+    }
+    const files = [state.configPath, note, ...selected, ...decoys];
+    const before = await readFiles(files);
+    const runtime = quietRuntime();
+    const options = { dryRun: true, yes: true, nonInteractive: true };
+    const action =
+      scope === "full" || scope === "unsafe-home"
+        ? resetCommand(runtime, { ...options, scope: "full" })
+        : uninstallCommand(runtime, {
+            ...options,
+            state: scope === "state",
+            workspace: scope === "workspace",
+          });
+
+    if (scope === "unsafe-home") {
+      await expect(action).rejects.toMatchObject({ name: "ExitError", code: 1 });
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining("Refusing to remove unsafe path"),
+      );
+    } else {
+      await action;
+      const output = vi.mocked(runtime.log).mock.calls.flat().join("\n");
+      for (const claim of selected) {
+        expect(output).toContain(claim);
+      }
+      for (const claim of decoys) {
+        expect(output).not.toContain(path.relative(state.home, claim));
+      }
+    }
+    expect(await readFiles(files)).toEqual(before);
+    expect(process.env.OPENCLAW_HOME).toBeUndefined();
+    expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+  },
+);
 
 function runCleanup(
   uninstall: boolean,

@@ -24,7 +24,16 @@ function buildCleanupPlanForConfig(
   const stateDir = resolveStateDir(env);
   const oauthDir = resolveOAuthDir(env, stateDir);
   const plan = buildCleanupPlan({ cfg, stateDir, configPath, oauthDir, env });
-  return { cfg, stateDir, configPath, oauthDir, configInputPaths, ...plan };
+  return {
+    cfg,
+    stateDir,
+    configPath,
+    oauthDir,
+    configInputPaths,
+    ...plan,
+    // Preview consumers must share the snapshot's private path context.
+    ...(env === process.env ? {} : { env }),
+  };
 }
 
 export async function resolveCleanupPlanForDryRun(runtime: RuntimeEnv) {

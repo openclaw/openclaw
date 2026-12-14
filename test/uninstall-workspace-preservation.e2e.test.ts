@@ -2,6 +2,7 @@ import "../src/test-utils/prepare-compiled-subprocesses.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
@@ -77,6 +78,42 @@ async function contents(files: string[]) {
 async function expectMissing(file: string) {
   await expect(fs.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
 }
+
+it("built reset previews newer schemas in the config-selected state without removing data", async () => {
+  const fixture = await createFixture();
+  const selectedState = path.join(fixture.home, "selected-state");
+  const databasePath = path.join(selectedState, "state", "openclaw.sqlite");
+  await fs.mkdir(path.dirname(databasePath), { recursive: true });
+  {
+    using db = new DatabaseSync(databasePath);
+    db.exec("PRAGMA user_version = 9999");
+  }
+  await fs.writeFile(
+    fixture.config,
+    JSON.stringify({
+      env: { vars: { OPENCLAW_STATE_DIR: selectedState } },
+      agents: { ownership: "explicit", entries: { main: { workspace: fixture.main } } },
+    }),
+  );
+  const before = await contents(fixture.files);
+  const config = await fs.readFile(fixture.config);
+  const database = await fs.readFile(databasePath);
+
+  const result = runBuiltCli(
+    fixture.home,
+    ["reset", "--scope", "config+creds+sessions", "--yes", "--non-interactive", "--dry-run"],
+    { ...fixture.env, OPENCLAW_STATE_DIR: undefined },
+    { inheritEnvironment: false },
+  );
+
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain(`Skipping ${databasePath} (schema 9999;`);
+  expect(result.stdout).toContain("[dry-run] Partial reset only; nothing was removed.");
+  expect(await fs.readFile(databasePath)).toEqual(database);
+  expect(await fs.readFile(fixture.config)).toEqual(config);
+  expect(await contents(fixture.files)).toEqual(before);
+});
 
 it.for([
   "custom",

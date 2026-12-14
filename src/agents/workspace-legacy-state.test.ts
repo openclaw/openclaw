@@ -56,6 +56,47 @@ describe("legacy workspace reset cleanup", () => {
   });
   const prepare = () => prepareLegacyWorkspaceStateReset(workspaceDir);
 
+  it.each([false, true])(
+    "uses the captured home and state for claims (stateDirOnly=%s)",
+    async (stateDirOnly) => {
+      const selectedHome = path.join(homeDir, "selected-home");
+      const selectedState = path.join(selectedHome, "selected-state");
+      const env = {
+        ...process.env,
+        OPENCLAW_HOME: selectedHome,
+        OPENCLAW_STATE_DIR: selectedState,
+      };
+      const selectedWorkspace = path.join(selectedHome, "workspace");
+      await fs.mkdir(selectedWorkspace, { recursive: true });
+      const selected = resolveLegacyWorkspaceSourcePaths("~/workspace", { env });
+      const decoy = resolveLegacyWorkspaceSourcePaths(selectedWorkspace, options);
+      const all = [...selected.stateDirAttestationPaths, ...decoy.stateDirAttestationPaths];
+      await writeCandidates(all, "truncated owned claim\n");
+      const expected = stateDirOnly
+        ? selected.stateDirAttestationPaths.filter((file) =>
+            file.startsWith(`${selectedState}${path.sep}`),
+          )
+        : selected.stateDirAttestationPaths;
+
+      const result = await removeLegacyWorkspaceStateForReset(
+        await prepareLegacyWorkspaceStateReset("~/workspace", {
+          stateDir: selectedState,
+          stateDirOnly,
+          env,
+        }),
+        { dryRun: true },
+      );
+
+      expect(new Set(result.removedPaths)).toEqual(new Set(expected));
+      expect(result.warnings).toEqual([]);
+      for (const file of all) {
+        expect(await fs.readFile(file, "utf8")).toBe("truncated owned claim\n");
+      }
+      expect(process.env.OPENCLAW_HOME).toBe(homeDir);
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(stateDir);
+    },
+  );
+
   it.each(["EACCES", "EPERM", "EIO"])(
     "classifies an unavailable marker inventory with %s without granting deletion",
     async (code) => {

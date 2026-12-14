@@ -172,6 +172,7 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
         dryRun,
         removeStateRows: !stateRemoved,
         retainedState: stateRemoved ? undefined : cleanupPlan,
+        env: cleanupPlan.env,
       }),
     );
     if (workspace && workspace.length > 0) {
