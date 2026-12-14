@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { mutateConfigFileWithRetry } from "../../config/mutate.js";
 import {
   hasRememberedNativeRuntimeConsent,
@@ -119,8 +120,7 @@ export async function offerNativeRuntimeConsent(params: {
       );
       return false;
     }
-    await new Promise((resolve) => setTimeout(resolve, ACTIVATION_POLL_MS));
-    params.signal?.throwIfAborted();
+    await sleep(ACTIVATION_POLL_MS, undefined, { signal: params.signal });
     params.assertActive();
   }
   return true;
