@@ -452,7 +452,7 @@ function inspectRestoreArchive(move: SessionSqliteMigrationMove): RestoreArchive
       }
       legacyEntryCount = Object.keys(parsed).length;
     } else {
-      const hashed = hashFileDescriptorSync(fd, descriptorStat.size);
+      const hashed = hashFileDescriptorSync(fd, { maxBytes: descriptorStat.size });
       if (hashed.sizeBytes !== descriptorStat.size) {
         throw new Error("archive changed while it was inspected");
       }
