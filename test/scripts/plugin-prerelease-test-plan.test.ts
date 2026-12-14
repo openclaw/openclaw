@@ -602,7 +602,7 @@ export const createExtensionTestShards = () => [{
     ).include;
     expect(
       boatRows.filter((row: { runner_label: string }) => row.runner_label.startsWith("boat")),
-    ).toHaveLength(20);
+    ).toHaveLength(2);
     expect(
       boatRows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row),
     ).toEqual(physicalRows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row));

@@ -513,6 +513,7 @@ export function captureOpenClawMigrationWitness(
           (object.type === "index" &&
             (indexKey === "session_windows.idx_agent_session_windows_conversation" ||
               indexKey === "trajectory_runtime_events.idx_agent_trajectory_runtime_run" ||
+              indexKey === "session_nodes.idx_agent_session_nodes_optional_references" ||
               (schemaVersion >= 39 &&
                 (indexKey ===
                   "session_input_completions.idx_agent_session_input_completions_session_key" ||

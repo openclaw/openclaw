@@ -196,7 +196,8 @@ extension ChatColumnLayout {
 /// What the transcript attaches to a user bubble: its long-press menu, its reactions pill, and
 /// where it is on its way to the Gateway.
 struct ChatUserBubbleAccessories {
-    let menu: () -> AnyView
+    let confirmRewind: @MainActor () -> Void
+    let menu: (Binding<Bool>) -> AnyView
     let reactions: () -> AnyView?
     var send: ChatUserSendPresentation?
 }
@@ -254,7 +255,7 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     drop: drop,
                     pill: isReady ? self.pill : .zero,
                     mirrored: self.peer != nil))
-            .chatActionContextMenu { self.accessories.menu() }
+            .modifier(ChatUserBubbleMenu(accessories: self.accessories))
             .padding(edge, -reach)
             .padding(.bottom, -drop)
             .onChange(of: reactions != nil) { _, hasReactions in
@@ -262,6 +263,26 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     self.bubbleWidth = 0
                     self.pill = .zero
                 }
+            }
+    }
+}
+
+private struct ChatUserBubbleMenu: ViewModifier {
+    let accessories: ChatUserBubbleAccessories
+    @State private var isConfirmingRewind = false
+
+    func body(content: Content) -> some View {
+        content
+            .chatActionContextMenu { self.accessories.menu(self.$isConfirmingRewind) }
+            .confirmationDialog(
+                "Rewind to before this message?",
+                isPresented: self.$isConfirmingRewind,
+                titleVisibility: .visible)
+            {
+                Button("Rewind", role: .destructive, action: self.accessories.confirmRewind)
+            } message: {
+                Text("It returns to the composer. Later messages leave this chat.")
+                    .font(OpenClawChatTypography.body)
             }
     }
 }
@@ -671,6 +692,12 @@ extension ChatMessageBubble {
                                 .modifier(ChatClockAnchor(clock: hasBubble ? nil : self.clock, isMediaOnly: true))
                                 .padding(.bottom, hasBubble ? self.userAttachmentsToTextSpacing : 0)
                         }
+                        if let items = self.message.sourceMetadata?.appContext {
+                            let gap = ChatUIConstants.userMediaToTextSpacing - ChatUIConstants.userFooterSpacing
+                            ChatSubmittedAppContext(items: items, alignment: self.userColumn)
+                                .frame(maxWidth: self.column.bubbleAndMediaMaxWidth, alignment: self.userEdge)
+                                .padding(.bottom, hasBubble ? gap : 0)
+                        }
                         if hasBubble {
                             self.userBubble(text: bubbleText, textColor: textColor)
                                 .background(ChatReadingBubbleMarker(textInset: self.bubblePadding))
@@ -1024,7 +1051,7 @@ extension ChatMessageBubble {
             if hasBubble {
                 group
                     .contentShape(.contextMenuPreview, shape)
-                    .chatActionContextMenu { accessories.menu() }
+                    .modifier(ChatUserBubbleMenu(accessories: accessories))
             } else {
                 ChatUserBubbleDecorations(bubble: group, shape: shape, accessories: accessories)
             }
@@ -1246,19 +1273,44 @@ private struct AttachmentRow: View {
     }
     #endif
 
+    @ViewBuilder private func fileRow(artifactID: String?) -> some View {
+        #if os(iOS)
+        let inbound = self.isUser ? OpenClawChatInboundMedia.canonicalSource(self.att.url) : nil
+        let source: ChatDocumentAttachment.Source? = if self.isUser, let bytes = self.att.content?.stringValue {
+            .inline(bytes)
+        } else {
+            (artifactID ?? inbound).map(ChatDocumentAttachment.Source.remote)
+        }
+        ChatDocumentAttachment(
+            name: self.att.fileName?.trimmedNonEmpty ?? self.attachmentLabel,
+            mimeType: self.att.mimeType ?? "",
+            sizeBytes: self.att.sizeBytes,
+            source: source,
+            resolverReady: self.gateway?.isResolverReady() == true,
+            load: { try await self.loadMedia($0, .file, nil) })
+            .id(artifactID ?? inbound ?? self.att.fileName)
+        #else
+        if let artifactID {
+            ChatFileAttachment(
+                artifactId: artifactID,
+                label: self.attachmentLabel,
+                fileName: self.att.fileName ?? self.attachmentLabel,
+                mimeType: self.att.mimeType ?? "",
+                resolverReady: self.gateway?.isResolverReady() == true,
+                load: { try await self.loadMedia($0, .file, nil) })
+        } else {
+            self.fallbackRow
+        }
+        #endif
+    }
+
     @ViewBuilder
     private var gatewayMedia: some View {
         if let artifactId = Self.fetchableArtifactId(self.att), let kind = self.att.mediaKind {
             let resolverReady = self.gateway?.isResolverReady() == true
             switch kind {
             case .file:
-                ChatFileAttachment(
-                    artifactId: artifactId,
-                    label: self.attachmentLabel,
-                    fileName: self.att.fileName ?? self.attachmentLabel,
-                    mimeType: self.att.mimeType ?? "",
-                    resolverReady: resolverReady,
-                    load: { try await self.loadMedia($0, .file, nil) })
+                self.fileRow(artifactID: artifactId)
             case .image:
                 ChatMediaImageAttachment(
                     artifactId: artifactId,
@@ -1295,6 +1347,8 @@ private struct AttachmentRow: View {
                     load: { try await self.loadMedia($0, .video, self.att.playback ?? .transcode) })
                 #endif
             }
+        } else if self.att.mediaKind == .file {
+            self.fileRow(artifactID: nil)
         } else {
             self.fallbackRow
         }
@@ -1442,7 +1496,7 @@ struct ChatOutboxStatusLabel: View {
     private var modeTitle: LocalizedStringResource? {
         switch self.queueMode {
         case .steer: "Steer"
-        case .followup: "Queue next"
+        case .followup: LocalizedStringResource("Queue next")
         case nil: nil
         }
     }
