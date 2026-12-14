@@ -11,6 +11,7 @@ import type { NodeInvokeResult } from "./node-registry.js";
 
 export async function invokeNodeClaudeCliRun(params: {
   assertCurrent?: () => void;
+  beforeDispatch?: () => Promise<void>;
   nodeId: string;
   argv: string[];
   stdin: string;
@@ -94,6 +95,10 @@ export async function invokeNodeClaudeCliRun(params: {
       return true;
     },
   };
+  if (params.beforeDispatch) {
+    params.assertCurrent?.();
+    await params.beforeDispatch();
+  }
   const result = params.skillRuntime
     ? await invokeNodeClaudeSkillRuntime({
         registry: context.nodeRegistry,

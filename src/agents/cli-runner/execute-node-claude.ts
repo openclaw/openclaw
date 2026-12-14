@@ -169,6 +169,7 @@ export async function executeNodeClaudeRun(params: {
     const systemPrompt = skillRuntime?.skillsPrompt
       ? [params.nodeSystemPrompt, skillRuntime.skillsPrompt].filter(Boolean).join("\n\n")
       : params.nodeSystemPrompt;
+    const beforePrompt = contextParams.beforePrompt;
     const invokeNode = async (approval?: {
       decision: "allow-once" | "allow-always";
       plan: SystemRunApprovalPlan;
@@ -179,18 +180,21 @@ export async function executeNodeClaudeRun(params: {
         nodeAbortController.abort();
         return hardTimeoutResult();
       }
-      if (!approval && contextParams.beforePrompt) {
-        signal.throwIfAborted();
-        await contextParams.beforePrompt();
-        signal.throwIfAborted();
-        contextParams.onExecutionPhase?.({
-          phase: "process_spawned",
-          provider: contextParams.provider,
-          model: params.context.modelId,
-          backend: params.context.backendResolved.id,
-        });
-      }
       return await invokeNodeClaudeCliRun({
+        beforeDispatch:
+          !approval && beforePrompt
+            ? async () => {
+                signal.throwIfAborted();
+                await beforePrompt();
+                signal.throwIfAborted();
+                contextParams.onExecutionPhase?.({
+                  phase: "process_spawned",
+                  provider: contextParams.provider,
+                  model: params.context.modelId,
+                  backend: params.context.backendResolved.id,
+                });
+              }
+            : undefined,
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,
         stdin: params.stdinPayload,

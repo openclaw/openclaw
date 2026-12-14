@@ -257,6 +257,7 @@ const noticeExposureCases = [
   "CLI closed window",
   "CLI model history failure",
   "CLI node preparation failure",
+  "CLI node unavailable",
   "CLI authorized prompt hook read",
   "CLI authorized preparation failure",
   "CLI mixed prompt hook read",
@@ -404,7 +405,12 @@ it.for(noticeExposureCases)(
             return prepareCli(params);
           });
         }
-        if (phase === "CLI model history failure" || phase === "CLI node preparation failure") {
+        const nodeUnavailable = phase === "CLI node unavailable";
+        if (
+          phase === "CLI model history failure" ||
+          phase === "CLI node preparation failure" ||
+          nodeUnavailable
+        ) {
           preparation.mockImplementationOnce(async (params) => {
             const context = await prepareCli(params);
             if (phase === "CLI model history failure") {
@@ -414,7 +420,9 @@ it.for(noticeExposureCases)(
               ).mockRejectedValue(new Error("Interrupted model history"));
             } else {
               context.executionTarget = { kind: "node", placement: { nodeId: "fixture-node" } };
-              skills.mockRejectedValue(new Error("Interrupted node skills"));
+              if (!nodeUnavailable) {
+                skills.mockRejectedValue(new Error("Interrupted node skills"));
+              }
             }
             return context;
           });
@@ -503,6 +511,11 @@ it.for(noticeExposureCases)(
                 executionStarted: false,
               });
               expect(preparation).not.toHaveBeenCalled();
+            } else if (nodeUnavailable) {
+              await expect(nodeRequest.mock.results[0]?.value).resolves.toMatchObject({
+                ok: false,
+                error: { code: "UNAVAILABLE", message: "Gateway node runtime unavailable" },
+              });
             } else if (handoffFails) {
               expect(outcome).toMatchObject({
                 status: "error",
@@ -522,7 +535,9 @@ it.for(noticeExposureCases)(
               );
             }
             expect(hookReaders).toEqual([]);
-            expect(nodeRequest).not.toHaveBeenCalled();
+            if (!nodeUnavailable) {
+              expect(nodeRequest).not.toHaveBeenCalled();
+            }
             expect.soft(outcome.executionStarted).toBe(false);
             expect(readers).toEqual([]);
             if (nativeProcess) {
