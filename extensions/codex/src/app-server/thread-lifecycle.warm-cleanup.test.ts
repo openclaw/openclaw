@@ -16,6 +16,7 @@ import {
 } from "./run-attempt-test-harness.js";
 import {
   readCodexAppServerBinding,
+  seedCodexTestBinding,
   testCodexAppServerBindingStore,
 } from "./session-binding.test-helpers.js";
 import { clearSharedCodexAppServerClientIfCurrentAndWait } from "./shared-client.js";
@@ -106,7 +107,7 @@ async function createInterruptibleFixture(
   };
 }
 
-function loseNextPolicyInvalidation() {
+function loseNextPolicyInvalidation(onClear?: () => void) {
   const mutate = testCodexAppServerBindingStore.mutate.bind(testCodexAppServerBindingStore);
   return vi
     .spyOn(testCodexAppServerBindingStore, "mutate")
@@ -115,6 +116,7 @@ function loseNextPolicyInvalidation() {
         mutation.kind === "patch" &&
         Object.keys(mutation.patch).join(",") === "threadPolicyFingerprint"
       ) {
+        onClear?.();
         return false;
       }
       return await mutate(identity, mutation, ...rest);
@@ -473,48 +475,77 @@ describe("Codex warm subscription cleanup", () => {
     );
   });
 
-  it("sends no instructions refresh when the held fingerprint cannot be cleared on warm reuse", async () => {
-    const name = "uncleared-warm-refresh.jsonl";
-    const sessionFile = path.join(tempDir, name);
-    const params = fixtureParams(name);
-    const threadId = "uncleared-warm-refresh";
-    const common = { params, userMcpServersEnabled: false, developerInstructions: "policy A" };
-    const warm = await createInterruptibleFixture(threadId);
-    const started = await startOrResumeThread({
-      ...common,
-      client: warm.client,
-      refreshableInstructions: "## OpenClaw Skills\n\nweather",
-    });
-    const held = await readCodexAppServerBinding(sessionFile);
-    expect(held?.threadPolicyFingerprint).toMatch(/^sha256:/);
-    expect(
-      await retainCodexAppServerLiveThread(
-        warm.client,
-        threadId,
-        undefined,
-        started.liveThreadConfigFingerprint,
-        null,
-        started.liveThreadEphemeralPolicy,
-      ),
-    ).toBe(true);
-    const releaseProtection = protectCodexAppServerLiveThread(warm.client, threadId);
-    warm.request.mockClear();
-    const lost = loseNextPolicyInvalidation();
-    try {
-      await expect(
-        startOrResumeThread({
+  it.for(["rejected", "conflict", "displaced"] as const)(
+    "guards protected warm reuse after a failed fingerprint clear: %s",
+    async (scenario) => {
+      const name = "uncleared-warm-refresh.jsonl";
+      const sessionFile = path.join(tempDir, name);
+      const params = fixtureParams(name);
+      const threadId = "uncleared-warm-refresh";
+      const common = { params, userMcpServersEnabled: false, developerInstructions: "policy A" };
+      const warm = await createInterruptibleFixture(threadId);
+      const started = await startOrResumeThread({
+        ...common,
+        client: warm.client,
+        refreshableInstructions: "## OpenClaw Skills\n\nweather",
+      });
+      const held = await readCodexAppServerBinding(sessionFile);
+      expect(held?.threadPolicyFingerprint).toMatch(/^sha256:/);
+      expect(
+        await retainCodexAppServerLiveThread(
+          warm.client,
+          threadId,
+          undefined,
+          started.liveThreadConfigFingerprint,
+          null,
+          started.liveThreadEphemeralPolicy,
+        ),
+      ).toBe(true);
+      const releaseProtection = protectCodexAppServerLiveThread(warm.client, threadId);
+      warm.request.mockClear();
+      const failure = new Error("fingerprint write failed");
+      const lost = loseNextPolicyInvalidation(() => {
+        if (scenario === "displaced") {
+          seedCodexTestBinding(sessionFile, { ...started, threadId: "successor" });
+        }
+        if (scenario !== "conflict") {
+          throw failure;
+        }
+      });
+      try {
+        const refresh = startOrResumeThread({
           ...common,
           client: warm.client,
           refreshableInstructions: "## OpenClaw Skills\n\nweather\ncalendar",
-        }),
-      ).rejects.toMatchObject({ name: "CodexThreadBindingConflictError" });
-    } finally {
-      lost.mockRestore();
-      releaseProtection();
-    }
-    expect(warm.injectedTexts()).toEqual([]);
-    expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBe(
-      held?.threadPolicyFingerprint,
-    );
-  });
+        });
+        if (scenario === "conflict") {
+          await expect(refresh).rejects.toMatchObject({ name: "CodexThreadBindingConflictError" });
+        } else {
+          await expect(refresh).rejects.toBe(failure);
+        }
+        expect(warm.injectedTexts()).toEqual([]);
+        if (scenario !== "displaced") {
+          expect(await readCodexAppServerBinding(sessionFile)).toEqual(held);
+          const retry = await startOrResumeThread({
+            ...common,
+            client: warm.client,
+            refreshableInstructions: "## OpenClaw Skills\n\nweather",
+          });
+          expect(retry.threadId).toBe(threadId);
+          expect(retry.liveThreadOwnership).toBeDefined();
+          expectNoLifecycleRequests(warm);
+          await retry.liveThreadOwnership?.release(threadId);
+        }
+      } finally {
+        lost.mockRestore();
+        releaseProtection();
+      }
+      if (scenario === "displaced") {
+        await vi.waitFor(() =>
+          expect(warm.request.mock.calls.map(([method]) => method)).toContain("thread/unsubscribe"),
+        );
+        expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("successor");
+      }
+    },
+  );
 });
