@@ -157,8 +157,8 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         retire(runId);
       }
       const delivered = deliveredInScope(runId);
-      if (!receipt && !identity.isImported && delivered) {
-        return delivered.pending ? delivered.message : undefined;
+      if (!receipt && !identity.isImported && (delivered || isPendingSendMessage(message))) {
+        return delivered?.pending ? delivered.message : undefined;
       }
       if (!handoff || identity.isImported || runId !== handoff.pendingRunId) {
         return message;

@@ -109,6 +109,10 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     }
     if (mode === "local") {
       expect(cached[0]).toMatchObject({ __openclaw: { senderId: "viewer" } });
+      const fresh = makeChatHost({ sessionKey: host.sessionKey, hello: host.hello });
+      reduceChatSessionProjection(fresh, { type: "snapshotLoaded", messages: cached });
+      applyChatPendingInputs(fresh, { items: [{ ...input, queued: true }], total: 1 });
+      expect(fresh.chatMessages).toEqual([]);
       const original = {
         role: "user",
         content: "original",
