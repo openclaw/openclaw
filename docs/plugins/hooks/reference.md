@@ -141,9 +141,10 @@ contracts above; a modifying hook is not an observation hook.
 For long-running `before_agent_reply` handlers, the runner can supply optional
 `ctx.reportProgress(detail?)` when it binds progress to the active run. Call it
 only after a completed unit of work, such as processing a batch or finishing a
-phase. An accepted report renews the active watchdog without changing the run's
-execution deadline or the hook's configured timeout. Never report from a timer
-or an empty loop: that would keep a stalled handler alive.
+phase. An accepted report renews the active watchdog and any rolling lane
+inactivity budget. It does not extend a fixed execution deadline or the hook's
+configured timeout. Never report from a timer or an empty loop: that would keep a
+stalled handler alive.
 
 The callback belongs to one hook dispatch. Calls after dispatch settles or the
 run stops do not renew the watchdog. Use optional chaining, such as
