@@ -17,7 +17,7 @@ import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "../methods/registry.js";
-import { READ_SCOPE, WRITE_SCOPE, type OperatorScope } from "../operator-scopes.js";
+import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE, type OperatorScope } from "../operator-scopes.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import * as sessionSharing from "../session-sharing-preparation.js";
@@ -33,6 +33,7 @@ describe("plugin host hook registry ownership", () => {
   it.each([
     ["plugins.uiDescriptors", WRITE_SCOPE, true],
     ["plugins.sessionAction", WRITE_SCOPE, true],
+    ["plugins.sessionAction", ADMIN_SCOPE, true],
     ["plugins.sessionAction", READ_SCOPE, true],
     ["plugins.sessionAction", WRITE_SCOPE, false],
   ] as const)(
@@ -40,9 +41,31 @@ describe("plugin host hook registry ownership", () => {
     async (method, scope, hasTarget) => {
       const pluginId = "local-host-hooks";
       const getRuntimeConfig = vi.fn(() => ({ agents: { entries: { main: {} } } }));
-      vi.spyOn(sessionSharing, "prepareSessionMutationFacts").mockRejectedValue(
-        new Error("Session storage is unavailable"),
-      );
+      const prepare = vi.spyOn(sessionSharing, "prepareSessionMutationFacts");
+      const physical = {
+        agentId: "main",
+        canonicalKey: "agent:main:main",
+        storePath: "plugin-registry/sessions.json",
+      };
+      if (scope === ADMIN_SCOPE) {
+        prepare.mockRejectedValue(new Error("Session storage is unavailable"));
+      } else {
+        prepare.mockResolvedValue({
+          storageTarget: physical,
+          bindCreation: vi.fn(),
+          prepareRead: () => undefined,
+          readCurrent: () => ({
+            target: {
+              ...physical,
+              storeKey: physical.canonicalKey,
+              storeKeys: [physical.canonicalKey],
+              entry: { sessionId: "registry-session", updatedAt: 0 },
+            },
+            membership: new Set<string>(),
+          }),
+          release: vi.fn(),
+        });
+      }
       let shared = false,
         granted = true;
       const settled = Promise.withResolvers<void>();
@@ -62,7 +85,7 @@ describe("plugin host hook registry ownership", () => {
                 const target = captureSessionActionModelScope(pluginId);
                 expect(target?.active).toBe(true);
                 expect(target?.target?.agentId).toBe(
-                  scope === WRITE_SCOPE && hasTarget ? "main" : undefined,
+                  scope !== READ_SCOPE && hasTarget ? "main" : undefined,
                 );
                 activeAfterSettlement = settled.promise.then(
                   () => captureSessionActionModelScope(pluginId)?.active,
