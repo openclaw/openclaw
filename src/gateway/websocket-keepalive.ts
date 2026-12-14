@@ -50,9 +50,8 @@ export function startWebSocketKeepalive(
   transport?: KeepaliveTransport,
   options?: { controlUiOperator?: boolean },
 ): () => void {
-  // The overload admitting controlUiOperator: true requires the wider socket contract.
   const controlUiSocket = options?.controlUiOperator
-    ? (socket as ControlUiKeepaliveSocket)
+    ? (socket as ControlUiKeepaliveSocket) // SAFETY: Only the wider socket overload permits a true opt-in.
     : undefined;
   const ping: ControlUiKeepaliveSocket["ping"] = controlUiSocket
     ? (data, mask, callback) => controlUiSocket.ping(data, mask, callback)
