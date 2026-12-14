@@ -152,15 +152,10 @@ export function createChatPaneRunRecoveryActions(
       return true;
     }
     const route = options.readConfirmedModel?.();
-    const model = route?.model?.trim().toLowerCase();
     const provider = route?.modelProvider && normalizeChatModelProviderId(route.modelProvider);
-    if (!model || !provider) {
-      return false;
-    }
-    if (provider !== normalizeChatModelProviderId(cause.provider)) {
-      return true;
-    }
-    return cause.model !== undefined && model !== cause.model.toLowerCase();
+    return Boolean(
+      route?.model?.trim() && provider && provider !== normalizeChatModelProviderId(cause.provider),
+    );
   };
   return {
     providerFailureContinue:

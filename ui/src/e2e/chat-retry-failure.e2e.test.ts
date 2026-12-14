@@ -1247,7 +1247,7 @@ suite.define(() => {
     });
   });
 
-  it.each(["continue", "expire"] as const)(
+  it.each(["continue", "expire", "same provider"] as const)(
     "offers immediate recovery only on a confirmed replacement route before reset: %s",
     async (finish) => {
       await suite.withPage({ locale: "en-US" }, async ({ page }) => {
@@ -1255,6 +1255,7 @@ suite.define(() => {
         const resetAt = now + 30 * 60_000;
         await page.clock.install({ time: now });
         const limited = { modelProvider: "fixture", model: "example" };
+        const sibling = { modelProvider: "fixture", model: "example-small" };
         const alternate = { modelProvider: "alternate", model: "replacement" };
         const row = { key: sessionKey, kind: "direct" as const, sessionId: "route-fixture" };
         const gateway = await installMockGateway(page, {
@@ -1267,6 +1268,12 @@ suite.define(() => {
               id: limited.model,
               name: "Example",
               provider: limited.modelProvider,
+              available: true,
+            },
+            {
+              id: sibling.model,
+              name: "Example Small",
+              provider: sibling.modelProvider,
               available: true,
             },
             {
@@ -1338,22 +1345,44 @@ suite.define(() => {
         const cancel = failure.getByRole("button", { name: "Cancel", exact: true });
         await cancel.waitFor();
         await openChatModelPicker(page);
-        await select(alternate);
+        const sameProvider = finish === "same provider";
+        await select(sameProvider ? sibling : alternate);
         expect(await cancel.count()).toBe(0);
-        await proceed.waitFor();
-        if (finish === "continue" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        if (!sameProvider) {
+          await proceed.waitFor();
+        }
+        if (finish !== "expire" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await failure.locator(".chat-run-failure__description").waitFor();
+          const prefix = sameProvider ? "same-provider-" : "confirmed-route-";
           for (const width of [1280, 320]) {
             const frame = await takeControlUiScreenshotFrame(page, failure, [failure], {
               viewport: { width, height: 900 },
               animations: "disabled",
             });
-            await writeFile(
-              path.join(suite.artifactDir, "confirmed-route-" + width + ".png"),
-              frame.png,
-            );
+            await writeFile(path.join(suite.artifactDir, prefix + width + ".png"), frame.png);
           }
           await page.setViewportSize({ width: 1280, height: 900 });
+        }
+        const assertContinuation = async () => {
+          expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
+            params: { idempotencyKey: "retry:" + runId },
+          });
+          await failure.waitFor({ state: "detached" });
+          await paragraph(page, partial).waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+        };
+        if (sameProvider) {
+          expect(await proceed.count()).toBe(0);
+          await scheduled();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          await offer.click();
+          await cancel.waitFor();
+          await page.clock.fastForward(20 * 60_000);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          await gateway.deferNext("chat.send");
+          await page.clock.fastForward(10 * 60_000 + 1_000);
+          await assertContinuation();
+          return;
         }
         expect(await actions.allTextContents()).toEqual(["Choose another model", "Continue"]);
         expect(await proceed.evaluate((button) => button.classList.contains("primary"))).toBe(true);
@@ -1373,15 +1402,11 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         await gateway.deferNext("chat.send");
         await send.click();
-        expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
-          params: { idempotencyKey: "retry:" + runId },
-        });
-        await failure.waitFor({ state: "detached" });
-        await paragraph(page, partial).waitFor();
+        await assertContinuation();
         if (finish === "continue") {
           await page.clock.fastForward(30 * 60_000 + 1_000);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         }
-        expect(await gateway.getRequests("chat.send")).toHaveLength(2);
       });
     },
   );

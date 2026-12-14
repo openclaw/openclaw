@@ -431,14 +431,14 @@ describe("failed run recovery actions", () => {
         runId: "run-a",
         summary: "Rate limited",
         cause: {
-          provider: "acme",
+          provider: "openai",
           model: "large",
           failoverReason,
           rateLimitResetAt: Date.now() + 60_000,
         },
       };
-      let modelProvider = "acme";
-      let model = "large";
+      let modelProvider = "openai";
+      let model: string | undefined = "large";
       let switching = false;
       let canContinue = true;
       let latest = "run-a";
@@ -452,8 +452,14 @@ describe("failed run recovery actions", () => {
       const action = () => providerFailureContinue?.(failure);
       expect(action()).toBeUndefined();
       model = "small";
-      expect(typeof action()).toBe(failoverReason === "rate_limit" ? "function" : "undefined");
+      // A different model ID doesn't establish that the account's limit was lifted.
+      expect(action()).toBeUndefined();
+      modelProvider = " OpenAI-Codex ";
+      expect(action()).toBeUndefined();
       modelProvider = "alternate";
+      model = undefined;
+      expect(action()).toBeUndefined();
+      model = "small";
       switching = true;
       expect(action()).toBeUndefined();
       switching = false;
@@ -469,6 +475,12 @@ describe("failed run recovery actions", () => {
       latest = "run-b";
       click?.();
       latest = "run-a";
+      modelProvider = "openai";
+      click?.();
+      modelProvider = "alternate";
+      model = undefined;
+      click?.();
+      model = "small";
       switching = true;
       click?.();
       expect(state.handleSendChat).not.toHaveBeenCalled();
