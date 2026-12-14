@@ -455,7 +455,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       context: { cfg, accountId, agentId },
       includeCapabilities: true,
     });
-    if (!discovery.capabilities.includes("single-literal-text")) {
+    if (!discovery.singleLiteralText) {
       throw new Error(
         "This destination does not support starting a session after posting. Nothing was posted; omit run for a plain send or use sessions_send separately.",
       );

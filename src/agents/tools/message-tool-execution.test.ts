@@ -438,7 +438,7 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
       }),
       messaging: nextcloudTalkPlugin.messaging,
       actions: {
-        describeMessageTool: () => ({ actions: ["send"], capabilities: ["single-literal-text"] }),
+        describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
       },
       outbound: { deliveryMode: "direct", chunker: (text) => [text], sendText: post },
     });
@@ -533,6 +533,22 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         await expect(
           tool.execute("spoiler", { ...args, run: true, message: "Review ||draft||" }),
         ).rejects.toThrow("spoilers");
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            { hookName: "message_sending", handler: () => ({ cancel: true }) },
+          ]),
+        );
+        try {
+          const cancelled = await tool.execute("suppressed", { ...args, run: true });
+          expect(cancelled.details).toMatchObject({
+            post: "not_posted",
+            session: "not_started",
+            notice: expect.stringContaining("Nothing was posted"),
+          });
+          expect(sessionsSend).not.toHaveBeenCalled();
+        } finally {
+          resetGlobalHookRunner();
+        }
         expect(post).toHaveBeenCalledOnce();
         const result = await tool.execute("opt-in", {
           ...args,

@@ -115,7 +115,7 @@ describe("runMessageAction core send routing", () => {
           actions: {
             describeMessageTool: () => ({
               actions: ["send"],
-              capabilities: ["single-literal-text"],
+              singleLiteralText: true,
             }),
             handleAction,
             resolveExecutionMode: () => mode,
@@ -151,7 +151,7 @@ describe("runMessageAction core send routing", () => {
       },
       {
         actions: {
-          describeMessageTool: () => ({ actions: ["send"], capabilities: ["single-literal-text"] }),
+          describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
           prepareSendPayload: async ({ payload }) => payload,
           handleAction,
         },
@@ -192,7 +192,7 @@ describe("runMessageAction core send routing", () => {
         actions: {
           describeMessageTool: ({ accountId }) => ({
             actions: ["send"],
-            capabilities: accountId === "work" ? ["single-literal-text"] : [],
+            singleLiteralText: accountId === "work",
           }),
         },
       },
@@ -241,7 +241,7 @@ describe("runMessageAction core send routing", () => {
       },
       {
         actions: {
-          describeMessageTool: () => ({ actions: ["send"], capabilities: ["single-literal-text"] }),
+          describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
         },
       },
     );

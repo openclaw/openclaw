@@ -1006,10 +1006,14 @@ function* createMessageToolSteps(
             let session = "not_started";
             const id = fact?.primaryPlatformMessageId?.trim();
             const outcome = resolveMessageActionOutcome(result);
+            const suppressed = result.sendResult?.deliveryStatus === "suppressed";
+            const notPosted =
+              suppressed && result.sendResult?.suppressionReason !== "adapter_returned_no_identity";
             const partial =
-              fact?.partialDelivery ||
-              result.sendResult?.sentBeforeError ||
-              (!outcome.ok && outcome.sentBeforeError);
+              !suppressed &&
+              (fact?.partialDelivery ||
+                result.sendResult?.sentBeforeError ||
+                (!outcome.ok && outcome.sentBeforeError));
             const confirmed =
               !result.dryRun &&
               id &&
@@ -1069,7 +1073,9 @@ function* createMessageToolSteps(
               }
             }
             let runNotice: string | undefined;
-            if (partial) {
+            if (notPosted) {
+              runNotice = "The send was suppressed. Nothing was posted and no session was started.";
+            } else if (partial) {
               runNotice = partialRunNotice;
             } else if (!confirmed) {
               runNotice = uncertainRunNotice;
@@ -1084,7 +1090,13 @@ function* createMessageToolSteps(
             }
             response = jsonResult({
               delivery: response.details,
-              post: partial ? "partial" : confirmed ? "confirmed" : "unconfirmed",
+              post: notPosted
+                ? "not_posted"
+                : partial
+                  ? "partial"
+                  : confirmed
+                    ? "confirmed"
+                    : "unconfirmed",
               session,
               ...(runNotice ? { notice: runNotice } : {}),
             });

@@ -102,6 +102,7 @@ function reportDiscoveryError(pluginId: string, error: unknown) {
 }
 
 type ResolvedChannelMessageActionDiscovery = {
+  singleLiteralText?: true;
   actions: ChannelMessageActionName[];
   capabilities: readonly ChannelMessageCapability[];
   schemaContributions: ChannelMessageToolSchemaContribution[];
@@ -289,6 +290,9 @@ function projectMessageActionDiscovery(
   return {
     actions:
       params.includeActions && Array.isArray(described?.actions) ? [...described.actions] : [],
+    ...(params.includeCapabilities && described?.singleLiteralText === true
+      ? { singleLiteralText: true as const }
+      : {}),
     capabilities:
       params.includeCapabilities && Array.isArray(described?.capabilities)
         ? described.capabilities
