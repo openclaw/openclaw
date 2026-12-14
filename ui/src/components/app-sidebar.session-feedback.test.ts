@@ -628,6 +628,40 @@ describe("sidebar session feedback", () => {
     expect(sidebar.findSidebarMenuSessionByKey(job.key)).toBeDefined();
   });
 
+  it("keeps hidden schedule rows out of the restored chat limit", async () => {
+    const { sidebar, list } = await mountPagedSidebar("agent:main:project");
+    const chats = Array.from({ length: 600 }, (_, i) => ({
+      key: "agent:main:item-" + i,
+      kind: "direct" as const,
+    }));
+    const jobs = Array.from({ length: 400 }, (_, i) => ({
+      key: "agent:main:cron:job-" + i,
+      kind: "direct" as const,
+    }));
+    list.mockImplementation(async (query) => {
+      const rows = query?.excludeCron ? chats : [...jobs, ...chats];
+      const offset = query?.offset ?? 0,
+        limit = query?.limit ?? 200;
+      const end = offset + limit;
+      return {
+        ...sessionsResult(rows.slice(offset, end)),
+        hasMore: end < rows.length,
+        nextOffset: end < rows.length ? end : null,
+        totalCount: rows.length,
+        offset,
+        limitApplied: limit,
+      };
+    });
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    setSessionsShowCron(sidebar.sessionOrganizer, true);
+    await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.nextOffset).toBe(600));
+    list.mockClear();
+    setSessionsShowCron(sidebar.sessionOrganizer, false);
+    await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true));
+    expect(list.mock.lastCall?.[0]?.limit).toBe(200);
+    expect(sidebar.findSidebarMenuSessionByKey(chats[199]!.key)).toBeDefined();
+  });
+
   it.each(["active", "all"])(
     "requests fresh membership when toggling back during a pending prefix read (%s)",
     async (status) => {
@@ -672,7 +706,7 @@ describe("sidebar session feedback", () => {
   it.each(["active", "archived", "absent"])(
     "retains resolved workers across an unchanged sidebar refresh (%s)",
     async (status) => {
-      const { sidebar, list, worker, child, describeWorker } = await mountWorkerPage();
+      const { sidebar, list, worker, child, describeWorker, connection } = await mountWorkerPage();
       const rows = Array.from({ length: 200 }, (_, i) => ({
         ...child,
         key: child.key + i,
@@ -691,6 +725,16 @@ describe("sidebar session feedback", () => {
       await sidebar.sessionData.refreshSidebarSessions();
       await vi.advanceTimersByTimeAsync(0);
       expect(list.mock.calls.some(([q]) => q?.excludeSubagentKeys)).toBe(true);
+      expect(describeWorker).not.toHaveBeenCalled();
+      connection.publishEvent("chat.metadata.changed", {
+        agentId: "other",
+        usageUpdatedAt: 10,
+        modelCatalogChanged: false,
+        authChanged: false,
+        commandsChanged: false,
+      });
+      await sidebar.sessionData.refreshSidebarSessions();
+      await vi.advanceTimersByTimeAsync(0);
       expect(describeWorker).not.toHaveBeenCalled();
     },
   );

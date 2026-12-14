@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
@@ -160,7 +161,11 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   let revalidateAll = false;
   const stopWorkerEvents = gateway.subscribeEvents((frame) => {
     const { event, payload } = frame;
-    if (event === "chat.metadata.changed" || isSessionListInvalidation(frame)) {
+    if (
+      (event === "chat.metadata.changed" &&
+        typeof asOptionalRecord(payload)?.usageUpdatedAt !== "number") ||
+      isSessionListInvalidation(frame)
+    ) {
       revalidateAll = true;
     }
     if (workers.size && (event === "sessions.changed" || event === "session.message")) {
@@ -192,7 +197,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         entry.publish();
       } else if (scope.excludeCron === owner.sessionsShowCron) {
         retained ??= snapshot;
-        keepCount = owner.sessionsShowCron ? ordinaryCount(retained) : 0;
+        keepCount = ordinaryCount(retained);
         observation?.dispose();
         scope = { ...scope, excludeCron: !owner.sessionsShowCron };
         snapshot = sessions.listSnapshot(scope);
@@ -397,7 +402,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     }
     if (retained && next.pagination && next.pagination !== previous.pagination) {
       const { hasMore, nextOffset } = next.pagination;
-      if (hasMore && typeof nextOffset === "number" && ordinaryCount(next) < keepCount) {
+      if (
+        owner.sessionsShowCron &&
+        hasMore &&
+        typeof nextOffset === "number" &&
+        ordinaryCount(next) < keepCount
+      ) {
         void sessions.refreshList({ ...scope, append: true, offset: nextOffset });
         return;
       }
@@ -414,10 +424,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     }
     observation = source;
     if (retained) {
-      const minimumRows = Math.max(
-        scope.limit ?? 0,
-        retained.pagination?.count ?? retained.result?.sessions.length ?? 0,
-      );
+      const minimumRows = Math.max(scope.limit ?? 0, keepCount);
       void source.refresh({ minimumRows }).catch(() => undefined);
     }
   }
