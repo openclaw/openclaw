@@ -100,6 +100,37 @@ describe("projectProviderError", () => {
     expect(projected.errorMessage).toContain("Connection closed before any response");
   });
 
+  it("keeps parser causes private instead of treating generated text as a provider diagnostic", () => {
+    const error = new Error("OpenClaw transport error: malformed_streaming_fragment", {
+      cause: new SyntaxError('Unexpected token "private-generated-text"'),
+    });
+    expect(projectProviderError(error).errorMessage).toBe(error.message);
+  });
+
+  it("does not invoke request ID or header accessors", () => {
+    const error = new Error("Provider unavailable");
+    const getter = () => {
+      throw new Error("unexpected accessor");
+    };
+    for (const key of ["requestID", "request_id", "requestId", "headers"]) {
+      Object.defineProperty(error, key, { get: getter });
+    }
+    expect(projectProviderError(error).errorMessage).toBe("Provider unavailable");
+  });
+
+  it("preserves both request ID and retry timing after truncating the provider message", () => {
+    const projection = projectProviderError(
+      new APIError(
+        429,
+        undefined,
+        "x".repeat(5000),
+        new Headers({ "retry-after": "7", "x-request-id": "req_long" }),
+      ),
+    );
+    expect(projection.errorMessage).toHaveLength(4096);
+    expect(projection.errorMessage).toMatch(/; Retry-After: 7 seconds; request ID: req_long$/u);
+  });
+
   it("reserves room for retry timing after truncating a long SDK message", () => {
     const error = new APIError(
       429,
@@ -248,7 +279,7 @@ describe("projectProviderError", () => {
       },
     );
     expect(projectProviderError(error).stopReason).toBe("error");
-    expect(descriptorReads).toBe(64 + 10);
+    expect(descriptorReads).toBe(64 + 11);
   });
   it("caps descriptor reads across a branching hostile graph", () => {
     let descriptorReads = 0;
@@ -265,7 +296,7 @@ describe("projectProviderError", () => {
         },
       );
     expect(projectProviderError(createNode()).stopReason).toBe("error");
-    expect(descriptorReads).toBe(64 * 64 + 33);
+    expect(descriptorReads).toBe(64 * 64 + 34);
   });
   it.each([
     ["value", "late-discriminator-secret", "name", "api_key"],

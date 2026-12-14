@@ -99,6 +99,27 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
 });
 
 describe("buildEmbeddedRunPayloads", () => {
+  it("records that an errored provider supplied no diagnostic instead of losing its route", () => {
+    const payloads = buildPayloads({
+      lastAssistant: makeAssistant({
+        provider: "fixture-proxy",
+        model: "fixture",
+        content: [],
+        stopReason: "error",
+        errorMessage: "",
+        errorCode: undefined,
+        errorType: undefined,
+        errorBody: undefined,
+      }),
+    });
+    expect(payloads).toHaveLength(1);
+    expect(getReplyPayloadMetadata(payloads[0]!)?.providerFailure).toMatchObject({
+      provider: "fixture-proxy",
+      model: "fixture",
+      rawError: "Provider reported a failure without error details.",
+    });
+  });
+
   it.each([
     { message: "429 Too Many Requests", retryAfterMs: 30_000, reason: "rate_limit", wait: 30_000 },
     { message: "429 Too Many Requests", reason: "rate_limit" },

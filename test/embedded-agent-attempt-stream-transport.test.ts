@@ -415,7 +415,8 @@ describe("prepareEmbeddedAttemptTransport", () => {
         const result = await stream.result();
         if (revoke) {
           expect(result.stopReason).toBe("error");
-          expect(result.errorMessage).toBe("Connection error.");
+          expect(result.errorMessage).toContain("Connection error:");
+          expect(result.errorMessage).toContain("This Daybreak program is not advertised");
           expect(egress).not.toHaveBeenCalled();
           await expect(
             session.agent.streamFn(input.attempt.model, { messages: [] }, {}),

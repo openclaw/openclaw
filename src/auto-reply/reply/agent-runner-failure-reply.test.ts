@@ -296,21 +296,45 @@ it("still forwards provider-authored usage-limit guidance", () => {
   ).toBe(`⚠️ ${hint}`);
 });
 describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (provider) => {
+  it.each([{}, { Provider: "cron", Surface: "cron" }, { ChatType: "group" }])(
+    "does not disclose provider diagnostics without a confirmed direct audience: %j",
+    (sessionCtx) => {
+      const error = new FailoverError("Temporarily unavailable", {
+        provider,
+        model: "fixture",
+        reason: "server_error",
+        status: 503,
+        rawError: "503 private-diagnostic-canary",
+      });
+      expect(knownReply(error, sessionCtx)?.text).not.toContain("private-diagnostic-canary");
+      expect(knownReply(error, sessionCtx)?.text).not.toContain("Provider detail:");
+    },
+  );
+
   it.each([
     ["rate_limit", 429, "rate_limit_exceeded", "Token rate limit exceeded"],
     ["server_error", 503, "server_error", "Temporarily unavailable"],
     ["timeout", undefined, "ETIMEDOUT", "Connection timed out before any response"],
     ["format", 200, undefined, "Returned HTTP 200 with an empty stream"],
+    [
+      "format",
+      undefined,
+      "openclaw_unsupported_service_tier",
+      "fixture does not support Ultrafast. Choose a supported speed.",
+    ],
+    ["timeout", undefined, "ECONNRESET", "Connection closed before any response event"],
+    ["server_error", 502, undefined, "empty error response body"],
   ] as const)("shows %s without exposing a token-bearing URL", (reason, status, code, message) => {
     const model = "fixture";
-    const rawError = [status, message, "https://fixture.invalid/path?token=private-canary"]
-      .filter(Boolean)
-      .join(" ");
+    const rawError =
+      [status, message, "https://fixture.invalid/path?token=private-canary"]
+        .filter(Boolean)
+        .join(" ") + "; request ID: req_channel";
     const text = knownReply(
       new FailoverError(message, { provider, model, reason, status, code, rawError }),
     )?.text;
     expect(text?.replaceAll("\\", "")).toContain(`${provider}/${model}`);
-    expect(text).toContain(message);
+    expect(text?.replaceAll("\\", "")).toContain(message);
     if (status !== undefined) {
       expect(text).toContain(String(status));
     }
@@ -318,6 +342,7 @@ describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (pr
       expect(text?.replaceAll("\\", "")).toContain(code);
     }
     expect(text).not.toContain("private-canary");
+    expect(text?.replaceAll("\\", "")).toContain("Request ID: req_channel");
   });
 });
 

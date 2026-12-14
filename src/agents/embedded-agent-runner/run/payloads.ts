@@ -305,14 +305,15 @@ export function buildEmbeddedRunPayloads(params: {
         setReplyPayloadMetadata(errorPayload, {
           terminalProviderError: true,
           ...(assistantForPayload &&
-          (rawErrorMessage ||
+          (lastAssistantErrored ||
+            rawErrorMessage ||
             assistantForPayload.errorCode ||
             assistantForPayload.errorType ||
             assistantForPayload.errorBody)
             ? {
                 providerFailure: {
                   reason: failureFacts?.reason ?? null,
-                  rawError: rawErrorMessage,
+                  rawError: rawErrorMessage || "Provider reported a failure without error details.",
                   provider: assistantForPayload.provider,
                   model: assistantForPayload.model,
                   code: assistantForPayload.errorCode,

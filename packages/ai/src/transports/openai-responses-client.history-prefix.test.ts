@@ -430,7 +430,7 @@ it.each<{ ending: string; encryptedContent?: string | null }>([
             ? "Synthetic provider error"
             : ending === "abort"
               ? /abort/i
-              : "OpenAI Responses stream ended before a terminal response event",
+              : "Responses stream closed before a terminal response event",
       );
     }
     expect(snapshots).toEqual(

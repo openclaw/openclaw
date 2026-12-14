@@ -64,7 +64,10 @@ it("sends explicit API keys as bearer auth for generic chat-completions provider
           apiKey: "sk-third-party",
         }).result(),
     ),
-  ).resolves.toMatchObject({ stopReason: "error", errorMessage: "Connection error." });
+  ).resolves.toMatchObject({
+    stopReason: "error",
+    errorMessage: "Connection error: request captured",
+  });
   expect(capturedHeaders?.get("authorization")).toBe("Bearer sk-third-party");
 });
 

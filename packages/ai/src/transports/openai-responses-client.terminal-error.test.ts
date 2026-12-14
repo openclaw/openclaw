@@ -64,7 +64,7 @@ it.each([
       })(),
       response: new Response(null, { status: 200, headers: { "x-request-id": "req_sse" } }),
     });
-    const { result } = await collect(run());
+    const { result } = await collect(await run());
     expect(result.stopReason).toBe("error");
     expect(result.errorCode).toBe(code);
     expect(result.errorMessage).toContain(message);

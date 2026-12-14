@@ -14,6 +14,7 @@ import {
   isCloudflareOrHtmlErrorPage,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { PROVIDER_FAILURE_DETAIL_SEPARATOR } from "../../shared/provider-failure-detail.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
@@ -24,7 +25,6 @@ import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
 } from "../../shared/provider-run-failure-presentation.js";
-import { PROVIDER_FAILURE_DETAIL_SEPARATOR } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
@@ -65,11 +65,15 @@ export function appendProviderFailureDetail(
     return text;
   }
   const raw = facts.providerDiagnostic.trim();
-  const requestId = /; request ID: ([\w.:-]{1,128})$/u.exec(raw)?.[1];
-  const diagnostic = requestId ? raw.slice(0, raw.lastIndexOf("; request ID: ")) : raw;
+  const suffixRequestId = /; request ID: ([\w.:-]{1,128})$/u.exec(raw)?.[1];
+  const diagnostic = (
+    suffixRequestId ? raw.slice(0, raw.lastIndexOf("; request ID: ")) : raw
+  ).replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/iu, "");
   const response = extractErrorHttpStatus(diagnostic);
+  const status = response?.code ?? facts.status;
   const rest = response?.rest || diagnostic;
   const parsed = parseApiErrorInfo(rest);
+  const requestId = suffixRequestId ?? parsed?.requestId;
   const plain =
     parsed?.message ??
     (rest.startsWith("{") ||
@@ -94,19 +98,27 @@ export function appendProviderFailureDetail(
     plain,
   )
     ? "Provider reported a failure without error details."
-    : plain.replace(/^Error Code [^:]+:\s*/iu, "");
+    : plain
+        .replace(/^Error Code [^:]+:\s*/iu, "")
+        .replace(
+          /\b(?:please\s+)?(?:try again|retry)\s+(?:in|after)\s+~?\d+(?:\.\d+)?\s*(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b[.!]?/giu,
+          "",
+        )
+        .trim();
   const code =
     parsed?.code ??
     (facts.code === "incomplete_result" || facts.code === "embedded_error_payload"
       ? undefined
       : facts.code);
   const detail = [
-    response ? `HTTP ${response.code}` : undefined,
-    code && code !== String(response?.code) && /^[\w.:-]{1,128}$/u.test(code)
+    status !== undefined ? `HTTP ${status}` : undefined,
+    code && code !== String(status) && /^[\w.:-]{1,128}$/u.test(code)
       ? `Code ${safe(code, 80)}`
       : undefined,
     safe(message || "Provider reported a failure without a readable message.", 220),
-    requestId ? `Request ID: ${safe(requestId, 128)}` : undefined,
+    requestId && /^[\w.:-]{1,128}$/u.test(requestId)
+      ? `Request ID: ${safe(requestId, 128)}`
+      : undefined,
   ]
     .filter(Boolean)
     .join(" · ");

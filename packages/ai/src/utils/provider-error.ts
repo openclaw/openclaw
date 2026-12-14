@@ -80,6 +80,42 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
   return maxLength === undefined ? text : truncateField(text, maxLength);
 }
 
+function readProviderRequestId(error: unknown): string | undefined {
+  try {
+    if (!error || typeof error !== "object") {
+      return undefined;
+    }
+    const own = (key: string): unknown => Object.getOwnPropertyDescriptor(error, key)?.value;
+    let value = own("requestID") ?? own("request_id") ?? own("requestId");
+    if (value === undefined) {
+      const headers = own("headers");
+      try {
+        value =
+          Headers.prototype.get.call(headers, "x-request-id") ??
+          Headers.prototype.get.call(headers, "request-id");
+      } catch {
+        const record = asOptionalRecord(headers);
+        value =
+          record &&
+          (Object.getOwnPropertyDescriptor(record, "x-request-id")?.value ??
+            Object.getOwnPropertyDescriptor(record, "request-id")?.value);
+      }
+    }
+    if (typeof value !== "string" || !readTransportDiagnosticLabel(value)) {
+      return undefined;
+    }
+    const diagnostic = projectDiagnosticValue(value);
+    const redacted = providerErrorRedactor?.(diagnostic) ?? diagnostic;
+    return typeof redacted === "string" &&
+      redacted === value &&
+      readTransportDiagnosticLabel(redacted)
+      ? redacted
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderErrorProjection {
   const error = asOptionalRecord(snapshot);
   const response = asOptionalRecord(error?.response);
@@ -111,8 +147,13 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   if (status !== undefined && originalMessage && !originalMessage.startsWith(String(status))) {
     errorMessage = `${status}: ${errorMessage}`;
   }
-  if (causeMessage && !body && !errorMessage.includes(causeMessage)) {
-    errorMessage += `: ${causeMessage}`;
+  if (
+    causeMessage &&
+    !body &&
+    /^(?:Connection error\.?|fetch failed)$/iu.test(originalMessage ?? "") &&
+    !errorMessage.includes(causeMessage)
+  ) {
+    errorMessage = `${errorMessage.replace(/[.:]+$/u, "")}: ${causeMessage}`;
   }
   const metadata = asOptionalRecord(nestedError?.metadata);
   const rawMetadata = stringifyField(metadata?.raw, MAX_ERROR_BODY_LENGTH);
@@ -144,13 +185,7 @@ export function projectProviderError(
 ): ProviderErrorProjection {
   try {
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
-    const record = asOptionalRecord(error);
-    const requestId = readTransportDiagnosticLabel(
-      record?.requestID ??
-        record?.request_id ??
-        record?.requestId ??
-        (record?.headers instanceof Headers ? record.headers.get("x-request-id") : undefined),
-    );
+    const requestId = readProviderRequestId(error);
     let localSnapshot = projectDiagnosticValue(error);
     let localErrorCode: string | undefined;
     for (
@@ -182,6 +217,7 @@ export function projectProviderError(
     ) {
       projection.errorCode = "provider_error";
     }
+    const suffixes: string[] = [];
     if (retryAfterSeconds !== undefined) {
       const retryAfterMs = Math.ceil(retryAfterSeconds * 1000);
       if (Number.isSafeInteger(retryAfterMs)) {
@@ -189,11 +225,13 @@ export function projectProviderError(
       } else {
         projection.retryAfterMs = null;
       }
-      const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
-      projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
+      suffixes.push(`; Retry-After: ${retryAfterSeconds} seconds`);
     }
-    if (typeof requestId === "string" && redactDiagnosticText(requestId) === requestId) {
-      const suffix = `; request ID: ${requestId}`;
+    if (requestId) {
+      suffixes.push(`; request ID: ${requestId}`);
+    }
+    if (suffixes.length) {
+      const suffix = suffixes.join("");
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
     }
     return projection;

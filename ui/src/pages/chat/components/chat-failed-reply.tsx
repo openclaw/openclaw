@@ -1,4 +1,5 @@
 import { createMemo, Show } from "solid-js";
+import { PROVIDER_FAILURE_DETAIL_SEPARATOR } from "../../../../../src/shared/provider-failure-detail.js";
 import { describeRunFailureRecovery } from "../../../../../src/shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
@@ -163,7 +164,15 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   });
   const description = () => {
     const presentation = resolvedPresentation();
-    return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
+    const detail = failure().summary.split(PROVIDER_FAILURE_DETAIL_SEPARATOR, 2)[1];
+    return (
+      [
+        actions().length ? describeRunFailureRecovery(presentation) : presentation?.description,
+        detail?.replace(/\\(.)/gu, "$1"),
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined
+    );
   };
   return (
     <Show

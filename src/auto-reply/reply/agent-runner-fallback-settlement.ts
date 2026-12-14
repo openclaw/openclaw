@@ -13,11 +13,15 @@ import {
 } from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
-import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
-import { isNonDirectConversationContext } from "./agent-runner-failure-audience.js";
+import { isDirectConversationContext } from "./agent-runner-failure-audience.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCandidatesResult } from "./agent-runner-fallback-candidate.js";
 import type {
@@ -66,7 +70,20 @@ export async function settleAgentFallbackCycle(params: {
   }
   const embeddedError = runResult.meta?.error;
   const deferredLifecycleError = settledLifecycleTerminal?.getDeferredError();
-  const errorPayload = runResult.payloads?.find(
+  const terminalRunFailed =
+    fallbackExhausted ||
+    Boolean(
+      deferredLifecycleError ||
+      embeddedError ||
+      terminalOutcome.status === "timeout" ||
+      classifyAgentRunTerminalOutcome(terminalOutcome) === "failure",
+    );
+  const deferredTerminal = resolveDeferredLifecycleTerminal(
+    runResult,
+    deferredLifecycleError,
+    terminalMetadata,
+  );
+  const errorPayload = runResult.payloads?.findLast(
     (payload) => payload.isError === true && payload.text !== undefined,
   );
   const originalErrorText = errorPayload?.text;
@@ -80,10 +97,16 @@ export async function settleAgentFallbackCycle(params: {
   const providerTimedOut =
     terminalOutcome.status === "timeout" && terminalOutcome.timeoutPhase === "provider";
   const userFacingErrorPayload =
-    originalErrorText && !isNonDirectConversationContext(turn.sessionCtx)
-      ? appendProviderFailureDetail(originalErrorText, {
-          provider: fallbackProvider,
-          model: fallbackModel,
+    originalErrorText &&
+    terminalRunFailed &&
+    (!deferredTerminal.error ||
+      providerFailure?.rawError !== undefined ||
+      failedRoute?.error !== undefined) &&
+    isDirectConversationContext(turn.sessionCtx)
+      ? appendProviderFailureDetail(deferredTerminal.error ?? originalErrorText, {
+          provider:
+            providerFailure?.provider ?? errorPayload?.failure?.provider ?? fallbackProvider,
+          model: providerFailure?.model ?? errorPayload?.failure?.model ?? fallbackModel,
           code:
             providerFailure?.code ??
             failedRoute?.code ??
@@ -96,17 +119,18 @@ export async function settleAgentFallbackCycle(params: {
       : originalErrorText;
   const hasProviderDetail = userFacingErrorPayload !== originalErrorText;
   if (errorPayload && hasProviderDetail) {
-    errorPayload.text = userFacingErrorPayload;
-    setReplyPayloadMetadata(errorPayload, { sanitizedProviderErrorNotice: true });
+    runResult.payloads = runResult.payloads?.map((payload) =>
+      payload === errorPayload
+        ? setReplyPayloadMetadata(
+            copyReplyPayloadMetadata(payload, { ...payload, text: userFacingErrorPayload }),
+            { sanitizedProviderErrorNotice: true },
+          )
+        : payload,
+    );
   }
   const hostMissingReplyError = isHostMissingReplyNoticeText(embeddedError?.message)
     ? embeddedError?.message
     : undefined;
-  const deferredTerminal = resolveDeferredLifecycleTerminal(
-    runResult,
-    deferredLifecycleError,
-    terminalMetadata,
-  );
   const terminalErrorMessage =
     deferredTerminal.error ??
     (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
@@ -202,14 +226,6 @@ export async function settleAgentFallbackCycle(params: {
     })
       ? ({ disposition: "empty", code: "message-tool-not-called" } as const)
       : undefined;
-  const terminalRunFailed =
-    fallbackExhausted ||
-    Boolean(
-      deferredLifecycleError ||
-      embeddedError ||
-      terminalOutcome.status === "timeout" ||
-      classifyAgentRunTerminalOutcome(terminalOutcome) === "failure",
-    );
   if (terminalRunFailed) {
     const terminalError = new Error(
       terminalErrorMessage ??

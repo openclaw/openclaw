@@ -283,11 +283,18 @@ it("preserves disabled retry exhaustion through returned provider payloads", asy
     model: "primary",
     attempts: [],
   });
-  const result = await runTurn(createRunAgentTurnParams(createFollowupRun()));
+  const result = await runTurn({
+    ...createRunAgentTurnParams(createFollowupRun()),
+    sessionCtx: { Provider: "webchat", ChatType: "direct" },
+  });
   const text = JSON.stringify(result);
   expect(text).toContain("recovery is disabled");
   assert(result.kind === "success");
-  expect(result.runResult.payloads?.[0]?.text).not.toContain("221ms");
+  expect(result.terminalFailurePayload?.text).not.toContain("221ms");
+  expect(result.terminalFailurePayload?.text).toContain(
+    "Provider detail: external/primary: HTTP 429",
+  );
+  expect(result.terminalFailurePayload?.text).toContain("rate limit exceeded");
 });
 
 it("preserves retry exhaustion through external thrown failures", async () => {

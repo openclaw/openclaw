@@ -4,31 +4,12 @@ import {
 } from "../../../../../src/shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
-  PROVIDER_FAILURE_DETAIL_SEPARATOR,
   type RunFailureNotice,
 } from "../../../../../src/shared/run-failure-notice.js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
-import { getLocale, t } from "../../../lib/reactive/i18n.ts";
+import { getLocale } from "../../../lib/reactive/i18n.ts";
 
 export function readChatFailurePresentation(
-  failure: RunFailureNotice,
-  catalog: ModelCatalogEntry[] | undefined,
-  available?: { startNewSession: boolean; openModels: () => boolean; chooseModel: boolean },
-) {
-  const detail = failure.summary.split(PROVIDER_FAILURE_DETAIL_SEPARATOR, 2)[1];
-  const resolved = resolveFailurePresentation(failure, catalog, available);
-  return detail
-    ? {
-        ...resolved,
-        title: resolved?.title ?? t("chat.recovery.failedTitle"),
-        description: [resolved?.description, detail.replace(/\\(.)/gu, "$1")]
-          .filter(Boolean)
-          .join(" "),
-      }
-    : resolved;
-}
-
-function resolveFailurePresentation(
   failure: RunFailureNotice,
   catalog: ModelCatalogEntry[] | undefined,
   available?: { startNewSession: boolean; openModels: () => boolean; chooseModel: boolean },

@@ -68,13 +68,15 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       });
       const payload = buildKnownAgentRunFailureReplyPayload({
         err: failure,
-        sessionCtx: {},
+        sessionCtx: { ChatType: "direct" },
         resolvedVerboseLevel: "off",
       });
       expect(payload?.text).toContain(
         billing ? "billing" : "on the final model after 9 automatic retries",
       );
       expect(payload?.text).not.toContain("221ms");
+      expect(payload?.text).toContain("Provider detail: external/primary: HTTP 429");
+      expect(payload?.text).toContain("rate limit exceeded");
       if (billing) {
         expect(payload?.text).not.toContain("automatic retries");
       }

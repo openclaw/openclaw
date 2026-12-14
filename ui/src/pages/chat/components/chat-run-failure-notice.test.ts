@@ -144,6 +144,43 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
+it.each(
+  ["openai", "fixture-proxy"].flatMap((provider) => [
+    {
+      provider,
+      detail:
+        "Code openclaw_unsupported_service_tier · fixture does not support Ultrafast. Choose a supported speed.",
+    },
+    {
+      provider,
+      detail:
+        "HTTP 429 · Code rate_limit_exceeded · Token rate limit exceeded · Request ID: req_429",
+    },
+    {
+      provider,
+      detail: "HTTP 503 · Code server_error · Temporarily unavailable · Request ID: req_503",
+    },
+    { provider, detail: "Code ETIMEDOUT · Connection timed out before any response" },
+    {
+      provider,
+      detail: "HTTP 200 · Returned HTTP 200 with an empty stream · Request ID: req_empty",
+    },
+    { provider, detail: "Code ECONNRESET · Connection closed before any response event" },
+  ]),
+)(
+  "shows the saved provider reason without opening a disclosure: $provider/$detail",
+  ({ provider, detail }) => {
+    drawNotice(
+      failure(
+        `OpenClaw couldn't finish this reply\n\nProvider detail: ${provider}/fixture: ${detail}`,
+      ),
+    );
+    expect(part("description")?.textContent).toContain(`${provider}/fixture: ${detail}`);
+    expect(part("title")?.textContent).toBeTruthy();
+    expect(query("details, summary")).toBeNull();
+  },
+);
+
 it("offers one manual retry after the reset elapses without sending automatically", async () => {
   const handleSendChat = vi.fn(async () => {});
   const recovery = createChatPaneRunRecoveryActions(

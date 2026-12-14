@@ -79,7 +79,7 @@ const fixtures: ParityFixture[] = [
     [outputItem("done", message("msg_early", "early"), 0)],
     textEvents("early"),
     [textBlock("early")],
-    { responseId: null, error: "OpenAI Responses stream ended before a terminal response event" },
+    { responseId: null, error: "Responses stream closed before a terminal response event" },
   ),
   parityFixture(
     "terminal encrypted reasoning backfill",

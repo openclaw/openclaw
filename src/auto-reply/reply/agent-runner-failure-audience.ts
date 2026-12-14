@@ -33,6 +33,10 @@ export function isNonDirectConversationContext(ctx: ExternalFailureConversationC
   return chatType === "group" || chatType === "channel";
 }
 
+export function isDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
+  return normalizeLowercaseStringOrEmpty(ctx.ChatType) === "direct";
+}
+
 function formatSharedRetryTime(
   resetAt: number | undefined,
   config?: OpenClawConfig,

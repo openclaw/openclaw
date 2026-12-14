@@ -109,7 +109,8 @@ describe("listed model chat rejection", () => {
       code: "model_chat_rejected",
       status: response.status,
     });
-    expect(replyText(failure)).toBe(REJECTED_COPY);
+    expect(replyText(failure)?.split("\n\nProvider detail: ")[0]).toBe(REJECTED_COPY);
+    expect(replyText(failure)).toContain(`HTTP ${response.status}`);
     expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
     expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
     expect(input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError).not.toHaveBeenCalled();

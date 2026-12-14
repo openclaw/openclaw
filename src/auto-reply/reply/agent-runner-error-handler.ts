@@ -1,4 +1,3 @@
-import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { sleepWithAbort } from "../../../packages/retry/src/index.js";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
@@ -50,6 +49,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
+  isDirectConversationContext,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -375,12 +375,9 @@ export async function handleAgentExecutionError(params: {
     config: params.runtimeConfig,
   });
   const addProviderDetail = (text: string) =>
-    isNonDirectConversationContext(turn.sessionCtx)
-      ? text
-      : appendProviderFailureDetail(text, failoverFacts);
-  if (failoverFacts.code === UNSUPPORTED_SERVICE_TIER_ERROR_CODE && isFailoverError(err)) {
-    return settleFailure({ text: err.message, summaryAsTitle: true });
-  }
+    isDirectConversationContext(turn.sessionCtx)
+      ? appendProviderFailureDetail(text, failoverFacts)
+      : text;
   const failoverReason = failoverFacts.reason;
   const isBilling = failureSummary?.kind === "billing";
   const isContextOverflow =

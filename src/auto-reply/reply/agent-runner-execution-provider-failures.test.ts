@@ -140,6 +140,148 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it.each([{}, { Provider: "cron", Surface: "cron" }])(
+    "keeps model diagnostics private for a non-direct execution audience: %j",
+    async (sessionCtx) => {
+      state.runEmbeddedAgentMock.mockRejectedValueOnce(
+        new FailoverError("Temporarily unavailable", {
+          provider: "fixture-proxy",
+          model: "fixture",
+          reason: "server_error",
+          status: 503,
+          rawError: "503 private-diagnostic-canary",
+        }),
+      );
+      const payload = finalPayload(await executeTestTurn({ sessionCtx }));
+      expect(payload.text).not.toContain("private-diagnostic-canary");
+      expect(payload.text).not.toContain("Provider detail:");
+    },
+  );
+
+  it("keeps returned provider diagnostics when finishing already supplied generic error copy", async () => {
+    const generic = "OpenClaw couldn't finish this reply";
+    const rawError = "Returned HTTP 200 with an empty stream; request ID: req_returned";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await params.onAgentEvent?.({
+        stream: "lifecycle",
+        data: { phase: "finishing", error: generic },
+      });
+      return {
+        payloads: [
+          setReplyPayloadMetadata(
+            { text: generic, isError: true },
+            {
+              terminalProviderError: true,
+              providerFailure: {
+                provider: "fixture-proxy",
+                model: "fixture",
+                reason: null,
+                rawError,
+              },
+            },
+          ),
+        ],
+        meta: {
+          durationMs: 1,
+          error: { kind: "incomplete_turn", message: generic, fallbackSafe: false },
+        },
+      };
+    });
+    const result = await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() });
+    expect(result.kind).toBe("success");
+    if (result.kind !== "success") {
+      throw new Error("Expected settled failure");
+    }
+    const text = result.terminalFailurePayload?.text?.replaceAll("\\", "");
+    expect(text).toContain(generic);
+    expect(text).toContain("fixture-proxy/fixture");
+    expect(text).toContain("HTTP 200 with an empty stream");
+    expect(text).toContain("Request ID: req_returned");
+    const agentEvents = await import("../../infra/agent-events.js");
+    expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ errorNotice: result.terminalFailurePayload?.text }),
+      }),
+    );
+  });
+
+  it.each(
+    ["openai", "fixture-proxy"].flatMap((provider) => [
+      {
+        provider,
+        reason: "format" as const,
+        code: "openclaw_unsupported_service_tier",
+        message: "fixture does not support Ultrafast. Choose a supported speed.",
+      },
+      {
+        provider,
+        reason: "rate_limit" as const,
+        status: 429,
+        code: "rate_limit_exceeded",
+        message: "Token rate limit exceeded",
+      },
+      {
+        provider,
+        reason: "server_error" as const,
+        status: 503,
+        code: "server_error",
+        message: "Temporarily unavailable",
+      },
+      {
+        provider,
+        reason: "timeout" as const,
+        code: "ETIMEDOUT",
+        message: "Connection timed out before any response",
+      },
+      {
+        provider,
+        reason: "format" as const,
+        status: 200,
+        message: "Returned HTTP 200 with an empty stream",
+      },
+      {
+        provider,
+        reason: "timeout" as const,
+        code: "ECONNRESET",
+        message: "Connection closed before any response event",
+      },
+    ]),
+  )(
+    "carries the real reason into channel and final webchat errors: $provider/$message",
+    async (facts) => {
+      const rawError = `${"status" in facts ? facts.status : ""} ${facts.message} https://fixture.invalid/?token=private-canary; request ID: req_final`;
+      const payload = await rejectedPayload(
+        new FailoverError(facts.message, {
+          ...facts,
+          model: "fixture",
+          rawError,
+        }),
+      );
+      const text = payload.text?.replaceAll("\\", "");
+      expect(text).toContain(`${facts.provider}/fixture`);
+      expect(text).toContain(facts.message);
+      expect(text).toContain("Request ID: req_final");
+      expect(text).not.toContain("private-canary");
+      const agentEvents = await import("../../infra/agent-events.js");
+      const event = vi
+        .mocked(agentEvents.emitAgentEvent)
+        .mock.calls.map(([entry]) => entry)
+        .findLast((entry) => entry.data.phase === "error");
+      expect(event?.data).toMatchObject({
+        errorNotice: payload.text,
+        sanitizedProviderErrorNotice: true,
+      });
+      const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+      onTestFinished(() => h.handler.dispose());
+      const terminal = expectDefined(event, "terminal lifecycle event");
+      h.register(terminal.runId, "main", terminal.runId, { agentId: "main" });
+      await h.emit(terminal.runId, terminal.stream, terminal.data, { sessionKey: "main", seq: 1 });
+      expect(h.chat().map(([, frame]) => frame)).toMatchObject([
+        { state: "error", errorMessage: payload.text },
+      ]);
+    },
+  );
+
   it.each([undefined, "auto"])(
     "rechecks configured profile selection for actual fallback candidates (%s)",
     async (agentProfile) => {

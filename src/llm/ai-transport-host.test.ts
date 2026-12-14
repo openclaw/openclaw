@@ -1,9 +1,12 @@
 import { FILE_TYPE_SNIFF_MAX_BYTES } from "@openclaw/media-core/mime";
+import { Logger } from "tslog";
 import { afterEach, expect, it, vi } from "vitest";
-import { getAiTransportHost } from "../../packages/ai/src/host.js";
+import { configureAiTransportHost, getAiTransportHost } from "../../packages/ai/src/host.js";
 import { convertMessages } from "../../packages/ai/src/openai-completions-messages.js";
 import { streamSimpleAnthropic } from "../../packages/ai/src/providers/anthropic.js";
 import { resolveOpenAICompletionsCompat } from "../../packages/ai/src/transports/openai-completions-compat.js";
+import { createOpenAIResponsesAssistantOutput } from "../../packages/ai/src/transports/openai-responses-replay-internal.js";
+import { assignTransportErrorDetails } from "../../packages/ai/src/transports/transport-stream-shared.js";
 import type { Context, Model, ToolResultMessage } from "../../packages/ai/src/types.js";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
 import {
@@ -85,6 +88,50 @@ const anthropicModel = makeProviderModelFixture<"anthropic-messages">({
   api: "anthropic-messages",
   provider: "anthropic",
   baseUrl: "https://api.anthropic.com",
+});
+
+it("records a nonblank local validation reason through the real logger", () => {
+  const host = getAiTransportHost();
+  const records: unknown[] = [];
+  const logger = new Logger({ type: "hidden" });
+  logger.attachTransport({
+    format: () => "",
+    write: (record) => {
+      records.push(record);
+    },
+  });
+  configureAiTransportHost({
+    ...host,
+    isLogEnabled: () => true,
+    logWarn: (_subsystem, message, data) => {
+      logger.warn(message, data);
+    },
+  });
+  try {
+    const message = "fixture-model does not support Ultrafast. Choose a supported speed.";
+    assignTransportErrorDetails(
+      createOpenAIResponsesAssistantOutput({ ...anthropicModel, api: "openai-responses" }),
+      Object.assign(new Error(message), {
+        code: Symbol.for("openclaw_unsupported_service_tier"),
+      }),
+    );
+    expect(records).toHaveLength(1);
+    expect(JSON.stringify(records)).toContain(`Model request failed: ${message}`);
+    expect(JSON.stringify(records)).toContain('"errorName":"Error"');
+    expect(JSON.stringify(records)).not.toContain('"nativeError"');
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
+
+it("redacts registered request IDs even when they come from HTTP headers", () => {
+  const requestId = "opaque-request-id-canary";
+  registerSecretValueForRedaction(requestId);
+  const error = Object.assign(new Error("Service unavailable"), {
+    status: 503,
+    headers: new Headers({ "x-request-id": requestId }),
+  });
+  expect(JSON.stringify(projectProviderError(error))).not.toContain(requestId);
 });
 
 const textBlock = (text: string) => ({ type: "text" as const, text });
@@ -180,7 +227,10 @@ it.each([false, true])("redacts nested codes only when registered (%s)", (regist
   }
   const cause = Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" });
   const projected = projectProviderError(new Error("Connection error.", { cause }));
-  expect(projected).toMatchObject({ stopReason: "error", errorMessage: "Connection error." });
+  expect(projected).toMatchObject({
+    stopReason: "error",
+    errorMessage: "Connection error: DNS lookup failed",
+  });
   expect(projected.errorCode === "EAI_AGAIN").toBe(!registered);
 });
 
@@ -233,7 +283,7 @@ it.each(
       ? expect.not.objectContaining({ errorCode: code })
       : {
           stopReason: "error",
-          errorMessage: "Connection error.",
+          errorMessage: "Connection error: fixture transport failure",
           errorCode: code,
         },
   );
