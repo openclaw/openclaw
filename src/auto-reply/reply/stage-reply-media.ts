@@ -1,4 +1,5 @@
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
+import { resolveStoredSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeMsgContext, TemplateContext } from "../templating.js";
@@ -60,6 +61,10 @@ export async function stageReplyMedia(params: {
     agentId,
     sessionKey: params.sessionKey,
     workspaceDir: stagingWorkspaceDir,
+    sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
+      sessionEntry,
+      stagingWorkspaceDir,
+    ),
     skillsSnapshot,
     abortSignal: params.abortSignal,
     assertCurrent,

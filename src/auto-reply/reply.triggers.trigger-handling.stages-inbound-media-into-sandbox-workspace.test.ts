@@ -5,7 +5,7 @@ import { readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vitest";
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
 import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
-import { MEDIA_MAX_BYTES } from "../media/store.js";
+import { getMediaDir, MEDIA_MAX_BYTES } from "../media/store.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { CONFIG_DIR } from "../utils.js";
@@ -178,7 +178,10 @@ describe("stageSandboxMedia", () => {
     );
 
     const stagedPath = result.staged.get(0)!;
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir, staged: true });
+    const root = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(root)).toBe(join(getMediaDir(), "session-inputs"));
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, staged: true });
+    await expectPathMissing(join(workspaceDir, "media", "inbound"));
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("image-bytes");
   });
 
@@ -196,7 +199,6 @@ describe("stageSandboxMedia", () => {
   });
 
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {
-    const { workspaceDir } = m;
     sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue(null);
     const fileName = "host-photo.png";
     await m.inbound(fileName, "host-image-bytes");
@@ -213,12 +215,14 @@ describe("stageSandboxMedia", () => {
     const result = await m.run({ ctx, sessionCtx });
 
     const stagedPath = ctx.media?.[0]?.path ?? "";
+    const workspaceDir = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(workspaceDir)).toBe(join(getMediaDir(), "session-inputs"));
     const stagedRelativePath = path.relative(workspaceDir, stagedPath).replaceAll(path.sep, "/");
     expect(stagedRelativePath).toMatch(
       new RegExp(`^media/inbound/openclaw-staged-[0-9a-f-]+/input-${fileName}$`),
     );
     expect(result.staged).toEqual(new Map([[0, stagedPath]]));
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir });
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, url: mediaUri, staged: true });
     expect(sessionCtx.media).toEqual(ctx.media);
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("host-image-bytes");
     await expect(fs.readFile(existingProjectFile, "utf8")).resolves.toBe("project-file");

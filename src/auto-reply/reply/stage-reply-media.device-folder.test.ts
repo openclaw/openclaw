@@ -1,38 +1,31 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { cleanOldMedia } from "../../media/store.js";
 import {
   createSandboxMediaContexts,
-  createSandboxMediaStageConfig,
-  createSandboxWorkspacePreparation,
   withSandboxMediaTempHome as withHome,
 } from "../stage-sandbox-media.test-harness.js";
 import { stageReplyMedia } from "./stage-reply-media.js";
 
-const workspace = vi.hoisted(() => vi.fn());
-// mock-isolation: Staging decisions own synthetic workspaces without provisioning real sandboxes.
-vi.mock("../../agents/sandbox/context.js", () => ({
-  ensureSandboxWorkspaceForSession: workspace,
-  prepareSandboxWorkspaceForSession: async (...args: unknown[]) =>
-    createSandboxWorkspacePreparation(await workspace(...args)),
-}));
-beforeEach(() => {
-  workspace.mockReset();
-  workspace.mockResolvedValue(null);
-});
-
-async function stage(home: string, sessionEntry: SessionEntry) {
+async function stage(
+  home: string,
+  sessionEntry: SessionEntry,
+  sessionKey = "agent:main:main",
+  cfg: OpenClawConfig = {},
+) {
   const source = path.join(home, ".openclaw", "media", "inbound", "synthetic.png");
   await fs.mkdir(path.dirname(source), { recursive: true });
-  await fs.writeFile(source, "image");
+  await fs.writeFile(source, sessionEntry.sessionId);
   const workspaceDir = path.join(home, "workspace");
   const contexts = createSandboxMediaContexts(source);
   const result = await stageReplyMedia({
     ...contexts,
-    cfg: createSandboxMediaStageConfig(home),
+    cfg,
     agentId: "main",
-    sessionKey: "agent:main:main",
+    sessionKey,
     workspaceDir,
     sessionEntry,
   });
@@ -53,11 +46,34 @@ it("keeps device-folder media in managed storage instead of the Gateway workspac
     await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
   }));
 
-it("stages media into the workspace for Gateway-hosted sessions", () =>
+it("keeps host inputs readable per session without populating the shared workspace", () =>
   withHome("gateway-media-", async (home) => {
-    const { workspaceDir, result } = await stage(home, entry);
+    const first = await stage(home, entry, "agent:main:direct:first");
+    const second = await stage(home, { ...entry, sessionId: "second" }, "agent:main:direct:second");
+    const firstPath = first.result.staged.get(0)!;
+    expect(await fs.readFile(firstPath, "utf8")).toBe("session");
+    expect(await fs.readFile(second.result.staged.get(0)!, "utf8")).toBe("second");
+    expect(first.ctx.media?.[0]?.workspaceDir).not.toBe(second.ctx.media?.[0]?.workspaceDir);
+    await expect(fs.stat(first.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
 
-    const staged = result.staged.get(0);
-    expect(staged).toBeDefined();
-    expect(await fs.readFile(path.resolve(workspaceDir, staged!), "utf8")).toBe("image");
+    await fs.utimes(firstPath, 1, 1);
+    await cleanOldMedia(3_600_000, { recursive: true, pruneEmptyDirs: true });
+    await expect(fs.stat(firstPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readFile(second.result.staged.get(0)!, "utf8")).resolves.toBe("second");
   }));
+
+it.each([
+  {
+    source: "session permissions",
+    session: { ...entry, permissionMode: "workspace" as const },
+    cfg: {},
+  },
+  { source: "tool configuration", session: entry, cfg: { tools: { fs: { workspaceOnly: true } } } },
+])("keeps inputs readable when $source restricts tools to the workspace", ({ session, cfg }) =>
+  withHome("workspace-media-", async (home) => {
+    const { workspaceDir, result } = await stage(home, session, "agent:main:main", cfg);
+    const staged = result.staged.get(0)!;
+    expect(path.relative(workspaceDir, staged).split(path.sep)[0]).toBe("media");
+    expect(await fs.readFile(staged, "utf8")).toBe("session");
+  }),
+);

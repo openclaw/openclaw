@@ -13,7 +13,12 @@ import {
   resolveSandboxContext,
 } from "../../agents/sandbox/context.js";
 import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
+import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
+import {
+  resolveOpenClawToolsFsPolicy,
+  type PreparedSessionPermissionPolicy,
+} from "../../agents/tool-fs-policy.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { runWorkspaceFilesystemOperation } from "../../agents/workspace-filesystem.js";
 import { captureWorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
@@ -63,6 +68,7 @@ type StageSandboxMediaParams = {
   skillsSnapshot?: SkillSnapshot;
   preparedWorkspace?: NonNullable<Awaited<ReturnType<typeof prepareSandboxWorkspaceForSession>>>;
   preparedBridge?: SandboxFsBridge;
+  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   remoteMediaMode?: "sandbox-or-cache" | "cache";
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -155,13 +161,11 @@ async function stageSandboxMediaIntoWorkspace(
     abortSignal,
     assertCurrent: assertInputCurrent,
   };
+  const agentId = resolveSessionAgentId({ sessionKey, config: cfg, agentId: params.agentId });
   const sshSandbox =
     !params.preparedBridge &&
     !forceRemoteCache &&
-    resolveSandboxConfigForAgent(
-      cfg,
-      resolveSessionAgentId({ sessionKey, config: cfg, agentId: params.agentId }),
-    ).backend === "ssh"
+    resolveSandboxConfigForAgent(cfg, agentId).backend === "ssh"
       ? await resolveSandboxContext(sandboxParams)
       : null;
   using sandboxLifetime = { [Symbol.dispose]: () => sshSandbox?.[Symbol.dispose]?.() };
@@ -182,10 +186,30 @@ async function stageSandboxMediaIntoWorkspace(
     throw new Error("SSH sandbox has no filesystem bridge for inbound media staging");
   }
 
-  const remoteMediaCacheDir = ctx.MediaRemoteHost
-    ? path.join(CONFIG_DIR, "media", "remote-cache", slugifySessionKey(sessionKey))
-    : null;
-  const effectiveWorkspaceDir = sandbox?.workspaceDir ?? remoteMediaCacheDir ?? workspaceDir;
+  let effectiveWorkspaceDir = sandbox?.workspaceDir;
+  if (!sandbox) {
+    if (ctx.MediaRemoteHost) {
+      effectiveWorkspaceDir = path.join(
+        CONFIG_DIR,
+        "media",
+        "remote-cache",
+        slugifySessionKey(sessionKey),
+      );
+    } else {
+      const policy = resolveOpenClawToolsFsPolicy({
+        cfg,
+        agentId,
+        sessionPermissionPolicy: params.sessionPermissionPolicy,
+      });
+      effectiveWorkspaceDir = policy?.workspaceOnly
+        ? workspaceDir
+        : path.join(
+            getMediaDir(),
+            "session-inputs",
+            hashTextSha256(JSON.stringify([agentId, sessionKey])),
+          );
+    }
+  }
   if (!effectiveWorkspaceDir) {
     console.warn("Inbound media staging skipped: no workspace directory resolved");
     return EMPTY_STAGE_RESULT;
