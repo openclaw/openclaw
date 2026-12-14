@@ -578,6 +578,81 @@ describe("prepared reply routing", () => {
     });
   });
 
+  it.each(["group", "embedded", "separate", "partial"])(
+    "credits only matching receipt portions (%s)",
+    async (mode) => {
+      const other = "!other:example.invalid";
+      const group = mode === "group";
+      const partial = mode === "partial";
+      const results = [
+        {
+          channel: "matrix",
+          messageId: "one",
+          roomId: room.to,
+          content: mode === "separate" ? "file" : "A",
+        },
+        {
+          channel: "matrix",
+          messageId: "two",
+          roomId: group || partial ? other : room.to,
+          content: mode === "separate" ? "AB" : "B",
+        },
+        ...(group || partial
+          ? []
+          : [{ channel: "matrix", messageId: "three", roomId: other, content: "C" }]),
+      ];
+      const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
+      if (!group) {
+        for (const part of receipt.parts.slice(1)) {
+          part.kind = "text";
+        }
+      }
+      fixtures.register({
+        deliveryMode: "direct",
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { payload: true } },
+        sendText: async () => results[0]!,
+        sendMedia: async () => results[0]!,
+        sendPayload: async ({ onDeliveryResult }) => {
+          for (const r of results) {
+            await onDeliveryResult?.(r);
+          }
+          if (group) {
+            return { ...results[0]!, receipt };
+          }
+          throw createChannelPartialDeliveryError(
+            new PlatformMessageNotDispatchedError("declined", {
+              retryable: true,
+              cause: undefined,
+            }),
+            {
+              visibleReplySent: true,
+              receipt,
+              content: partial ? "A B " : "ABC",
+              mediaProgress: { accepted: 1, attempted: partial ? 1 : 2 },
+            },
+          );
+        },
+      });
+      const delivered = vi.fn();
+      await routePreparedReply({
+        ...destination,
+        assertCurrent: () => undefined,
+        plan: prepare({
+          text: group ? "A" : partial ? "A B C" : "ABC",
+          mediaUrls: ["https://example.invalid/1.png", "https://example.invalid/2.png"],
+        }),
+        onFinalDelivery: delivered,
+      });
+      expect(delivered).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          mediaRoutes: [room, undefined],
+          ...(group ? {} : { captionRemainder: partial ? "B C" : "C" }),
+        }),
+      );
+    },
+  );
+
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

@@ -511,8 +511,32 @@ export async function deliverOutboundPayloadsCore(
           effectivePayload,
           withPreparedTarget(applyReplyToConsumption(sendOverrides)),
         );
-        await recordIdentifiedDeliveryResult(delivery);
+        const count = payloadSummary.mediaUrls.length;
+        const grouped =
+          count > 0 &&
+          originalMediaCount === count &&
+          delivery.receipt?.parts.filter((part) => part.kind === "media" || part.kind === "voice")
+            .length === count
+            ? delivery.receipt
+            : undefined;
+        const progress = grouped ? results.slice(beforeCount).concat(delivery) : undefined;
+        const recorded = await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
+        if (recorded && grouped && progress) {
+          const resolved = resolveMediaReceipt({
+            channel,
+            receipt: grouped,
+            progress,
+            placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
+            threadId: preparedTarget.threadId,
+            mediaProgress: { accepted: count, attempted: count },
+            fileCount: count,
+            caption: payloadSummary.text,
+          });
+          mediaResults = resolved?.media;
+          captionPages = resolved?.captionPages;
+          embeddedCaption = resolved?.embeddedCaption;
+        }
         if (results.length <= beforeCount) {
           finishDeliveryDiagnostics(0);
           recordSuppressedPayload(

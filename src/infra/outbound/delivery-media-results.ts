@@ -18,7 +18,7 @@ export type RoutedDeliveryEvidence = {
   caption?: "missing" | "rejected";
   captionPages?: readonly (DeliveryPlacementEvidence | "unknown")[];
   captionRemainder?: string;
-  embeddedCaption?: { prefix: string; rest: string };
+  embeddedCaption?: { prefix: string; rest: string; pages?: string[] };
 };
 
 export const mediaResultsByOutcome = new WeakMap<
@@ -152,14 +152,36 @@ export function resolveMediaReceipt(params: {
   const firstFile = files[0];
   const caption = params.caption;
   let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
-  if (firstFile && caption && pages.length && !replaced && files.length === accepted) {
-    for (const report of reports.get(firstFile.platformMessageId) ?? []) {
-      const chunk =
-        "content" in report && typeof report.content === "string" ? report.content : undefined;
-      if (chunk && chunk.length < caption.length && caption.startsWith(chunk)) {
-        embeddedCaption = { prefix: chunk, rest: caption.slice(chunk.length).trimStart() };
-        break;
+  if (caption && pages.length) {
+    const contentOf = (part: MessageReceipt["parts"][number], remaining: string) => {
+      for (const report of reports.get(part.platformMessageId) ?? []) {
+        if (
+          "content" in report &&
+          typeof report.content === "string" &&
+          report.content &&
+          remaining.startsWith(report.content)
+        ) {
+          return report.content;
+        }
       }
+      return "";
+    };
+    const chunk =
+      firstFile && !replaced && files.length === accepted ? contentOf(firstFile, caption) : "";
+    let remaining = caption;
+    const take = (content: string) => {
+      if (!content) {
+        return "";
+      }
+      const previous = remaining;
+      remaining = remaining.slice(content.length).trimStart();
+      return previous.slice(0, previous.length - remaining.length);
+    };
+    const prefix = chunk.length < caption.length ? take(chunk) : "";
+    const rest = remaining;
+    const chunks = pages.map((page) => take(contentOf(page, remaining)));
+    if (prefix || chunks.every(Boolean)) {
+      embeddedCaption = { prefix, rest, ...(chunks.every(Boolean) ? { pages: chunks } : {}) };
     }
   }
   const media = Array.from({ length: accepted }, (_, index): MediaSendResult => {

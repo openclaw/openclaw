@@ -372,19 +372,32 @@ async function routeReplyOperation(
         files[index] = "";
         return physical[index];
       });
-      const captionRoute = evidence.captionPages
-        ? evidence.captionPages.every((page) => page !== "unknown" && placed(page))
+      const pages = evidence.captionPages;
+      const pageHere = pages?.map((page) => page !== "unknown" && Boolean(placed(page)));
+      const captionRoute = pageHere
+        ? pageHere.every(Boolean)
           ? intended
           : undefined
         : physical[0];
       const embedded = evidence.embeddedCaption;
-      const prefixHere = !embedded || physical[0] === intended;
+      const prefixHere = !embedded?.prefix || physical[0] === intended;
       const complete = prefixHere && captionRoute && !evidence.caption;
       let remainder = prefixHere && captionRoute ? evidence.captionRemainder : undefined;
-      if (embedded && !evidence.caption) {
-        if (!prefixHere && captionRoute) {
-          remainder = embedded.prefix;
-        } else if (prefixHere && !captionRoute) {
+      if (embedded && pageHere && !complete && evidence.caption !== "rejected") {
+        const tail = evidence.captionRemainder ?? "";
+        if (
+          embedded.pages &&
+          !pages?.includes("unknown") &&
+          embedded.pages.join("") + tail === embedded.rest
+        ) {
+          remainder = (
+            (prefixHere ? "" : embedded.prefix) +
+            embedded.pages.filter((_, i) => !pageHere[i]).join("") +
+            tail
+          ).trim();
+        } else if (!prefixHere && captionRoute && !evidence.caption) {
+          remainder = embedded.prefix.trimEnd();
+        } else if (prefixHere && embedded.prefix && !captionRoute) {
           remainder = embedded.rest;
         }
       }
