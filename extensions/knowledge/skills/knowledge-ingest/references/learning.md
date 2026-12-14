@@ -125,12 +125,10 @@ completed path with the same hash is already covered. Leave all originals intact
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file through its final page with `read`, following each
-   continuation. For a dated item, copy the complete statement with its date
-   into `text`. Set `occurred_at` to the stated year, month, day, or timestamp
-   with offset. Use `due_at` for a commitment's deadline and `valid_from` or
-   `expires_at` for explicit UTC timestamps. Leave uncertain dates out of
-   those fields. Keep the original wording for relative dates and times
-   without a day. A filename only dates the note.
+   continuation. A filename dates the note only. For an event entry such as
+   `- 2025-04-01 — The gallery opened.`, quote the whole line, copy the text
+   after the dash into `text`, and use the exact date as `occurred_at`.
+   Keep dates in prose in the wording. Omit deadlines and validity fields.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
    `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from

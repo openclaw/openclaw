@@ -14,6 +14,7 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import { memoryImportDates, type VerifiedLines } from "./memory-import-dates.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { referenceIds } from "./merge.js";
 import {
@@ -491,14 +492,25 @@ export class StorageIngestion extends StorageLifecycle {
     });
   }
   async remember(
-    input: RememberInput,
+    submission:
+      | RememberInput
+      | {
+          memoryImport: MemoryImportLearning & { attribution: string; requestId: string };
+          verified?: VerifiedLines;
+        },
     access: VaultAccess,
     actor: string,
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
-    submittedImportItems?: MemoryImportLearning["items"],
   ): Promise<RememberOutput & { unresolvedDate?: true }> {
+    const input: RememberInput =
+      "memoryImport" in submission
+        ? {
+            ...submission.memoryImport,
+            items: memoryImportDates(submission.memoryImport, submission.verified),
+          }
+        : submission;
     if (
       !Check(RememberInput, input) ||
       !input.requestId ||
@@ -522,7 +534,7 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = input.requestId;
     const scope = scopeKey(access.scope);
-    const submitted = submittedImportItems ? { ...input, items: submittedImportItems } : input;
+    const submitted = "memoryImport" in submission ? submission.memoryImport : input;
     const intent = digest(canonical({ operation: "remember", input: submitted }));
     const prior = this.store.withDatabase(
       (db) =>
@@ -643,7 +655,7 @@ export class StorageIngestion extends StorageLifecycle {
             eligible(data, withdrawn, false),
             {
               items: input.items,
-              submittedImportItems,
+              submittedImportItems: "memoryImport" in submission ? submitted.items : undefined,
               attribution: sourceLabel,
               excerpt: document ? document.passage : sourceExcerpt,
             },

@@ -21,7 +21,6 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { memoryImportDates } from "./memory-import-dates.js";
 import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
@@ -405,7 +404,7 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let verified = false;
+            let verified;
             if (finishing && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
@@ -466,13 +465,14 @@ export function createKnowledgeService(
                 }
                 let counts;
                 if (learning) {
-                  const items = memoryImportDates(learning, verified);
                   const requestId = publicationRequestId(
                     canonical(["memory-import", sourceKey, sha256, learning]),
                   );
                   const saved = await runtime.client.call("remember", access, {
-                    value: { excerpt: learning.excerpt, items, attribution: path, requestId },
-                    submittedImportItems: learning.items,
+                    value: {
+                      memoryImport: { ...learning, attribution: path, requestId },
+                      verified,
+                    },
                   });
                   if (
                     saved.items.length !== learning.items.length ||
