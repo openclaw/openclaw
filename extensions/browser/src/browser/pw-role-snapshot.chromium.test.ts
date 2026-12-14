@@ -372,6 +372,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <p id="hint">Code SECRET-OTP-123</p>
           <input aria-label="PIN" type="password" value="SECRET-PIN">
           <button><span>SECRET-</span><span>PIN</span></button>
+          <input autocomplete="one-time-code" value="123456">
+          <button><strong>Step 2 </strong><em>123</em><strong>456</strong></button>
+          <button>Order 91234567</button>
+          <input type="password" value="SeparateWords">
+          <button>Separate</button><span>Words</span>
           <button><strong><em>SECRET-</em></strong><strong>PIN</strong></button>
           <input type="password" value="ShortKey"><input type="password" value="ShortKeyLongTail">
           <button><strong>ShortKey</strong><em>LongTail</em></button>
@@ -427,6 +432,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             Object.defineProperty(element, "value", { get: () => "decoy" });
           });
           const masked = await capture();
+          expect(masked.aiFull.snapshot).not.toMatch(/"(?:123|456)"/);
+          expect(masked.aiFull.snapshot).toContain("Step 2");
+          expect(masked.aiFull.snapshot).toContain("Order 91234567");
+          expect(masked.cdpRole.snapshot).toContain('StaticText "Words"');
           expect(masked.aiFull.snapshot).toContain("/placeholder: [redacted]");
           expect(masked.aiFull.snapshot).toContain("/placeholder: Your password");
           for (const result of [masked.aiFull, masked.playwrightRole]) {

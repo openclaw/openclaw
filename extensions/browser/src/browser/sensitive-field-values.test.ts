@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { CdpProtocolSend, RawAXNode } from "./cdp-ax.js";
-import { REDACTED_FIELD_VALUE, redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
+import {
+  REDACTED_FIELD_VALUE,
+  SensitiveSnapshotValues,
+  redactSensitiveAXNodeValues,
+} from "./sensitive-field-values.js";
 
 function axNode(
   nodeId: string,
@@ -16,6 +20,29 @@ function axNode(
     ...(fields.childIds ? { childIds: fields.childIds } : {}),
   };
 }
+
+it("preserves separate numbers around a split code and ignores longer digit runs", () => {
+  const sensitive = new SensitiveSnapshotValues();
+  sensitive.add("123456");
+  const mask = (parts: string[]) => {
+    sensitive.redactFragments(parts, (index) => {
+      parts[index] = REDACTED_FIELD_VALUE;
+    });
+    return parts;
+  };
+  expect(mask(["Step 2 ", "123", "456", " 7"])).toEqual([
+    "Step 2 ",
+    REDACTED_FIELD_VALUE,
+    REDACTED_FIELD_VALUE,
+    " 7",
+  ]);
+  expect(mask(["Step 2", "123", "456"])).toEqual([
+    "Step 2",
+    REDACTED_FIELD_VALUE,
+    REDACTED_FIELD_VALUE,
+  ]);
+  expect(mask(["Order 9123", "4567"])).toEqual(["Order 9123", "4567"]);
+});
 
 describe("redactSensitiveAXNodeValues", () => {
   it("masks credential, payment, and undescribable field values with their text descendants", async () => {

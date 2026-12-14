@@ -148,7 +148,16 @@ export class SensitiveSnapshotValues {
     if (parts.length < 2 || !this.values.size) {
       return;
     }
-    const compact = parts.map((part) => normalizeSnapshotText(part).replaceAll(" ", ""));
+    const boundaries = new Set<number>();
+    let length = 0;
+    const compact = parts.map((part) => {
+      const words = normalizeSnapshotText(part).split(" ");
+      for (const word of words) {
+        boundaries.add(length);
+        length += word.length;
+      }
+      return words.join("");
+    });
     const text = compact.join("");
     const matched = new Set<number>();
     for (const needle of this.values) {
@@ -157,7 +166,11 @@ export class SensitiveSnapshotValues {
       let offset = 0;
       for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + 1)) {
         const end = start + needle.length;
-        if (numeric && (/\d/.test(text.charAt(start - 1)) || /\d/.test(text.charAt(end)))) {
+        if (
+          numeric &&
+          ((!boundaries.has(start) && /\d/.test(text.charAt(start - 1))) ||
+            (!boundaries.has(end) && /\d/.test(text.charAt(end))))
+        ) {
           continue;
         }
         while (first < compact.length && offset + compact[first]!.length <= start) {
@@ -473,10 +486,11 @@ export function redactSnapshotLabels<T>(
     }
     fragments.length = 0;
   };
-  const pending = roots.toReversed().map((node) => ({ node, maskText: false }));
+  let labelDepth = -1;
+  const pending = roots.toReversed().map((node) => ({ node, maskText: false, depth: 0 }));
   const seen = new Set<T>();
   for (let entry = pending.pop(); entry; entry = pending.pop()) {
-    const { node, maskText } = entry;
+    const { node, maskText, depth } = entry;
     if (seen.has(node)) {
       continue;
     }
@@ -488,16 +502,18 @@ export function redactSnapshotLabels<T>(
       (maskText && !independent) ||
       sensitive.redact(name) !== name ||
       name === REDACTED_FIELD_VALUE;
-    if (independent) {
+    if (independent || depth <= labelDepth) {
       flush();
-    } else if (role === "statictext" && name) {
+      labelDepth = independent ? depth : -1;
+    }
+    if (role === "statictext" && name) {
       fragments.push({ node, text: name });
     }
     if (masked && name) {
       setName(node, REDACTED_FIELD_VALUE);
     }
     for (let i = children.length - 1; i >= 0; i--) {
-      pending.push({ node: children[i]!, maskText: masked });
+      pending.push({ node: children[i]!, maskText: masked, depth: depth + 1 });
     }
   }
   flush();
