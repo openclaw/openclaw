@@ -1169,7 +1169,7 @@ extension OpenClawChatTransport {
     }
 
     public func requestFullMessage(sessionKey _: String, messageID _: String) async throws -> OpenClawChatMessage? {
-        nil
+        throw Self.unsupportedOperation("chat.message.get not supported by this transport")
     }
 
     public func resolveInlineWidgetResource(

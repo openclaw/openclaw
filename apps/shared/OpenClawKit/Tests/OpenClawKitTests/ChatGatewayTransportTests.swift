@@ -85,6 +85,31 @@ struct ChatGatewayTransportTests {
         #expect(requests[2].params["runId"]?.value as? String == "run-1")
     }
 
+    @Test func `full message recovery goes through the shared gateway request`() async throws {
+        let recorder = RequestRecorder()
+        let transport: any OpenClawChatTransport = Transport(request: { request in
+            await recorder.append(request)
+            return Data(#"""
+            {"ok":true,"message":{"role":"assistant","content":[{"type":"text","text":"full reply"}],
+              "timestamp":1,"__openclaw":{"id":"message-1"}}}
+            """#.utf8)
+        })
+        let message = try #require(await transport.requestFullMessage(sessionKey: "main", messageID: "message-1"))
+        #expect(ChatMessageVisibleText.visibleText(in: message) == "full reply")
+        #expect(!message.isTruncated)
+        let requests = await recorder.requests
+        #expect(requests.map(\.method) == ["chat.message.get"])
+        #expect(requests.first?.params["sessionKey"]?.value as? String == "main")
+        #expect(requests.first?.params["messageId"]?.value as? String == "message-1")
+        #expect(requests.first?.params["maxChars"]?.value as? Int == 500_000)
+    }
+
+    @Test func `full message recovery reports an unavailable entry as nil`() async throws {
+        let transport: any OpenClawChatTransport = Transport(request: { _ in
+            Data(#"{"ok":false,"unavailableReason":"not_found"}"#.utf8)
+        })
+        #expect(try await transport.requestFullMessage(sessionKey: "main", messageID: "message-1") == nil)
+    }
     @Test func `branch operations use the platform authority hook and propagate its rejection`() async throws {
         let recorder = RequestRecorder()
         let transport: any OpenClawChatTransport = Transport(
