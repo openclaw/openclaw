@@ -243,174 +243,172 @@ export async function deliverOutboundPayloadsCore(
         );
         const coveredResults = failed.filter((_result, index) => covered[index]);
         const addsIds = aggregateIds.some((id) => !reportedIds.has(id));
-        if (addsIds || coveredResults.length !== 1) {
-          const firstCoveredIndex = covered.indexOf(true);
-          const base = firstCoveredIndex >= 0 ? failed[firstCoveredIndex] : undefined;
-          const progressIds = [
-            ...new Set(
-              coveredResults.flatMap((result) =>
-                normalizePlatformIds([
-                  ...(result.receipt?.parts ?? []).map((part) => part.platformMessageId),
-                  ...(result.receipt?.platformMessageIds ?? []),
-                  result.receipt?.primaryPlatformMessageId,
-                  result.messageId,
-                ]),
-              ),
+        const firstCoveredIndex = covered.indexOf(true);
+        const base = firstCoveredIndex >= 0 ? failed[firstCoveredIndex] : undefined;
+        const progressIds = [
+          ...new Set(
+            coveredResults.flatMap((result) =>
+              normalizePlatformIds([
+                ...(result.receipt?.parts ?? []).map((part) => part.platformMessageId),
+                ...(result.receipt?.platformMessageIds ?? []),
+                result.receipt?.primaryPlatformMessageId,
+                result.messageId,
+              ]),
             ),
-          ];
-          const mergedIds: string[] = [];
-          const addMergedId = (id: string) => {
-            if (!mergedIds.includes(id)) {
-              mergedIds.push(id);
-            }
-          };
-          for (const id of progressIds) {
-            if (!aggregateIdSet.has(id)) {
-              addMergedId(id);
-              continue;
-            }
-            for (const aggregateId of aggregateIds) {
-              addMergedId(aggregateId);
-              if (aggregateId === id) {
-                break;
-              }
+          ),
+        ];
+        const mergedIds: string[] = [];
+        const addMergedId = (id: string) => {
+          if (!mergedIds.includes(id)) {
+            mergedIds.push(id);
+          }
+        };
+        for (const id of progressIds) {
+          if (!aggregateIdSet.has(id)) {
+            addMergedId(id);
+            continue;
+          }
+          for (const aggregateId of aggregateIds) {
+            addMergedId(aggregateId);
+            if (aggregateId === id) {
+              break;
             }
           }
-          aggregateIds.forEach(addMergedId);
-          const definedFields = (value: object | undefined) =>
-            Object.fromEntries(
-              Object.entries(value ?? {}).filter(([, field]) => field !== undefined),
-            );
-          const partById = new Map<string, MessageReceipt["parts"][number]>();
-          for (const result of coveredResults) {
-            for (const part of result.receipt?.parts ?? []) {
-              const id = part.platformMessageId.trim();
-              if (id && !partById.has(id)) {
-                partById.set(id, { ...part, platformMessageId: id });
-              }
-            }
-          }
-          for (const part of partial.receipt?.parts ?? []) {
+        }
+        aggregateIds.forEach(addMergedId);
+        const definedFields = (value: object | undefined) =>
+          Object.fromEntries(
+            Object.entries(value ?? {}).filter(([, field]) => field !== undefined),
+          );
+        const partById = new Map<string, MessageReceipt["parts"][number]>();
+        for (const result of coveredResults) {
+          for (const part of result.receipt?.parts ?? []) {
             const id = part.platformMessageId.trim();
-            if (!id) {
-              continue;
+            if (id && !partById.has(id)) {
+              partById.set(id, { ...part, platformMessageId: id });
             }
-            const existing = partById.get(id);
-            partById.set(id, {
-              ...existing,
-              ...definedFields(part),
-              platformMessageId: id,
-              kind: part.kind === "unknown" && existing ? existing.kind : part.kind,
-              index: part.index,
-            });
           }
-          const coveredReceipts = coveredResults.flatMap((result) => result.receipt ?? []);
-          const mergeSources = (
-            sources: ReadonlyArray<NonNullable<MessageReceipt["sourceResults"]>[number]>,
-          ) => {
-            const seenMetaByEvidence = new Map<string, Set<unknown>>();
-            return sources.filter((source) => {
-              const fields = [
-                source.outcome,
-                source.channel,
-                source.messageId,
-                source.target?.kind,
-                source.target?.id,
-                source.chatId,
-                source.channelId,
-                source.roomId,
-                source.conversationId,
-                source.toJid,
-                source.pollId,
-              ];
-              if (
-                fields.some((field) => field !== undefined && typeof field !== "string") ||
-                (source.target !== undefined && typeof source.target !== "object") ||
-                (source.timestamp !== undefined && !Number.isFinite(source.timestamp))
-              ) {
-                return true;
-              }
-              const evidence = JSON.stringify([
-                ...fields.map((field) => field?.trim() || undefined),
-                source.timestamp,
-              ]);
-              const seenMeta = seenMetaByEvidence.get(evidence) ?? new Set<unknown>();
-              seenMetaByEvidence.set(evidence, seenMeta);
-              if (seenMeta.has(source.meta)) {
-                return false;
-              }
-              seenMeta.add(source.meta);
+        }
+        for (const part of partial.receipt?.parts ?? []) {
+          const id = part.platformMessageId.trim();
+          if (!id) {
+            continue;
+          }
+          const existing = partById.get(id);
+          partById.set(id, {
+            ...existing,
+            ...definedFields(part),
+            platformMessageId: id,
+            kind: part.kind === "unknown" && existing ? existing.kind : part.kind,
+            index: part.index,
+          });
+        }
+        const coveredReceipts = coveredResults.flatMap((result) => result.receipt ?? []);
+        const mergeSources = (
+          sources: ReadonlyArray<NonNullable<MessageReceipt["sourceResults"]>[number]>,
+        ) => {
+          const seenMetaByEvidence = new Map<string, Set<unknown>>();
+          return sources.filter((source) => {
+            const fields = [
+              source.outcome,
+              source.channel,
+              source.messageId,
+              source.target?.kind,
+              source.target?.id,
+              source.chatId,
+              source.channelId,
+              source.roomId,
+              source.conversationId,
+              source.toJid,
+              source.pollId,
+            ];
+            if (
+              fields.some((field) => field !== undefined && typeof field !== "string") ||
+              (source.target !== undefined && typeof source.target !== "object") ||
+              (source.timestamp !== undefined && !Number.isFinite(source.timestamp))
+            ) {
               return true;
-            });
-          };
-          const sourceResults = mergeSources(
-            [...coveredReceipts, partial.receipt].flatMap(
-              (receipt) => receipt?.sourceResults ?? [],
-            ),
-          );
-          const raw = mergeSources(
-            [...coveredReceipts, partial.receipt].flatMap((receipt) => receipt?.raw ?? []),
-          );
-          const coveredPrimary = coveredReceipts
-            .map((receipt) => normalizePlatformIds([receipt.primaryPlatformMessageId])[0])
-            .find((id) => id !== undefined && mergedIds.includes(id));
-          const partialPrimary = normalizePlatformIds([
-            partial.receipt?.primaryPlatformMessageId,
-          ])[0];
-          const primaryMessageId =
-            progressIds.some((id) => !aggregateIdSet.has(id)) && coveredPrimary
-              ? coveredPrimary
-              : (partialPrimary ?? coveredPrimary ?? mergedIds[0]!);
-          const receipt: MessageReceipt = {
-            ...Object.assign(
-              {},
-              ...coveredReceipts.map(definedFields),
-              definedFields(partial.receipt),
-            ),
-            primaryPlatformMessageId: primaryMessageId,
-            platformMessageIds: mergedIds,
-            parts: mergedIds.map((platformMessageId, index) => ({
-              ...(partById.get(platformMessageId) ?? { kind: "unknown" as const }),
-              platformMessageId,
-              index,
-            })),
-            ...(partial.receipt?.threadId || partial.threadId
-              ? { threadId: partial.receipt?.threadId ?? partial.threadId }
-              : {}),
-            ...(partial.receipt?.replyToId || partial.replyToId
-              ? { replyToId: partial.receipt?.replyToId ?? partial.replyToId }
-              : {}),
-            sentAt: partial.receipt?.sentAt ?? coveredReceipts[0]?.sentAt ?? Date.now(),
-            ...(sourceResults.length > 0 ? { sourceResults } : {}),
-            ...(raw.length > 0 ? { raw } : {}),
-          };
-          const coveredIds = mergedIds.filter((id) => progressIds.includes(id));
-          const reportedMessageId = normalizePlatformIds([coveredResults.at(-1)?.messageId]).find(
-            (id) => mergedIds.includes(id),
-          );
-          const aggregateMessageId =
-            coveredIds.length > 1 && reportedMessageId === coveredIds.at(-1)
+            }
+            const evidence = JSON.stringify([
+              ...fields.map((field) => field?.trim() || undefined),
+              source.timestamp,
+            ]);
+            const seenMeta = seenMetaByEvidence.get(evidence) ?? new Set<unknown>();
+            seenMetaByEvidence.set(evidence, seenMeta);
+            if (seenMeta.has(source.meta)) {
+              return false;
+            }
+            seenMeta.add(source.meta);
+            return true;
+          });
+        };
+        const sourceResults = mergeSources(
+          [...coveredReceipts, partial.receipt].flatMap((receipt) => receipt?.sourceResults ?? []),
+        );
+        const raw = mergeSources(
+          [...coveredReceipts, partial.receipt].flatMap((receipt) => receipt?.raw ?? []),
+        );
+        const coveredPrimary = coveredReceipts
+          .map((receipt) => normalizePlatformIds([receipt.primaryPlatformMessageId])[0])
+          .find((id) => id !== undefined && mergedIds.includes(id));
+        const partialPrimary = normalizePlatformIds([partial.receipt?.primaryPlatformMessageId])[0];
+        const primaryMessageId =
+          progressIds.some((id) => !aggregateIdSet.has(id)) && coveredPrimary
+            ? coveredPrimary
+            : (partialPrimary ?? coveredPrimary ?? mergedIds[0]!);
+        const receipt: MessageReceipt = {
+          ...Object.assign(
+            {},
+            ...coveredReceipts.map(definedFields),
+            definedFields(partial.receipt),
+          ),
+          primaryPlatformMessageId: primaryMessageId,
+          platformMessageIds: mergedIds,
+          parts: mergedIds.map((platformMessageId, index) => ({
+            ...(partById.get(platformMessageId) ?? { kind: "unknown" as const }),
+            platformMessageId,
+            index,
+          })),
+          ...(partial.receipt?.threadId || partial.threadId
+            ? { threadId: partial.receipt?.threadId ?? partial.threadId }
+            : {}),
+          ...(partial.receipt?.replyToId || partial.replyToId
+            ? { replyToId: partial.receipt?.replyToId ?? partial.replyToId }
+            : {}),
+          sentAt: partial.receipt?.sentAt ?? coveredReceipts[0]?.sentAt ?? Date.now(),
+          ...(sourceResults.length > 0 ? { sourceResults } : {}),
+          ...(raw.length > 0 ? { raw } : {}),
+        };
+        const coveredIds = mergedIds.filter((id) => progressIds.includes(id));
+        const reportedMessageId = normalizePlatformIds([coveredResults.at(-1)?.messageId]).find(
+          (id) => mergedIds.includes(id),
+        );
+        const aggregateMessageId =
+          !addsIds && coveredResults.length === 1
+            ? coveredResults[0]!.messageId
+            : coveredIds.length > 1 && reportedMessageId === coveredIds.at(-1)
               ? mergedIds.at(-1)!
               : coveredIds.length > 1 && reportedMessageId === coveredIds[0]
                 ? mergedIds[0]!
                 : (reportedMessageId ?? primaryMessageId);
-          const aggregate: OutboundDeliveryResult = {
-            channel: base?.channel ?? channel,
-            messageId: aggregateMessageId,
-            ...(base?.target ? { target: base.target } : {}),
-            ...(base?.timestamp !== undefined ? { timestamp: base.timestamp } : {}),
-            ...(base?.toJid ? { toJid: base.toJid } : {}),
-            receipt,
-          };
-          const uncovered = failed.filter((_result, index) => !covered[index]);
-          const insertAt =
-            firstCoveredIndex >= 0
-              ? covered.slice(0, firstCoveredIndex).filter((isCovered) => !isCovered).length
-              : uncovered.length;
-          failed = [...uncovered.slice(0, insertAt), aggregate, ...uncovered.slice(insertAt)];
-          if (addsIds) {
-            unreportedAggregate = aggregate;
-          }
+        const aggregate: OutboundDeliveryResult = {
+          channel: base?.channel ?? channel,
+          messageId: aggregateMessageId,
+          ...(base?.target ? { target: base.target } : {}),
+          ...(base?.timestamp !== undefined ? { timestamp: base.timestamp } : {}),
+          ...(base?.toJid ? { toJid: base.toJid } : {}),
+          ...(base?.pollId ? { pollId: base.pollId } : {}),
+          ...(base?.meta ? { meta: base.meta } : {}),
+          receipt,
+        };
+        const uncovered = failed.filter((_result, index) => !covered[index]);
+        const insertAt =
+          firstCoveredIndex >= 0
+            ? covered.slice(0, firstCoveredIndex).filter((isCovered) => !isCovered).length
+            : uncovered.length;
+        failed = [...uncovered.slice(0, insertAt), aggregate, ...uncovered.slice(insertAt)];
+        if (addsIds) {
+          unreportedAggregate = aggregate;
         }
       }
     }
