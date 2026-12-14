@@ -2,6 +2,8 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
+const restartInvitation = "Close this dialog and start a new invitation from the @ menu";
+
 const catalog = {
   chat: {
     mentions: {
@@ -19,8 +21,8 @@ const catalog = {
       inviteCreated: "Invite link for {email}",
       inviteCopy: "Copy link",
       inviteRetry: "Retry invitation for {email}",
-      inviteRoleUnavailable:
-        "This role changed or is no longer available. Close this dialog and start a new invitation from the @ menu.",
+      inviteRoleUnavailable: `This role changed or is no longer available. ${restartInvitation}.`,
+      inviteUnavailable: `This invitation is no longer available. ${restartInvitation} if you still need a link.`,
       inviteRecoveryUnsupported:
         "This version of OpenClaw can’t recover invitation links. Keep this dialog open while you update OpenClaw on the computer running this claw.",
       inviteShare:
