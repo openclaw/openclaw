@@ -1,17 +1,71 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import type { Dispatcher } from "undici";
 import { expect, it, vi } from "vitest";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
+import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readResponseWithLimit } from "../http-body.js";
+import { fetchWithSsrFGuard, type GuardedFetchOptions } from "./fetch-guard.js";
 import { PinnedDispatcherPool } from "./pinned-dispatcher-pool.js";
 
 function testDispatcher(close = vi.fn<() => Promise<void>>(async () => undefined)) {
   return {
     close,
-    compose() {
-      return this;
-    },
+    dispatch: vi.fn(),
   };
 }
+
+it("sends real requests through the reused DNS pin with per-request correlation", async () => {
+  const pool = new PinnedDispatcherPool();
+  const requestCreated = channel("undici:request:create");
+  const identities: ReturnType<typeof getModelTransportContext>[] = [];
+  const observe = () => identities.push(getModelTransportContext());
+  requestCreated.subscribe(observe);
+  try {
+    await withServer(
+      (request, response) => response.end(request.headers.host),
+      async (baseUrl) => {
+        const url = new URL(baseUrl);
+        url.hostname = "pinned-pool.invalid";
+        const lookupFn: NonNullable<GuardedFetchOptions["lookupFn"]> = async () => [
+          { address: "127.0.0.1", family: 4 },
+        ];
+        for (const reused of [false, true]) {
+          const identity = {
+            requestId: reused ? "request-2" : "request-1",
+            runId: "run",
+            sessionKey: "session",
+          };
+          const result = await withModelTransportContext({ ...identity, timeoutMs: 5_000 }, () =>
+            fetchWithSsrFGuard({
+              url: url.href,
+              lookupFn,
+              policy: { allowPrivateNetwork: true },
+              dispatcherPool: pool,
+              capture: false,
+            }),
+          );
+          try {
+            expect(result.dispatcherReused).toBe(reused);
+            const body = await readResponseWithLimit(result.response, Buffer.byteLength(url.host));
+            expect(body.toString("utf8")).toBe(url.host);
+            expect(identities.at(-1)).toEqual(identity);
+          } finally {
+            await result.release();
+          }
+        }
+        expect(identities).toHaveLength(2);
+      },
+    );
+  } finally {
+    requestCreated.unsubscribe(observe);
+    await pool.closeAll();
+  }
+});
 
 function poolFixture() {
   const pool = new PinnedDispatcherPool();
