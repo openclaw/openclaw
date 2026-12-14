@@ -103,7 +103,14 @@ const sanitizer = DOMPurify(window);
 const sanitizeOptions = {
   RETURN_DOM_FRAGMENT: true as const,
   ALLOWED_TAGS: ["span", ...markdownMathSanitizer.tags],
-  ALLOWED_ATTR: ["class", "title", "mathcolor", "lspace", ...markdownMathSanitizer.attrs],
+  ALLOWED_ATTR: [
+    "class",
+    "title",
+    "mathcolor",
+    "lspace",
+    "stretchy",
+    ...markdownMathSanitizer.attrs,
+  ],
 };
 
 function renderMath(
@@ -180,15 +187,16 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       : /^(?:msub|msup|mtr)$/u.test(node.localName)
         ? " "
         : "";
-    const text = Array.from(node.childNodes, (child) => read(child, hidden)).join(separator);
+    const parts = Array.from(node.childNodes, (child) => read(child, hidden));
+    if (!hidden && (node.localName === "mroot" || node.localName === "msqrt")) {
+      const indexed = node.localName === "mroot";
+      const degree = indexed ? `${separator}${parts[1]}${separator}` : "";
+      const radicand = indexed ? parts[0] : parts.join("");
+      return `${degree}√${radicand}${node.nextElementSibling ? " " : ""}`;
+    }
+    const text = parts.join(separator);
     if (hidden) {
       return text;
-    }
-    if (node.localName === "msqrt") {
-      return `√${text} `;
-    }
-    if (node.localName === "mroot") {
-      return `${separator}√${text}${separator}`;
     }
     if (node.localName === "mo" && text === "\u2061") {
       return " ";
@@ -203,14 +211,36 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     ) {
       return text;
     }
-    const previous = node.previousElementSibling;
-    const unaryMinus =
-      text === "−" &&
-      (!previous ||
-        (previous.localName === "mo" &&
-          /^[\p{Ps},=+−±∓×÷⋅<>≤≥≠]$/u.test(previous.textContent ?? "")));
+    if (text === "−") {
+      let previous = node.previousElementSibling;
+      while (previous?.localName === "mspace") {
+        previous = previous.previousElementSibling;
+      }
+      while (
+        previous &&
+        /^(?:mover|munder|munderover|msub|msup|msubsup)$/u.test(previous.localName)
+      ) {
+        previous = previous.firstElementChild;
+      }
+      if (!previous) {
+        return text;
+      }
+      if (previous.localName === "mo") {
+        const fence =
+          previous.getAttribute("stretchy") === "false" ||
+          previous.getAttribute("fence") === "true";
+        const symbol = previous.textContent ?? "";
+        if (
+          !fence ||
+          /^\p{Ps}$/u.test(symbol) ||
+          (!previous.previousElementSibling && /^[|‖∣∥]$/u.test(symbol))
+        ) {
+          return text;
+        }
+      }
+    }
     const tightComma = text === "," && Number.parseFloat(node.getAttribute("lspace") ?? "0") <= 0;
-    return unaryMinus ? text : `${tightComma ? "" : " "}${text} `;
+    return `${tightComma ? "" : " "}${text} `;
   };
   return read(mathml);
 }

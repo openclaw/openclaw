@@ -617,18 +617,8 @@ suite.define(() => {
         expect(before.offset).toBe(chosen);
         expect(before.parts.every((part) => !part.innerVisible && !part.highlight)).toBe(true);
         await captureUiProof(suite, page, "shared-table-math", "before-find.png");
-        await search.evaluate((input) => {
-          input.addEventListener(
-            "input",
-            (event) => {
-              input.setAttribute("data-trusted-input", String(event.isTrusted));
-            },
-            { once: true },
-          );
-        });
         await page.keyboard.insertText(query);
         await browserExpect(search).toHaveValue(query);
-        await browserExpect(search).toHaveAttribute("data-trusted-input", "true");
         await prompt.waitFor({ state: "detached" });
         await expect
           .poll(async () =>

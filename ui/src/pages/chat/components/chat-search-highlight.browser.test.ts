@@ -32,7 +32,7 @@ it("publishes only the radical signs and the digits matched by Find", async () =
   const block = root.appendChild(document.createElement("div"));
   block.className = "chat-text";
   block.innerHTML = toSanitizedMarkdownHtml(
-    String.raw`\(\sqrt[3]{8}+3\sqrt{2}+\sqrt{\sqrt{\text{Reference signal}}}\)`,
+    String.raw`\(\sqrt[3]{8}+3\sqrt{2}3+23+\sqrt{\sqrt{\text{Reference signal}}}\)`,
   );
   const release = registerChatSearchTextBlock(block);
   onTestFinished(() => {
@@ -46,6 +46,7 @@ it("publishes only the radical signs and the digits matched by Find", async () =
     ["√", "", signs()],
     ["√8", "8", signs().slice(0, 1)],
     ["3√2", "32", signs().slice(1, 2)],
+    ["23", "23", []],
   ] as const) {
     search.setQuery(compileTranscriptSearch(query));
     await nextFrame();

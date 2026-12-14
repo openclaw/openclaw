@@ -188,39 +188,18 @@ export function renderSanitizedMarkdown(
   }
   let rendered: string | HTMLDivElement;
   try {
-    const tokens = parseMarkdownTokens(input, renderOptions);
     if (renderTokens) {
+      const tokens = parseMarkdownTokens(input, renderOptions);
       const fragment = renderTokens(tokens, renderOptions, sanitizer, decorateMarkdownAnchor);
       if (fragment) {
         const template = document.createElement("template");
         template.content.append(fragment);
         return { html: template.innerHTML, fragment: template.content };
       }
+      rendered = markdownParser.renderer.render(tokens, markdownParser.options, renderOptions);
     } else {
-      const inline = tokens[1];
-      const only = inline?.children?.[0];
-      if (
-        tokens.length === 3 &&
-        tokens[0]?.type === "paragraph_open" &&
-        !tokens[0].attrs &&
-        inline?.type === "inline" &&
-        inline.children?.length === 1 &&
-        only?.type === "text" &&
-        only.content === input &&
-        tokens[2]?.type === "paragraph_close"
-      ) {
-        const paragraph = document.createElement("p");
-        paragraph.textContent = input;
-        const html = paragraph.outerHTML + "\n";
-        if (!returnFragment) {
-          return html;
-        }
-        const fragment = document.createDocumentFragment();
-        fragment.append(paragraph, "\n");
-        return { html, fragment };
-      }
+      rendered = markdownParser.render(input, renderOptions);
     }
-    rendered = markdownParser.renderer.render(tokens, markdownParser.options, renderOptions);
   } catch (err) {
     console.warn("[markdown] md.render failed, falling back to plain text:", err);
     rendered = toPlainTextElement(input, renderOptions);

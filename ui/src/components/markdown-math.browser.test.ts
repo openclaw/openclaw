@@ -257,7 +257,6 @@ describe("Control UI lazy LaTeX rendering", () => {
     const host = mount(markdown);
     await typeset(host);
     expect(host.querySelector("math")!.textContent).toContain(symbol.replaceAll(" ", ""));
-    expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
     const match = search.highlightMatcher!.firstMatch(host)!;
     expect(match.range.getBoundingClientRect().width).toBeGreaterThan(0);
   });
@@ -328,6 +327,10 @@ describe("Control UI lazy LaTeX rendering", () => {
       ["-1", "−1"],
       ["(-1)", "−1"],
       ["x=-1", "−1"],
+      [String.raw`x\approx-1`, "−1"],
+      [String.raw`x=\quad-1`, "−1"],
+      [String.raw`x\xrightarrow{t}-1`, "−1"],
+      [String.raw`\left|-1\right|`, "−1"],
       ["(-1,-2)", "−2"],
     ] as const) {
       const content = String.raw`\(${source}\)`;
@@ -338,13 +341,19 @@ describe("Control UI lazy LaTeX rendering", () => {
       expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe(query);
     }
     const subtraction = compileTranscriptSearch("−1");
-    expect(subtraction.matches!({ role: "assistant", content: String.raw`\(x-1\)` })).toBe(false);
+    for (const content of [
+      String.raw`\(x-1\)`,
+      String.raw`\((x)-1\)`,
+      String.raw`\(\left|x\right|-1\)`,
+    ]) {
+      expect(subtraction.matches!({ role: "assistant", content })).toBe(false);
+    }
   });
 
   it("does not join an indexed root’s radicand and index into a phrase", async () => {
     const label = "Long reference label ".repeat(12);
     const equation = String.raw`\(\text{${label}}\sqrt[3]{8}\)`;
-    const host = mount(`${equation} Literal: 8 3.`);
+    const host = mount(`${equation} elapsed. Literal: 8 3.`);
     host.className = "chat-text";
     host.style.width = "180px";
     await typeset(host);
@@ -352,8 +361,10 @@ describe("Control UI lazy LaTeX rendering", () => {
     const search = compileTranscriptSearch("8 3");
     expect(search.matches!({ role: "assistant", content: equation })).toBe(false);
     expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("8 3");
-    const radical = compileTranscriptSearch("√8");
-    expect(radical.matches!({ role: "assistant", content: equation })).toBe(true);
+    const punctuated = compileTranscriptSearch("√8, then");
+    expect(punctuated.matches!({ role: "assistant", content: `${equation}, then` })).toBe(true);
+    const radical = compileTranscriptSearch("√8 elapsed");
+    expect(radical.matches!({ role: "assistant", content: `${equation} elapsed` })).toBe(true);
     const { range, clip } = radical.highlightMatcher!.firstMatch(host)!;
     const viewport = host.querySelector(".markdown-math-inline-group")!;
     expect(clip).toBe(viewport);

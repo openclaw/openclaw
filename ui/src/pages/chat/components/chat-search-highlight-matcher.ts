@@ -35,6 +35,7 @@ const MATH_SCROLL_REGION =
 const MATCH_CLIP = `${MATH_SCROLL_REGION}, .code-block-viewport, .code-block-json-tree, .markdown-table__viewport`;
 const ROOT_BODY = ".mord.sqrt > .vlist-t";
 const ROOT_ROW = `${ROOT_BODY} > .vlist-r`;
+const ROOT_LIST = `${ROOT_ROW} > .vlist`;
 
 function readableNode(node: Node): number {
   if (getRenderedMarkdownMathSource(node.parentNode)) {
@@ -156,7 +157,8 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
       append(
         node instanceof Element && node.localName === "br"
           ? "\n"
-          : node instanceof HTMLElement && node.classList.contains("mspace")
+          : node instanceof HTMLElement &&
+              (node.classList.contains("mspace") || node.parentElement?.matches(ROOT_LIST))
             ? " "
             : IMAGE_BARRIER,
       );
@@ -502,9 +504,9 @@ function matchesFor(
       }
       if (
         child.parentElement?.classList.contains("vlist") &&
-        child.parentElement.matches(`${ROOT_ROW} > .vlist`)
+        child.parentElement.matches(ROOT_LIST)
       ) {
-        return NodeFilter.FILTER_SKIP;
+        return child.previousSibling ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
       }
       if (child instanceof HTMLElement && child.classList.contains("mtable")) {
         return NodeFilter.FILTER_ACCEPT;

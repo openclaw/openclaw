@@ -198,35 +198,16 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       layout: this.layout,
       invalidate,
     });
-    const renderCommitted = () => (this.#renderPreviousRows ?? invalidate)();
-    let settledAtSameOffset = false;
     this.virtualizer = new Virtualizer({
       onChange: (view, sync) => {
+        const redraw = view.isScrolling && this.isPositionSettled && !this.searchReturn.hasPrepend;
         const { contentElement: inner, headerHeight: top, offsetState } = this;
-        const localSettlement =
-          settledAtSameOffset &&
-          this.#renderPreviousRows !== null &&
-          this.layout.ready &&
-          !offsetState.touchActive &&
-          !offsetState.renderedTouchActive &&
-          !offsetState.nativeInputActive &&
-          !offsetState.inputAwaitingScroll &&
-          !this.initialRange.preparingEnd &&
-          !this.searchReturn.hasPrepend &&
-          !this.searchReturn.returningReader &&
-          this.#position.ownsReader;
-        settledAtSameOffset = false;
-        if (!localSettlement) {
-          const redraw =
-            view.isScrolling && this.isPositionSettled && !this.searchReturn.hasPrepend;
-          const moved =
-            redraw && inner && this.layout.commitRange(inner, view.getTotalSize() + top);
-          const defer = redraw && !(moved || this.canFollowEnd || offsetState.hasPendingCommand);
-          this.#presentation.commitChange(
-            redraw ? renderCommitted : invalidate,
-            offsetState.measuringOffset || (defer && !sync),
-          );
-        }
+        const moved = redraw && inner && this.layout.commitRange(inner, view.getTotalSize() + top);
+        const defer = redraw && !(moved || this.canFollowEnd || offsetState.hasPendingCommand);
+        this.#presentation.commitChange(
+          () => (redraw ? (this.#renderPreviousRows ?? invalidate) : invalidate)(),
+          offsetState.measuringOffset || (defer && !sync),
+        );
         this.#scheduleEndReconcile(view.getTotalSize() + top - this.layout.rowShift);
         if (offsetState.scrollCommand?.target !== "end") {
           this.#position.syncVirtual();
@@ -234,9 +215,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         this.#position.queueReconcile();
         if (!view.isScrolling) {
           this.#position.settle();
-        }
-        if (localSettlement) {
-          this.#presentation.commitChange(renderCommitted, false);
         }
       },
       count: 0,
@@ -291,15 +269,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             },
           },
           instance,
-          (offset, scrolling) => {
-            settledAtSameOffset =
-              !scrolling && instance.isScrolling && offset === instance.scrollOffset;
-            try {
-              callback(offset, scrolling);
-            } finally {
-              settledAtSameOffset = false;
-            }
-          },
+          callback,
         ),
       measureElement: this.initialRange.measureElement,
       useAnimationFrameWithResizeObserver: true,
