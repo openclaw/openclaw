@@ -9,6 +9,7 @@ import {
   controlSrePreload,
   stopSrePreload,
   preloadEvidenceProblem,
+  hasPreparedHeapPressure,
 } from "../../scripts/perf/team-shape-preload.ts";
 import {
   startSreFaultModes,
@@ -46,6 +47,16 @@ import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-ev
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+
+it("rejects pressure lost during collected baseline diagnostics", () => {
+  const target = { heapSizeLimitBytes: 2 ** 31, goalBytes: Math.floor(2 ** 31 * 0.8) };
+  expect(hasPreparedHeapPressure(target, target.goalBytes)).toBe(true);
+  expect(hasPreparedHeapPressure(target, target.goalBytes - 2 * 1024 ** 2)).toBe(true);
+  expect(hasPreparedHeapPressure(target, target.goalBytes - 3 * 1024 ** 2)).toBe(false);
+  expect(hasPreparedHeapPressure(undefined, target.goalBytes)).toBe(false);
+  expect(hasPreparedHeapPressure({ ...target, goalBytes: 1 }, target.goalBytes)).toBe(false);
+  expect(hasPreparedHeapPressure(target, target.heapSizeLimitBytes + 1)).toBe(false);
+});
 
 it("loads real Workboard scope metadata for SRE baseline and storm fixtures", () => {
   const baseline = {
@@ -367,7 +378,11 @@ it.for([false, true])(
             await expect(controlSrePreload(child, "start", { start: Date.now() })).rejects.toThrow(
               "refused",
             );
-            await controlSrePreload(child, "prepare");
+            await expect(controlSrePreload(child, "prepare")).resolves.toEqual({
+              start: 0,
+              end: 0,
+              prepared: true,
+            });
             expect(fs.existsSync(output)).toBe(false);
           }
           start = Date.now();

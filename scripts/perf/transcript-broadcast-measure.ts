@@ -72,7 +72,12 @@ import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
-import { controlSrePreload, stopSrePreload, resolveSrePreload } from "./team-shape-preload.ts";
+import {
+  controlSrePreload,
+  stopSrePreload,
+  resolveSrePreload,
+  hasPreparedHeapPressure,
+} from "./team-shape-preload.ts";
 import {
   resolveRefusedCallStormOptions,
   prepareSreFixturePlugins,
@@ -6824,15 +6829,21 @@ try {
     }
   }
   const initialMemoryCollected = reasoningScenario && (!soakScenario || !values.allocations);
+  const initialRetainedOptions = {
+    includeWorkers: true,
+    collectGarbage: initialMemoryCollected,
+    sessionCensus: values["session-census"],
+    ...(idleScenario && values["heap-snapshot"]
+      ? { snapshotPath: path.join(output, "initial.heapsnapshot") }
+      : {}),
+  };
   let initialRetainedResources = reasoningScenario
-    ? await readGatewayResources(gateway, {
-        includeWorkers: true,
-        collectGarbage: initialMemoryCollected,
-        sessionCensus: values["session-census"],
-        ...(idleScenario && values["heap-snapshot"]
-          ? { snapshotPath: path.join(output, "initial.heapsnapshot") }
-          : {}),
-      })
+    ? await readGatewayResources(
+        gateway,
+        srePreload?.mode === "heap-limit"
+          ? { includeWorkers: true, collectGarbage: initialMemoryCollected }
+          : initialRetainedOptions,
+      )
     : undefined;
   if (values["worker-retained-heap"]) {
     const resources = await readGatewayResources(gateway, { includeWorkers: true });
@@ -6930,13 +6941,13 @@ try {
   }
   const warmStartReleasedAtEpochMs = Date.now();
   if (srePreload?.mode === "heap-limit") {
-    await controlSrePreload(gateway, "prepare");
-    initialRetainedResources = reasoningScenario
-      ? await readGatewayResources(gateway, {
-          includeWorkers: true,
-          collectGarbage: initialMemoryCollected,
-        })
-      : undefined;
+    const preparation = await controlSrePreload(gateway, "prepare");
+    initialRetainedResources = await readGatewayResources(gateway, initialRetainedOptions);
+    if (!hasPreparedHeapPressure(preparation, initialRetainedResources.memory.heapUsed)) {
+      throw new Error(
+        "Heap preload pressure fell below target during prepared baseline collection",
+      );
+    }
   }
   if (values["team-stress"]) {
     await controlTeamStressTelemetry(gateway, "start");

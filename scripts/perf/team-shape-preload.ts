@@ -21,7 +21,7 @@ export function resolveSrePreload(file: string | undefined): SrePreload | undefi
   return { mode, sha256: createHash("sha256").update(readFileSync(actual)).digest("hex") };
 }
 
-export function controlSrePreload(child: ChildProcess, action: "prepare"): Promise<void>;
+export function controlSrePreload(child: ChildProcess, action: "prepare"): Promise<unknown>;
 export function controlSrePreload(
   child: ChildProcess,
   action: "start" | "stop",
@@ -33,8 +33,8 @@ export async function controlSrePreload(
   window?: { start: number; end?: number },
 ) {
   const id = randomUUID();
-  await new Promise<void>((resolve, reject) => {
-    const finish = (error?: Error) => {
+  return await new Promise<unknown>((resolve, reject) => {
+    const finish = (error?: Error, preparation?: unknown) => {
       clearTimeout(timer);
       child.off("message", receive);
       child.off("exit", exited);
@@ -42,14 +42,17 @@ export async function controlSrePreload(
       if (error) {
         reject(error);
       } else {
-        resolve();
+        resolve(preparation);
       }
     };
     const receive = (value: unknown) => {
       if (!isRecord(value) || value.channel !== "team-shape-sre-preload" || value.id !== id) {
         return;
       }
-      finish(value.ok === true ? undefined : new Error("SRE preload control refused"));
+      finish(
+        value.ok === true ? undefined : new Error("SRE preload control refused"),
+        action === "prepare" ? value.preparation : undefined,
+      );
     };
     const exited = () => finish(new Error("Gateway exited during SRE preload control"));
     const timer = setTimeout(
@@ -91,6 +94,21 @@ export async function stopSrePreload(
 
 const count = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+export function hasPreparedHeapPressure(target: unknown, usedHeapBytes: unknown): boolean {
+  return (
+    isRecord(target) &&
+    count(target.heapSizeLimitBytes) &&
+    target.heapSizeLimitBytes > 0 &&
+    count(target.goalBytes) &&
+    target.goalBytes === Math.floor(target.heapSizeLimitBytes * 0.8) &&
+    target.goalBytes <= target.heapSizeLimitBytes - 256 * 1024 ** 2 &&
+    count(usedHeapBytes) &&
+    usedHeapBytes <= target.heapSizeLimitBytes &&
+    usedHeapBytes >= target.goalBytes - 2 * 1024 ** 2 &&
+    usedHeapBytes / target.heapSizeLimitBytes >= 0.79
+  );
+}
+
 export function preloadEvidenceProblem(
   run: Pick<StressRun, "resultDir" | "workloadWindow">,
   preload: SrePreload | undefined,
@@ -148,15 +166,7 @@ export function preloadEvidenceProblem(
       evidence.preparedAt > window.start ||
       !pressureAt(effect.startSample, window.start) ||
       !pressureAt(effect.stopSample, window.end) ||
-      !count(effect.heapSizeLimitBytes) ||
-      effect.heapSizeLimitBytes === 0 ||
-      !count(effect.usedHeapAfterBytes) ||
-      !count(effect.goalBytes) ||
-      effect.goalBytes !== Math.floor(effect.heapSizeLimitBytes * 0.8) ||
-      effect.goalBytes > effect.heapSizeLimitBytes - 256 * 1024 ** 2 ||
-      effect.usedHeapAfterBytes > effect.heapSizeLimitBytes ||
-      effect.usedHeapAfterBytes < effect.goalBytes - 2 * 1024 ** 2 ||
-      effect.usedHeapAfterBytes / effect.heapSizeLimitBytes < 0.79
+      !hasPreparedHeapPressure(effect, effect.usedHeapAfterBytes)
     ) {
       return "heap preload did not reach the requested pressure";
     }

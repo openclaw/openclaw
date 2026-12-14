@@ -20,7 +20,12 @@ export function installPreloadEvidence(mode, source, start, stop, snapshot, prep
         prepare();
         preparedAt = Date.now();
         prepared = true;
-        process.send?.({ channel: message.channel, id: message.id, ok: true });
+        process.send?.({
+          channel: message.channel,
+          id: message.id,
+          ok: true,
+          preparation: snapshot(),
+        });
         return;
       }
       if (!prepared || !Number.isSafeInteger(message.start) || message.start <= 0) {
