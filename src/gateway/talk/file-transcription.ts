@@ -193,7 +193,7 @@ export function createTalkFileTranscriptionSession(
       try {
         const filePath = path.join(directory, "speech.wav");
         await fs.writeFile(filePath, encodeWav(audio), { mode: 0o600 });
-        const { transcribeAudioFile } = await import("../../media-understanding/runtime.js");
+        const { runMediaUnderstandingFile } = await import("../../media-understanding/runtime.js");
         const scopeContext =
           config.sessionTarget && config.cfg.tools?.media?.audio?.scope
             ? await resolveAudioScopeContext(config.sessionTarget, assertCurrent)
@@ -202,8 +202,14 @@ export function createTalkFileTranscriptionSession(
           return;
         }
         assertCurrent();
-        const result = await transcribeAudioFile(
+        const execution = {
+          signal: cancellation.signal,
+          assertCurrent,
+          providerRegistry: config.providerRegistry,
+        };
+        const result = await runMediaUnderstandingFile(
           {
+            capability: "audio",
             cfg: config.cfg,
             agentId: config.agentId,
             agentDir: config.agentDir,
@@ -212,7 +218,7 @@ export function createTalkFileTranscriptionSession(
             filePath,
             mime: "audio/wav",
           },
-          { signal: cancellation.signal, assertCurrent, providerRegistry: config.providerRegistry },
+          execution,
         );
         if (!cancellation.signal.aborted) {
           assertCurrent();

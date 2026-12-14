@@ -483,7 +483,7 @@ function audioRequest(params: AudioFileRequest): MediaRequestOverrides {
 }
 
 export async function transcribeAudioFile(
-  params: AudioFileRequest & Pick<RunMediaUnderstandingFileParams, "scopeContext">,
+  params: AudioFileRequest,
   execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
