@@ -190,8 +190,7 @@ export async function stopTaskExecProcesses(
   const selected = new Set<ProcessSession>();
   for (;;) {
     const sessions = listExecSessionsForCancellation().filter(
-      (session) =>
-        !selected.has(session) && (!session.exited || session.finalizing) && matches(session),
+      (session) => !selected.has(session) && !session.exited && matches(session),
     );
     if (sessions.length === 0) {
       return;

@@ -140,9 +140,12 @@ else if (args.some(arg => arg.startsWith('--unit='))) {
       /^(SERVICE_API_KEY|HTTPS?_PROXY|https?_proxy|NODE_USE_ENV_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|GIT_SSL_CAINFO)$/.test(key)) };
   save(value);
   fs.appendFileSync(properties.StandardOutput.slice(7), 'worker ready\\n');
-} else if (args.includes('stop') || args.includes('reset-failed')) save(null);
+} else if (args.includes('stop') || args.includes('reset-failed')) {
+  if (read()?.unit === args.at(-1)) save(null);
+}
 else if (args.includes('show')) {
-  const value = read();
+  const current = read();
+  const value = current?.unit === args.at(-1) ? current : null;
   if (value && value.finalOutput) {
     fs.appendFileSync(value.properties.StandardOutput.slice(7), value.finalOutput);
     delete value.finalOutput;
@@ -633,6 +636,97 @@ for (const assignment of ["before-exit", "after-exit"] as const) {
     });
   });
 }
+
+void it("retains an unread restored exit while an ended task drains its running command", async () => {
+  await scenario(async (state, managerFile) => {
+    const taskRunId = "restored-task-with-mixed-results";
+    const store = createDurableProcessStore();
+    await initializeDurableProcesses();
+    const { id: endedId } = await launch(state, false, undefined, "Saved exit", "printf worker");
+    const ended = getSession(endedId)!;
+    await ended.durable!.setTaskRunId!(taskRunId);
+    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+    await ended.durable!.observe();
+    await waitForExecSession(ended);
+    const saved = (await store.list()).find((record) => record.id === endedId);
+    assert.equal(saved?.result?.exitCode, 7);
+    assert.ok(saved?.endedAt);
+    const { id: runningId } = await launch(state, false, undefined, "Running command", "sleep 60");
+    await getSession(runningId)!.durable!.setTaskRunId!(taskRunId);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await store.upsert({ ...saved, notifyOnExit: true, notificationSettled: false });
+    seedSubagentRunForReadTest({
+      runId: taskRunId,
+      childSessionKey: sessionKey,
+      childAgentId: "main",
+      childSessionIdentity: { sessionId },
+      spawnMode: "run",
+      endedAt: Math.max(saved.endedAt + 1, Date.now()),
+      outcome: { status: "ok" },
+    });
+    const task = subagentRuns.get(taskRunId);
+    assert.ok(task);
+    const ready = createDeferredCore();
+    const waiting = createDeferredCore();
+    const preparation = {
+      hasPendingAgents: true,
+      registerInputRecovery: () => {},
+      isAgentInputRecoveryPending: () => false,
+      waitForAgentPreparation: () => {
+        waiting.resolve();
+        return ready.promise;
+      },
+    };
+    const snapshot = (session: ProcessSession) => ({
+      notice: describeReadyEndedSubagentCommands(task),
+      exitCode: session.exitCode,
+      finalizing: session.finalizing,
+      requestCancelled: Boolean(session.requestCancelled),
+      cancellationRequested: Boolean(session.cancellationRequested),
+      wakeCount: peekSystemEventEntries(sessionKey).length,
+    });
+    try {
+      let adopted: ProcessSession;
+      let before: ReturnType<typeof snapshot>;
+      try {
+        await withAgentDatabasePreparationContext(() => preparation, initializeDurableProcesses);
+        await waiting.promise;
+        const result = getFinishedSession(endedId);
+        assert.ok(result?.exited && result.finalizing);
+        adopted = result;
+        const running = getSession(runningId) ?? getFinishedSession(runningId);
+        assert.ok(running);
+        await waitForExecSession(running);
+        assert.equal(running.exitReason, "manual-cancel");
+        assert.equal(running.cancellationRequested, true);
+        before = snapshot(adopted);
+      } finally {
+        ready.resolve();
+      }
+      await waitForExecSession(adopted);
+      const settled = snapshot(adopted);
+      assert.equal(before.finalizing, true);
+      assert.equal(settled.finalizing, false);
+      for (const result of [before, settled]) {
+        assert.match(
+          result.notice ?? "",
+          /Commands that exited; the worker never received the result:/,
+        );
+        assert.match(result.notice ?? "", /- Durable background \(code 7\)/);
+        assert.equal(result.exitCode, 7);
+        assert.equal(result.requestCancelled, false);
+        assert.equal(result.cancellationRequested, false);
+        assert.equal(result.wakeCount, 0);
+      }
+      assert.match(adopted.aggregated, /worker ready/);
+    } finally {
+      ready.resolve();
+      subagentRuns.clear();
+    }
+  });
+});
 
 void it("keeps a running durable process removed across restart", async () => {
   await scenario(async (state) => {

@@ -138,7 +138,6 @@ export function describeEndedTaskCommands(
   const stopped = sessions.filter(
     (session) =>
       !session.exited ||
-      session.finalizing ||
       ((session.endedAt ?? 0) >= endedAt &&
         (session.startedAt <= endedAt ||
           session.requestCancelled ||
@@ -174,7 +173,7 @@ export function describeEndedTaskCommands(
       return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
         session.cleanupUncertain || session.finalizationFailed
           ? "stop not confirmed"
-          : session.exited && !session.finalizing
+          : session.exited
             ? isConfirmedRequestedStop(session)
               ? "stopped"
               : `exited, ${renderExecExitLabel(session)}`
