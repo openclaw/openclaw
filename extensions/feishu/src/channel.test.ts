@@ -858,6 +858,17 @@ describe("Feishu attachment intent", () => {
       filename: "B-report.pdf",
     });
   });
+  it("does not borrow a name from an unrelated attachment row", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await sendAttachment({
+      attachments: [{ name: "Other.pdf" }, { path: "/tmp/b.pdf" }],
+    });
+    expect(feishuOutboundSendMediaMock).toHaveBeenCalledOnce();
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      mediaUrl: "/tmp/b.pdf",
+      filename: undefined,
+    });
+  });
   it.each([
     { params: { buffer: {} }, error: "buffer/base64 payloads are not supported" },
     {

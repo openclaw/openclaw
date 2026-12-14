@@ -898,16 +898,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               ctx.params,
             );
             const fileName =
-              readFirstString(ctx.params, ["filename", "fileName"]) ??
-              attachmentFileName ??
-              (Array.isArray(ctx.params.attachments)
-                ? ctx.params.attachments
-                    .filter(isRecord)
-                    .map((attachment) =>
-                      readFirstString(attachment, ["name", "filename", "fileName"]),
-                    )
-                    .find((name) => name !== undefined)
-                : undefined);
+              readFirstString(ctx.params, ["filename", "fileName"]) ?? attachmentFileName;
             const audioAsVoice = readBooleanParam(ctx.params, ["asVoice", "audioAsVoice"]);
             if (textCard && !presentation) {
               assertFeishuCardWithinEnvelope(textCard);
