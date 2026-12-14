@@ -57,8 +57,13 @@ async function display(
   );
 }
 
+it("keeps inline file citations as authored text without attachment work", async () => {
+  const authored = `Created [\`hello.html\`](${page}) — see [Data](${data}).`;
+  expect(splitMediaFromOutput(authored).mediaUrls).toBeUndefined();
+  expect(await display(authored, {})).toEqual([{ type: "text", text: authored }]);
+});
+
 it.each<[string, string[]]>([
-  [`Created [\`hello.html\`](${page}) — [Open](${page}).`, [page]],
   [`[Open](${page})\n## Results\n\nDone.`, [page]],
   [`[One](${page})  [Two](${other})`, [page, other]],
   ["[Open](sandbox:/ws/hello.html)", [page]],
@@ -74,27 +79,16 @@ it.each<[string, string[]]>([
 
 it("keeps an unsendable link beside a sent attachment at its authored position", async () => {
   expect(
-    await display(
-      `See [Page](${page}) and [Data](${data}).`,
-      { [page]: "unsupported-format" },
-      { [data]: sentData },
-    ),
-  ).toEqual([
-    { type: "text", text: `See [Page](${page}) and` },
-    sentData,
-    { type: "text", text: "." },
-  ]);
+    await display(`[Page](${page}) [Data](${data})`, { [page]: "unsupported-format" }, { [data]: sentData }),
+  ).toEqual([{ type: "text", text: `[Page](${page})` }, sentData]);
 });
 
 it("keeps an unsendable link when a sibling file could not be found", async () => {
-  const shown = await display(`See [Page](${page}) and [Data](${data}).`, {
+  const shown = await display(`[Page](${page}) [Data](${data})`, {
     [page]: "unsupported-format",
     [data]: "file-not-found",
   });
-  expect(shown.slice(0, 2)).toEqual([
-    { type: "text", text: `See [Page](${page}) and` },
-    { type: "text", text: "." },
-  ]);
+  expect(shown[0]).toEqual({ type: "text", text: `[Page](${page})` });
   expect(shown.filter((block) => block.type === "attachment_error")).toEqual([
     expect.objectContaining({ attachment: expect.objectContaining({ code: "file-not-found" }) }),
   ]);
@@ -103,15 +97,11 @@ it("keeps an unsendable link when a sibling file could not be found", async () =
 
 it("reports a supported file that could not be saved instead of restoring its link", async () => {
   const shown = await display(
-    `See [Page](${page}) and [Chart](${chart}).`,
+    `[Page](${page}) [Chart](${chart})`,
     { [page]: "unsupported-format" },
     { [chart]: chartNotSaved },
   );
-  expect(shown).toEqual([
-    { type: "text", text: `See [Page](${page}) and` },
-    chartNotSaved,
-    { type: "text", text: "." },
-  ]);
+  expect(shown).toEqual([{ type: "text", text: `[Page](${page})` }, chartNotSaved]);
 });
 
 it("keeps rejected media directives out of the restored text", async () => {
