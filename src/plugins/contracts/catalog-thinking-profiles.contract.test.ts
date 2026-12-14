@@ -174,6 +174,7 @@ const PLUGINS_WITH_THINKING_HOOKS = new Set([
   "meta",
   "microsoft-foundry",
   "minimax",
+  "mistral",
   "moonshot",
   "ollama",
   "openai",

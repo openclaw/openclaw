@@ -3,6 +3,7 @@ import { MISTRAL_MODEL_TRANSPORT_PATCH } from "openclaw/plugin-sdk/provider-mode
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MISTRAL_BASE_URL } from "./model-definitions.js";
 import {
+  ENABLED_THINKING_LEVELS,
   resolveMistralReasoningCompat,
   type MistralReasoningModel,
 } from "./provider-policy-api.js";
@@ -22,15 +23,6 @@ export {
 } from "./provider-policy-api.js";
 
 export { MISTRAL_MODEL_TRANSPORT_PATCH };
-
-const ENABLED_THINKING_LEVELS = [
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-] as const satisfies readonly ModelThinkingLevel[];
 
 type ThinkingLevelEfforts = Partial<Record<ModelThinkingLevel, string | null>>;
 

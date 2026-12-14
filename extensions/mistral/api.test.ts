@@ -7,6 +7,7 @@ import {
   MISTRAL_SMALL_4_ID,
   MISTRAL_SMALL_LATEST_ID,
 } from "./api.js";
+import { resolveThinkingProfile } from "./provider-policy-api.js";
 
 const transportCompat = {
   supportsStore: false,
@@ -342,6 +343,21 @@ describe("mistral reasoning_effort request shape", () => {
     expect(params).toMatchObject({ reasoning_effort: "high" });
   });
 
+  it.each([
+    ["custom", { HIGH: "high" }, "high", "high"],
+    ["custom", { high: "low", HIGH: "high" }, "high", "low"],
+    ["mistral-small-latest", { LOW: "none" }, "low", "none"],
+  ] as const)(
+    "normalizes configured effort keys for %s",
+    (id, reasoningEffortMap, level, expected) => {
+      const params = mistralRequestParams(
+        { id, reasoning: true, compat: { reasoningEffortMap } },
+        level,
+      );
+      expect(params).toMatchObject({ reasoning_effort: expected });
+    },
+  );
+
   it("uses the next listed level up for a gap in an asymmetric map", () => {
     const params = mistralRequestParams(
       {
@@ -384,5 +400,34 @@ describe("mistral reasoning_effort request shape", () => {
     expect(mistralRequestParams({ id: "codestral-latest" }, "high")).not.toHaveProperty(
       "reasoning_effort",
     );
+  });
+});
+
+describe("Mistral thinking controls", () => {
+  const context = { provider: "mistral", modelId: "zai-glm-5-4", agentRuntime: "openclaw" };
+
+  it("hides effort choices without a usable mapping on the direct route", () => {
+    const off = { levels: [{ id: "off" }], defaultLevel: "off" };
+    expect(resolveThinkingProfile(context)).toEqual(off);
+    expect(resolveThinkingProfile({ ...context, modelId: "deepseek-v4-1-flash-1017" })).toEqual(
+      off,
+    );
+    expect(
+      resolveThinkingProfile({
+        ...context,
+        modelId: "custom",
+        compat: { reasoningEffortMap: { off: "none" } },
+      }),
+    ).toEqual(off);
+  });
+
+  it("leaves explicit support and other runtimes in control", () => {
+    expect(resolveThinkingProfile({ ...context, agentRuntime: "vibe" })).toBeUndefined();
+    expect(
+      resolveThinkingProfile({ ...context, compat: { supportsReasoningEffort: true } }),
+    ).toBeUndefined();
+    expect(
+      resolveThinkingProfile({ ...context, compat: { reasoningEffortMap: { HIGH: "high" } } }),
+    ).toBeUndefined();
   });
 });

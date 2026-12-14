@@ -1,3 +1,7 @@
+import type {
+  ProviderDefaultThinkingPolicyContext,
+  ProviderThinkingProfile,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -13,25 +17,33 @@ export type MistralReasoningModel = {
   compat?: unknown;
 };
 
-function isEffortMap(record: Record<string, unknown>): record is Record<string, string> {
-  const efforts = Object.values(record);
-  return (
-    efforts.length > 0 && efforts.every((effort) => typeof effort === "string" && effort.trim())
-  );
-}
+export const ENABLED_THINKING_LEVELS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+const canonicalLevels = new Set<string>(["off", ...ENABLED_THINKING_LEVELS, "adaptive"]);
 
 function readEffortMap(value: unknown): Record<string, string> | undefined {
   const record = asOptionalObjectRecord(value);
   if (!record) {
     return undefined;
   }
-  if (isEffortMap(record)) {
-    return record;
+  const efforts = new Map<string, string>();
+  for (const [key, effort] of Object.entries(record)) {
+    if (typeof effort !== "string" || !effort.trim()) {
+      continue;
+    }
+    const normalized = key.trim().toLowerCase();
+    const level = canonicalLevels.has(normalized) ? normalized : key;
+    if (key === level || !efforts.has(level)) {
+      efforts.set(level, effort);
+    }
   }
-  const entries = Object.entries(record).flatMap(([level, effort]) =>
-    typeof effort === "string" && effort.trim() ? [[level.trim(), effort.trim()] as const] : [],
-  );
-  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+  return efforts.size ? Object.fromEntries(efforts) : undefined;
 }
 
 const BUNDLED_REASONING_EFFORT_MAPS: ReadonlyMap<string, Record<string, string>> = new Map(
@@ -80,4 +92,24 @@ export function resolveMistralReasoningCompat(
     return { supportsReasoningEffort: true, reasoningEffortMap: bundled };
   }
   return { supportsReasoningEffort: compat?.supportsReasoningEffort === true };
+}
+
+export function resolveThinkingProfile(
+  context: ProviderDefaultThinkingPolicyContext,
+): ProviderThinkingProfile | undefined {
+  if (context.agentRuntime && !["auto", "openclaw"].includes(context.agentRuntime)) {
+    return undefined;
+  }
+  const { supportsReasoningEffort, reasoningEffortMap } = resolveMistralReasoningCompat({
+    id: context.modelId,
+    compat: context.compat,
+    thinkingLevelMap: context.thinkingLevelMap,
+  });
+  if (
+    supportsReasoningEffort &&
+    (!reasoningEffortMap || ENABLED_THINKING_LEVELS.some((level) => reasoningEffortMap[level]))
+  ) {
+    return undefined;
+  }
+  return { levels: [{ id: "off" }], defaultLevel: "off" };
 }

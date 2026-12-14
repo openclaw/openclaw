@@ -231,8 +231,9 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     A reasoning model whose row declares none of these sends no `reasoning_effort`.
     Set `compat.supportsReasoningEffort: true` on that model to send the selected level unchanged.
 
-    To pick a mapping per model, set `compat.reasoningEffortMap` (or `thinkingLevelMap` plus
-    `compat.supportsReasoningEffort: true`) on that model in `openclaw.json`. On a model this
+    To override an effort, set `compat.reasoningEffortMap` on that model in
+    `openclaw.json`. For example, `{"low": "none"}` sends `none` for **low** on
+    `mistral-small-latest`. On a model this
     plugin ships, a partial map changes only the levels it lists; other levels keep the
     shipped effort. On other models, a level the map leaves out uses the effort of the next
     level up that the map lists (for **xhigh** and **max**, the next level down first). If the
