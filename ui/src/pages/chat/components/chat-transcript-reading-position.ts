@@ -225,11 +225,12 @@ export class TranscriptReadingPosition {
 
   capture(): void {
     const element = this.host.scrollElement;
-    if (!element?.clientHeight || (this.anchor?.pinned && this.ownsReader)) {
+    const clientHeight = element?.clientHeight ?? 0;
+    if (!element || !clientHeight || (this.anchor?.pinned && this.ownsReader)) {
       return;
     }
     const top = element.getBoundingClientRect().top;
-    const bottom = top + element.clientHeight;
+    const bottom = top + clientHeight;
     const { virtualizer } = this.host;
     const current = this.anchor?.rowKey
       ? virtualizer.elementsCache.get(this.anchor.rowKey)
@@ -240,7 +241,7 @@ export class TranscriptReadingPosition {
     const unanchored =
       !this.anchor ||
       !this.ownsReader ||
-      Math.abs(this.logicalOffset(element) - this.anchor.logical) >= 2 * element.clientHeight;
+      Math.abs(this.logicalOffset(element) - this.anchor.logical) >= 2 * clientHeight;
     const rows = [...virtualizer.elementsCache.values()]
       .filter(
         (row) =>
@@ -253,30 +254,35 @@ export class TranscriptReadingPosition {
             this.rowsMeasured([Number(row.dataset.index)])),
       )
       .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
-    for (const line of [top + element.clientHeight / 3, top]) {
-      for (const row of rows) {
-        const rect = row.getBoundingClientRect();
+    const measured = rows.map((row) => ({
+      row,
+      rect: row === current && currentRect ? currentRect : row.getBoundingClientRect(),
+    }));
+    for (const line of [top + clientHeight / 3, top]) {
+      for (const { row, rect } of measured) {
         if (rect.top > line + 0.5 || rect.bottom <= line + 0.5) {
           continue;
         }
         const content = readingContent(row, line) ?? row;
-        this.anchor = this.locate(content, row, top, element);
+        this.anchor = this.locate(content, row, top, element, rect.top);
         return;
       }
     }
-    let fallback: HTMLElement | undefined;
-    for (const row of rows) {
-      const rect = row.getBoundingClientRect();
-      if (rect.top >= top && rect.top < bottom && rect.height > 0) {
-        if (inFlow(row)) {
-          fallback = row;
+    let fallback: { row: HTMLElement; rect: DOMRect } | undefined;
+    for (const entry of measured) {
+      if (entry.rect.top >= top && entry.rect.top < bottom && entry.rect.height > 0) {
+        if (inFlow(entry.row)) {
+          fallback = entry;
           break;
         }
-        fallback ??= row;
+        fallback ??= entry;
       }
     }
     if (fallback) {
-      this.anchor = { ...this.locate(fallback, fallback, top, element), awaitingReadingLine: true };
+      this.anchor = {
+        ...this.locate(fallback.row, fallback.row, top, element, fallback.rect.top),
+        awaitingReadingLine: true,
+      };
       return;
     }
     if (unanchored && rows.length) {
@@ -334,20 +340,47 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private locate(target: Element, row: HTMLElement, edge: number, element: HTMLDivElement): Anchor {
-    const top = target.getBoundingClientRect().top;
-    const bubbles = this.bubbles(element);
-    const bubble =
-      target.closest<HTMLElement>("[data-message-id]") ??
-      bubbles.find((candidate) => row.contains(candidate));
-    const next = bubbles.find(
-      (candidate) =>
-        (target.compareDocumentPosition(candidate) &
-          (Node.DOCUMENT_POSITION_FOLLOWING |
-            Node.DOCUMENT_POSITION_CONTAINED_BY |
-            Node.DOCUMENT_POSITION_CONTAINS)) ===
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    );
+  private locate(
+    target: Element,
+    row: HTMLElement,
+    edge: number,
+    element: HTMLDivElement,
+    knownRowTop?: number,
+  ): Anchor {
+    const rowTop = knownRowTop ?? row.getBoundingClientRect().top;
+    const top = target === row ? rowTop : target.getBoundingClientRect().top;
+    const targetBubble = target.closest<HTMLElement>("[data-message-id]") ?? undefined;
+    let rowBubble: HTMLElement | undefined;
+    let next: HTMLElement | undefined;
+    const followingMask =
+      Node.DOCUMENT_POSITION_FOLLOWING |
+      Node.DOCUMENT_POSITION_CONTAINED_BY |
+      Node.DOCUMENT_POSITION_CONTAINS;
+    for (const candidate of this.host.messageElements.elements.values()) {
+      if (!element.contains(candidate)) {
+        continue;
+      }
+      if (
+        !targetBubble &&
+        row.contains(candidate) &&
+        (!rowBubble ||
+          Boolean(candidate.compareDocumentPosition(rowBubble) & Node.DOCUMENT_POSITION_FOLLOWING))
+      ) {
+        rowBubble = candidate;
+      }
+      if (
+        (target.compareDocumentPosition(candidate) & followingMask) ===
+        Node.DOCUMENT_POSITION_FOLLOWING
+      ) {
+        if (
+          !next ||
+          Boolean(candidate.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING)
+        ) {
+          next = candidate;
+        }
+      }
+    }
+    const bubble = targetBubble ?? rowBubble;
     return {
       element: target,
       messageKey: bubble && row.contains(bubble) ? (bubble.dataset.messageId ?? null) : null,
@@ -357,22 +390,23 @@ export class TranscriptReadingPosition {
       index: this.host.initialRange.rowIndexes.get(row.dataset.virtualRowKey ?? ""),
       firstMessageKey: this.host.searchReturn.firstMessageKey,
       messageOffset: bubble ? top - bubble.getBoundingClientRect().top : 0,
-      rowOffset: top - row.getBoundingClientRect().top,
+      rowOffset: top - rowTop,
       top: top - edge,
       logical: this.logicalOffset(element),
       pinned: false,
     };
   }
 
-  private bubbles(element: HTMLDivElement): HTMLElement[] {
-    return [...this.host.messageElements.elements.values()]
-      .filter((bubble) => element.contains(bubble))
-      .toSorted((left, right) =>
-        left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
-      );
-  }
-
   private bubble(element: HTMLDivElement, key: string): HTMLElement | undefined {
+    const direct = this.host.messageElements.elements.get(key);
+    if (
+      direct &&
+      direct.dataset.messageId === key &&
+      element.contains(direct) &&
+      painted(direct.closest(".chat-virtual-row"))
+    ) {
+      return direct;
+    }
     for (const bubble of this.host.messageElements.elements.values()) {
       if (
         bubble.dataset.messageId === key &&
@@ -409,7 +443,8 @@ export class TranscriptReadingPosition {
 
   readonly reconcile = (): void => {
     const element = this.host.scrollElement;
-    if (!element?.clientHeight) {
+    const clientHeight = element?.clientHeight ?? 0;
+    if (!element || !clientHeight) {
       return;
     }
     if (!this.ownsReader) {
@@ -442,7 +477,7 @@ export class TranscriptReadingPosition {
     const top = element.getBoundingClientRect().top;
     const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
     const measure = () => actual - expected();
-    if (!pinned && Math.min(actual, expected()) - anchor.rowOffset >= top + element.clientHeight) {
+    if (!pinned && Math.min(actual, expected()) - anchor.rowOffset >= top + clientHeight) {
       this.capture();
       return;
     }
@@ -451,7 +486,7 @@ export class TranscriptReadingPosition {
         !pinned &&
         ((anchor.awaitingReadingLine && this.host.layout.rowShift === 0) ||
           actual < top - 0.5 ||
-          actual >= top + element.clientHeight)
+          actual >= top + clientHeight)
       ) {
         this.capture();
       }
