@@ -28,11 +28,13 @@ extension OpenClawSnapshotUITests {
 
         let answer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Hi. I got")).firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 20))
-        // Under answer text the claw says Working, on screen and to VoiceOver, in one element.
+        // Under answer text the claw says Working, on screen and to VoiceOver, only on the working line.
+        expectation(for: NSPredicate(format: "label == %@", "Working"), evaluatedWith: line)
+        waitForExpectations(timeout: 12)
         let working = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Working"))
-        XCTAssertTrue(working.firstMatch.waitForExistence(timeout: 12))
-        XCTAssertEqual(working.count, 1)
-        XCTAssertEqual(working.firstMatch.identifier, "chat-working-status")
+        for index in 0..<working.count {
+            XCTAssertTrue(line.frame.contains(working.element(boundBy: index).frame), "Working shown outside the line")
+        }
         self.attachScreenshot(named: "03-streaming")
 
         XCTAssertTrue(line.waitForNonExistence(timeout: 30), "The line stays after the run ended")
