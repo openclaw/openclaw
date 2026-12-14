@@ -1,6 +1,7 @@
 import Foundation
+import SwabbleKit
 
-public enum VoiceWakeTextUtils {
+enum VoiceWakeTextUtils {
     private static let whitespaceAndPunctuation = CharacterSet.whitespacesAndNewlines
         .union(.punctuationCharacters)
         .union(.symbols)
@@ -8,7 +9,7 @@ public enum VoiceWakeTextUtils {
         "a", "ah", "eh", "er", "erm", "hey", "hmm", "huh", "mhm", "mm", "oh", "uh", "um",
         "yo", "呃", "嗯", "啊", "诶", "欸",
     ]
-    public typealias TrimWake = (String, [String]) -> String
+    typealias TrimWake = (String, [String]) -> String
 
     static func normalizeToken(_ token: String) -> String {
         token
@@ -104,27 +105,7 @@ public enum VoiceWakeTextUtils {
         }
     }
 
-    public static func trimmedAfterTrigger(_ text: String, triggers: [String]) -> String {
-        for trigger in triggers {
-            let token = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !token.isEmpty else { continue }
-            guard let range = text.range(
-                of: token,
-                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) else { continue }
-            return text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return text
-    }
-
-    public static func trimmedAfterMatchedTrigger(_ text: String, triggers: [String]) -> String {
-        guard let match = self.bestRawTriggerMatch(transcript: text, triggers: triggers) else {
-            return self.trimmedAfterTrigger(text, triggers: triggers)
-        }
-        return String(text[match.range.upperBound...].drop { $0.isWhitespace || $0.isPunctuation })
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    public static func textOnlyCommand(
+    static func textOnlyCommand(
         transcript: String,
         triggers: [String],
         minCommandLength: Int,
@@ -138,7 +119,7 @@ public enum VoiceWakeTextUtils {
         return trimmed
     }
 
-    public static func isTriggerOnly(
+    static func isTriggerOnly(
         transcript: String,
         triggers: [String],
         trimWake: TrimWake) -> Bool
@@ -174,7 +155,7 @@ public enum VoiceWakeTextUtils {
             .filter { !$0.isEmpty }
     }
 
-    public static func matchedTriggerWord(transcript: String, triggers: [String]) -> String? {
+    static func matchedTriggerWord(transcript: String, triggers: [String]) -> String? {
         if let rawMatch = self.bestRawTriggerMatch(transcript: transcript, triggers: triggers) {
             return rawMatch.normalizedTrigger
         }

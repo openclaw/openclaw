@@ -37,22 +37,32 @@ private actor VoiceWakeCommandBarrier {
     }
 }
 
-@MainActor private func receive(
-    _ manager: VoiceWakeManager,
-    _ transcript: String,
-    gap: TimeInterval? = nil,
-    generation: UInt64? = nil)
-{
-    manager._test_handleRecognitionCallback(
-        transcript: transcript,
-        segments: transcript.split(separator: " ").enumerated().map { index, word in
-            WakeWordSegment(
-                text: String(word),
-                start: gap.map { Double(index) * (0.2 + $0) } ?? 0,
-                duration: gap == nil ? 0 : 0.2)
-        },
-        errorText: nil,
-        recognitionGeneration: generation)
+@MainActor private final class SpokenPartials {
+    private let manager: VoiceWakeManager
+    private var words: [String] = []
+    private var clock: TimeInterval = 0
+
+    init(_ manager: VoiceWakeManager) {
+        self.manager = manager
+    }
+
+    func say(_ script: String) {
+        for word in script.split(separator: " ") {
+            self.clock += word == "/" ? 1 : 0.3
+            if word != "/" { self.revise(self.words + [String(word)]) }
+        }
+    }
+
+    func revise(_ words: [String], timed: Bool = false) {
+        self.words = words
+        self.manager._test_handleRecognitionCallback(
+            transcript: words.joined(separator: " "),
+            segments: words.enumerated().map { index, word in
+                WakeWordSegment(text: word, start: timed ? Double(index) * 0.3 : 0, duration: timed ? 0.2 : 0)
+            },
+            errorText: nil,
+            arrival: self.clock)
+    }
 }
 
 @Suite(.serialized) struct VoiceWakeManagerStateTests {
@@ -158,58 +168,59 @@ private actor VoiceWakeCommandBarrier {
         #expect(manager.lastTriggeredCommand == "hello")
     }
 
-    @Test @MainActor func `partial results without timings dispatch the command after a pause`() async {
+    @Test @MainActor func `untimed results send a command only after a pause behind the wake word`() async throws {
         let manager = VoiceWakeManager._test_withoutRestartDelays()
         defer { manager.stop() }
-        manager.triggerWords = ["openclaw", "claude"]
+        manager.triggerWords = ["hey computer", "claude"]
         manager.isEnabled = true
         manager.isListening = true
-        let delivery = XCTestExpectation(description: "command delivered")
         var deliveries: [String] = []
-        manager.configure { command in
-            deliveries.append(command)
-            delivery.fulfill()
+        manager.configure { deliveries.append($0) }
+        let generation = manager._test_recognitionGeneration()
+        let speech = SpokenPartials(manager)
+
+        for script in [
+            "Claude is great at this",
+            "/ Claude / what time is it",
+            "/ Claude / what time is it",
+            "/ Hey, computer / ask Claude to summarize my mail",
+            "/ Claude.",
+            "/ / / what is the weather",
+        ] {
+            speech.say(script)
+            try await Task.sleep(for: .milliseconds(50))
         }
 
-        receive(manager, "Claude what was said before the route change")
-        manager.discardCaptureForRouteChange()
-        receive(manager, "Claude how do I update OpenClaw")
-
-        #expect(await XCTWaiter.fulfillment(of: [delivery], timeout: 5) == .completed)
-        #expect(deliveries == ["how do I update OpenClaw"])
+        #expect(deliveries == [
+            "what time is it", "what time is it", "ask Claude to summarize my mail", "what is the weather",
+        ])
+        #expect(manager._test_recognitionGeneration() == generation)
     }
 
-    @Test @MainActor func `a pause command settles its utterance and re-arms, and timed sessions skip it`() async throws {
+    @Test @MainActor func `revisions after an untimed command neither resend it nor swallow the next one`() async throws {
         let manager = VoiceWakeManager._test_withoutRestartDelays()
         defer { manager.stop() }
         manager.triggerWords = ["claude"]
         manager.isEnabled = true
         manager.isListening = true
-        let barrier = VoiceWakeCommandBarrier()
         var deliveries: [String] = []
-        manager.configure { command in
-            deliveries.append(command)
-            if deliveries.count == 1 { await barrier.suspend() }
-        }
+        manager.configure { deliveries.append($0) }
+        let speech = SpokenPartials(manager)
 
-        let spokenGeneration = manager._test_recognitionGeneration()
-        receive(manager, "Claude turn on the lights")
-        await barrier.waitUntilEntered()
-        receive(manager, "Claude turn on the lights please", gap: 0.8, generation: spokenGeneration)
-        #expect(manager._test_recognitionGeneration() > spokenGeneration)
-        receive(manager, "Claude play music")
-        manager.triggerWords = ["openclaw"]
-        try await Task.sleep(for: .milliseconds(200))
-        await barrier.release()
-        for _ in 0..<100 where manager.statusText != "Listening" {
-            await Task.yield()
-        }
-        receive(manager, "OpenClaw turn off the lights", gap: 0.1)
-        receive(manager, "OpenClaw turn off the lights")
-        try await Task.sleep(for: .milliseconds(200))
+        speech.say("Claude / turn on the lights")
+        try await Task.sleep(for: .milliseconds(50))
+        speech.revise(["Claude", "turn", "on", "the", "light", "s"])
+        try await Task.sleep(for: .milliseconds(50))
+        speech.revise(["Claude", "turn on", "the", "lights"])
+        speech.say("/ Claude / play music")
+        try await Task.sleep(for: .milliseconds(50))
+        speech.say("/ Claude / lights off")
+        speech.revise(
+            ["Claude", "turn on", "the", "lights", "Claude", "play", "music", "Claude", "lights", "off"],
+            timed: true)
+        try await Task.sleep(for: .milliseconds(50))
 
-        #expect(deliveries == ["turn on the lights"])
-        #expect(manager.statusText == "Listening")
+        #expect(deliveries == ["turn on the lights", "play music"])
     }
 
     @Test @MainActor func `failed Voice Wake delivery replaces the triggered status`() async throws {

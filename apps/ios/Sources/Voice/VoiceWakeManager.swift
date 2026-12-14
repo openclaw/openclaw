@@ -40,15 +40,16 @@ final class VoiceWakeManager {
     private var isStarting: Bool = false
     private var audioSessionIsActive = false
 
-    private var lastDispatched: (generation: UInt64, command: String)?
     private var timedGeneration: UInt64?
+    private var segmentArrivals: [TimeInterval] = []
+    private var sentSegmentCount = 0
     private var onCommand: (@MainActor @Sendable (String) async throws -> Void)?
     private var userDefaultsObserver: NSObjectProtocol?
     private var suppressionReasons: Set<VoiceWakeSuppressionReason> = []
 
+    private static let minPostTriggerArrivalGap: TimeInterval = 0.9
     private let recognitionErrorRestartDelayNs: UInt64
     private let silenceWindow: TimeInterval
-    private let triggerOnlySilenceWindow: TimeInterval = 5.0
     private let audioSessionDeactivationAction: (@MainActor () throws -> Void)?
 
     convenience init() {
@@ -240,7 +241,8 @@ final class VoiceWakeManager {
     private func startRecognition(using audioEngine: AVAudioEngine) throws {
         guard self.isEnabled, self.suppressionReasons.isEmpty else { return }
 
-        self.recognitionGeneration &+= 1
+        self.cancelPendingCommand()
+        self.advanceRecognitionGeneration()
         let recognitionGeneration = self.recognitionGeneration
         self.recognitionTask?.cancel()
         self.recognitionTask = nil
@@ -270,10 +272,16 @@ final class VoiceWakeManager {
         self.recognitionTask = self.speechRecognizer?.recognitionTask(with: request, resultHandler: handler)
     }
 
+    private func advanceRecognitionGeneration() {
+        self.recognitionGeneration &+= 1
+        self.segmentArrivals = []
+        self.sentSegmentCount = 0
+    }
+
     private func tearDownRecognitionPipeline() {
         // Speech can deliver buffered results after cancellation. Retire the
         // callback owner before any task or audio teardown begins.
-        self.recognitionGeneration &+= 1
+        self.advanceRecognitionGeneration()
         self.cancelPendingCommand()
         let hadRecognitionPipeline = self.recognitionRequest != nil
 
@@ -304,12 +312,14 @@ final class VoiceWakeManager {
                     transcript: result.bestTranscription.formattedString)
             } ?? []
             let errorText = error?.localizedDescription
+            let arrival = ProcessInfo.processInfo.systemUptime
 
             Task { @MainActor in
                 self?.handleRecognitionCallback(
                     transcript: transcript,
                     segments: segments,
                     errorText: errorText,
+                    arrival: arrival,
                     recognitionGeneration: recognitionGeneration)
             }
         }
@@ -319,6 +329,7 @@ final class VoiceWakeManager {
         transcript: String?,
         segments: [WakeWordSegment],
         errorText: String?,
+        arrival: TimeInterval,
         recognitionGeneration: UInt64)
     {
         guard self.recognitionGeneration == recognitionGeneration else { return }
@@ -333,58 +344,64 @@ final class VoiceWakeManager {
         }
 
         guard let transcript else { return }
-        guard let cmd = WakeWordGate.match(
-            transcript: transcript,
-            segments: segments,
-            config: WakeWordGateConfig(triggers: self.activeTriggerWords, minPostTriggerGap: 0.45))?.command
-        else {
-            if segments.contains(where: { $0.start > 0 || $0.duration > 0 }) {
-                self.timedGeneration = recognitionGeneration
-                self.pauseCheckTask?.cancel()
-            } else if !transcript.isEmpty, self.timedGeneration != recognitionGeneration,
-                      self.lastDispatched?.generation != recognitionGeneration
-            {
-                self.schedulePauseCheck(transcript: transcript, recognitionGeneration: recognitionGeneration)
-            }
-            return
+        self.sentSegmentCount = min(self.sentSegmentCount, segments.count)
+        self.segmentArrivals = Array(self.segmentArrivals.prefix(segments.count)) +
+            Array(repeating: arrival, count: max(0, segments.count - self.segmentArrivals.count))
+        let unsent = Array(segments.dropFirst(self.sentSegmentCount))
+        if unsent.contains(where: { $0.start > 0 || $0.duration > 0 }) {
+            self.timedGeneration = recognitionGeneration
+            self.pauseCheckTask?.cancel()
         }
-        self.pauseCheckTask?.cancel()
-        self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
+        if let cmd = WakeWordGate.match(
+            transcript: transcript,
+            segments: unsent,
+            config: WakeWordGateConfig(triggers: self.activeTriggerWords, minPostTriggerGap: 0.45))?.command
+        {
+            self.sentSegmentCount = segments.count
+            self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
+        } else if self.timedGeneration != recognitionGeneration, !unsent.isEmpty {
+            self.schedulePauseCheck(
+                transcript: transcript,
+                segments: segments,
+                recognitionGeneration: recognitionGeneration)
+        }
     }
 
-    private func schedulePauseCheck(transcript: String, recognitionGeneration: UInt64) {
-        let triggerOnly = VoiceWakeTextUtils.isTriggerOnly(
-            transcript: transcript,
-            triggers: self.activeTriggerWords,
-            trimWake: VoiceWakeTextUtils.trimmedAfterMatchedTrigger)
-        let window = triggerOnly ? self.triggerOnlySilenceWindow : self.silenceWindow
+    private func schedulePauseCheck(
+        transcript: String,
+        segments: [WakeWordSegment],
+        recognitionGeneration: UInt64)
+    {
+        let arrivals = self.segmentArrivals
         self.pauseCheckTask?.cancel()
         self.pauseCheckTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(window))
-            guard let self, self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
-            let config = WakeWordGateConfig(triggers: self.activeTriggerWords)
-            let command = VoiceWakeTextUtils.textOnlyCommand(
-                transcript: transcript,
-                triggers: config.triggers,
-                minCommandLength: config.minCommandLength,
-                trimWake: VoiceWakeTextUtils.trimmedAfterMatchedTrigger)
-            self.restartListening()
-            if let command {
-                self.dispatch(command, recognitionGeneration: recognitionGeneration)
+            guard let self else { return }
+            try? await Task.sleep(for: .seconds(self.silenceWindow))
+            guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
+            let unsent = zip(segments, arrivals).dropFirst(self.sentSegmentCount).map { segment, arrival in
+                WakeWordSegment(text: segment.text, start: arrival, duration: 0, range: segment.range)
             }
+            guard let cmd = WakeWordGate.match(
+                transcript: transcript,
+                segments: unsent,
+                config: WakeWordGateConfig(
+                    triggers: self.activeTriggerWords,
+                    minPostTriggerGap: Self.minPostTriggerArrivalGap))?.command
+            else { return }
+            self.sentSegmentCount = segments.count
+            self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
         }
     }
 
     private func dispatch(_ cmd: String, recognitionGeneration: UInt64) {
-        if self.lastDispatched?.generation == recognitionGeneration,
-           self.lastDispatched?.command == cmd { return }
-        self.lastDispatched = (recognitionGeneration, cmd)
         self.lastTriggeredCommand = cmd
         self.statusText = String(localized: "Triggered")
 
         self.commandTask?.cancel()
         self.commandTask = Task { @MainActor [weak self] in
-            guard let self, self.canDeliverCommand else { return }
+            guard let self,
+                  self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
+            else { return }
             defer {
                 if !Task.isCancelled {
                     self.commandTask = nil
@@ -393,38 +410,23 @@ final class VoiceWakeManager {
             do {
                 try await self.onCommand?(cmd)
             } catch {
-                guard !(error is CancellationError), self.canDeliverCommand else { return }
+                guard !(error is CancellationError), self.isCurrentCommand(
+                    recognitionGeneration: recognitionGeneration)
+                else { return }
                 self.statusText = error.localizedDescription
                 return
             }
-            guard self.canDeliverCommand else { return }
-            if self.isListening {
-                self.statusText = String(localized: "Listening")
-            } else {
-                self.scheduleStart()
-            }
-        }
-    }
-
-    private func restartListening() {
-        self.recognitionGeneration &+= 1
-        guard self.isListening, let audioEngine = self.audioEngine else { return }
-        audioEngine.stop()
-        do {
-            try self.startRecognition(using: audioEngine)
-        } catch {
-            self.isListening = false
-            self.tearDownRecognitionPipeline()
-            self.scheduleStart(after: self.recognitionErrorRestartDelayNs)
+            guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
+            else { return }
+            self.scheduleStart()
         }
     }
 
     private func isCurrentCommand(recognitionGeneration: UInt64) -> Bool {
-        self.recognitionGeneration == recognitionGeneration && self.canDeliverCommand
-    }
-
-    private var canDeliverCommand: Bool {
-        !Task.isCancelled && self.isEnabled && self.suppressionReasons.isEmpty
+        !Task.isCancelled &&
+            self.recognitionGeneration == recognitionGeneration &&
+            self.isEnabled &&
+            self.suppressionReasons.isEmpty
     }
 
     /// Tears down recognition and restarts active listening, beyond canceling a pending command.
@@ -502,12 +504,14 @@ extension VoiceWakeManager {
         transcript: String?,
         segments: [WakeWordSegment],
         errorText: String?,
+        arrival: TimeInterval = 0,
         recognitionGeneration: UInt64? = nil)
     {
         self.handleRecognitionCallback(
             transcript: transcript,
             segments: segments,
             errorText: errorText,
+            arrival: arrival,
             recognitionGeneration: recognitionGeneration ?? self.recognitionGeneration)
     }
 
