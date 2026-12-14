@@ -249,15 +249,24 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(url()).toBeTruthy());
   const original = url();
-  vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
+  const open = vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
     throw new DOMException("Temporary device read failure", "UnknownError");
   });
   changed();
   await vi.waitFor(() => expect(button("Update list")).toBeDefined());
   expect(url()).toBeUndefined();
   expect(button("Retry")).toBeUndefined();
-  button("Update list")!.focus();
-  button("Update list")!.click();
+  const update = button("Update list")!;
+  update.focus();
+  open.mockImplementationOnce(() => {
+    throw new DOMException("Device read interrupted again", "UnknownError");
+  });
+  update.click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("Device read interrupted again"),
+  );
+  expect(document.activeElement).toBe(update);
+  update.click();
   await vi.waitFor(() => expect(url()).toBe(original));
   expect(button("Close")?.matches(":focus")).toBe(true);
   expect(createInvite).toHaveBeenCalledOnce();
@@ -441,8 +450,13 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
     }
   };
   await expectActivityToKeepCopy();
-  button("Update list")!.focus();
-  button("Update list")!.click();
+  const update = button("Update list")!;
+  update.focus();
+  resolvePerson.mockRejectedValueOnce(new Error("Lookup interrupted again"));
+  update.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Lookup interrupted again"));
+  expect(document.activeElement).toBe(update);
+  update.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(button("Close")?.matches(":focus")).toBe(true);
   expect(authority).toHaveLength(3);

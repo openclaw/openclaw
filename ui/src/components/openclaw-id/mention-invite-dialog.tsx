@@ -1,6 +1,6 @@
 import "../../pages/access/access-page.css";
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
-import { createSignal, latest, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -76,11 +76,17 @@ export function showMentionInviteDialog(params: {
         lookup?: PeopleError | "refreshing";
       }>();
       const [peopleState, setPeopleState] = createSignal<PeopleError | "refreshing" | null>(null);
+      const readState = () => peopleState() ?? created()?.lookup;
       const readError = () => {
-        const state = peopleState() ?? created()?.lookup;
+        const state = readState();
         return state === "refreshing" ? null : state;
       };
+      const showUpdate = createMemo<boolean>((visible = false) => {
+        const state = readState();
+        return state === "refreshing" ? visible : Boolean(state);
+      });
       let emailInput: HTMLInputElement | undefined;
+      let updateButton: HTMLButtonElement | undefined;
       let closeButton: HTMLButtonElement | undefined;
       let retryButton: HTMLButtonElement | undefined;
       let mentionButton: HTMLButtonElement | undefined;
@@ -139,7 +145,7 @@ export function showMentionInviteDialog(params: {
         return true;
       };
       const read = async (isCurrent: () => boolean) => {
-        if (latest(created)?.lookup) {
+        if (latest(readState)) {
           peopleCurrent = undefined;
           setPeopleState("refreshing");
         }
@@ -306,18 +312,19 @@ export function showMentionInviteDialog(params: {
         >
           <div class="exec-approval-card chat-mention-invite__card">
             <h2 class="exec-approval-title">{t("chat.mentions.inviteTitle")}</h2>
-            <OperationError error={readError()} page>
-              <Show when={link()}>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  ref={elementRef(restoreFocusOnRemoval)}
-                  onClick={() => void observer.refresh()}
-                >
-                  {roleText("updateList")}
-                </button>
-              </Show>
-            </OperationError>
+            <OperationError error={readError()} page />
+            <Show when={link() && showUpdate()}>
+              <button
+                type="button"
+                class="btn btn--sm"
+                style={{ "align-self": "flex-start", "margin-block": "var(--space-2)" }}
+                ref={[(element) => (updateButton = element), elementRef(restoreFocusOnRemoval)]}
+                aria-disabled={readError() ? undefined : "true"}
+                onClick={() => latest(readError) && void observer.refresh()}
+              >
+                {roleText("updateList")}
+              </button>
+            </Show>
             <Show
               when={created()}
               fallback={
@@ -434,6 +441,7 @@ export function showMentionInviteDialog(params: {
                         !made().person ||
                         peopleState() ||
                         inviteLink.ended() ||
+                        document.activeElement === updateButton ||
                         document.activeElement === closeButton
                       }
                     >
