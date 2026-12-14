@@ -817,6 +817,21 @@ describe("sidebar session feedback", () => {
     expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
   });
 
+  it("rechecks a paged chat after a list change without a session key", async () => {
+    const { sidebar, first, list, parent, worker, child, describeWorker, connection } =
+      await mountWorkerPage();
+    list.mockResolvedValue({ ...sessionsResult([...first.sessions, child]), hasMore: false });
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    const children = () =>
+      sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
+    await vi.waitFor(() => expect(children()).toContain(child.key));
+    describeWorker.mockResolvedValue({ session: { ...worker, archived: true } });
+    connection.publishEvent("sessions.changed", { reason: "update", agentId: "main" });
+    await sidebar.sessionData.refreshSidebarSessions();
+    await vi.waitFor(() => expect(children()).not.toContain(child.key));
+    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(child.key);
+  });
+
   it("updates a paged chat when a hidden worker above its parent is archived", async () => {
     const { sidebar, first, list, parent, worker, child, describeWorker, connection } =
       await mountWorkerPage();

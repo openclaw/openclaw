@@ -171,7 +171,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     if (workers.size && (event === "sessions.changed" || event === "session.message")) {
       for (const change of sessionChangedSnapshots(payload)) {
         const info = readSessionChangedEvent(change);
-        if (info && !info.isAncestorReference) {
+        if (!info) {
+          revalidateAll = true;
+        } else if (!info.isAncestorReference) {
           workers.get(info.key)?.refresh?.();
         }
       }
@@ -218,6 +220,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       if (primary.agentId !== query.agentId) {
         return primary;
       }
+      revalidateAll ||= Boolean(sessions.eventSubscriptionError);
       const base = primary.result;
       const continuation = retained?.result ?? snapshot.result;
       const page = retained ? refreshingPage : (snapshot.pagination ?? continuation);
