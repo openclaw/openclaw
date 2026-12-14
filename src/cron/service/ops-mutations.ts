@@ -392,7 +392,7 @@ async function updateLoadedJob(params: {
     });
   }
   source.assertCurrent();
-  return await persistUpdatedJob({
+  const committedJob = await persistUpdatedJob({
     state,
     previousJob,
     nextJob,
@@ -408,6 +408,8 @@ async function updateLoadedJob(params: {
     jobMutation: mutation,
     jobMutationSnapshot: mutationSnapshot,
   });
+  const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
+  return warning ? { ...committedJob, warning } : committedJob;
 }
 
 export async function update(
