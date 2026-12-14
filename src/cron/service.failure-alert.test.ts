@@ -67,43 +67,78 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  const move = { to: "-1002222222222", threadId: 77 };
   it.each([
-    { name: "inherited recipient", savedTopic: undefined, sentTopic: 77 },
-    { name: "replacement topic", replacement: 88, savedTopic: 88, sentTopic: 88 },
+    { name: "inherited recipient", sentTopic: 77 },
+    { name: "owned job", owned: true, sentTopic: 77 },
+    {
+      name: "owned job without a new topic",
+      owned: true,
+      delivery: { to: move.to },
+      sentTopic: undefined,
+    },
+    {
+      name: "owned job with an encoded topic",
+      owned: true,
+      delivery: { to: `${move.to}:topic:77` },
+      sentTopic: undefined,
+    },
+    { name: "unrelated default topic", defaultTopic: 99, sentTopic: 77 },
+    { name: "separate alert account", accountId: "alerts", sentTopic: 77 },
+    { name: "replacement topic", replacement: 88, sentTopic: 88 },
     {
       name: "global failure recipient",
       failureTo: "channel:333333333333333333",
-      savedTopic: 41,
       sentTopic: 41,
     },
     {
       name: "same recipient with a prefix",
-      to: "telegram:-1001111111111",
-      savedTopic: 41,
+      delivery: { ...move, to: "telegram:-1001111111111" },
       sentTopic: 41,
     },
   ])(
     "routes an edited announcement's alert with $name",
-    ({ replacement, failureTo, to = "-1002222222222", savedTopic, sentTopic }) =>
+    ({ replacement, failureTo, delivery = move, owned, accountId, defaultTopic, sentTopic }) =>
       withAlerts(
-        async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
           const job = await addJob("weekly report", {
+            ...(owned ? { owner: { sessionKey: "agent:main:owner" } } : {}),
             delivery: { mode: "announce", channel: "telegram", to: "-1001111111111", threadId: 33 },
-            failureAlert: { after: 1, threadId: 41 },
+            failureAlert: { after: 1, threadId: 41, ...(accountId ? { accountId } : {}) },
           });
           await cron.update(job.id, {
-            delivery: { to, threadId: 77 },
+            delivery,
             ...(replacement !== undefined ? { failureAlert: { threadId: replacement } } : {}),
           });
 
-          const alert = (await cron.readJob(job.id))?.failureAlert;
-          expect.soft(alert && alert.threadId).toBe(savedTopic);
+          const saved = (await cron.readJob(job.id))?.failureAlert;
+          expect.soft(saved && saved.threadId).toBe(sentTopic);
           await runJob(job, 1, timeoutFailure);
-          expectAlertFields(sendCronFailureAlert, { to: failureTo ?? to, threadId: sentTopic });
+          expect(runCronFailureRepair).not.toHaveBeenCalled();
+          const alert = expectAlertFields(sendCronFailureAlert, { to: failureTo ?? delivery.to });
+          expect(alert.threadId).toBe(sentTopic);
+          expect(alert.accountId).toBe(accountId);
         },
-        failureTo ? { failureAlert: { enabled: true, channel: "discord", to: failureTo } } : {},
+        {
+          failureAlert: {
+            enabled: true,
+            ...(defaultTopic ? { threadId: defaultTopic } : {}),
+            ...(failureTo ? { channel: "discord", to: failureTo } : {}),
+          },
+        },
       ),
   );
+
+  it("still requests owner repair when no alert destination was selected", () =>
+    withAlerts(async ({ cron, addJob, runJob, runCronFailureRepair }) => {
+      const job = await addJob("weekly report", {
+        owner: { sessionKey: "agent:main:owner" },
+        failureAlert: { after: 1 },
+      });
+      await cron.update(job.id, { delivery: move });
+      await runJob(job, 0, timeoutFailure);
+      expect(runCronFailureRepair).toHaveBeenCalledTimes(1);
+    }));
 
   it.each([
     [true, "This run sent a message to Telegram."],

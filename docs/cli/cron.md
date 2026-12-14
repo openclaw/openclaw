@@ -249,7 +249,9 @@ They cannot be set and cleared in the same command.
 
 Changing the failure-alert recipient with `--failure-alert-to` clears the previous recipient's topic. To select a topic in the new chat, pass `--failure-alert-thread-id` in the same edit. The same rule applies to `cron.update` edits of `delivery.failureDestination.to`: include `threadId` in that failure destination patch to select a topic in the new chat.
 
-When failure alerts inherit the announcement recipient, moving the announcement to another chat with `--to` also clears the old failure-alert topic. The alert follows the new announcement topic unless you supply `--failure-alert-thread-id` in the same edit.
+When a failure alert inherits the announcement chat and has its own topic, moving the announcement to another chat with `--to` replaces the old failure topic with the new announcement topic. This also works with a separate alert account or a default failure topic. Use `--failure-alert-thread-id` in the same edit to choose a different topic.
+
+An explicitly selected failure topic requests a direct alert. After the move, the alert still goes directly to the new chat, including when the new recipient encodes the topic or has no topic. A conversation-owned job with no explicit failure destination still requests repair first.
 
 Failure notifications resolve in this order:
 

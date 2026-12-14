@@ -458,6 +458,7 @@ export function applyJobPatch(
     if (
       job.failureAlert &&
       job.failureAlert.threadId !== undefined &&
+      !(patch.failureAlert && "threadId" in patch.failureAlert) &&
       (delivery?.to !== job.delivery?.to || delivery?.channel !== job.delivery?.channel)
     ) {
       const context = { deps: opts ?? {} };
@@ -469,7 +470,17 @@ export function applyJobPatch(
           before.channel !== after.channel ||
           !canKeepRecipientThread(before.to, after.to, after.channel))
       ) {
-        job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId: null });
+        const followsAnnouncement =
+          after?.mode === "announce" && after.to !== undefined && after.to === delivery?.to;
+        const threadId = followsAnnouncement ? delivery?.threadId : undefined;
+        // A topic alone selected a direct alert. Keep that intent even when the new
+        // chat has no separate thread ID (including a topic encoded in the recipient).
+        job.failureAlert = mergeCronFailureAlert(job.failureAlert, {
+          threadId: threadId ?? null,
+          ...(followsAnnouncement && threadId == null && !job.failureAlert.channel
+            ? { channel: after.channel }
+            : {}),
+        });
       }
     }
     job.delivery = delivery;
