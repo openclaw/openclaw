@@ -96,7 +96,7 @@ async function normalizeClawHubInstructions(
       stagedGroup: { name: groupName, dir: stageDir },
       source: "openclaw-workspace",
       config: { skills: { limits } },
-    }).some(({ skill }) => isPathInside(stageDir, skill.baseDir))
+    }).length > 0
   ) {
     return;
   }

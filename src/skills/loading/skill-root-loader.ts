@@ -203,6 +203,9 @@ export function loadSkillRootRecords(
   });
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
   const loadCandidate = (candidate: CandidateSkillDir, accept?: NameFilter) => {
+    if (params.stagedGroup && !isPathInside(params.stagedGroup.dir, candidate.skillDir)) {
+      return null;
+    }
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
       rootRealPath: candidate.skillDirRealPath,
