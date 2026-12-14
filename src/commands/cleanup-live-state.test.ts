@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import {
   assertNoUnmigratedWorkspaceState,
   assertWorkspaceStateMigrationReady,
@@ -47,7 +48,12 @@ import { resolveClientCredentialStorePath } from "../infra/client-credential-pat
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { isFileLoggingSuppressed, withoutFileLogging } from "../logging/state.js";
+import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
+import { readCurrentInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
+import { loadInstalledPluginIndex } from "../plugins/installed-plugin-index.js";
+import { resolveRetainedPluginResources } from "../plugins/manifest-backup-resources.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createNonExitingRuntime, defaultRuntime } from "../runtime.js";
 import {
   inspectOpenClawRegisteredAgentDatabases,
@@ -55,7 +61,11 @@ import {
   unregisterOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseByPathAsync,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createOpenClawTestState,
@@ -1222,11 +1232,15 @@ it.for(
       runtime: { type: "acp", acp: { agent: 42 } },
     },
   ].flatMap((selection) =>
-    [undefined, "sessions/{agentId}/history.json"].map((store) => ({ ...selection, store })),
+    [undefined, "sessions/{agentId}/history.json"].map((store) => ({
+      field: selection.field,
+      selection,
+      store,
+    })),
   ),
 )(
   "reports malformed $field before resolving session storage $store",
-  async ({ field, store, ...selection }) => {
+  async ({ field, store, selection }) => {
     const state = await makeState();
     const workspace = state.path("selected-workspace");
     await fs.mkdir(workspace);
@@ -1670,6 +1684,134 @@ async function writeRetainedResourcePlugin(
   return plugin;
 }
 
+it.skipIf(process.platform === "win32").for(["workspace", "tracked"] as const)(
+  "uses fresh retained discovery with a persisted index and %s plugin",
+  async (kind) => {
+    const state = await makeState({
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_DEV_SOURCE_ROOT: undefined,
+    });
+    const workspace = state.path("selected-workspace");
+    await fs.mkdir(workspace);
+    const retained = path.join(workspace, "plugin-data");
+    await fs.writeFile(retained, "retained plugin bytes");
+    const resource = state.statePath("retention-owner", "data");
+    await fs.mkdir(path.dirname(resource));
+    await fs.symlink(retained, resource);
+    const config = { agents: { entries: { main: { workspace } } }, plugins: { enabled: false } };
+    await state.writeConfig(config);
+    const plugin =
+      kind === "tracked"
+        ? await writeRetainedResourcePlugin(state, {
+            scope: "state",
+            relativePath: "retention-owner/data",
+          })
+        : undefined;
+    const installRecords = plugin
+      ? { "retention-owner": { source: "archive" as const, installPath: plugin } }
+      : {};
+    const options = { config, env: state.env, stateDir: state.stateDir, workspaceDir: workspace };
+    const index = withPluginCache(createPluginCache(), () =>
+      loadInstalledPluginIndex({ ...options, installRecords }),
+    );
+    await writePersistedInstalledPluginIndex(index, { env: state.env, stateDir: state.stateDir });
+    const persisted = await readCurrentInstalledPluginIndex({
+      env: state.env,
+      stateDir: state.stateDir,
+      artifactPreservingReadOnly: true,
+    });
+    expect(persisted).not.toBeNull();
+    const database = resolveOpenClawStateSqlitePath(state.env);
+    await withPluginCache(createPluginCache(), async () => {
+      const warm = resolvePluginMetadataSnapshot(options);
+      expect(warm.registrySource).toBe("persisted");
+      if (kind === "workspace") {
+        expect(warm.plugins.some((item) => item.id === "retention-owner")).toBe(false);
+        const added = await writeRetainedResourcePlugin(state, {
+          scope: "state",
+          relativePath: "retention-owner/data",
+        });
+        const destination = path.join(workspace, ".openclaw", "extensions", "retention-owner");
+        await fs.mkdir(path.dirname(destination), { recursive: true });
+        await fs.rename(added, destination);
+      }
+      await closeOpenClawStateDatabaseByPathAsync(database);
+      const before = await readFiles([database, state.configPath, retained]);
+      const inventory = resolveRetainedPluginResources({ ...options, workspaceDirs: [workspace] });
+      expect(inventory.resources).toContainEqual(
+        expect.objectContaining({
+          pluginId: "retention-owner",
+          relativePath: "retention-owner/data",
+        }),
+      );
+      expect(await readFiles([database, state.configPath, retained])).toEqual(before);
+      await expectWorkspaceRefusalPreserves([state.configPath, retained]);
+      expect(await fs.readlink(resource)).toBe(retained);
+      expect(
+        await readCurrentInstalledPluginIndex({
+          env: state.env,
+          stateDir: state.stateDir,
+          artifactPreservingReadOnly: true,
+        }),
+      ).toEqual(persisted);
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "refuses an unreadable implicit plugin entry before a readable fallback and recovers",
+  async (context) => {
+    if (process.getuid?.() === 0) {
+      context.skip("Root bypasses directory access permissions.");
+      return;
+    }
+    const state = await makeState();
+    const workspace = state.path("selected-workspace");
+    await fs.mkdir(workspace);
+    const retained = path.join(workspace, "plugin-data");
+    await fs.writeFile(retained, "retained implicit plugin bytes");
+    const resource = state.statePath("retention-owner", "data");
+    await fs.mkdir(path.dirname(resource));
+    await fs.symlink(retained, resource);
+    const plugin = await writeRetainedResourcePlugin(state, {
+      scope: "state",
+      relativePath: "retention-owner/data",
+    });
+    const installed = state.statePath("extensions", "retention-owner");
+    await fs.mkdir(path.dirname(installed), { recursive: true });
+    await fs.rename(plugin, installed);
+    const privateDir = path.join(installed, "private");
+    await fs.mkdir(privateDir);
+    const target = path.join(privateDir, "entry.ts");
+    await fs.writeFile(target, "throw new Error('must not execute')");
+    await fs.unlink(path.join(installed, "index.ts"));
+    await fs.symlink(target, path.join(installed, "index.ts"));
+    await fs.writeFile(
+      path.join(installed, "index.js"),
+      "throw new Error('fallback must not execute')",
+    );
+    await state.writeConfig({
+      agents: { entries: { main: { workspace } } },
+      plugins: { enabled: false },
+    });
+    const mode = (await fs.stat(privateDir)).mode & 0o777;
+    await fs.chmod(privateDir, 0);
+    try {
+      await expect(fs.stat(path.join(installed, "index.ts"))).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      await expectWorkspaceRefusalPreserves(
+        [state.configPath, retained],
+        "Cannot verify retained plugin resources",
+      );
+    } finally {
+      await fs.chmod(privateDir, mode);
+    }
+    await expectWorkspaceRefusalPreserves([state.configPath, retained]);
+    expect(await fs.readlink(resource)).toBe(retained);
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "retains plugin resources discovered at the shared explicit-agent workspace root",
   async () => {
@@ -1785,10 +1927,20 @@ it.skipIf(process.platform === "win32").for(["directory", "ancestor"] as const)(
     await fs.rename(plugin, path.join(extensions, "retention-owner"));
     const writeConfig = (selected: string) =>
       state.writeConfig({
-        agents: { defaults: { workspace: shared }, entries: { main: { workspace: selected } } },
+        agents: {
+          ownership: "explicit",
+          defaults: { workspace: shared },
+          entries: { main: { workspace: selected }, support: {} },
+        },
         plugins: { enabled: false },
       });
     await writeConfig(workspace);
+    const snapshot = await readConfigFileSnapshot({
+      observe: false,
+      pluginValidation: "core-only",
+    });
+    expect(snapshot.valid).toBe(true);
+    expect(tryResolveConfiguredAgentWorkspaceDir(snapshot.authoredConfig!, state.env)).toBe(shared);
     const files = [state.configPath, notes, retained];
     const before = await readFiles(files);
     const blocked = kind === "directory" ? extensions : path.dirname(extensions);
@@ -3535,13 +3687,18 @@ it.runIf(process.platform !== "win32").each([false, true])(
   },
 );
 
-it.runIf(process.platform !== "win32")(
-  "workspace-only uninstall removes a looping link and preserves real session data",
-  async () => {
+it.runIf(process.platform !== "win32").for(["sole", "self", "pair", "reverse-pair"] as const)(
+  "workspace-only uninstall removes a %s cycle and preserves real session data",
+  async (kind) => {
     const state = await makeState();
     const loop = state.path("looping-workspace");
     const healthy = state.path("healthy-workspace");
-    await fs.symlink(loop, loop, "dir");
+    const peer = state.path("loop-peer");
+    const paired = kind === "pair" || kind === "reverse-pair";
+    await fs.symlink(paired ? peer : loop, loop, "dir");
+    if (paired) {
+      await fs.symlink(loop, peer, "dir");
+    }
     await fs.mkdir(healthy);
     const session = {
       agentId: "main",
@@ -3554,16 +3711,107 @@ it.runIf(process.platform !== "win32")(
     await state.writeConfig({
       agents: {
         ownership: "explicit",
-        entries: { main: { workspace: loop }, other: { workspace: healthy } },
+        entries:
+          kind === "sole"
+            ? { main: { workspace: loop } }
+            : paired
+              ? {
+                  main: { workspace: kind === "pair" ? loop : peer },
+                  other: { workspace: kind === "pair" ? peer : loop },
+                  healthy: { workspace: healthy },
+                }
+              : { main: { workspace: loop }, other: { workspace: healthy } },
       },
     });
     const configBefore = await fs.readFile(state.configPath);
+    await uninstallWorkspaces(true);
+    expect((await fs.lstat(loop)).isSymbolicLink()).toBe(true);
     await uninstallWorkspaces();
-    for (const removed of [loop, healthy]) {
+    for (const removed of [
+      loop,
+      ...(paired ? [peer] : []),
+      ...(kind === "sole" ? [] : [healthy]),
+    ]) {
       await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
     }
     expect(await fs.readFile(state.configPath)).toEqual(configBefore);
     expect(loadSessionEntry(session)).toMatchObject(entry);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "refuses remaining cycle removal after an already removed link is replaced",
+  async () => {
+    const state = await makeState();
+    const first = state.path("cycle-first");
+    const second = state.path("cycle-second");
+    const replacement = state.path("replacement");
+    await fs.mkdir(replacement);
+    await fs.symlink(second, first, "dir");
+    await fs.symlink(first, second, "dir");
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { workspace: first },
+          other: { workspace: second },
+        },
+      },
+    });
+    const config = await fs.readFile(state.configPath);
+    const remove = fs.rm;
+    vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+      await remove(target, options);
+      if (target === first) {
+        await fs.symlink(replacement, first, "dir");
+      }
+    });
+    await expect(uninstallWorkspaces()).rejects.toThrow("Workspace cycle path changed");
+    expect(await fs.readlink(first)).toBe(replacement);
+    expect(await fs.readlink(second)).toBe(first);
+    expect(await fs.readFile(state.configPath)).toEqual(config);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "keeps a cyclic plugin directory under a real workspace strict",
+  async () => {
+    const state = await makeState();
+    const workspace = state.path("real-workspace");
+    const extensions = path.join(workspace, ".openclaw", "extensions");
+    await fs.mkdir(path.dirname(extensions), { recursive: true });
+    await fs.symlink(extensions, extensions, "dir");
+    const notes = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(notes, "retained workspace notes");
+    await state.writeConfig({ agents: { entries: { main: { workspace } } } });
+    await expectWorkspaceRefusalPreserves(
+      [state.configPath, notes],
+      "Cannot verify retained plugin resources",
+    );
+    expect(await fs.readlink(extensions)).toBe(extensions);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "does not treat a long finite workspace link chain as a proven cycle",
+  async () => {
+    const state = await makeState();
+    const target = state.path("finite-target");
+    await fs.mkdir(target);
+    const notes = path.join(target, "MEMORY.md");
+    await fs.writeFile(notes, "retained finite target");
+    let selected = target;
+    for (let index = 0; index < 80; index++) {
+      const link = state.path(`finite-link-${index}`);
+      await fs.symlink(selected, link, "dir");
+      selected = link;
+    }
+    await state.writeConfig({ agents: { entries: { main: { workspace: selected } } } });
+    await expectWorkspaceRefusalPreserves(
+      [state.configPath, notes],
+      "Cannot verify retained plugin resources",
+    );
+    expect((await fs.lstat(selected)).isSymbolicLink()).toBe(true);
   },
 );
 

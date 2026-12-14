@@ -1,10 +1,13 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   listAgentEntries,
   listAgentIds,
   resolveEffectiveAgentDir,
+  tryResolveConfiguredAgentWorkspaceDir,
 } from "../agents/agent-scope-config.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
@@ -338,20 +341,40 @@ export async function prepareWorkspaceRemoval(
   const env = cloneEnvWithPlatformSemantics(retainedState.env ?? process.env);
   env.OPENCLAW_STATE_DIR = retainedState.stateDir;
   env.OPENCLAW_CONFIG_PATH = retainedState.configPath;
-  const inventory = await retainedPaths(retainedState, env, activeLockPaths, workspaceDirs);
-  const warnings = inventory.warnings;
-  const retained = dedupeByKey(inventory.paths, ({ target, subtree }) => `${subtree}:${target}`);
   const workspaces = await Promise.all(
     workspaceDirs.map(async (dir) => {
       const workspace = await captureCleanupPath(dir);
-      // Final links can be unlinked even when their target loops or is unreadable.
-      // Only a resolved target can authorize metadata cleanup elsewhere.
-      const target = workspace.stat?.isSymbolicLink()
-        ? await realpathViaExistingPrefix(workspace.entry)
+      const lookup = workspace.stat?.isSymbolicLink()
+        ? (await collectCleanupPathDependencies([dir])).inputs[0]
+        : undefined;
+      const target = lookup
+        ? lookup.resolution.kind === "resolved"
+          ? lookup.resolution.path
+          : undefined
         : workspace.entry;
-      return { ...workspace, target };
+      const cycle =
+        lookup?.resolution.kind === "unresolved" && lookup.links.some((link) => link.cycle)
+          ? lookup
+          : undefined;
+      return { ...workspace, target, cycle };
     }),
   );
+  // A proven terminal cycle has no workspace directory to inspect. Unreadable or
+  // merely over-limit chains remain discovery scopes and retain strict refusal.
+  const cyclicScopes = new Set(
+    workspaces
+      .filter((workspace) => workspace.cycle)
+      .flatMap((workspace) => [workspace.requested, workspace.entry]),
+  );
+  const sharedWorkspace =
+    tryResolveConfiguredAgentWorkspaceDir(retainedState.cfg, env) ??
+    resolveDefaultAgentWorkspaceDir(env);
+  const discoveryScopes = [...new Set([...workspaceDirs, sharedWorkspace])].filter(
+    (scope) => !cyclicScopes.has(scope),
+  );
+  const inventory = await retainedPaths(retainedState, env, activeLockPaths, discoveryScopes);
+  const warnings = inventory.warnings;
+  const retained = dedupeByKey(inventory.paths, ({ target, subtree }) => `${subtree}:${target}`);
   const dependencies = await collectCleanupPathDependencies(retained.map(({ target }) => target));
   // Runtime cold storage follows the physical database target. Derive from the
   // captured database resolution and keep its link identities for revalidation.
@@ -535,6 +558,48 @@ export async function prepareWorkspaceRemoval(
     metadataByPath.set(key, entry);
   }
   const uniqueMetadata = [...metadataByPath.values()];
+  const assertCycleCurrent = async (successfulRemovals?: ReadonlySet<string>) => {
+    const removed = (entry: string) =>
+      removals.some(
+        (removal) =>
+          successfulRemovals?.has(removal.entry) &&
+          (entry === removal.entry ||
+            (removal.stat?.isDirectory() && isCleanupEntryInside(removal.entry, entry))),
+      );
+    const assertAbsent = async (entry: string) => {
+      try {
+        await fs.lstat(entry);
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT")) {
+          return;
+        }
+        throw error;
+      }
+      throw new Error(`Workspace cycle path changed after removal: ${shortenHomeInString(entry)}.`);
+    };
+    for (const workspace of workspaces) {
+      if (!workspace.cycle || removed(workspace.entry)) {
+        continue;
+      }
+      for (const entry of workspace.cycle.entries) {
+        if (removed(entry.entry)) {
+          await assertAbsent(entry.entry);
+        } else {
+          await assertPathCurrent(entry);
+        }
+      }
+      for (const link of workspace.cycle.links) {
+        const entry = link.kind === "named" ? link.entry : link.lookup;
+        if (removed(entry)) {
+          await assertAbsent(entry);
+        } else if (link.kind === "unlisted") {
+          await assertCleanupUnlistedLinkCurrent(link);
+        } else if ((await fs.readlink(entry)) !== link.rawTarget) {
+          throw new Error(`Workspace cycle link changed: ${shortenHomeInString(entry)}.`);
+        }
+      }
+    }
+  };
   const assertAliasCurrent = async (alias: Extract<WorkspaceMetadata, { scope: "alias" }>) => {
     await assertPathCurrent(alias, true);
     for (const dependency of alias.dependencies?.entries ?? []) {
@@ -567,6 +632,7 @@ export async function prepareWorkspaceRemoval(
       }
     },
     async assertCurrent(workspace?: CleanupPathEntry, successfulRemovals?: ReadonlySet<string>) {
+      await assertCycleCurrent(successfulRemovals);
       for (const alias of uniqueMetadata) {
         if (
           alias.scope === "alias" &&

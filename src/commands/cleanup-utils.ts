@@ -1267,7 +1267,7 @@ async function removeWorkspaceEntries(
         !candidate.removalEntries.some((owner) => successfulRemovals.has(owner)),
     ) ?? [await prepareMetadata(workspace, [entry])];
     if (index > 0) {
-      await plan?.assertCurrent(prepared, successfulRemovals);
+      await plan?.assertCurrent(prepared, opts?.dryRun ? undefined : successfulRemovals);
     }
     const result = opts?.preserveWorkspace
       ? { ok: true }

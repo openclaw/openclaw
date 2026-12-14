@@ -3,14 +3,18 @@ import path from "node:path";
 import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { listDatabaseEngineStores } from "../infra/database-engine/registry.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { normalizePluginsConfig } from "./config-state.js";
 import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
 import { isManifestPluginAvailableForControlPlane } from "./manifest-contract-eligibility.js";
 import { isActivatedManifestOwner } from "./manifest-owner-policy.js";
 import type { PluginDiagnostic, PluginManifestBackupResource } from "./manifest-types.js";
+import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 
 const postgresFamilies = new Set<string>(
@@ -59,35 +63,48 @@ export function resolveRetainedPluginResources(params: PluginResourceInventoryPa
   resources: ResolvedPluginBackupResource[];
   diagnostics: PluginDiagnostic[];
 } {
-  // Gateway discovery also sees the shared root above explicit agents' workspaces.
-  // Its declarations can retain data inside one of the selected child workspaces.
-  const sharedWorkspace =
-    tryResolveConfiguredAgentWorkspaceDir(params.config, params.env) ??
-    resolveDefaultAgentWorkspaceDir(params.env);
-  const { resources, diagnostics } = resolvePluginResourceInventory(
-    { ...params, workspaceDirs: [...new Set([...(params.workspaceDirs ?? []), sharedWorkspace])] },
-    true,
+  // Destructive planning needs today's declarations, not an activation snapshot.
+  // Keep tracked installs while discarding cached discovery, without touching state.
+  return withPluginCache(createPluginCache(), () =>
+    withArtifactPreservingStateReads(() => {
+      const installRecords = loadInstalledPluginIndexInstallRecordsSync({
+        env: params.env,
+        stateDir: params.stateDir,
+        artifactPreservingReadOnly: true,
+      });
+      // Supplied scopes are complete; [] deliberately skips workspace discovery.
+      const workspaceDirs = params.workspaceDirs ?? [
+        tryResolveConfiguredAgentWorkspaceDir(params.config, params.env) ??
+          resolveDefaultAgentWorkspaceDir(params.env),
+      ];
+      const { resources, diagnostics } = resolvePluginResourceInventory(
+        { ...params, workspaceDirs },
+        true,
+        installRecords,
+      );
+      const incomplete = diagnostics.find(
+        (diagnostic) =>
+          diagnostic.code === "plugin-manifest-inspection-failed" ||
+          diagnostic.code === "plugin-discovery-inspection-failed" ||
+          diagnostic.code === "configured-plugin-path-inspection-failed",
+      );
+      if (incomplete) {
+        throw new Error(
+          `Cannot verify retained plugin resources: ${incomplete.message}. Restore access to plugin metadata and retry.`,
+        );
+      }
+      return {
+        resources: resources.filter((resource) => resource.disposition === "include"),
+        diagnostics,
+      };
+    }),
   );
-  const incomplete = diagnostics.find(
-    (diagnostic) =>
-      diagnostic.code === "plugin-manifest-inspection-failed" ||
-      diagnostic.code === "plugin-discovery-inspection-failed" ||
-      diagnostic.code === "configured-plugin-path-inspection-failed",
-  );
-  if (incomplete) {
-    throw new Error(
-      `Cannot verify retained plugin resources: ${incomplete.message}. Restore access to plugin metadata and retry.`,
-    );
-  }
-  return {
-    resources: resources.filter((resource) => resource.disposition === "include"),
-    diagnostics,
-  };
 }
 
 function resolvePluginResourceInventory(
   params: PluginResourceInventoryParams,
   retainInactive: boolean,
+  installRecords?: Record<string, PluginInstallRecord>,
 ): ActivatedPluginBackupInventory & { diagnostics: PluginDiagnostic[] } {
   const normalizedConfig = normalizePluginsConfig(params.config.plugins);
   const workspaceScopes = params.workspaceDirs?.length
@@ -120,6 +137,7 @@ function resolvePluginResourceInventory(
       env: params.env,
       ...(params.stateDir ? { stateDir: params.stateDir } : {}),
       ...(workspaceDir ? { workspaceDir } : {}),
+      ...(retainInactive ? { allowCurrent: false, preferPersisted: false, installRecords } : {}),
     });
     if (!retainInactive) {
       for (const candidate of snapshot.discovery?.candidates ?? []) {

@@ -252,6 +252,40 @@ it.each([
   }
 });
 
+it.skipIf(process.platform === "win32").each(["missing", "later", "loop"] as const)(
+  "keeps implicit entry outcome %s distinct from failed inspection",
+  (kind) => {
+    const root = tempDirs.make("openclaw-implicit-entry-");
+    const plugin = path.join(root, ".openclaw", "extensions", "fixture");
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.writeFileSync(
+      path.join(plugin, "openclaw.plugin.json"),
+      JSON.stringify({ id: "fixture", configSchema: { type: "object" } }),
+    );
+    if (kind !== "missing") {
+      fs.writeFileSync(path.join(plugin, "index.js"), "throw new Error('must not execute')");
+    }
+    if (kind === "loop") {
+      fs.symlinkSync("index.ts", path.join(plugin, "index.ts"));
+    }
+    const discovery = discoverOpenClawPlugins(discoveryParams(root));
+    const failures = discovery.diagnostics.filter(
+      (item) => item.code === "plugin-discovery-inspection-failed",
+    );
+    if (kind === "loop") {
+      expect(failures).toEqual([
+        expect.objectContaining({ errorCode: "ELOOP", source: path.join(plugin, "index.ts") }),
+      ]);
+      expect(discovery.candidates).toEqual([]);
+    } else {
+      expect(failures).toEqual([]);
+      expect(discovery.candidates.map((item) => item.source)).toEqual(
+        kind === "later" ? [path.join(plugin, "index.js")] : [],
+      );
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32")("retains a cached stat failure's ELOOP diagnosis", () => {
   const root = tempDirs.make("openclaw-stat-failure-");
   const loop = path.join(root, "loop");

@@ -745,9 +745,22 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       }
     }
 
-    const indexFile = [...DEFAULT_PLUGIN_ENTRY_CANDIDATES]
-      .map((candidate) => path.join(dir, candidate))
-      .find((candidate) => pluginCacheExistsSync(candidate));
+    let indexFile: string | undefined;
+    for (const candidate of DEFAULT_PLUGIN_ENTRY_CANDIDATES) {
+      const source = path.join(dir, candidate);
+      try {
+        if (pluginCacheStatSync(source, true)) {
+          indexFile = source;
+          break;
+        }
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+          continue;
+        }
+        diagnostics.push(pluginPathFailureDiagnostic(source, params.origin, error));
+        return true;
+      }
+    }
     if (indexFile && isExtensionFile(indexFile)) {
       addPackageCandidate({ source: indexFile, idHint: manifestId ?? path.basename(dir) });
       return true;
