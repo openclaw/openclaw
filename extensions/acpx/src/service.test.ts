@@ -753,23 +753,30 @@ describe("createAcpxRuntimeService", () => {
       await seed("closed-old", 8, 9);
       await seed("open-old", undefined, 30);
       await seed("closed-recent", 1, 9);
+      const prune = vi.spyOn(
+        Object.getPrototypeOf(createFileSessionStore({ stateDir: sessions })),
+        "prune",
+      );
       const service = createAcpxRuntimeService(ctx, {
         pluginConfig: {},
         probeAtStartup: false,
         getSessionMaintenance: () => ({ pruneAfter: "7d", ...(mode && { mode }) }),
       });
       await service.start(ctx);
+      await Promise.all(prune.mock.results.map((result) => result.value));
+      expect(prune).toHaveBeenCalledTimes(mode === undefined ? 1 : 0);
       const remaining = async () =>
         (await fs.readdir(sessions))
           .filter((name) => name.endsWith(".json"))
           .map((name) => decodeURIComponent(name.slice(0, -5)))
           .toSorted();
+      expect(await remaining()).toEqual(kept.toSorted());
       if (mode === undefined) {
-        await vi.waitFor(async () => expect(await remaining()).toEqual(kept.toSorted()));
-        expect(ctx.logger.info).toHaveBeenCalledWith("pruned 1 closed ACPX session records");
-      } else {
-        expect(await remaining()).toEqual(kept.toSorted());
+        await vi.waitFor(() =>
+          expect(ctx.logger.info).toHaveBeenCalledWith("pruned 1 closed ACPX session records"),
+        );
       }
+      prune.mockRestore();
       await service.stop?.(ctx);
     },
   );
