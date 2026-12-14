@@ -515,7 +515,7 @@ async function scanGatewayServices(
           try {
             for (const unit of await listLoadedSystemdUnits(scope, env)) {
               const name = unit.name.slice(0, -".service".length);
-              const marker = detectSystemdGatewayExecutionMarker(unit.commands);
+              let marker = detectSystemdGatewayExecutionMarker(unit.commands);
               const selected = isPotentialGatewayServiceName(
                 name,
                 "linux",
@@ -532,7 +532,19 @@ async function scanGatewayServices(
                 continue;
               }
               if (!selected && areSystemdCommandsMaintenance(unit.commands)) {
-                continue;
+                const location = await readSystemdServiceCommandLocation(env, {
+                  scope,
+                  unitName: unit.name,
+                  unitPath: unit.fragmentPath,
+                });
+                if (
+                  location.kind !== "command" ||
+                  !location.command.mainPid ||
+                  !location.command.baseCommandUnverified
+                ) {
+                  continue;
+                }
+                marker = "openclaw";
               }
               push({
                 platform: "linux",

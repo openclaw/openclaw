@@ -85,7 +85,7 @@ function classifyGatewayCommand(
       inner,
       index === 0 ? directory : undefined,
     );
-    const job = classifyGatewayArgv(argv, stageDirectory, environment);
+    const job = classifyGatewayArgv(argv, stageDirectory, environment, compound);
     if (typeof job === "object" && job.marker === "openclaw") {
       return job;
     }
@@ -95,7 +95,7 @@ function classifyGatewayCommand(
     if (!compound) {
       return job;
     }
-    unresolved ||= job === "unknown";
+    unresolved ||= job === "unknown" || (typeof job === "object" && !job.marker);
     if (typeof job === "object") {
       result = { marker: null };
     } else if (index === 0) {
@@ -112,6 +112,7 @@ function classifyGatewayArgv(
   args: string[],
   workingDirectory?: string,
   environment?: unknown,
+  compound = false,
 ): GatewayCommand {
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
@@ -134,13 +135,13 @@ function classifyGatewayArgv(
       ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
       : entry;
   const maintenance = subcommand !== undefined && subcommand !== "run";
-  const marker = detectGatewayEntrypointMarker(script, maintenance, environment);
+  const marker = detectGatewayEntrypointMarker(script, maintenance || compound, environment);
   return marker && maintenance ? "maintenance" : { marker };
 }
 
 function detectGatewayEntrypointMarker(
   script: string,
-  maintenance: boolean,
+  recognizeLegacyLauncher: boolean,
   environment?: unknown,
 ): Marker | null {
   const entry = path.isAbsolute(script) ? (safeRealpathSync(script) ?? script) : script;
@@ -176,7 +177,7 @@ function detectGatewayEntrypointMarker(
       .replace(/\.(?:mjs|bat|cmd|exe)$/u, "");
     if (
       launcher === "openclaw" ||
-      (launcher === "clawdbot" && (maintenance || process.platform === "win32"))
+      (launcher === "clawdbot" && (recognizeLegacyLauncher || process.platform === "win32"))
     ) {
       return launcher;
     }

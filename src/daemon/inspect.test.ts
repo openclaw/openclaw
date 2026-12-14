@@ -428,6 +428,11 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   );
   await writeCommand("alias", "/opt/openclaw-tools/bin/clawdbot gateway");
   await writeCommand("child", "/bin/sh -c '/srv/current/start || /opt/clawdbot gateway'");
+  await write(path.join(home, "current/package.json"), '{"name":"openclaw"}');
+  await writeCommand(
+    "compat",
+    "/bin/sh -c 'node %h/current/dist/entry.js gateway status || exec /srv/current/bin/clawdbot-compat gateway'",
+  );
   await fs.mkdir(path.join(home, "apps"));
   await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");
   await writeCommand(
@@ -476,10 +481,15 @@ const commandCase = (
     executionPath?: string;
     additionalCommands?: string[][];
     name?: string;
+    reloaded?: boolean;
   } = {},
 ) => ({ args: args.split(" "), gateway: true, ...options });
 it.each([
   commandCase("gateway install --runtime bun", { gateway: false }),
+  commandCase("/opt/openclaw/lib/node_modules/clawdbot/dist/entry.js gateway status", {
+    executable: "/usr/bin/node",
+    reloaded: true,
+  }),
   commandCase("gateway run"),
   commandCase("gateway --port 18888"),
   commandCase("gateway --token install"),
@@ -509,9 +519,20 @@ it.each([
     executionPath = executable,
     additionalCommands = [],
     name = "custom-maintenance.service",
+    reloaded,
   }) => {
     const { home } = nativeFixture("linux", "managed-systemd-command-");
     const unitPath = `/run/systemd/transient/${name}`;
+    if (reloaded) {
+      vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+        kind: "command",
+        command: {
+          programArguments: [executable, ...args],
+          mainPid: 123,
+          baseCommandUnverified: true,
+        },
+      });
+    }
     loadedSystemdUnits.mockImplementation(async (scope) =>
       scope === "system"
         ? [
