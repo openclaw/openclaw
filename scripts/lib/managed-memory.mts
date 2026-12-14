@@ -33,6 +33,7 @@ export async function runLinuxMemoryCommand(
   const env = { ...(options.env ?? process.env) };
   env.OPENCLAW_MANAGED_NODE_OPTIONS = env.NODE_OPTIONS ?? "";
   delete env.NODE_OPTIONS;
+  delete env.OPENCLAW_MANAGED_MEMORY_SCOPE;
   const cleanupScope = async (failure: unknown) => {
     control(["kill", "--kill-whom=all", "--signal=SIGKILL"]);
     control(["stop"]);

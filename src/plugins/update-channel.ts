@@ -266,10 +266,6 @@ async function syncPluginsForUpdateChannelWithLease(
         continue;
       }
 
-      const onFallback = (warning: string) => {
-        summary.warnings.push(warning);
-        logger.warn?.(warning);
-      };
       const install = async (source: "npm" | "clawhub", spec: string) => {
         const expectedIntegrity =
           source === "npm" && spec === npmSpec ? bridge.expectedIntegrity?.trim() : undefined;
@@ -358,11 +354,13 @@ async function syncPluginsForUpdateChannelWithLease(
             install: (spec) => install("clawhub", spec),
             isRetryable: (attempt) =>
               !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
-            onFallback,
           });
         },
         result: (attempt) => attempt.result,
-        onFallback,
+        onFallback: (warning) => {
+          summary.warnings.push(warning);
+          logger.warn?.(warning);
+        },
       });
       const installSource = installedSource.source;
 
