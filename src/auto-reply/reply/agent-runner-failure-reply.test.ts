@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
@@ -295,6 +295,32 @@ it("still forwards provider-authored usage-limit guidance", () => {
     )?.text,
   ).toBe(`⚠️ ${hint}`);
 });
+describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (provider) => {
+  it.each([
+    ["rate_limit", 429, "rate_limit_exceeded", "Token rate limit exceeded"],
+    ["server_error", 503, "server_error", "Temporarily unavailable"],
+    ["timeout", undefined, "ETIMEDOUT", "Connection timed out before any response"],
+    ["format", 200, undefined, "Returned HTTP 200 with an empty stream"],
+  ] as const)("shows %s without exposing a token-bearing URL", (reason, status, code, message) => {
+    const model = "fixture";
+    const rawError = [status, message, "https://fixture.invalid/path?token=private-canary"]
+      .filter(Boolean)
+      .join(" ");
+    const text = knownReply(
+      new FailoverError(message, { provider, model, reason, status, code, rawError }),
+    )?.text;
+    expect(text?.replaceAll("\\", "")).toContain(`${provider}/${model}`);
+    expect(text).toContain(message);
+    if (status !== undefined) {
+      expect(text).toContain(String(status));
+    }
+    if (code) {
+      expect(text?.replaceAll("\\", "")).toContain(code);
+    }
+    expect(text).not.toContain("private-canary");
+  });
+});
+
 it("keeps HTTP server failures ahead of connection wording in provider details", () => {
   const error = new FailoverError("503 connection error: private-canary", {
     reason: "timeout",

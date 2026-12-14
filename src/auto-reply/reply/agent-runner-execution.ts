@@ -541,7 +541,10 @@ async function executeAgentTurnInternalLoop(
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
-  if (!sharedFailureRendered && !hasNonErrorContent) {
+  const hasSanitizedProviderErrorNotice = runResult.payloads?.some(
+    (payload) => getReplyPayloadMetadata(payload)?.sanitizedProviderErrorNotice === true,
+  );
+  if (!sharedFailureRendered && !hasNonErrorContent && !hasSanitizedProviderErrorNotice) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)

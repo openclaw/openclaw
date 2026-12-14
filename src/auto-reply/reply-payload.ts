@@ -301,6 +301,7 @@ export type ReplyPayloadMetadata = {
   };
   beforeAgentRunBlocked?: boolean;
   terminalProviderError?: true;
+  sanitizedProviderErrorNotice?: true;
   runFailureReply?: true;
   rewrittenFailure?: { runId: string; originalText?: string };
   providerFailure?: {

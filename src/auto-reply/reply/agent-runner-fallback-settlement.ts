@@ -13,7 +13,7 @@ import {
 } from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
-import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
@@ -77,18 +77,27 @@ export async function settleAgentFallbackCycle(params: {
       attempt.model === fallbackModel &&
       attempt.errorIsProviderDiagnostic,
   );
+  const providerTimedOut =
+    terminalOutcome.status === "timeout" && terminalOutcome.timeoutPhase === "provider";
   const userFacingErrorPayload =
     originalErrorText && !isNonDirectConversationContext(turn.sessionCtx)
       ? appendProviderFailureDetail(originalErrorText, {
           provider: fallbackProvider,
           model: fallbackModel,
-          code: providerFailure?.code ?? failedRoute?.code,
-          providerDiagnostic: providerFailure?.rawError ?? failedRoute?.error,
+          code:
+            providerFailure?.code ??
+            failedRoute?.code ??
+            (providerTimedOut ? "timeout" : undefined),
+          providerDiagnostic:
+            providerFailure?.rawError ??
+            failedRoute?.error ??
+            (providerTimedOut ? "The model request did not finish before the timeout." : undefined),
         })
       : originalErrorText;
   const hasProviderDetail = userFacingErrorPayload !== originalErrorText;
   if (errorPayload && hasProviderDetail) {
     errorPayload.text = userFacingErrorPayload;
+    setReplyPayloadMetadata(errorPayload, { sanitizedProviderErrorNotice: true });
   }
   const hostMissingReplyError = isHostMissingReplyNoticeText(embeddedError?.message)
     ? embeddedError?.message

@@ -537,8 +537,9 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
   const ownedFailureNotice = params.result.payloads?.find(
     (payload) =>
       payload.isError === true &&
-      ((payload.isStatusNotice === true &&
-        getReplyPayloadMetadata(payload)?.assistantTranscriptOwned === true) ||
+      (getReplyPayloadMetadata(payload)?.sanitizedProviderErrorNotice === true ||
+        (payload.isStatusNotice === true &&
+          getReplyPayloadMetadata(payload)?.assistantTranscriptOwned === true) ||
         isProviderRefusalNoticeText(payload.text ?? "")),
   );
   if (ownedFailureNotice) {
