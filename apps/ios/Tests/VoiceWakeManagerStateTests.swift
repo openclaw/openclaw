@@ -226,30 +226,34 @@ private actor VoiceWakeCommandBarrier {
         speech.revise(["Claude"])
         speech.revise(["Claude", "what", "time", "is", "it"], gap: 0.5)
         try await Task.sleep(for: .milliseconds(50))
+        speech.revise(["Claude", "turn", "the", "lights", "off"], gap: 0.5)
+        speech.say("/ Clyde /")
+        speech.revise(["Claude", "turn", "the", "lights", "off", "Claude", "play"])
+        try await Task.sleep(for: .milliseconds(50))
 
-        #expect(deliveries == ["turn on the lights", "play music", "what time is it"])
+        #expect(deliveries == ["turn on the lights", "play music", "what time is it", "turn the lights off"])
     }
 
-    @Test @MainActor func `a late timed result settles the utterance the pause check left`() async throws {
-        for pauseSends in [true, false] {
-            let manager = VoiceWakeManager._test_withoutRestartDelays()
-            defer { manager.stop() }
-            manager.triggerWords = ["claude"]
+    @Test @MainActor func `the pause check leaves the command to a timed result that is still coming`() async throws {
+        let manager = VoiceWakeManager._test_withoutRestartDelays(timedResultGrace: 0.5)
+        defer { manager.stop() }
+        manager.triggerWords = ["claude"]
+        var deliveries: [String] = []
+        manager.configure { deliveries.append($0) }
+
+        for (restart, wait, gap) in [(true, 50, 0.3), (false, 800, 0.5), (true, 50, 0.3), (false, 50, 0.5)] {
+            if restart { manager.stop() }
             manager.isEnabled = true
             manager.isListening = true
-            var deliveries: [String] = []
-            manager.configure { deliveries.append($0) }
             let speech = SpokenPartials(manager)
-
-            speech.say(pauseSends ? "Claude / what time is it" : "Claude what time is it")
-            try await Task.sleep(for: .milliseconds(50))
-            speech.revise(["Claude", "what", "time", "is", "it"], gap: 0.5)
-            speech.say("/ / Claude / play music")
-            try await Task.sleep(for: .milliseconds(50))
-
-            #expect(deliveries == ["what time is it"])
-            #expect(manager.statusText == "Listening")
+            speech.say("Claude / what time is it")
+            try await Task.sleep(for: .milliseconds(wait))
+            speech.revise(["Claude", "what", "time", "is", "it"], gap: gap)
         }
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(deliveries == ["what time is it", "what time is it"])
+        #expect(manager.statusText == "Listening")
     }
 
     @Test @MainActor func `failed Voice Wake delivery replaces the triggered status`() async throws {
