@@ -44,4 +44,10 @@ struct ChatContextWeightTests {
         #expect(meter.map(\.kind) == [.messages, .files, .tools, .skills, .system])
         #expect(ChatContextCategory.meter(nil, used: 50000).map(\.tokens) == [50000])
     }
+
+    @Test func `the meter falls back to the measured total when estimates exceed it`() throws {
+        let meter = try ChatContextCategory.meter(self.weight(agentsChars: "12400").categories(used: 1000), used: 1000)
+        #expect(meter.map(\.kind) == [nil])
+        #expect(meter.map(\.tokens) == [1000])
+    }
 }

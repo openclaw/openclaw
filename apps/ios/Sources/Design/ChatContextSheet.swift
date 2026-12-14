@@ -119,6 +119,9 @@ extension ChatContextCategory {
             category.tokens.map { (category.kind, $0) }
         }
         let rest = used - segments.reduce(0) { $0 + $1.tokens }
+        if rest < -(used / 200) {
+            return [(nil, used)]
+        }
         if rest > used / 200 {
             segments.append((nil, rest))
         }
@@ -223,12 +226,12 @@ struct ChatContextSheet: View {
     let compact: () -> Void
     @Environment(NodeAppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var loaded: (read: ChatContextWeightRead, outcome: ChatContextWeightRead.Outcome)?
+    @State private var loaded: (read: ChatContextWeightRead, used: Int, outcome: ChatContextWeightRead.Outcome)?
     @State private var attempt = 0
     @State private var expanded: Set<ChatContextCategory.Kind> = []
 
     private var outcome: ChatContextWeightRead.Outcome? {
-        guard let loaded, loaded.read == self.read else { return nil }
+        guard let loaded, loaded.read == self.read, loaded.used == self.usage.usedTokens else { return nil }
         return loaded.outcome
     }
 
@@ -290,19 +293,23 @@ struct ChatContextSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-context-sheet")
-        .task(id: ReloadKey(read: self.read, attempt: self.attempt)) { await self.reload() }
+        .task(id: ReloadKey(read: self.read, used: self.usage.usedTokens, attempt: self.attempt)) {
+            await self.reload()
+        }
     }
 
     private struct ReloadKey: Hashable {
         let read: ChatContextWeightRead
+        let used: Int
         let attempt: Int
     }
 
     private func reload() async {
         let read = self.read
+        let used = self.usage.usedTokens
         let outcome = await read.load(in: self.app)
-        guard !Task.isCancelled, read == self.read else { return }
-        self.loaded = (read, outcome)
+        guard !Task.isCancelled, read == self.read, used == self.usage.usedTokens else { return }
+        self.loaded = (read, used, outcome)
     }
 
     private var meter: some View {
