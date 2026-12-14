@@ -3,6 +3,7 @@ import { testing as externalAuthTesting } from "../../agents/auth-profiles/exter
 import * as cli from "../../agents/cli-backends.test-support.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { createMessageToolTurnAuthority } from "../../agents/tools/message-tool-turn-authority.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import * as exec from "./agent-runner-execution.test-support.js";
 
@@ -80,6 +81,51 @@ function resolveCapability(token: string | undefined, key = sessionKey) {
     sessionId: "session",
   });
 }
+
+it.each([25, 73])(
+  "keeps a live channel attempt authorized at hour %i and revokes on settlement",
+  async (hours) => {
+    const turn = channelTurn();
+    turn.followupRun.run.timeoutMs = (hours === 25 ? 48 : 96) * 60 * 60_000;
+    let token: string | undefined;
+    let allowed = false;
+    state.runCliAgentMock.mockImplementationOnce(async (run: RunCliAgentParams) => {
+      token = run.messageActionTurnCapability;
+      const authority = createMessageToolTurnAuthority({
+        token,
+        agentId: "main",
+        runId,
+        sessionKey,
+        sessionId: "session",
+        getConfig: () => ({}),
+      });
+      const later = Date.now() + hours * 60 * 60_000;
+      using _clock = vi.spyOn(Date, "now").mockReturnValue(later);
+      allowed = authority.beginInvocation("send").hasChannelTurnContext;
+      authority.assertCurrent();
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    const result = await executeChannelTurn(turn);
+    expect(allowed).toBe(true);
+    expect(result.kind).toBe("success");
+    expect(token).toBeDefined();
+    expect(resolveCapability(token)).toBeUndefined();
+  },
+);
+
+it("revokes a cancelled channel attempt before its provider returns", async () => {
+  const controller = new AbortController();
+  const turn = channelTurn();
+  let activeAfterAbort: boolean | undefined;
+  state.runCliAgentMock.mockImplementationOnce(async (run: RunCliAgentParams) => {
+    expect(resolveCapability(run.messageActionTurnCapability)).toBeDefined();
+    controller.abort();
+    activeAfterAbort = Boolean(resolveCapability(run.messageActionTurnCapability));
+    return { payloads: [], meta: {} };
+  });
+  await executeChannelTurn({ ...turn, opts: { ...turn.opts, abortSignal: controller.signal } });
+  expect(activeAfterAbort).toBe(false);
+});
 
 it.each(["failure", "policy-session", "untrusted-ingress", "fallback"] as const)(
   "scopes CLI source authority to trusted turns through %s settlement",

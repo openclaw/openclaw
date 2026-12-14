@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { DiscordReadAccountFor } from "../channels/scheduled-discord-read.js";
@@ -28,7 +29,6 @@ const DEFAULT_TTL_MS = 15 * 60_000;
 const MAX_TTL_MS = 24 * 60 * 60_000;
 const MAX_ACTIVE_CAPABILITIES = 4096;
 const RUN_LIFETIME_EXPIRES_AT_MS = Number.MAX_SAFE_INTEGER;
-const CAPABILITY_COMPLETION_GRACE_MS = 60_000;
 
 type ScheduledMessageActionAuthority = {
   policy: ScheduledToolPolicyContext;
@@ -155,14 +155,6 @@ function resolveTtlMs(value: number | undefined): number {
     return DEFAULT_TTL_MS;
   }
   return Math.min(Math.trunc(value), MAX_TTL_MS);
-}
-
-export function resolveMessageActionTurnCapabilityLifetime(
-  timeoutMs: number,
-): { expiresWithRun: true } | { ttlMs: number } {
-  return Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? { ttlMs: timeoutMs + CAPABILITY_COMPLETION_GRACE_MS }
-    : { expiresWithRun: true };
 }
 
 function copyToolContext(
@@ -474,4 +466,28 @@ export function resolveCurrentPromptReaction(
 
 export function revokeMessageActionTurnCapability(token: string | undefined): boolean {
   return token ? capabilitiesByToken.delete(token) : false;
+}
+
+export function ownReplyMessageActionTurnCapability(
+  token: string | undefined,
+  signal?: AbortSignal,
+) {
+  if (!token) {
+    return;
+  }
+  const revoke = () => {
+    revokeMessageActionTurnCapability(token);
+  };
+  if (signal?.aborted) {
+    revoke();
+    signal.throwIfAborted();
+  }
+  const listener = signal && addAbortListener(signal, revoke);
+  return {
+    token,
+    [Symbol.dispose]() {
+      revoke();
+      listener?.[Symbol.dispose]();
+    },
+  };
 }
