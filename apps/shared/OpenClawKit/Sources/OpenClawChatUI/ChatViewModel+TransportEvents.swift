@@ -669,9 +669,7 @@ extension OpenClawChatViewModel {
             matchesCurrentSession && explicitRunID == nil && self.pendingRuns.isEmpty &&
             self.activeSessionRunIDs.isEmpty && self.hasActiveSessionRunWithoutChatSnapshot
         #if os(iOS)
-        if chat.state == "aborted", !Self.isTimeout(chat.stopReason), let run = terminalRunID {
-            self.appendInterruptedReply(run: run, event: chat)
-        }
+        self.recordInterruption(chat, run: terminalRunID)
         #endif
         if isTerminal {
             self.invalidateHistorySnapshots()
@@ -773,6 +771,11 @@ extension OpenClawChatViewModel {
     #if os(iOS)
     private static func isTimeout(_ reason: String?) -> Bool {
         reason == "timeout" || reason == "timed_out"
+    }
+
+    private func recordInterruption(_ chat: OpenClawChatEventPayload, run: String?) {
+        guard chat.state == "aborted", !Self.isTimeout(chat.stopReason), let run else { return }
+        self.appendInterruptedReply(run: run, event: chat)
     }
 
     private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
