@@ -20,6 +20,7 @@ import {
   redactProviderResponseErrorText,
   resolveProviderHttpRequestConfig,
 } from "openclaw/plugin-sdk/provider-http";
+import type { UnifiedModelCatalogEntry } from "openclaw/plugin-sdk/provider-model-shared";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import {
   normalizeSecretInputString,
@@ -91,7 +92,6 @@ const RANDOM_SEED_EXCLUSIVE_MAX = 2 ** 48 - 1;
 
 export const DEFAULT_COMFY_MODEL = "workflow";
 
-/** Strips an optional "comfy/" provider prefix from a requested model id. */
 function normalizeRequestedComfyModel(model?: string): string | undefined {
   const value = normalizeOptionalString(model);
   if (!value) {
@@ -135,13 +135,33 @@ function readConfigInteger(config: ComfyProviderConfig, key: string): number | u
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-function getComfyConfig(cfg?: OpenClawConfig): { config: ComfyProviderConfig; path: string } {
+export function getComfyConfig(cfg?: OpenClawConfig): {
+  config: ComfyProviderConfig;
+  path: string;
+} {
   const pluginConfig = cfg?.plugins?.entries?.comfy?.config;
   if (isRecord(pluginConfig)) {
     return { config: pluginConfig, path: "plugins.entries.comfy.config" };
   }
   const legacyConfig = cfg?.models?.providers?.comfy;
   return { config: isRecord(legacyConfig) ? legacyConfig : {}, path: "models.providers.comfy" };
+}
+
+const COMFY_GRAPH_SOURCE_KEYS = ["workflow", "workflowPath"] as const;
+const COMFY_GRAPH_MAPPING_KEYS = [
+  "promptNodeId",
+  "promptInputName",
+  "seedNodeId",
+  "seedInputName",
+  "outputNodeId",
+  "inputImageNodeId",
+  "inputImageInputName",
+  "inputImageNodeIds",
+  "inputImageBindings",
+] as const;
+
+function hasComfyGraphSource(config: ComfyProviderConfig): boolean {
+  return isRecord(config.workflow) || Boolean(normalizeOptionalString(config.workflowPath));
 }
 
 function getComfyCapabilityConfig(
@@ -161,10 +181,19 @@ function getComfyCapabilityConfig(
     return { ...shared, ...nested };
   }
   const image = { ...nested };
+  const operation = inputImageCount > 0 ? image.edit : image.generate;
   delete image.generate;
   delete image.edit;
-  const operation = inputImageCount > 0 ? nested.edit : nested.generate;
-  return isRecord(operation) ? { ...shared, ...image, ...operation } : { ...shared, ...image };
+  if (!isRecord(operation)) {
+    return { ...shared, ...image };
+  }
+  if (hasComfyGraphSource(operation)) {
+    for (const key of [...COMFY_GRAPH_SOURCE_KEYS, ...COMFY_GRAPH_MAPPING_KEYS]) {
+      delete shared[key];
+      delete image[key];
+    }
+  }
+  return { ...shared, ...image, ...operation };
 }
 
 function readConfigStringArray(config: ComfyProviderConfig, key: string): string[] | undefined {
@@ -304,6 +333,134 @@ function resolveComfyApiKey(config: ComfyProviderConfig, cfg?: OpenClawConfig) {
   return { status: "missing" as const };
 }
 
+export function resolveComfyWorkflowConfig(params: {
+  config: ComfyProviderConfig;
+  capability: ComfyCapability;
+  inputImageCount: number;
+  requestedModel?: string;
+}): ComfyProviderConfig {
+  const capabilityConfig = getComfyCapabilityConfig(
+    params.config,
+    params.capability,
+    params.inputImageCount,
+  );
+  if (
+    params.capability !== "image" ||
+    !params.requestedModel ||
+    params.requestedModel === DEFAULT_COMFY_MODEL
+  ) {
+    return capabilityConfig;
+  }
+  const perModel = isRecord(params.config.models)
+    ? params.config.models[params.requestedModel]
+    : undefined;
+  if (!isRecord(perModel)) {
+    throw new Error(
+      `Comfy provider: no per-model config for "${params.requestedModel}" ` +
+        `(expected plugins.entries.comfy.config.models["${params.requestedModel}"] with workflowPath and node mapping)`,
+    );
+  }
+  const operationName = params.inputImageCount > 0 ? "edit" : "generate";
+  const operation = perModel[operationName];
+  const entry = { ...perModel };
+  delete entry.generate;
+  delete entry.edit;
+  if (params.inputImageCount > 0 && !isRecord(operation) && !hasComfyGraphSource(entry)) {
+    throw new Error(
+      `Comfy provider: model "${params.requestedModel}" has no reference/edit workflow ` +
+        `(expected plugins.entries.comfy.config.models["${params.requestedModel}"].edit or an entry-level workflow with node mapping). ` +
+        "Reference requests fail instead of running text-only generation.",
+    );
+  }
+  const base = { ...capabilityConfig };
+  for (const key of [...COMFY_GRAPH_SOURCE_KEYS, ...COMFY_GRAPH_MAPPING_KEYS]) {
+    delete base[key];
+  }
+  return { ...base, ...entry, ...(isRecord(operation) ? operation : {}) };
+}
+
+function countComfyImageInputSlots(config: ComfyProviderConfig): number {
+  const bindings = readInputImageBindings(config);
+  if (bindings) {
+    return Math.min(10, bindings.length);
+  }
+  const nodeIds = readConfigStringArray(config, "inputImageNodeIds");
+  if (nodeIds) {
+    return Math.min(10, new Set(nodeIds).size);
+  }
+  return normalizeOptionalString(config.inputImageNodeId) ? 1 : 0;
+}
+
+export function resolveComfyImageReferenceSlots(params: { cfg?: OpenClawConfig; model?: string }) {
+  const { config } = getComfyConfig(params.cfg);
+  const requestedModel = normalizeRequestedComfyModel(params.model);
+  if (requestedModel && requestedModel !== DEFAULT_COMFY_MODEL) {
+    const perModel = isRecord(config.models) ? config.models[requestedModel] : undefined;
+    if (!isRecord(perModel)) {
+      return 0;
+    }
+  }
+  try {
+    const capabilityConfig = resolveComfyWorkflowConfig({
+      config,
+      capability: "image",
+      inputImageCount: 1,
+      requestedModel,
+    });
+    return countComfyImageInputSlots(capabilityConfig);
+  } catch {
+    return 0;
+  }
+}
+
+export async function listComfyImageModelCatalog(ctx: {
+  config?: OpenClawConfig;
+}): Promise<UnifiedModelCatalogEntry[]> {
+  const { config } = getComfyConfig(ctx.config);
+  const models = config.models;
+  const namedModelIds = isRecord(models)
+    ? Object.keys(models).filter((modelId) => isRecord(models[modelId]))
+    : [];
+  const buildEntry = (modelId: string | undefined, isDefault: boolean) => {
+    const requestedModel = normalizeRequestedComfyModel(modelId);
+    const modes: string[] = [];
+    try {
+      const generateConfig = resolveComfyWorkflowConfig({
+        config,
+        capability: "image",
+        inputImageCount: 0,
+        requestedModel,
+      });
+      if (hasComfyGraphSource(generateConfig)) {
+        modes.push("generate");
+      }
+      const editConfig = resolveComfyWorkflowConfig({
+        config,
+        capability: "image",
+        inputImageCount: 1,
+        requestedModel,
+      });
+      if (hasComfyGraphSource(editConfig) && countComfyImageInputSlots(editConfig) > 0) {
+        modes.push("edit");
+      }
+    } catch {
+      modes.length = 0;
+    }
+    return {
+      kind: "image_generation" as const,
+      provider: "comfy",
+      model: modelId ?? DEFAULT_COMFY_MODEL,
+      source: "live" as const,
+      default: isDefault,
+      modes,
+    };
+  };
+  return [
+    buildEntry(undefined, true),
+    ...namedModelIds.map((modelId) => buildEntry(modelId, false)),
+  ];
+}
+
 async function loadComfyWorkflow(config: ComfyProviderConfig): Promise<ComfyWorkflow> {
   const workflow = config.workflow;
   if (isRecord(workflow)) {
@@ -345,11 +502,6 @@ function setWorkflowInput(
 ): void {
   const inputs = getWorkflowInputs(workflow, nodeId);
   inputs[inputName] = value;
-}
-
-function deleteWorkflowInput(workflow: ComfyWorkflow, nodeId: string, inputName: string): void {
-  const inputs = getWorkflowInputs(workflow, nodeId);
-  delete inputs[inputName];
 }
 
 function validateInputImageWorkflowMappings(params: {
@@ -610,15 +762,18 @@ async function uploadInputImage(params: {
   mode: ComfyMode;
   capability: ComfyCapability;
   uploadType: "input" | "temp";
+  collisionFree: boolean;
 }): Promise<string> {
+  const extension = `.${extensionForMime(params.image.mimeType)?.slice(1) || "bin"}`;
+  const requestedFileName =
+    params.uploadType === "temp"
+      ? `openclaw-${randomUUID()}${extension}`
+      : resolveInputUploadFileName(params.image.fileName, extension, params.collisionFree);
   const form = new FormData();
   form.set(
     "image",
     new Blob([bufferToBlobPart(params.image.buffer)], { type: params.image.mimeType }),
-    params.uploadType === "temp"
-      ? `openclaw-${randomUUID()}.${extensionForMime(params.image.mimeType)?.slice(1) || "bin"}`
-      : normalizeOptionalString(params.image.fileName) ||
-          `input.${extensionForMime(params.image.mimeType)?.slice(1) || "bin"}`,
+    requestedFileName,
   );
   form.set("type", params.uploadType);
   form.set("overwrite", "true");
@@ -652,8 +807,35 @@ async function uploadInputImage(params: {
       `Comfy image upload response type must match requested type "${params.uploadType}"`,
     );
   }
-  const annotatedName = subfolder ? `${subfolder}/${uploadedName}` : uploadedName;
-  return params.uploadType === "temp" ? `${annotatedName} [temp]` : annotatedName;
+  // Comfy Cloud returns subfolder as organizational metadata, not a storage
+  // path, so cloud graph references use the bare name (docs.comfy.org API
+  // reference for POST /api/upload/image).
+  const graphReference =
+    params.mode === "cloud"
+      ? uploadedName
+      : subfolder
+        ? `${subfolder}/${uploadedName}`
+        : uploadedName;
+  return params.uploadType === "temp" ? `${graphReference} [temp]` : graphReference;
+}
+
+function resolveInputUploadFileName(
+  fileName: string | undefined,
+  extension: string,
+  collisionFree: boolean,
+): string {
+  const normalized = normalizeOptionalString(fileName);
+  const legacyName =
+    normalized && !UPLOADED_BASENAME_UNSAFE_CHARS.test(normalized)
+      ? normalized
+      : `input${extension}`;
+  if (!collisionFree) {
+    return legacyName;
+  }
+  const dot = legacyName.lastIndexOf(".");
+  const stem = dot > 0 ? legacyName.slice(0, dot) : legacyName;
+  const suffix = dot > 0 ? legacyName.slice(dot) : extension;
+  return `${stem}-${randomUUID().slice(0, 8)}${suffix}`;
 }
 
 export async function runComfyWorkflow(params: {
@@ -673,57 +855,23 @@ export async function runComfyWorkflow(params: {
   if (inputImages.length > 10) {
     throw new Error("Comfy workflows support at most 10 input images");
   }
-  let capabilityConfig = getComfyCapabilityConfig(config, params.capability, inputImages.length);
   const requestedModel = normalizeRequestedComfyModel(params.model);
-  if (requestedModel && requestedModel !== DEFAULT_COMFY_MODEL) {
-    const perModel = isRecord(config.models) ? config.models[requestedModel] : undefined;
-    if (!isRecord(perModel)) {
-      throw new Error(
-        `Comfy provider: no per-model config for "${requestedModel}" ` +
-          `(expected plugins.entries.comfy.config.models["${requestedModel}"] with workflowPath and node mapping)`,
-      );
-    }
-    const withReferences = inputImages.length > 0;
-    const subEntry = perModel[withReferences ? "edit" : "generate"];
-    const overlay = isRecord(subEntry) ? subEntry : withReferences ? undefined : perModel;
-    if (withReferences && !overlay) {
-      throw new Error(
-        `Comfy provider: model "${requestedModel}" has no reference/edit workflow ` +
-          `(expected plugins.entries.comfy.config.models["${requestedModel}"].edit with workflowPath and node mapping). ` +
-          "Reference requests fail instead of running text-only generation.",
-      );
-    }
-    // A named model's graph owns every workflow-mapping key. The base
-    // capability section may itself carry a different graph's mapping (its
-    // own edit bindings/node IDs) and must not leak into the per-model
-    // request; only connection and timing keys are inherited from it.
-    const base = { ...capabilityConfig };
-    for (const key of [
-      "workflowPath",
-      "workflow",
-      "promptNodeId",
-      "promptInputName",
-      "seedNodeId",
-      "seedInputName",
-      "outputNodeId",
-      "inputImageNodeId",
-      "inputImageInputName",
-      "inputImageNodeIds",
-      "inputImageBindings",
-      "inputImageUploadType",
-    ]) {
-      delete base[key];
-    }
-    capabilityConfig = { ...base, ...overlay };
-  }
+  const capabilityConfig = resolveComfyWorkflowConfig({
+    config,
+    capability: params.capability,
+    inputImageCount: inputImages.length,
+    requestedModel,
+  });
   const mode = resolveComfyMode(capabilityConfig);
   const promptNodeId = normalizeOptionalString(capabilityConfig.promptNodeId);
   if (!promptNodeId) {
     throw new Error("plugins.entries.comfy.config.promptNodeId is required");
   }
   const promptInputName = normalizeOptionalString(capabilityConfig.promptInputName) ?? "text";
-  const inputImageNodeId = normalizeOptionalString(capabilityConfig.inputImageNodeId);
   const configuredInputImageNodeIds = readConfigStringArray(capabilityConfig, "inputImageNodeIds");
+  const inputImageNodeId = normalizeOptionalString(capabilityConfig.inputImageNodeId);
+  const legacySingleSlot =
+    configuredInputImageNodeIds === undefined && inputImageNodeId !== undefined;
   const inputImageNodeIds =
     configuredInputImageNodeIds ?? (inputImageNodeId ? [inputImageNodeId] : []);
   const inputImageInputName =
@@ -736,7 +884,13 @@ export async function runComfyWorkflow(params: {
       defaultInputName: inputImageInputName,
     });
   }
-  const configuredInputSlots = inputImageBindings?.length ?? inputImageNodeIds.length;
+  if (inputImageBindings === undefined && inputImages.length > 0) {
+    const distinctSlotCount = new Set(inputImageNodeIds).size;
+    if (distinctSlotCount < inputImageNodeIds.length) {
+      throw new Error("Comfy inputImageNodeIds must not contain duplicate node IDs");
+    }
+  }
+  const configuredInputSlots = inputImageBindings?.length ?? new Set(inputImageNodeIds).size;
   if (inputImages.length > 0 && configuredInputSlots < inputImages.length) {
     const mappingName = inputImageBindings ? "inputImageBindings" : "inputImageNodeIds";
     const mappingUnit = inputImageBindings ? "entries" : "node IDs";
@@ -760,25 +914,23 @@ export async function runComfyWorkflow(params: {
   const workflow = await loadComfyWorkflow(capabilityConfig);
 
   if (inputImages.length > 0) {
-    validateInputImageWorkflowMappings({
-      workflow,
-      bindings: inputImageBindings,
-      nodeIds: inputImageNodeIds,
-      promptNodeId,
-      defaultInputName: inputImageInputName,
-    });
+    if (legacySingleSlot) {
+      getWorkflowInputs(workflow, inputImageNodeId!);
+    } else {
+      validateInputImageWorkflowMappings({
+        workflow,
+        bindings: inputImageBindings,
+        nodeIds: inputImageNodeIds,
+        promptNodeId,
+        defaultInputName: inputImageInputName,
+      });
+    }
   }
 
   setWorkflowInput(workflow, promptNodeId, promptInputName, params.prompt);
 
   if (seedNodeId) {
     setWorkflowInput(workflow, seedNodeId, seedInputName, randomInt(RANDOM_SEED_EXCLUSIVE_MAX));
-  }
-
-  // Remove every configured binding edge first. Supplied images are reconnected after
-  // upload; unused LoadImage nodes remain orphaned and are not executed by Comfy.
-  for (const binding of inputImageBindings ?? []) {
-    deleteWorkflowInput(workflow, binding.targetNodeId ?? promptNodeId, binding.targetInputName);
   }
 
   const pluginApiKey = resolveComfyApiKey(capabilityConfig, params.cfg);
@@ -833,6 +985,7 @@ export async function runComfyWorkflow(params: {
   const remainingMs = () => resolveComfyRemainingMs(deadline, timeoutMs);
 
   const uploadedNames: string[] = [];
+  const collisionFreeUploads = inputImageUploadType === "input" && inputImages.length > 1;
   for (const [index, inputImage] of inputImages.entries()) {
     const binding = inputImageBindings?.[index];
     const uploadedName = await uploadInputImage({
@@ -847,6 +1000,7 @@ export async function runComfyWorkflow(params: {
       mode,
       capability: params.capability,
       uploadType: inputImageUploadType,
+      collisionFree: collisionFreeUploads,
     });
     uploadedNames.push(uploadedName);
     setWorkflowInput(
@@ -863,9 +1017,6 @@ export async function runComfyWorkflow(params: {
     }
   }
 
-  // Reference graphs are templated for N slots; requests with fewer images
-  // must still produce a valid graph. Unused LoadImage slots reuse the last
-  // uploaded reference so every downstream node keeps its required input.
   if (inputImageBindings === undefined && uploadedNames.length > 0) {
     const lastUploadedName = uploadedNames[uploadedNames.length - 1]!;
     for (let index = uploadedNames.length; index < inputImageNodeIds.length; index += 1) {

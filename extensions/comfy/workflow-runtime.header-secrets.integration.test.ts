@@ -43,6 +43,7 @@ function generate(
 let server: http.Server;
 let baseUrl: string;
 const receivedAuthHeaders: (string | undefined)[] = [];
+let submittedPrompt: Record<string, unknown> | undefined;
 let failurePath: string | undefined;
 
 beforeAll(async () => {
@@ -52,9 +53,9 @@ beforeAll(async () => {
     };
     receivedAuthHeaders.push(req.headers.authorization);
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    req.resume();
     if (url.pathname === failurePath) {
       const terminalFailure = failurePath.startsWith("/api/");
+      req.resume();
       const detail = `proxy rejected ${req.headers.authorization?.split(" ")[1]} ${String(req.headers["x-proxy-auth"])}`;
       json(
         terminalFailure ? { status: "failed", error: detail } : { error: detail },
@@ -62,16 +63,34 @@ beforeAll(async () => {
       );
       return;
     }
-    if (url.pathname === "/upload/image") {
-      return json({ name: "input.png" });
-    }
     if (req.method === "POST" && url.pathname.endsWith("/prompt")) {
-      return json({ prompt_id: "proof-1" });
+      let data = "";
+      req.on("data", (chunk: string) => {
+        data += chunk;
+      });
+      req.on("end", () => {
+        submittedPrompt = JSON.parse(data) as Record<string, unknown>;
+        json({ prompt_id: "proof-1" });
+      });
+      return;
+    }
+    req.resume();
+    if (url.pathname === "/upload/image") {
+      return json({ name: "input.png", subfolder: "local-folder" });
+    }
+    if (url.pathname === "/api/upload/image") {
+      return json({ name: "input.png", subfolder: "cloud-folder" });
     }
     if (req.method === "GET" && url.pathname === "/history/proof-1") {
       return json({ "proof-1": { outputs: { "9": imageOutput } } });
     }
-    if (req.method === "GET" && url.pathname === "/view") {
+    if (req.method === "GET" && url.pathname === "/api/job/proof-1/status") {
+      return json({ status: "completed" });
+    }
+    if (req.method === "GET" && url.pathname === "/api/history_v2/proof-1") {
+      return json({ "proof-1": { outputs: { "9": imageOutput } } });
+    }
+    if (req.method === "GET" && (url.pathname === "/view" || url.pathname === "/api/view")) {
       res.writeHead(200, { "content-type": "image/png" }).end(TINY_PNG);
       return;
     }
@@ -84,6 +103,7 @@ afterAll(() => server[Symbol.asyncDispose]());
 
 beforeEach(() => {
   receivedAuthHeaders.length = 0;
+  submittedPrompt = undefined;
   failurePath = undefined;
 });
 
@@ -106,9 +126,6 @@ it.each([
       apiKey: cloud ? "comfy-fixture-cloud-key" : undefined,
       allowPrivateNetwork: cloud,
       inputImageNodeId: "6",
-      ...(endpoint === "/upload/image"
-        ? { workflow: { "6": { inputs: { text: "", image: "" } }, "9": { inputs: {} } } }
-        : {}),
     },
     endpoint === "/upload/image"
       ? { inputImages: [{ buffer: TINY_PNG, mimeType: "image/png" }] }
@@ -119,6 +136,38 @@ it.each([
   expect(inspect(result)).not.toContain(credential);
   expect(inspect(result)).not.toContain(customHeader);
   expect(receivedAuthHeaders.length).toBeGreaterThan(0);
+});
+
+it("resolves upload subfolder references by connection mode", async () => {
+  await generate(
+    {},
+    { inputImageNodeId: "6" },
+    { inputImages: [{ buffer: TINY_PNG, mimeType: "image/png" }] },
+  );
+  const localPrompt = submittedPrompt as Record<string, unknown>;
+  expect(localPrompt).toBeDefined();
+  const localNode = (localPrompt.prompt as Record<string, { inputs: Record<string, unknown> }>)[
+    "6"
+  ];
+  expect(localNode?.inputs.image).toBe("local-folder/input.png");
+
+  await generate(
+    {},
+    {
+      mode: "cloud",
+      apiKey: "comfy-fixture-cloud-key",
+      allowPrivateNetwork: true,
+      inputImageNodeId: "6",
+    },
+    { inputImages: [{ buffer: TINY_PNG, mimeType: "image/png" }] },
+  );
+  const cloudPrompt = submittedPrompt as Record<string, unknown>;
+  expect(cloudPrompt).toBeDefined();
+  const cloudNode = (cloudPrompt.prompt as Record<string, { inputs: Record<string, unknown> }>)[
+    "6"
+  ];
+  expect(cloudNode?.inputs.image).toBe("input.png");
+  expect(cloudPrompt?.extra_data).toEqual({ api_key_comfy_org: "comfy-fixture-cloud-key" });
 });
 
 it.each(["env", "file"] as const)("resolves %s headers over real sockets", async (source) => {

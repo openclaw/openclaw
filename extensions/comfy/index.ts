@@ -1,11 +1,15 @@
 import type { MusicGenerationSourceImage } from "openclaw/plugin-sdk/music-generation";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { VideoGenerationSourceAsset } from "openclaw/plugin-sdk/video-generation";
 import {
   DEFAULT_COMFY_MODEL,
+  getComfyConfig,
   isComfyCapabilityConfigured,
   isComfyCapabilityConfiguredAsync,
+  listComfyImageModelCatalog,
+  resolveComfyImageReferenceSlots,
   runComfyWorkflow,
 } from "./workflow-runtime.js";
 
@@ -14,6 +18,66 @@ const COMFY_MAX_INPUT_IMAGES = 1;
 const COMFY_MAX_IMAGE_INPUT_IMAGES = 10;
 
 type ComfyReadinessContext = Omit<Parameters<typeof isComfyCapabilityConfigured>[0], "capability">;
+
+type OpenClawConfigInput = Parameters<typeof getComfyConfig>[0];
+
+function resolveComfyNamedModelIds(cfg: OpenClawConfigInput): string[] {
+  const { config } = getComfyConfig(cfg);
+  const models = config.models;
+  if (!isRecord(models)) {
+    return [];
+  }
+  return Object.keys(models).filter((modelId) => isRecord(models[modelId]));
+}
+
+function comfyImageModelCatalog(cfg: OpenClawConfigInput) {
+  const namedModelIds = resolveComfyNamedModelIds(cfg);
+  const defaultSlots = resolveComfyImageReferenceSlots({ cfg });
+  const namedModelCapabilities = namedModelIds.map((modelId) => {
+    const slots = resolveComfyImageReferenceSlots({ cfg, model: modelId });
+    return {
+      modelId,
+      capabilities: {
+        generate: {
+          maxCount: 1,
+          supportsSize: false,
+          supportsAspectRatio: false,
+          supportsResolution: false,
+        },
+        edit: {
+          enabled: slots > 0,
+          maxCount: 1,
+          ...(slots > 0 ? { maxInputImages: Math.min(COMFY_MAX_IMAGE_INPUT_IMAGES, slots) } : {}),
+          supportsSize: false,
+          supportsAspectRatio: false,
+          supportsResolution: false,
+        },
+      },
+    };
+  });
+  return {
+    models: [DEFAULT_COMFY_MODEL, ...namedModelIds],
+    capabilities: {
+      generate: {
+        maxCount: 1,
+        supportsSize: false,
+        supportsAspectRatio: false,
+        supportsResolution: false,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 1,
+        maxInputImages: Math.max(1, Math.min(COMFY_MAX_IMAGE_INPUT_IMAGES, defaultSlots)),
+        supportsSize: false,
+        supportsAspectRatio: false,
+        supportsResolution: false,
+      },
+    },
+    capabilitiesByModel: Object.fromEntries(
+      namedModelCapabilities.map(({ modelId, capabilities }) => [modelId, capabilities]),
+    ),
+  };
+}
 
 function comfyProviderDefaults(capability: "image" | "music" | "video") {
   return {
@@ -61,6 +125,7 @@ export default definePluginEntry({
   name: "ComfyUI Provider",
   description: "Bundled ComfyUI workflow media generation provider",
   register(api) {
+    const imageCatalog = comfyImageModelCatalog(api.config);
     api.registerProvider({
       id: PROVIDER_ID,
       label: "ComfyUI",
@@ -88,24 +153,16 @@ export default definePluginEntry({
         }),
       ],
     });
+    api.registerModelCatalogProvider({
+      provider: PROVIDER_ID,
+      kinds: ["image_generation"],
+      liveCatalog: listComfyImageModelCatalog,
+    });
     api.registerImageGenerationProvider({
       ...comfyProviderDefaults("image"),
-      capabilities: {
-        generate: {
-          maxCount: 1,
-          supportsSize: false,
-          supportsAspectRatio: false,
-          supportsResolution: false,
-        },
-        edit: {
-          enabled: true,
-          maxCount: 1,
-          maxInputImages: COMFY_MAX_IMAGE_INPUT_IMAGES,
-          supportsSize: false,
-          supportsAspectRatio: false,
-          supportsResolution: false,
-        },
-      },
+      models: imageCatalog.models,
+      capabilities: imageCatalog.capabilities,
+      capabilitiesByModel: imageCatalog.capabilitiesByModel,
       async generateImage(req) {
         if ((req.inputImages?.length ?? 0) > COMFY_MAX_IMAGE_INPUT_IMAGES) {
           throw new Error(
