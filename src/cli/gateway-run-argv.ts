@@ -22,7 +22,7 @@ export function shouldPreserveGatewayProcessArgv(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   return (
-    platform === "linux" &&
+    (platform === "linux" || platform === "darwin") &&
     isForegroundGatewayRunArgv(argv) &&
     !argv.slice(2).some((arg) => /^--(?:token|password)(?:=|$)/u.test(arg))
   );
