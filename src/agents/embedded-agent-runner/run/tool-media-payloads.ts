@@ -31,6 +31,12 @@ type ToolMediaMergeParams = ToolMediaBatch & {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
 
+function codexGeneratedImages(urls: readonly string[] | undefined) {
+  return urls && Reflect.get(urls, Symbol.for("openclaw.internal.codex.generatedImages")) === true
+    ? urls
+    : undefined;
+}
+
 function selectToolMedia(params: ToolMediaMergeParams) {
   let mediaUrls = normalizeUniqueTrimmedStringList(params.toolMediaUrls);
   const payloads = params.payloads?.length ? [...params.payloads] : [];
@@ -125,8 +131,10 @@ function mergeSelectedToolMedia(
     return appendOwnedMedia(payloads);
   }
 
+  const generatedUrls =
+    params.generatedImageUrls ?? codexGeneratedImages(params.hostOwnedToolMediaUrls);
   const withImageComparison = (reply: EmbeddedRunPayload, original?: EmbeddedRunPayload) => {
-    if (!params.generatedImageUrls?.length && !params.inspectedImageUrls?.length) {
+    if (!generatedUrls?.length && !params.inspectedImageUrls?.length) {
       return reply;
     }
     const explicit = new Set([
@@ -135,7 +143,7 @@ function mergeSelectedToolMedia(
     ]);
     const selectedImages = (urls?: readonly string[]) =>
       new Set(mergeableMediaUrls.filter((url) => urls?.includes(url) && !explicit.has(url)));
-    const generated = selectedImages(params.generatedImageUrls);
+    const generated = selectedImages(generatedUrls);
     const inspected = selectedImages(params.inspectedImageUrls);
     if (
       (explicit.size && generated.size) ||
@@ -187,7 +195,6 @@ export function createPendingToolMediaCarry() {
         copyCoreTtsAttemptResultProvenance(attempt, {
           toolMediaUrls: attempt.toolMediaUrls,
           hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
-          generatedImageUrls: attempt.generatedImageUrls,
           inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
@@ -282,6 +289,7 @@ export function createPendingToolMediaCarry() {
           {
             ...batch,
             toolAutoDeliveryMediaUrls,
+            generatedImageUrls: owned(codexGeneratedImages(batch.hostOwnedToolMediaUrls)),
             hostOwnedToolMediaUrls: owned(batch.hostOwnedToolMediaUrls),
             payloads: first ? selected.payloads : undefined,
             sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,

@@ -466,10 +466,45 @@ export async function deliverAgentCommandResult(
       sentMediaUrls: routeSentMediaUrls,
       normalizeMediaPaths,
     });
-    const mediaFiltered = filterMessagingToolMediaDuplicates({
-      payloads: replyPayloads,
-      sentMediaUrls: normalizedSentMediaUrls,
-    });
+    const matchingCopies = new Map<ReplyPayload, Set<string>>();
+    if (replyPayloads === canonicalReplyPayloads && decision.routeSentMediaUrls.length) {
+      for (const payload of replyPayloads) {
+        const comparison = getReplyPayloadMetadata(payload)?.imageComparison;
+        if (
+          !comparison?.generated.size ||
+          !comparison.inspected.size ||
+          hasEnabledDeliveryOperation(payload)
+        ) {
+          continue;
+        }
+        const { settleAutomaticImageCopies } = await import("./automatic-image-copies.js");
+        const matches = await settleAutomaticImageCopies({
+          payload,
+          cfg,
+          opts,
+          agentId: deliveryAgentId,
+          sessionKey: effectiveSessionKey,
+          sessionEntry,
+          assertCurrent: params.assertDeliveryCurrent,
+          sent: decision.routeSentMediaUrls,
+        });
+        params.assertDeliveryCurrent?.();
+        if (matches) {
+          matchingCopies.set(payload, matches);
+        }
+      }
+    }
+    const mediaFiltered = matchingCopies.size
+      ? replyPayloads.flatMap((payload) =>
+          filterMessagingToolMediaDuplicates({
+            payloads: [payload],
+            sentMediaUrls: [...normalizedSentMediaUrls, ...(matchingCopies.get(payload) ?? [])],
+          }),
+        )
+      : filterMessagingToolMediaDuplicates({
+          payloads: replyPayloads,
+          sentMediaUrls: normalizedSentMediaUrls,
+        });
 
     return mediaFiltered.flatMap((candidate) => {
       if (hasEnabledDeliveryOperation(candidate)) {

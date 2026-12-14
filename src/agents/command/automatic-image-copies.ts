@@ -1,5 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundPayloadJson } from "../../infra/outbound/payloads.js";
@@ -14,7 +14,8 @@ import type { AgentCommandOpts } from "./types.js";
 // Raw agent results bypass WebChat attachment preparation. Only compare automatic
 // copies here. Explicit attachments win only once delivery actually prepares them.
 export async function settleAutomaticImageCopies(params: {
-  payload: OutboundPayloadJson;
+  payload: OutboundPayloadJson | ReplyPayload;
+  sent?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey?: string;
@@ -70,19 +71,32 @@ export async function settleAutomaticImageCopies(params: {
       return undefined;
     }
   };
+  const sentHashes = new Set<string>();
+  for (const url of params.sent ?? []) {
+    const hash = await digest(url);
+    if (hash) {
+      sentHashes.add(hash);
+    }
+  }
+  if (params.sent && !sentHashes.size) {
+    return;
+  }
+  const duplicates = new Set<string>();
   const generated = new Set<string>();
   for (const url of urls) {
     if (comparison.generated.has(url)) {
       const hash = await digest(url);
-      if (hash) {
+      if (hash && (!params.sent || sentHashes.has(hash))) {
         generated.add(hash);
+        if (params.sent) {
+          duplicates.add(url);
+        }
       }
     }
   }
   if (!generated.size) {
     return;
   }
-  const duplicates = new Set<string>();
   for (const url of urls) {
     if (comparison.inspected.has(url) && !comparison.generated.has(url)) {
       const hash = await digest(url);
@@ -94,8 +108,12 @@ export async function settleAutomaticImageCopies(params: {
   if (!duplicates.size) {
     return;
   }
+  if (params.sent) {
+    return duplicates;
+  }
   payload.mediaUrls = urls.filter((url) => !duplicates.has(url));
   if (payload.mediaUrl && duplicates.has(payload.mediaUrl)) {
     payload.mediaUrl = payload.mediaUrls[0] ?? null;
   }
+  return undefined;
 }

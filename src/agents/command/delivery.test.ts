@@ -314,6 +314,56 @@ describe("deliverAgentCommandResult payload normalization", () => {
     },
   );
 
+  it.each(["same", "different route", "unreadable", "distinct"] as const)(
+    "handles a workspace copy sent by the message tool (%s)",
+    async (scenario) => {
+      const state = await createOpenClawTestState({ layout: "state-only" });
+      try {
+        const workspace = state.workspaceDir;
+        const generated = path.join(workspace, "generated.png");
+        const inspected = path.join(workspace, "inspection.png");
+        const sent = path.join(workspace, "renamed.png");
+        for (const file of [sent, generated, inspected]) {
+          await fs.writeFile(
+            file,
+            createSolidPngBuffer(2, 2, {
+              r: 1,
+              g: 2,
+              b: file === sent && scenario === "distinct" ? 255 : 3,
+            }),
+          );
+        }
+        outboundMock.mockResolvedValue(sentMessage);
+        const payloads = mergeAttemptToolMediaPayloads({
+          payloads: [{ text: "Picture" }],
+          toolMediaUrls: [generated, inspected],
+          hostOwnedToolMediaUrls: [generated],
+          generatedImageUrls: [generated],
+          inspectedImageUrls: [inspected],
+        });
+        await deliverForTest({
+          cfg: {
+            agents: { entries: { main: { workspace } } },
+            tools: {
+              fs: { workspaceOnly: true },
+              ...(scenario === "unreadable" ? { deny: ["read"] } : {}),
+            },
+          },
+          outboundSession: { key: "agent:main:main", agentId: "main" },
+          sentTarget: {
+            to: scenario === "different route" ? "channel:C456" : "channel:C123",
+            mediaUrls: [sent],
+          },
+          payloads,
+        });
+        const media = outboundArgs().payloads.flatMap((item: ReplyPayload) => item.mediaUrls ?? []);
+        expect(media).toEqual(scenario === "same" ? [] : [generated, inspected]);
+      } finally {
+        await state.cleanup();
+      }
+    },
+  );
+
   it("keeps command reply media inside the producing run's sandbox", async () => {
     const state = await createOpenClawTestState({ layout: "state-only" });
     try {

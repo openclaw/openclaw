@@ -200,7 +200,7 @@ describe("CodexAppServerEventProjector media projection", () => {
       }
       const result = events.result();
       expect(result.toolMediaUrls).toHaveLength(2);
-      expect(result.generatedImageUrls).toEqual(result.hostOwnedToolMediaUrls);
+      expect(result).not.toHaveProperty("generatedImageUrls");
       expect((await readImages(result.hostOwnedToolMediaUrls)).map(({ base64 }) => base64)).toEqual(
         [tinyPngBase64],
       );
@@ -216,7 +216,14 @@ describe("CodexAppServerEventProjector media projection", () => {
     await events.completed(nativeImage("saved", undefined, saved));
     const result = events.result();
     expect(result.hostOwnedToolMediaUrls).toEqual([saved]);
-    expect(result.generatedImageUrls).toEqual([saved]);
+    expect(result).not.toHaveProperty("generatedImageUrls");
+    expect(
+      Reflect.get(
+        result.hostOwnedToolMediaUrls!,
+        Symbol.for("openclaw.internal.codex.generatedImages"),
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(result.hostOwnedToolMediaUrls)).toBe(JSON.stringify([saved]));
   });
 
   it("fences direct tool-result callbacks after blocked media when projection closes", async () => {

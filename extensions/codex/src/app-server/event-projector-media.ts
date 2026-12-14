@@ -479,12 +479,15 @@ export class CodexGeneratedMediaProjection {
         generatedUrls.push(mediaUrl);
       }
     }
+    if (generatedUrls.length) {
+      Object.defineProperty(generatedUrls, Symbol.for("openclaw.internal.codex.generatedImages"), {
+        value: true,
+      });
+    }
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
       ...(inspectedUrls.length ? { inspectedImageUrls: inspectedUrls } : {}),
-      ...(generatedUrls.length
-        ? { generatedImageUrls: generatedUrls, hostOwnedToolMediaUrls: generatedUrls }
-        : {}),
+      ...(generatedUrls.length ? { hostOwnedToolMediaUrls: generatedUrls } : {}),
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {
         const aliases = projectedUrlsByTarget.get(target);
