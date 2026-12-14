@@ -610,7 +610,6 @@ async function patchSqliteSessionEntrySnapshot(
 
 export async function recordInboundSessionMeta(
   input: RecordInboundSessionMetaParams,
-  /** Internal: the main DM owner pin kept this session's route; do not record the sender as origin. */
   options?: { keepDeliveryRoute?: boolean },
 ): Promise<SessionEntry | null> {
   normalizeInternalTurnContext(input.ctx);

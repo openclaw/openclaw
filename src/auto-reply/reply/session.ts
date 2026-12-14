@@ -534,7 +534,6 @@ async function initSessionStateAttemptLocked(
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
   const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
-  // The pinned owner's route outlives a session rollover; the old transcript does not.
   const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
   const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);

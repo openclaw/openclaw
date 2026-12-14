@@ -7,10 +7,7 @@ const loadInboundSessionRuntime = createLazyRuntimeModule(
   () => import("../config/sessions/inbound.runtime.js"),
 );
 
-/**
- * Returns the main session key whose delivery route this inbound turn must keep, because the
- * sender is not the pinned main DM owner. Every writer of that session's route consults this.
- */
+/** Main session key whose route this turn must keep because the sender is not the pinned owner. */
 export function resolvePinnedMainDmRouteSessionKey(
   update: InboundLastRouteUpdate | undefined,
 ): string | undefined {

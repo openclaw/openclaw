@@ -1259,7 +1259,6 @@ export async function prepareSlackMessage(params: {
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: cfg.session?.dmScope,
-        // Configured owners only: pairing approvals must not unpin the main route.
         allowFrom: resolveSlackUserAllowListForTeam({ allowList: ctx.allowFrom, teamId }),
         normalizeEntry: normalizeSlackAllowOwnerEntry,
       })

@@ -728,6 +728,7 @@ export function createSlackCommandHandler(params: {
           return false;
         }
       }
+      const senderRecipient = normalizeLowercaseStringOrEmpty(command.user_id);
       const pinnedMainDmOwner =
         isDirectMessage && commandTargetSessionKey === route.mainSessionKey
           ? resolvePinnedMainDmOwnerFromAllowlist({
@@ -748,21 +749,19 @@ export function createSlackCommandHandler(params: {
           sessionKey: ctxPayload.SessionKey ?? route.sessionKey,
         },
         ctxPayload,
-        // The command retargets the main session, so its route follows the main DM owner pin.
-        record: pinnedMainDmOwner
-          ? {
-              updateLastRoute: {
-                sessionKey: route.mainSessionKey,
-                channel: "slack",
-                to: slashReplyTarget,
-                accountId: route.accountId,
-                mainDmOwnerPin: {
-                  ownerRecipient: pinnedMainDmOwner,
-                  senderRecipient: normalizeLowercaseStringOrEmpty(command.user_id),
+        // A non-owner's route update is always skipped; it only carries the pin to reply setup.
+        record:
+          pinnedMainDmOwner && pinnedMainDmOwner !== senderRecipient
+            ? {
+                updateLastRoute: {
+                  sessionKey: route.mainSessionKey,
+                  channel: "slack",
+                  to: slashReplyTarget,
+                  accountId: route.accountId,
+                  mainDmOwnerPin: { ownerRecipient: pinnedMainDmOwner, senderRecipient },
                 },
-              },
-            }
-          : undefined,
+              }
+            : undefined,
         dispatchReplyFromConfig: ctx.dispatchReplyFromConfig,
         replyPipeline: { transformReplyPayload: sanitizeSlackMonitorReplyPayload },
         dispatcherOptions: {
