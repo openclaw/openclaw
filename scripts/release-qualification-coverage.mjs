@@ -179,7 +179,7 @@ export function resolveQualificationCoverage(policy, inputs) {
       throw new Error("Qualification profile names an unknown child: " + key);
     }
     if (profile !== "beta" && child.key === "releaseChecksIndependent") {
-      return { ...child, requiredJobs: [...child.requiredJobs, GOOGLE_ULTRA_RELEASE_JOB] };
+      child.requiredJobs.push(GOOGLE_ULTRA_RELEASE_JOB);
     }
     return child;
   });
