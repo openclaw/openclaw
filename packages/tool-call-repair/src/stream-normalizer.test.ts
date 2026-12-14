@@ -629,6 +629,15 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     expectTerminal(events, "done", textContent(visible));
   });
 
+  it("releases a possible tool prefix as prose when the scrubbed reply confirms it", async () => {
+    const prefix = `${leading}Done.\n`;
+    const events = await normalizeProtected([
+      ...cumulativeDeltas(prefix, "ana", "lysis"),
+      finish("stop", prefix + "analysis"),
+    ]);
+    expectVisible(events, ["Done.\n", "analysis"], "[tool:read]", "done");
+  });
+
   it.each(["eof", "done", "error"] as const)("hides unfinished calls at %s", async (terminal) => {
     const raw = `${leading}Done.\n[tool:read`;
     const events = await normalize(withTerminal([textEvent(raw)], terminal, raw));
