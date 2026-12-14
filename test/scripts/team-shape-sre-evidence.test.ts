@@ -27,7 +27,10 @@ import {
   stressBuildMatches,
 } from "../../scripts/perf/team-shape-stress.ts";
 import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
-import { clearRuntimeConfigSnapshot } from "../../src/config/runtime-snapshot.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+} from "../../src/config/runtime-snapshot.js";
 import { projectChatDisplayMessage } from "../../src/gateway/chat-display-projection.js";
 import {
   transcriptMessage,
@@ -45,7 +48,7 @@ const temporary = useAutoCleanupTempDirTracker(afterEach);
 
 describe("committed stress receipt reader", () => {
   const fixture = useTranscriptFixture("stress-receipt-reader-");
-  it("reads the configured fixture store without ambient runtime config", async () => {
+  it("prepares fixture runtime config and reads its configured store", async () => {
     const message = {
       role: "toolResult",
       toolName: "read",
@@ -57,11 +60,16 @@ describe("committed stress receipt reader", () => {
       transcriptMessage("committed", null, message),
     ]);
     clearRuntimeConfigSnapshot();
-    const read = await createTeamStressCommittedReceiptReader(
-      { session: { store: scope.storePath } },
-      { OPENCLAW_STATE_DIR: fixture.path("unrelated-state") },
-    );
-    await expect(read(scope.sessionKey, scope.sessionId, "committed")).resolves.toEqual(message);
+    expect(getRuntimeConfigSnapshot()).toBeNull();
+    const config = { session: { store: scope.storePath } };
+    const read = await createTeamStressCommittedReceiptReader(config, {
+      OPENCLAW_STATE_DIR: fixture.path("unrelated-state"),
+    });
+    expect(getRuntimeConfigSnapshot()).toBe(config);
+    await expect(read(scope.sessionKey, scope.sessionId, "committed")).resolves.toEqual({
+      ...message,
+      __openclaw: expect.objectContaining({ id: "committed", seq: 1 }),
+    });
     await expect(read(scope.sessionKey, scope.sessionId, "missing")).resolves.toBeUndefined();
   });
 });

@@ -8,10 +8,16 @@ export async function createTeamStressCommittedReceiptReader(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ) {
-  const [{ bindSessionTranscriptStoreScope }, { readSessionMessageByIdAsync }] = await Promise.all([
+  const [
+    { bindSessionTranscriptStoreScope },
+    { readSessionMessageByIdAsync },
+    { setRuntimeConfigSnapshot },
+  ] = await Promise.all([
     import("../../src/config/sessions/session-accessor.transcript-target.js"),
     import("../../src/gateway/session-transcript-readers.js"),
+    import("../../src/config/runtime-snapshot.js"),
   ]);
+  setRuntimeConfigSnapshot(config);
   return async (sessionKey: string, sessionId: string, messageId: string) => {
     const scope = bindSessionTranscriptStoreScope({ sessionKey, sessionId, env }, config);
     const result = await readSessionMessageByIdAsync(scope, messageId, {
