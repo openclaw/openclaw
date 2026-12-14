@@ -230,7 +230,9 @@ export default definePluginEntry({
           await import("./src/app-server/shared-client.js");
         const results = await disposeSharedCodexAppServerClients();
         if (results.some((result) => !result.exited)) {
-          throw new Error("Codex app-server child did not exit before plugin retirement completed");
+          throw new Error(
+            "Codex plugin reload could not finish because an app-server child did not exit; restart the Gateway before retrying",
+          );
         }
       },
     });

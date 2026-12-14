@@ -89,7 +89,9 @@ describe("Codex plugin services", () => {
     const lifecycle = lifecycles.find((entry) => entry.id === "codex-app-server-clients");
     expect(lifecycle).toBeDefined();
 
-    await expect(lifecycle?.cleanup({ reason: "restart" })).rejects.toThrow(/did not exit/i);
+    await expect(lifecycle?.cleanup({ reason: "restart" })).rejects.toThrow(
+      /reload could not finish.*restart the Gateway before retrying/i,
+    );
   });
 
   it("registers the worker placement contract before runtime config is prepared", () => {
