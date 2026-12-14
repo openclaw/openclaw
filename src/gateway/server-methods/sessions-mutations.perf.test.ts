@@ -7,7 +7,6 @@ import {
 import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta.js";
 import * as thinking from "../../auto-reply/thinking.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
-import type { SessionEntry } from "../../config/sessions.js";
 import {
   appendTranscriptMessage,
   loadSessionEntry,
@@ -22,6 +21,7 @@ import {
   rotateDatabaseWorkers,
 } from "../../config/sessions/session-transcript-worker-resources.js";
 import { promptReport } from "../../config/sessions/system-prompt-report.test-support.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -58,7 +58,7 @@ const fastModeDeclined = {
   runtime: "claude-cli",
   reason: "extra_usage_disabled",
 };
-const seedSession = (key: string, sessionId: string, entry: Partial<SessionEntry>) =>
+const seedSession = (key: string, sessionId: string, entry: Partial<InternalSessionEntry>) =>
   upsertSessionEntryCore(sessionScope(key), { sessionId, ...entry });
 
 test.for([

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { SessionEntry, SessionFastModeFields } from "../../config/sessions/types.js";
 import type {
   CostUsageSummary,
   CostUsageTotals,
@@ -272,16 +272,14 @@ describe("handleFastCommand", () => {
 
   it("clears a provider's declined Fast when /fast on is chosen again", async () => {
     await withTempDir("openclaw-fast-declined-", async (dir) => {
-      const target = entry({
-        updatedAt: 1,
-        fastMode: true,
-        _fastModeDeclined: {
-          provider: "anthropic",
-          model: "claude-opus-5-5",
-          runtime: "claude-cli",
-          reason: "extra_usage_disabled",
-        },
-      });
+      const target = entry({ updatedAt: 1, fastMode: true });
+      const fastFields: SessionFastModeFields = target;
+      fastFields._fastModeDeclined = {
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        runtime: "claude-cli",
+        reason: "extra_usage_disabled",
+      };
       const params = fastParams("/fast on", {
         storePath: path.join(dir, "sessions.json"),
         sessionEntry: target,
