@@ -1,6 +1,5 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { SessionCapability } from "./index.ts";
-import type { SessionListSnapshot } from "./session-capability.ts";
 
 const CHILD_SESSION_LIST_PAGE_SIZE = 100;
 export const CHILD_SESSION_ROSTER_PAGE_SIZE = 10_000;
@@ -29,59 +28,40 @@ export async function fetchChildSessionRows(params: {
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.involvingMe ? { involvingMe: params.involvingMe } : {}),
   };
-  let pagination: SessionListSnapshot["pagination"];
-  const readResult = () => {
-    const snapshot = params.sessions.listSnapshot(query);
-    if (snapshot.error) {
-      throw new Error(snapshot.error);
+  const { sessions, isCurrent, initialResult } = params;
+  const readWindow = (empty = false) => {
+    const { error, result, pagination } = sessions.listSnapshot(query);
+    if (error) {
+      throw new Error(error);
     }
-    pagination = snapshot.pagination;
-    return snapshot.result;
-  };
-  const missingResultError = "child session list returned no result";
-  const list = async (offset: number) => {
-    await params.sessions.refreshList({
-      ...query,
-      ...(offset > 0 ? { offset, append: true } : {}),
-    });
-    return readResult();
-  };
-  const first = params.initialResult ? readResult() : await list(0);
-  if (!params.isCurrent()) {
-    return null;
-  }
-  if (!first) {
-    if (params.initialResult) {
-      return [];
+    if (!result) {
+      if (empty) {
+        return [];
+      }
+      throw new Error("child session list returned no result");
     }
-    throw new Error(missingResultError);
-  }
-  const readWindow = (result: SessionsListResult) => {
     const total = pagination?.totalCount ?? result.totalCount;
     const count = pagination?.count ?? result.sessions.length;
     const more = pagination?.hasMore ?? result.hasMore ?? (total !== undefined && count < total);
-    if (!more && (total === undefined || count >= total)) {
-      return { rows: [...new Map(result.sessions.map((row) => [row.key, row])).values()] };
+    if (more) {
+      return pagination?.nextOffset ?? result.nextOffset ?? count;
     }
-    return { nextOffset: more ? (pagination?.nextOffset ?? result.nextOffset ?? count) : 0 };
+    const rows = new Map(result.sessions.map((row) => [row.key, row]));
+    return total !== undefined && (pagination?.count ?? rows.size) < total ? 0 : [...rows.values()];
   };
-  const initial = readWindow(first);
-  if (initial.rows) {
-    return initial.rows;
+  if (!initialResult) {
+    await sessions.refreshList(query);
   }
-  const [{ fetchPagedSessionRows }] = await Promise.all([
-    import("./paged-session-rows.ts"),
-    params.initialResult && params.sessions.refreshList(query),
-  ]);
-  if (!params.isCurrent()) {
+  if (!isCurrent()) {
     return null;
   }
-  return fetchPagedSessionRows({
-    list,
-    initialResult: readResult(),
-    window: readWindow,
-    isCurrent: params.isCurrent,
-    missingResultError,
-    incompletePaginationError: "The child session list kept changing. Try again.",
-  });
+  const first = readWindow(Boolean(initialResult));
+  if (typeof first !== "number") {
+    return first;
+  }
+  const [{ continueChildSessionRows }] = await Promise.all([
+    import("./paged-session-rows.ts"),
+    initialResult && sessions.refreshList(query),
+  ]);
+  return continueChildSessionRows(sessions, query, readWindow, isCurrent);
 }
