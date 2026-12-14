@@ -5,6 +5,7 @@ import { RequestScopedSubagentRuntimeError } from "openclaw/plugin-sdk/error-run
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { MEMORY_DREAMING_SYSTEM_EVENT_TEXT } from "openclaw/plugin-sdk/memory-core-host-status";
+import { readMemoryHostEventRecords } from "openclaw/plugin-sdk/memory-host-events";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createTestPluginApi,
@@ -418,6 +419,18 @@ describe("dreaming sweep diary publication", () => {
     expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
       FRAGMENT,
     );
+    const events = await readMemoryHostEventRecords({
+      workspaceDir: sweep.workspaceDir,
+      type: "memory.dream.completed",
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        phase: "light",
+        outcome: "failed",
+        error: expect.stringContaining("ENOTDIR"),
+      }),
+    );
+    expect(events).toContainEqual(expect.objectContaining({ phase: "deep", outcome: "completed" }));
   });
 
   it("keeps the bounded recall from an unchanged long note", async () => {
@@ -476,7 +489,16 @@ describe("dreaming sweep diary publication", () => {
         kind === "matching" || kind === "looping alias" || kind.startsWith("recovered "),
       );
       if (kind === "recovered moved") {
-        expect(report).toContain(`memory/${source}:2-2`);
+        const citation = report.split("memory/" + source + ":")[1]?.match(/^(\d+)-(\d+)/);
+        const lines = (
+          await fs.readFile(path.join(sweep.workspaceDir, "memory", source), "utf8")
+        ).split("\n");
+        expect(
+          lines
+            .slice(Number(citation?.[1]) - 1, Number(citation?.[2]))
+            .join(" ")
+            .trim(),
+        ).toBe(snippet);
       }
       if (kind.startsWith("healthy ")) {
         expect(report).toContain(snippet);
@@ -598,7 +620,7 @@ describe("dreaming sweep diary publication", () => {
       readCronJobs: async () => [],
     });
     expect(last).toContain("(deep, completed)");
-    expect(await sweep.readReport("deep")).toContain("convert a copy to UTF-8");
+    expect(await sweep.readDreams()).toContain("convert a copy to UTF-8");
     await fs.writeFile(today, "# Corrected note\n");
     await fs.writeFile(path.join(sweep.workspaceDir, old), stale);
     expectHandled(await sweep.run("cron"));

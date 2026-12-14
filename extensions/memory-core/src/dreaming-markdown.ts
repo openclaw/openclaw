@@ -125,6 +125,7 @@ async function writeDreamingReport(
   let inlinePath: string | undefined;
   let reportPath: string | undefined;
   let inlineError: string | undefined;
+  let reportError: string | undefined;
 
   if (params.phase === "deep") {
     if (params.hasContent) {
@@ -172,9 +173,8 @@ async function writeDreamingReport(
       if (!inlineError || !params.warn) {
         throw error;
       }
-      params.warn(
-        `memory-core: could not write the ${params.phase} repair report: ${formatErrorMessage(error)}`,
-      );
+      reportError = formatErrorMessage(error);
+      params.warn(`memory-core: could not write the ${params.phase} repair report: ${reportError}`);
     }
   }
 
@@ -182,7 +182,8 @@ async function writeDreamingReport(
     type: "memory.dream.completed",
     timestamp: resolveMemoryCoreTimestamp(nowMs),
     phase: params.phase,
-    outcome: "completed",
+    outcome: reportError ? "failed" : "completed",
+    ...(reportError ? { error: reportError } : {}),
     ...(params.phase === "deep" || inlinePath ? { inlinePath } : {}),
     ...(reportPath ? { reportPath } : {}),
     lineCount: params.bodyLines.length,
