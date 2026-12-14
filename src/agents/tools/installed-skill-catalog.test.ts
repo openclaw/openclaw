@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
+import { recordClawHubSkillInstall } from "../../skills/lifecycle/clawhub-store.js";
 import type { Skill } from "../../skills/loading/skill-contract.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
 import {
@@ -15,6 +16,8 @@ import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import { getTextLexicalIndex } from "../tool-search-index.js";
 import * as lexical from "../tool-search-index.js";
 import * as ranking from "../tool-search-ranking.js";
+import { registerAgentWorkspaceAccess } from "../workspace-access.js";
+import { createInstalledSkillTools } from "./installed-skill-tools.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -49,6 +52,67 @@ async function matchingNames(catalog: InstalledSkill[], query: string) {
 }
 
 describe("installed skill catalog", () => {
+  it.each(["openclaw-workspace", "openclaw-managed"])(
+    "does not authorize a workspace-host read from local %s tracking",
+    async (source) => {
+      const workspaceDir = temps.make("skill-source-host-");
+      const baseDir = path.join(workspaceDir, "skills", "guide");
+      const filePath = path.join(baseDir, "SKILL.md");
+      const clawhub = { slug: "guide", registry: "https://clawhub.ai" };
+      await fs.mkdir(baseDir, { recursive: true });
+      await fs.writeFile(filePath, "Local instructions");
+      await recordClawHubSkillInstall({
+        workspaceDir,
+        skillDir: baseDir,
+        origin: { ...clawhub, version: 1, installedVersion: "1.0.0", installedAt: 1 },
+      });
+      const selected = createCanonicalFixtureSkill({
+        name: "guide",
+        description: "Guide",
+        filePath,
+        baseDir,
+        source,
+      });
+      const read = (fileHost?: Skill["fileHost"], restricted = true) =>
+        createInstalledSkillTools(
+          prepareInstalledSkillCatalog({
+            workspaceDir,
+            snapshot: {
+              prompt: "",
+              skills: [{ name: "guide" }],
+              discoverySkills: [{ ...selected, fileHost }],
+            },
+          }),
+          restricted ? { scribeReaders: { clawhub, skills: ["guide"] } } : undefined,
+        )
+          .find((tool) => tool.name === "skills_read")!
+          .execute("read", { name: "guide" });
+      await expect(read()).resolves.toMatchObject({ details: { content: "Local instructions" } });
+      const remoteRead = vi.fn(async () => "Different remote instructions");
+      onTestFinished(
+        registerAgentWorkspaceAccess(workspaceDir, {
+          loadSkills: vi.fn(),
+          bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
+          skillResources: {
+            readInstructions: remoteRead,
+            resolveExplicitSkill: vi.fn(),
+            readSkillFiles: vi.fn(),
+          },
+        }),
+      );
+      for (const host of [undefined, "workspace"] as const) {
+        await expect(read(host)).rejects.toThrow("approved ClawHub source");
+      }
+      expect(remoteRead).not.toHaveBeenCalled();
+      await expect(read("workspace", false)).resolves.toMatchObject({
+        details: { content: "Different remote instructions" },
+      });
+      await expect(read("gateway")).resolves.toMatchObject({
+        details: { content: "Local instructions" },
+      });
+    },
+  );
+
   it("shares instruction indexes across delivered companion revisions, but refreshes changed bodies", async () => {
     const build = vi.spyOn(ranking, "buildLexicalIndex");
     for (let revision = 0; revision < 3; revision++) {

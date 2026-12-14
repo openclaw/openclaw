@@ -134,8 +134,7 @@ export async function buildPreparedCompactionRuntime(
     for (const runtime of runtimes) {
       try {
         await runtime?.dispose();
-      } catch {
-      }
+      } catch {}
     }
   };
   const restoreSkillEnvironment = () => {

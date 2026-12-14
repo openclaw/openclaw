@@ -27,6 +27,7 @@ import {
   toCliBundleMcpServerConfig,
 } from "../bundle-mcp-config.js";
 import type { ResolvedConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { restrictScribeMcpToolOverrides } from "../knowledge-scribe-scope.js";
 import { resolveMcpBearerBundleConfig } from "../mcp-auth-profile.js";
 import {
   applyPreparedNativeMcpPolicy,
@@ -348,6 +349,7 @@ export async function prepareCliBundleMcpConfig(params: {
   workspaceDir: string;
   config?: OpenClawConfig;
   toolOverrides?: SessionToolOverrides;
+  toolBindings?: Readonly<Record<string, unknown>>;
   agentDir?: string;
   additionalConfig?: BundleMcpConfig;
   exclusiveConfig?: BundleMcpConfig;
@@ -417,6 +419,12 @@ export async function prepareCliBundleMcpConfig(params: {
     params.warn?.(`bundle MCP skipped for ${diagnostic.pluginId}: ${diagnostic.message}`);
   }
   mergedConfig = applyMergePatch(mergedConfig, bundleConfig.config) as BundleMcpConfig;
+  const toolOverrides = restrictScribeMcpToolOverrides(
+    params.toolBindings?.scribeReaders,
+    { ...mergedConfig, pluginIdsByServer: bundleConfig.pluginIdsByServer },
+    params.toolOverrides,
+  );
+  mergedConfig = applyMcpServerOverrides(mergedConfig, toolOverrides?.mcpServers);
   const prepareDataDirsByServer = { ...bundleConfig.prepareDataDirsByServer };
   const additionalServerNames = new Set(Object.keys(params.additionalConfig?.mcpServers ?? {}));
   if (params.additionalConfig) {
@@ -441,7 +449,7 @@ export async function prepareCliBundleMcpConfig(params: {
   const resolvedBearerConfig = await resolveBearerConfig(mergedConfig);
 
   const preparedDataDirs = await prepareOwnedBundleMcpDataDirs({
-    config: applyMcpServerOverrides(resolvedBearerConfig.config, params.toolOverrides?.mcpServers),
+    config: applyMcpServerOverrides(resolvedBearerConfig.config, toolOverrides?.mcpServers),
     prepareDataDirsByServer,
   });
   for (const diagnostic of preparedDataDirs.diagnostics) {
@@ -459,7 +467,25 @@ export async function prepareCliBundleMcpConfig(params: {
     const nativePolicyConfig = selectBundleMcpServers(mergedConfig, policyConfig);
     const runtimeConfig: OpenClawConfig = {
       ...params.config,
-      mcp: { ...params.config?.mcp, servers: nativePolicyConfig.mcpServers },
+      mcp: {
+        ...params.config?.mcp,
+        servers: {
+          ...params.config?.mcp?.servers,
+          ...filterMcpServers(nativePolicyConfig, (name) => !bundleConfig.pluginIdsByServer?.[name])
+            .mcpServers,
+        },
+      },
+    };
+    const policyToolOverrides = {
+      ...toolOverrides,
+      mcpServers: {
+        ...toolOverrides?.mcpServers,
+        ...Object.fromEntries(
+          Object.keys({ ...bundleConfig.config.mcpServers, ...params.config?.mcp?.servers })
+            .filter((name) => !Object.hasOwn(policyConfig.mcpServers, name))
+            .map((name) => [name, false]),
+        ),
+      },
     };
     const acquisition = await acquireSessionMcpRuntime({
       storeAdmission: params.nativeMcpPolicy.storeAdmission,
@@ -469,7 +495,7 @@ export async function prepareCliBundleMcpConfig(params: {
       workspaceDir: params.workspaceDir,
       agentDir: params.agentDir,
       cfg: runtimeConfig,
-      toolOverrides: params.toolOverrides,
+      toolOverrides: policyToolOverrides,
       toolDenylist: params.nativeMcpPolicy.capabilityProfile.policy.explicitToolDenylist,
     });
     let retainedServerNames: ReadonlySet<string> | undefined;
@@ -480,6 +506,7 @@ export async function prepareCliBundleMcpConfig(params: {
         workspaceDir: params.workspaceDir,
         capabilityProfile: params.nativeMcpPolicy.capabilityProfile,
         runtimeToolsAllow: params.nativeMcpPolicy.runtimeToolsAllow,
+        toolBindings: params.toolBindings,
         warn: params.warn ?? (() => {}),
       });
       effectiveConfig = {

@@ -7,7 +7,7 @@ import {
 import type { ResolvedConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "../agents/embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
+import { scribeMcpSourceAllowed, scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -50,7 +50,10 @@ export function acquireCronScriptMcpTools(
   for (const serverName of Object.keys(loaded.mcpServers)) {
     const safeName = safeServerNamesByServer.get(serverName) ?? serverName;
     const prefix = `${normalizeToolPolicyName(safeName)}${TOOL_NAME_SEPARATOR}`;
-    if (allowed.some((entry) => entry.length > prefix.length && entry.startsWith(prefix))) {
+    if (
+      scribeMcpSourceAllowed(params.scribeReaders, loaded.pluginIdsByServer?.[serverName]) &&
+      allowed.some((entry) => entry.length > prefix.length && entry.startsWith(prefix))
+    ) {
       namedServerCount += 1;
     } else {
       unnamedServerDenials.push(`${safeName}${TOOL_NAME_SEPARATOR}*`);

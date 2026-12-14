@@ -80,6 +80,16 @@ function editJob(
   return { request, state, submit };
 }
 
+it("shows a successful edit warning only as feedback for the saved job", async () => {
+  const job = makeJob();
+  const { request, state, submit } = editJob(job);
+  const warning = "Some waiting webhook notices may not be delivered.";
+  request.mockResolvedValueOnce({ ...job, warning });
+  await submit();
+  expect(getCronFeedback(state, "cronNotice")).toBe(warning);
+  expect(state.cronEditingJob).not.toHaveProperty("warning");
+});
+
 function cloneJob(source: CronJob, overrides: Partial<CronState> = {}) {
   const request = requestFor("clone");
   const state = createState(request, {
@@ -477,6 +487,27 @@ it("refuses to copy an exact condition into a system event", async () => {
   expect(request.mock.calls.some(([method]) => method === "cron.add")).toBe(false);
 });
 
+it("copies complete Scribe readers without a declaration or inherited owner", async () => {
+  const payload = agentPayload({
+    toolsAllow: ["skills_read"],
+    toolsAllowExact: true,
+    scribeReaders: { pluginId: "notes", skills: ["notes"] },
+  });
+  const source = makeJob({ declarationKey: "knowledge:scribe:knowledge:p-notes", payload });
+  const original = structuredClone(source);
+  const create = await cloneJob(source).submit();
+  expect(create.payload).toEqual(payload);
+  expect(create).not.toHaveProperty("declarationKey");
+  expect(create).not.toHaveProperty("owner");
+  expect(source).toEqual(original);
+  const legacy = cloneJob({
+    ...source,
+    payload: agentPayload({ toolsAllow: ["skills_read"], toolsAllowExact: true }),
+  });
+  expect(await addCronJob(legacy.state)).toEqual({ saved: false });
+  expect(legacy.request.mock.calls.some(([method]) => method === "cron.add")).toBe(false);
+});
+
 it("keeps exact mode on a copied agent turn", async () => {
   const payload = agentPayload({ toolsAllow: ["write"], toolsAllowExact: true });
   const { submit } = cloneJob(makeJob({ payload }));
@@ -570,7 +601,9 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
 
   const { state, submit } = editJob(sourceJob);
   state.cronForm.deliveryThreadId = "thread-42";
-  expect(patchOf(await submit()).delivery).toEqual({
+  const patch = patchOf(await submit());
+  expect(patch).not.toHaveProperty("enabled");
+  expect(patch.delivery).toEqual({
     ...sourceJob.delivery,
     threadId: "thread-42",
   });

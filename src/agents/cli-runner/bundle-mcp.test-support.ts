@@ -67,7 +67,7 @@ lines.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") send(message.id, { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "policy-probe", version: "1" } });
   if (message.method === "tools/list") send(message.id, { tools: [
-    { name: "read_docs", description: "read", inputSchema: { type: "object" } },
+    { name: "read_docs", description: "read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
     { name: "delete_docs", description: "delete", inputSchema: { type: "object" } },
     { name: "task_docs", description: "task", inputSchema: { type: "object" }, execution: { taskSupport: "required" } },
     { name: "app_docs", description: "app", inputSchema: { type: "object" }, _meta: { ui: { visibility: ["app"] } } }
@@ -119,6 +119,9 @@ export function prepareNativeMcpTestConfig(params: {
   sessionId: string;
   config: OpenClawConfig;
   senderId?: string;
+  toolBindings?: Readonly<Record<string, unknown>>;
+  toolsAllow?: string[];
+  exactToolGrant?: import("../../shared/tool-grant.js").ExactToolGrant;
   sessionKey?: string;
   sandboxSessionKey?: string;
   sandboxAgentId?: string;

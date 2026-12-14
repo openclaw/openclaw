@@ -45,11 +45,11 @@ export function isLlmRuntimeLifecycleFailure(error: unknown): error is Error {
   );
 }
 
-export function withLlmRuntimeLifecycleErrors<P, R>(
-  complete: (params: P) => Promise<R>,
-): (params: P) => Promise<R> {
-  return (params) =>
-    complete(params).catch((error: unknown) => {
+export function withLlmRuntimeLifecycleErrors<P extends unknown[], R>(
+  complete: (...params: P) => Promise<R>,
+): (...params: P) => Promise<R> {
+  return (...params) =>
+    complete(...params).catch((error: unknown) => {
       throw isLlmRuntimeLifecycleFailure(error)
         ? createLlmCompleteError("LLM_RUNTIME_LIFECYCLE", error.message, error)
         : error;

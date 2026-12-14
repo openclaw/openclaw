@@ -27,10 +27,15 @@ import {
   normalizeCodexContextFilePath,
   type CodexWorkspaceBootstrapContext,
 } from "./attempt-workspace-context.js";
+import type { CodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import type { CodexAgentsMdSnapshot, CodexNativeModelContext } from "./client-workspace-state.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
+import {
+  instructionPathKey,
+  mapCodexAppServerRemoteWorkspacePath,
+} from "./remote-workspace-path.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import {
   readCodexMirroredSessionHistoryMessages,
@@ -158,6 +163,8 @@ export function buildCodexSystemPromptReport(params: {
   tools: CodexDynamicToolSpec[];
   sourceTools?: readonly AnyAgentTool[];
   nativeModelContext?: CodexNativeModelContext;
+  instructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
+  remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
 }): CodexSystemPromptReport {
   const tools = flattenCodexDynamicToolFunctions(params.tools);
   const sources = new Map((params.sourceTools ?? []).map((tool) => [tool.name, tool]));
@@ -282,6 +289,88 @@ function stableJsonHash(value: JsonValue): string {
   return sha256Text(JSON.stringify(stabilizeJsonValue(value)) ?? "null");
 }
 
+export function retainCodexInstructionSources(
+  sources: CodexEphemeralThreadPolicy["instructionSources"],
+  context: CodexWorkspaceBootstrapContext,
+): CodexEphemeralThreadPolicy["instructionSources"] {
+  if (!sources || ("observedPaths" in sources && sources.workspaceHashes)) {
+    return sources;
+  }
+  const workspaceHashes = new Map<string, string>();
+  for (const file of context.bootstrapFiles) {
+    if (
+      !file.missing &&
+      CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(getCodexContextFileBasename(file.path))
+    ) {
+      workspaceHashes.set(instructionPathKey(file.path), sha256Text(file.content ?? ""));
+    }
+  }
+  return {
+    observedPaths: "observedPaths" in sources ? sources.observedPaths : sources,
+    workspaceHashes,
+  };
+}
+
+function matchInstructionSource(
+  params: Parameters<typeof buildCodexSystemPromptReport>[0],
+  filePath: string,
+  content: string,
+) {
+  const { instructionSources } = params;
+  if (!instructionSources) {
+    return "unlisted";
+  }
+  let target = filePath;
+  if (params.remoteWorkspace) {
+    try {
+      target = mapCodexAppServerRemoteWorkspacePath({ ...params.remoteWorkspace, value: filePath });
+    } catch {
+      return "unlisted";
+    }
+  }
+  const observed = "observedPaths" in instructionSources;
+  const sources = (observed ? instructionSources.observedPaths : instructionSources).map(
+    instructionPathKey,
+  );
+  const index = sources.lastIndexOf(instructionPathKey(target));
+  if (index >= 0) {
+    if (
+      observed &&
+      instructionSources.workspaceHashes &&
+      params.nativeModelContext?.agentsMd?.text &&
+      instructionSources.workspaceHashes.get(instructionPathKey(filePath)) !== sha256Text(content)
+    ) {
+      return "unlisted";
+    }
+    if (index !== sources.length - 1) {
+      return "earlier";
+    }
+    return observed ? "observed" : index === 0 ? "only" : "last";
+  }
+  const override = target.replace(/AGENTS\.md$/iu, "AGENTS.override.md");
+  return sources.includes(instructionPathKey(override)) ? "overridden" : "unlisted";
+}
+
+function matchesFinalInstruction(
+  source: ReturnType<typeof matchInstructionSource>,
+  recorded: string,
+  content: string,
+) {
+  if (recorded === content) {
+    if (source === "only" || source === "last") {
+      return source === "only";
+    }
+  } else if (!recorded.endsWith(`\n\n${content}`)) {
+    return false;
+  }
+  for (let i = content.indexOf("\n\n"); i >= 0; i = content.indexOf("\n\n", i + 1)) {
+    if (content.startsWith(content.slice(i + 2))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function buildCodexBootstrapInjectionStats(
   params: Parameters<typeof buildCodexSystemPromptReport>[0],
 ): CodexSystemPromptReport["injectedWorkspaceFiles"] {
@@ -316,18 +405,32 @@ function buildCodexBootstrapInjectionStats(
       injected === undefined &&
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
+      const source = matchInstructionSource(params, pathValue, file.content ?? "");
+      const overridden = source === "overridden";
       const nativeText = params.nativeModelContext?.agentsMd?.text;
-      if (nativeText === null || (nativeText && content && nativeText.includes(content))) {
-        const injectedChars = nativeText ? rawChars : 0;
-        return {
+      const recorded = nativeText?.trimEnd();
+      const complete = source === "earlier" ? `${file.content ?? ""}\n\n` : content;
+      const confirmed =
+        source !== "unlisted" &&
+        recorded &&
+        content &&
+        (source === "earlier"
+          ? recorded.startsWith(complete) || recorded.includes(`\n\n${complete}`)
+          : matchesFinalInstruction(source, recorded, content));
+      if (overridden || nativeText === null || confirmed) {
+        const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,
           path: pathValue,
           origin: file.origin,
           missing: false,
           rawChars,
-          injectedChars,
+          injectedChars: overridden || !nativeText ? 0 : rawChars,
           truncated: false,
         };
+        if (overridden) {
+          entry.injectionStatus = "overridden";
+        }
+        return entry;
       }
       return {
         name: displayName,

@@ -1737,7 +1737,11 @@ Usage:
   scripts/pr merge-verify <PR>
   scripts/pr merge-run <PR> [--retain-resources] [--auto-merge] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
     OPENCLAW_PR_MERGE_METHOD=merge|rebase preserves the PR commit series.
-    --retain-resources requires ordinary immediate squash and verified head-branch retention protection.
+    For a fork PR, default routes verify the exact fork branch/SHA and require the fork to disable
+    auto-delete or enforce deletion protection. Only eligible local resources are cleaned up.
+    --retain-resources keeps the remote branch, native checkout, local PR refs, and workflow binding.
+    It requires ordinary immediate exact-head squash. Only this mode accepts a verified read-only
+    fork merge writer when the setting is omitted, and only with synchronous GraphQL dispatch.
     --auto-merge selects pinned immediate squash for CLEAN, auto for BEHIND/BLOCKED (MERGEABLE only).
     OPENCLAW_PR_GATES_REMOTE=github prepare-run defers required CI to this auto-merge handoff.
     OPENCLAW_PR_AUTO_MERGE=1 is equivalent.
@@ -1757,10 +1761,11 @@ Usage:
     a replacement repairing the same scope; new scope or another method needs authorization. Never rebases automatically.
     Ordinary recovery keeps prior evidence and requires the same method with immediate non-admin admission.
     Paired admin flags permit an explicitly selected head after confirmed auto cancellation, including the retained SHA.
-    They also permit same-head recovery without --replacement-head for the complete known prior-CI REST base-modified HTTP 405 rejection.
+    They also permit same-head recovery for a native fork refusal recorded before dispatch, or the known prior-CI REST base-modified HTTP 405 rejection.
     This reruns current admin admission and retains the original captures; other admin failures remain fenced.
     --current-workflow explicitly selects current official main for cancelled-auto replacement,
-    same-head qualified HTTP 405 admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    qualified same-head admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    Fork admin admission and recovery must be completable by that binding without deleting the contributor branch.
     --replacement-head <SHA> --auto-merge retires an unaccepted prior-CI REST admin intent fenced by a different
     exact current head, then requests ordinary current-head auto-merge. It requires exact-head github_pending
     preparation and all normal required-check gates; it never reuses prior admin evidence.
@@ -1772,7 +1777,10 @@ Usage:
     --merged-head <SHA> records the receipt of an accepted auto request that GitHub merged on a pushed descendant
     head after inspecting the PR timeline. It requires the exact authoritative merged head and never dispatches.
   scripts/pr merge-complete <PR> <OUTCOME_OID> --confirmed-operator-completion
-    Finish a verified merge receipt after cleanup; never dispatches a merge or deletes resources.
+    Finish a verified cleanup or retention receipt; never dispatches a merge or deletes resources.
+    Cleanup never requires a contributor fork branch to be absent.
+    Once a merge using the read-only writer proof is confirmed, another authorized operator can verify
+    the retained fork branch/SHA and local resources and reconcile the existing marker without reposting.
     Posts a first completion comment only from merged; uncertain comment attempts are lookup-only.
 
   --dev-wrapper permits a mismatched local wrapper only for subcommands

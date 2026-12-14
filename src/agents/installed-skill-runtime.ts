@@ -117,7 +117,8 @@ export function prepareInstalledSkillCatalog(params: {
         instructionDelivery: params.instructionDelivery,
         pluginId: skill.pluginId,
         clawhubLink:
-          skill.source === "openclaw-workspace" || skill.source === "openclaw-managed"
+          resourceRoot &&
+          (skill.source === "openclaw-workspace" || skill.source === "openclaw-managed")
             ? async () => {
                 const { resolveClawHubSkillStatusLinkSync } =
                   await import("../skills/lifecycle/clawhub-status.js");

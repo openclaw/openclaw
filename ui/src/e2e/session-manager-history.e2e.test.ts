@@ -98,6 +98,7 @@ suite.define(() =>
         scope: {
           agentId: "main",
           excludeDock: true,
+          excludeSubagents: true,
           includeGlobal: true,
           includeUnknown: false,
           configuredAgentsOnly: true,

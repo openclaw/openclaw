@@ -939,7 +939,10 @@ A run limited to a tool allowlist gets the installed skills when the list names
 `read` or `skills_read`. Naming only `skills_read` lets the run open skills and
 the files in their folders without the general `read` tool.
 
-Scheduled Scribes can restrict reads to approved sources. Older Gateways
+Scheduled Scribes and independent Automation copies can restrict reads to
+approved sources. Copy keeps the complete source and exact-tool restrictions
+under a new Automation admission without changing the original Scribe. A Scribe
+without its saved source approval must be set up again before copying. Older Gateways
 reject new approvals. Stored jobs with these restrictions use the
 `readerAgentTurn` payload kind so older versions quarantine them. Back up
 before downgrading. Restore the backup on a compatible version to recover

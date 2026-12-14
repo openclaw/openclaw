@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { CronStoredJob } from "../cron/types.js";
 import type { PluginToolMcpMeta } from "../plugins/tool-metadata.js";
 
@@ -41,7 +42,8 @@ export function scheduledKnowledgeScribeBindings(
 ) {
   if (
     job?.payload.kind === "agentTurn" &&
-    job.declarationKey?.startsWith("knowledge:scribe:knowledge:")
+    (job.payload.scribeReaders !== undefined ||
+      job.declarationKey?.startsWith("knowledge:scribe:knowledge:"))
   ) {
     return { scribeReaders: job.payload.scribeReaders ?? { skills: [] } };
   }
@@ -50,13 +52,37 @@ export function scheduledKnowledgeScribeBindings(
     : undefined;
 }
 
-export function scribeMcpToolAllowed(readers: unknown, mcp: PluginToolMcpMeta | undefined) {
+export function scribeMcpSourceAllowed(readers: unknown, ownerPluginId: string | undefined) {
   return (
     readers === undefined ||
     (isRecord(readers) &&
       typeof readers.pluginId === "string" &&
-      mcp?.ownerPluginId === readers.pluginId &&
-      mcp.operation === "tool" &&
+      ownerPluginId === readers.pluginId)
+  );
+}
+
+export function restrictScribeMcpToolOverrides(
+  readers: unknown,
+  configured: { mcpServers: Record<string, unknown>; pluginIdsByServer?: Record<string, string> },
+  overrides?: SessionToolOverrides,
+): SessionToolOverrides | undefined {
+  if (readers === undefined) {
+    return overrides;
+  }
+  const mcpServers = { ...overrides?.mcpServers };
+  for (const name of Object.keys(configured.mcpServers)) {
+    if (!scribeMcpSourceAllowed(readers, configured.pluginIdsByServer?.[name])) {
+      mcpServers[name] = false;
+    }
+  }
+  return { ...overrides, mcpServers };
+}
+
+export function scribeMcpToolAllowed(readers: unknown, mcp: PluginToolMcpMeta | undefined) {
+  return (
+    readers === undefined ||
+    (scribeMcpSourceAllowed(readers, mcp?.ownerPluginId) &&
+      mcp?.operation === "tool" &&
       mcp.codexApproval?.annotations?.readOnlyHint === true)
   );
 }

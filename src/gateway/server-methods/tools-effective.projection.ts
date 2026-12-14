@@ -39,11 +39,7 @@ export function projectSessionToolPreview(
           ...(tool.pluginId ? { pluginId: tool.pluginId } : {}),
           ...(tool.channelId ? { channelId: tool.channelId } : {}),
           ...(tool.source === "mcp"
-            ? {
-                mcpServer: tool.mcpServer,
-                mcpToolName: tool.mcpToolName,
-                ...(tool.mcpReadOnly ? { mcpReadOnly: true as const } : {}),
-              }
+            ? { mcpServer: tool.mcpServer, mcpToolName: tool.mcpToolName }
             : {}),
           ...(tool.deniedBySession ? { deniedBySession: true as const } : {}),
         };

@@ -9,6 +9,7 @@ import { isRecord } from "./bundle-mcp-adapter.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { scribeMcpToolAllowed } from "./knowledge-scribe-scope.js";
 
 function buildPolicyProjectionTools(catalog: McpToolCatalog) {
   const callableTools = buildBundleMcpToolsFromCatalog({ catalog }).filter(
@@ -46,6 +47,7 @@ export async function prepareNativeMcpPolicy(params: {
   workspaceDir: string;
   capabilityProfile: ResolvedConversationCapabilityProfile;
   runtimeToolsAllow?: ToolGrant;
+  toolBindings?: Readonly<Record<string, unknown>>;
   warn: (message: string) => void;
 }): Promise<PreparedNativeMcpPolicy> {
   params.runtime.markUsed();
@@ -78,6 +80,7 @@ export async function prepareNativeMcpPolicy(params: {
     const allowed =
       !mcp.excludedFromOpenClawCatalog &&
       !mcp.deniedBySession &&
+      scribeMcpToolAllowed(params.toolBindings?.scribeReaders, mcp) &&
       effectiveAllowedNames.has(tool.name);
     (allowed ? server.allowedTools : server.deniedTools).push(mcp.toolName);
   }

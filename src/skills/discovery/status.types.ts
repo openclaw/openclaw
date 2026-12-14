@@ -10,8 +10,6 @@ export type SkillInstallOption = {
 };
 
 export type SkillStatusEntry = {
-  fileHost?: "gateway" | "workspace";
-  pluginId?: string;
   name: string;
   description: string;
   source: string;
@@ -41,7 +39,6 @@ export type SkillStatusEntry = {
 };
 
 export type SkillStatusReport = {
-  clawhubInventoryComplete?: boolean;
   workspaceDir: string;
   managedSkillsDir: string;
   agentId?: string;
@@ -50,7 +47,6 @@ export type SkillStatusReport = {
 };
 
 export type WorkspaceSkillStatusFacts = {
-  clawhubInventoryComplete?: boolean;
   workspaceDir: string;
   managedSkillsDir: string;
   files: Array<{

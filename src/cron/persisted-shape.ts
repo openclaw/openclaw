@@ -17,13 +17,11 @@ import { decodeCronStreamOperatorSource } from "./stream-operator-source.js";
 import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronJobState } from "./types.js";
 
-export function validScribeReaderGrant(declarationKey: unknown, payload: Record<string, unknown>) {
+export function validScribeReaderGrant(payload: Record<string, unknown>) {
   if (payload.scribeReaders === undefined) {
     return payload.kind !== "readerAgentTurn";
   }
   return (
-    typeof declarationKey === "string" &&
-    declarationKey.startsWith("knowledge:scribe:knowledge:") &&
     (payload.kind === "agentTurn" || payload.kind === "readerAgentTurn") &&
     isRecord(payload.scribeReaders) &&
     payload.toolsAllowExact === true &&
@@ -277,7 +275,7 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  if (!validScribeReaderGrant(candidate.declarationKey, payloadRecord)) {
+  if (!validScribeReaderGrant(payloadRecord)) {
     return "invalid-payload";
   }
   if (storedKind === "exactAgentTurn" && payloadRecord.toolsAllowExact !== true) {
