@@ -137,6 +137,52 @@ function discoveryParams(root: string) {
   };
 }
 
+it.skipIf(process.platform === "win32").each([false, true])(
+  "applies ignored names to directories, not supported files (symlink=%s)",
+  (linked) => {
+    const root = tempDirs.make("openclaw-ignored-directory-");
+    const directory = path.join(root, "modules");
+    fs.mkdirSync(directory);
+    const source = path.join(directory, "metrics.disabled.js");
+    if (linked) {
+      fs.writeFileSync(path.join(directory, "target.js"), "throw new Error('must not execute')");
+      fs.symlinkSync("target.js", source);
+    } else {
+      fs.writeFileSync(source, "throw new Error('must not execute')");
+    }
+    const ignored = path.join(directory, "old.disabled");
+    fs.mkdirSync(ignored);
+    fs.writeFileSync(path.join(ignored, "index.js"), "throw new Error('ignored module')");
+    fs.symlinkSync("old.disabled", path.join(directory, "alias.disabled"));
+    const result = discoverConfiguredPluginLoadPaths({ loadPaths: [directory] });
+    expect(result.candidates).toContainEqual(expect.objectContaining({ source }));
+    expect(
+      result.candidates.every((candidate) => candidate.rootDir === fs.realpathSync(directory)),
+    ).toBe(true);
+    expect(result.diagnostics).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps failed link probes strict even when their names resemble ignored directories",
+  () => {
+    const root = tempDirs.make("openclaw-ignored-probe-");
+    const loop = path.join(root, "loop.disabled.js");
+    const missing = path.join(root, "missing.disabled.js");
+    fs.symlinkSync(path.basename(loop), loop);
+    fs.symlinkSync("absent.js", missing);
+    const result = discoverConfiguredPluginLoadPaths({ loadPaths: [root] });
+    expect(result.candidates).toEqual([]);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        code: "configured-plugin-path-inspection-failed",
+        source: loop,
+        errorCode: "ELOOP",
+      }),
+    ]);
+  },
+);
+
 it.each(["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP", "EIO"])(
   "preserves shared directory inspection outcome %s through the registry",
   (code) => {

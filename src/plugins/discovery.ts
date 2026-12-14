@@ -522,7 +522,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       params.rootRealPath,
     );
     if (!manifest.ok) {
-      if (manifest.diagnosticCode) {
+      // Ordinary backup validates declarations only for registry-admitted candidates.
+      // Retention still reports them when a missing runtime prevents admission.
+      if (
+        manifest.diagnosticCode &&
+        (manifest.diagnosticCode !== "backup-resource-declaration-invalid" ||
+          getPluginCache().discoveryPermissionPolicy === "preserve")
+      ) {
         diagnostics.push({
           level: "error",
           code: manifest.diagnosticCode,
@@ -852,9 +858,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
 
     for (const entry of entries) {
       const fullPath = path.join(params.dir, entry.name);
-      if (entry.isSymbolicLink() && shouldIgnoreScannedDirectory(entry.name)) {
-        continue;
-      }
       let type;
       try {
         type = entry.isSymbolicLink() ? pluginCacheStatSync(fullPath, true) : entry;

@@ -149,6 +149,44 @@ describe("plugin manifest backup resources", () => {
     ).toEqual([{ pluginId: fixture.id, ...resource() }]);
   });
 
+  it.each([false, true])(
+    "keeps ordinary malformed-resource diagnostics candidate-scoped (runtime=%s)",
+    (runtimePresent) => {
+      const fixture = createPluginFixture([resource({ relativePath: "../invalid" })]);
+      fs.writeFileSync(
+        path.join(fixture.pluginRoot, "package.json"),
+        JSON.stringify({
+          name: fixture.id,
+          openclaw: { extensions: ["./index.ts"], runtimeExtensions: ["./runtime.js"] },
+        }),
+      );
+      if (runtimePresent) {
+        fs.writeFileSync(
+          path.join(fixture.pluginRoot, "runtime.js"),
+          "throw new Error('must not execute')",
+        );
+      }
+      const ordinary = () => fixture.inventory({ enabled: true });
+      if (runtimePresent) {
+        expect(ordinary).toThrow("invalid plugin manifest backupResources");
+      } else {
+        expect(ordinary()).toEqual({ pluginRoots: [], resources: [] });
+      }
+      const retained = resolveRetainedPluginResources({
+        config: { plugins: { enabled: true, load: { paths: [fixture.pluginRoot] } } },
+        env: fixture.env,
+        stateDir: fixture.stateDir,
+      });
+      expect(retained.resources).toEqual([]);
+      expect(retained.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: "backup-resource-declaration-invalid",
+          pluginId: fixture.id,
+        }),
+      );
+    },
+  );
+
   const invalidPaths = (
     [
       ["an absolute POSIX path", "/outside"],
