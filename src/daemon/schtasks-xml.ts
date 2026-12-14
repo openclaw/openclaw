@@ -59,7 +59,7 @@ export function buildScheduledTaskXml(params: {
       <Interval>PT1M</Interval>
       <Count>3</Count>
     </RestartOnFailure>
-    <Priority>7</Priority>
+    <Priority>4</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec>

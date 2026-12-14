@@ -76,6 +76,17 @@ it.each(["omitted", "disabled-task", "disabled-trigger", "native-defaults", "mis
   },
 );
 
+it.each(["explicit", "omitted by Windows"])(
+  "reports a task at the released priority 7 as outdated: %s",
+  async (kind) => {
+    const f = await fixture("win32");
+    const released = taskXml(f).replace("<Priority>4</Priority>", "<Priority>7</Priority>");
+    const result = await auditXml(f, kind === "explicit" ? released : omitDefaults(released));
+    expectOnlyDrift(result, { kind: "outdated", key: "Settings.Priority" });
+    expect(result.definitionDrift?.[0]).toMatchObject({ expected: "4" });
+  },
+);
+
 it("recognizes task autostart suspended for maintenance", async () => {
   const f = await fixture("win32");
   f.setTask(taskXml(f).replace(/(<Settings>[\s\S]*?<Enabled>)true/u, "$1false"));
