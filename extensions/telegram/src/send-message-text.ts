@@ -162,7 +162,11 @@ export function createTelegramTextSender(config: {
       }
     };
 
+    const captionPages = options.mediaProgress
+      ? new Array<{ length: number; accepted: boolean }>()
+      : undefined;
     const record = async (params: Omit<PendingChunk, "reportChatId">) => {
+      captionPages?.push({ length: params.plainText.length, accepted: true });
       const { messageId } = params;
       if (sender.parts.length === start + 1) {
         await options.beforeFirstAccepted?.();
@@ -198,11 +202,10 @@ export function createTelegramTextSender(config: {
       return receipt ? { receipt } : {};
     };
 
-    let firstRejected: number | undefined;
     const tracking = {
       invalidate: () => opts.promptContextProjectionPlan?.cursor.invalidate(),
-      onRejected: (error: unknown) => {
-        firstRejected ??= sender.parts.length;
+      onRejected: (error: unknown, plainText: string) => {
+        captionPages?.push({ length: plainText.length, accepted: false });
         logVerbose(
           `telegram ${context} text chunk rejected; continuing: ${formatErrorMessage(error)}`,
         );
@@ -281,12 +284,10 @@ export function createTelegramTextSender(config: {
       }
       if (
         options.mediaProgress &&
-        firstRejected !== undefined &&
-        firstRejected < sender.parts.length
+        captionPages?.some((page) => !page.accepted) &&
+        pages.map((page) => page.plainText).join("") === rawText
       ) {
-        options.mediaProgress.captionGapStart = sender.parts
-          .slice(start, firstRejected)
-          .reduce((length, part) => length + part.plainText.length, 0);
+        options.mediaProgress.captionPages = captionPages;
       }
       return sender.fail(error, start, partialDeliveryResult());
     }

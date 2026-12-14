@@ -76,7 +76,7 @@ type AcceptOptions = {
 };
 type Tracking = {
   invalidate: () => void;
-  onRejected: (error: unknown) => void;
+  onRejected: (error: unknown, plainText: string) => void;
   onSilentSkip?: (error: unknown) => void;
   partialDeliveryResult?: () => PartialDeliveryResult;
 };
@@ -180,7 +180,7 @@ export function createTelegramPreparedSender(config: {
     const start = parts.length;
     let firstRejectedError: unknown;
     let firstSilentSkipError: unknown;
-    const reject = (error: unknown) => {
+    const reject = (error: unknown, plainText: string) => {
       if (isTelegramEmptyContentError(error)) {
         firstSilentSkipError ??= error;
         params.tracking.onSilentSkip?.(error);
@@ -191,7 +191,7 @@ export function createTelegramPreparedSender(config: {
       }
       firstRejectedError ??= error;
       params.tracking.invalidate();
-      params.tracking.onRejected(error);
+      params.tracking.onRejected(error, plainText);
     };
     let acceptedPages = 0;
     for (const [index, page] of params.pages.entries()) {
@@ -200,7 +200,7 @@ export function createTelegramPreparedSender(config: {
         await config.beforeSend?.();
         prepared = params.preparePage(index, acceptedPages);
       } catch (error) {
-        reject(error);
+        reject(error, page.plainText);
         continue;
       }
       const sendPlainOrHtml = async (
@@ -232,7 +232,7 @@ export function createTelegramPreparedSender(config: {
           if (!fallback || !params.drainFallback) {
             throw error;
           }
-          reject(error);
+          reject(error, text);
           return undefined;
         }
       };
@@ -272,7 +272,7 @@ export function createTelegramPreparedSender(config: {
           try {
             next = await iterator.next();
           } catch (error) {
-            reject(error);
+            reject(error, page.plainText);
             break;
           }
           if (next.done) {

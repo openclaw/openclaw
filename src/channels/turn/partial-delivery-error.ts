@@ -13,7 +13,7 @@ type ChannelPartialDeliveryEnvelope = {
       accepted: number;
       attempted: number;
       replaced?: number;
-      captionGapStart?: number;
+      captionPages?: readonly { length: number; accepted: boolean }[];
     };
   };
 };

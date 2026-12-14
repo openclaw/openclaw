@@ -816,12 +816,15 @@ describe("Telegram send recovery conformance over HTTP", () => {
       rejections.push("", "Bad Request: RICH_MESSAGE_CONTENT_REQUIRED");
     }
     const pages = ["a".repeat(4000), "b".repeat(4000), "c".repeat(4000)];
+    if (rich) {
+      pages.push("d".repeat(4000));
+    }
     const text = pages.join("");
     const original = bot.api.sendMessage.bind(bot.api);
     const attempts: string[] = [];
     vi.spyOn(bot.api, "sendMessage").mockImplementation(async (...args) => {
       attempts.push(args[1]);
-      if (attempts.length === 2) {
+      if (attempts.length === 2 || attempts.length === 4) {
         throw new PlatformMessageNotDispatchedError("middle page refused", { cause: undefined });
       }
       return original(...args);
@@ -839,7 +842,14 @@ describe("Telegram send recovery conformance over HTTP", () => {
       deliveryResult: {
         visibleReplySent: true,
         content: pages[0]! + pages[2]!,
-        mediaProgress: { accepted: 1, attempted: 1, captionGapStart: 4000 },
+        mediaProgress: {
+          accepted: 1,
+          attempted: 1,
+          captionPages: pages.map((page, index) => ({
+            length: page.length,
+            accepted: index % 2 === 0,
+          })),
+        },
       },
     });
   });

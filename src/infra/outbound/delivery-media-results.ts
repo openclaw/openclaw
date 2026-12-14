@@ -18,7 +18,7 @@ export type RoutedDeliveryEvidence = {
   caption?: "missing" | "rejected";
   captionPages?: readonly (DeliveryPlacementEvidence | "unknown")[];
   captionRemainder?: string;
-  captionGapStart?: number;
+  captionPlan?: { text: string; accepted: boolean }[];
   embeddedCaption?: { prefix: string; rest: string; pages?: string[] };
 };
 
