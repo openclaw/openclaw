@@ -190,8 +190,6 @@ export function registerControlUiMobileReconnectSuite(): void {
         }
       };
 
-      // iPhone and Android normal stored-token reconnects use auth.token; Watch/direct
-      // and trusted retry paths use auth.deviceToken. Keep both mobile contracts covered.
       await reconnectRoles("normal stored-token fallback", "token");
       await reconnectRoles("explicit device-token path", "deviceToken");
 

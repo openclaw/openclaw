@@ -1,4 +1,3 @@
-// Defines gateway lifecycle ownership shared by service, restart, and update paths.
 import { isDefaultInstallIdentity, resolveNativeServiceProfileConflict } from "../config/paths.js";
 import { resolveGatewayNativeServiceIdentityConflict } from "../daemon/constants.js";
 
@@ -11,7 +10,6 @@ export function isGatewayExternallySupervised(env: NodeJS.ProcessEnv = process.e
   return env[GATEWAY_SUPERVISOR_MODE_ENV]?.trim().toLowerCase() === "external";
 }
 
-/** A declared external supervisor or Kubernetes owns stop and replacement decisions. */
 export function resolveGatewayPlatformSupervisor(
   env: NodeJS.ProcessEnv = process.env,
 ): "external" | "kubernetes" | undefined {

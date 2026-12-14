@@ -1,14 +1,3 @@
-/**
- * Portable bundle + real node supervisor, child, Gateway admission, turn, transcript and inference RPC.
- * Build each revision with scripts/perf/worker-launch-build.ts, then interleave five samples per root:
- * OPENCLAW_VITEST_RUNTIME=node OPENCLAW_WORKER_LAUNCH_BENCH_ROOT=/absolute/proof/root \
- * pnpm test src/worker/worker-launch.perf.test.ts --maxWorkers=1
- * Each root contains <label>/bundles/<64 a's>/worker.mjs. Run the installer's explicit prewarm first;
- * measured children are fresh with a populated compile cache. No provider credentials are used.
- * Initialize the node journal before timing, as the enrolled node host does during startup.
- * Accept lower median and p95 launch-to-fetch with exactly one provider request and completed turn.
- * Loopback TCP excludes the live TLS/network envelope; descriptor preparation excludes queued Gateway work.
- */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, readFile } from "node:fs/promises";

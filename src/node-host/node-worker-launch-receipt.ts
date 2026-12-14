@@ -164,8 +164,6 @@ export function nodeWorkerLaunchReceiptFromRow(row: NodeWorkerLaunchRow) {
         ? null
         : { pid: row.worker_pid, startTime: row.worker_start_time },
     workerCleanupMode:
-      // Windows never used POSIX anchors. This combination records native Job custody
-      // without changing old Windows process-group or POSIX anchor receipts.
       cleanupMode === "owned-anchor" && row.boot_id?.startsWith("win32:")
         ? ("windows-job" as const)
         : row.scope_kind === "linux-subreaper"

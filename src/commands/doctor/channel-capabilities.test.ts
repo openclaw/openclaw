@@ -1,4 +1,3 @@
-// Doctor channel capability tests cover channel capability inspection and diagnostics.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { collectChannelDmPolicyDependencyWarnings } from "../../config/validation-channel-rules.js";
 import {

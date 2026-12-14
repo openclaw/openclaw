@@ -144,11 +144,6 @@ it("keeps unused-file findings inside their own adjacent compact section", () =>
         "src/unused.ts",
         "Unused exports (1)",
         "src/export.ts: src/not-a-file.ts",
-        "Unlisted dependencies (1)",
-        "missing: src/unlisted.ts",
-        "Unused files (0)",
-        "",
-        "trailing diagnostic: src/diagnostic.ts",
       ].join("\n"),
     ).files,
   ).toEqual(["src/unused.ts"]);

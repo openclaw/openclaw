@@ -1,4 +1,3 @@
-// Full-suite Vitest shard definitions used by test-projects and CI planning.
 import { agentVitestProjectConfigs } from "./vitest.agents-paths.mjs";
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";

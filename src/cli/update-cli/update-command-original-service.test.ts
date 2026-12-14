@@ -51,7 +51,7 @@ import type { PreManagedServiceStop } from "./update-command-service-context-typ
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-maintenance.js";
 import { createWindowsTaskAutoStartRecovery } from "./update-command-windows-task.js";
 
-const pid = vi.hoisted(() => Number.MAX_SAFE_INTEGER); // Cannot collide with native PIDs.
+const pid = vi.hoisted(() => Number.MAX_SAFE_INTEGER);
 const mocks = vi.hoisted(() => ({
   state: vi.fn<() => Promise<GatewayServiceState>>(),
   stop: vi.fn(),
@@ -222,7 +222,6 @@ beforeEach(async () => {
   vi.spyOn(stateMetadata, "readUpdateStateDatabaseSizes").mockImplementation((files, { signal }) =>
     stateMetadata.readUpdateStateDatabaseSizesInProcess(files, signal),
   );
-  // Service selection must not change the runtime of real schema and state workers.
   serviceNodeRunner = getNodeRuntimeFixture().execPath;
   state = await createOpenClawTestState({
     label: "original-service",
@@ -257,7 +256,6 @@ beforeEach(async () => {
       buildId: root === rootA ? "build-A" : "build-B",
     });
   }
-  // The selected runner must execute with its original dynamic-library search paths.
   if (process.platform === "win32") {
     await fs.copyFile(serviceNodeRunner, state.path("selected-B-node"));
   } else {
@@ -351,14 +349,11 @@ beforeEach(async () => {
       "Split-root recovery must use the native restart; override for transport tests.",
     );
   });
-  // Seed through the sync storage owner; this fixture does not exercise session writer startup.
   replaceSessionEntrySync(
     { agentId: "main", sessionKey: "agent:main:before", env: state.env },
     { sessionId: "before", updatedAt: 1 },
   );
   await closeOpenClawAgentDatabasesAsync();
-  // This threaded fixture has no installed plugins or shared-state broker.
-  // Prepare its unchanged install inventory through the real metadata owner.
   expect(loadInstalledPluginIndexInstallRecordsSync({ env: state.env })).toEqual({});
   expect((await migrateDaemonRuntimePins(state.env)).warnings).toEqual([]);
 });
@@ -479,7 +474,6 @@ it.for([
     });
     if (scenario === "readiness-failed" || scenario === "windows-autostart-health-failed") {
       mocks.health.mockImplementation(async ({ expectedVersion, expectedBuildId }) => ({
-        // Keep the admission observation healthy; fail only the post-stop recovery.
         ...healthObservation(expectedVersion, expectedBuildId, !stopped),
         staleGatewayPids: [],
         portUsage: { status: "free", port: 18789, listeners: [], hints: [] },
@@ -493,7 +487,6 @@ it.for([
     });
     let final: unknown;
     const work = withOriginalRun(run, async (opts, fence) => {
-      // A must not use the separately selected B runner.
       execution = await executePackageUpdate(
         opts,
         scenario !== "no-restart",
@@ -611,7 +604,6 @@ it.for([
     expect(await readConfig()).toEqual(configBefore);
     expect(execution).not.toHaveProperty("updateRecoveryBackup");
     if (scenario === "schema-newer") {
-      // Do not reopen the newer schema using this runtime to make an assertion.
       expect(await fs.readFile(resolveOpenClawStateSqlitePath(state.env))).toEqual(
         newerSharedBytes,
       );
@@ -660,7 +652,6 @@ it("refuses B ledger admission independently from compatible service A state", a
     db.close();
     const parentBytes = await fs.readFile(resolveOpenClawStateSqlitePath(parentEnv));
     const compensation = rollbackOriginal(opts, original, false);
-    // Main's existing admission checks A and B before selecting compensation.
     await expect(compensation).resolves.toMatchObject({
       rolledBack: false,
       pendingRecoveryReason: expect.any(String),
@@ -671,7 +662,6 @@ it("refuses B ledger admission independently from compatible service A state", a
   expect(mocks.restart).not.toHaveBeenCalled();
 });
 
-// Component regression: an unavailable A certificate must stop preparation, not A.
 it.each([
   "missing-node",
   "missing-env",

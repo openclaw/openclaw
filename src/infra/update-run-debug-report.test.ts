@@ -4,7 +4,6 @@ import { createUpdateRunRecordFixture } from "./update-run-record.test-support.j
 
 const HOME = "/Users/alice";
 const runId = "6631ecee-adbf-41e8-a0e3-1b88b28b0a59";
-// Assembled at runtime so secret scanners do not flag the planted fixture values.
 const PASSWORD = ["hun", "ter2"].join("");
 const TOKEN = ["gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789"].join("");
 
@@ -53,7 +52,6 @@ describe("buildUpdateRunDebugReport", () => {
         ].join("\n"),
       },
       { step: "staging-ok", status: "completed", stderrTail: "not a failed step: kept out" },
-      // The release updater saves its failed command's output as the outcome step's detail.
       {
         step: "outcome",
         status: "failed",
@@ -71,7 +69,6 @@ describe("buildUpdateRunDebugReport", () => {
     expect(report).toContain("~/.npm/_logs/debug.log");
     expect(report).toContain("https://registry.npmjs.org/openclaw");
     expect(report).toContain("E404");
-    // Clock times are not addresses and stay readable.
     expect(report).toContain("at 10:43:22");
     for (const secret of [
       HOME,
@@ -89,7 +86,6 @@ describe("buildUpdateRunDebugReport", () => {
   it("masks a private host whose URL scheme falls before the 2 KB stderr cut", () => {
     const url = "https://build-cache.corp.internal/openclaw.tgz";
     const hostAndPath = url.slice("https://".length);
-    // The cut keeps exactly the host, the path and what follows: the scheme is cut off.
     const after = ` ${"z".repeat(2048 - hostAndPath.length - 1)}`;
     const report = build([
       {

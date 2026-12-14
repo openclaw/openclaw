@@ -14,7 +14,6 @@ import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Like the SQLite projection: the leaf or an active ancestor; `null` only when empty. */
 function readActivePathFacts(
   window: SessionActorMemoryWindow,
   entryId: string | null,
@@ -28,7 +27,6 @@ function readActivePathFacts(
   };
 }
 
-/** Current logical authority is separate from the selected, possibly historical transcript. */
 export function readSessionActorMemoryAnchors(
   window: SessionActorMemoryWindow,
   scope: { agentId: string; path: string; currentEntry: InternalSessionEntry | undefined },
@@ -92,7 +90,6 @@ export function readSessionActorMemoryAnchors(
     }
     assertSessionActorMemoryAnchor(window, scope, context.through);
   }
-  // Exact replay buys a new model turn; ordinary snapshots consume their selected prefix.
   if (replay && context && !context.admission && !context.through) {
     const version = window.hot.transcript.version;
     if (

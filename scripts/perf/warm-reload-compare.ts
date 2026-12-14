@@ -61,7 +61,6 @@ async function runBuildCommand(command: string, args: string[], cwd: string, sig
   }
 }
 
-/** Existing UI/full-dist directory, or one pinned ref built in an owned detached checkout. */
 export async function prepareWarmReloadBuild(
   input: string,
   options: { directory: string; label: string; signal?: AbortSignal },
@@ -125,8 +124,6 @@ export async function prepareWarmReloadBuild(
       cleanup,
     };
   } catch (error) {
-    // A failed build can still own detached children. Main has no returned handle
-    // yet, so this producer must preserve the checkout and original failure.
     if (hasUnjoinedWork(error)) {
       failManagedCleanup();
     } else {
@@ -276,7 +273,6 @@ async function comparisonSheets(base: ComparisonRun, candidate: ComparisonRun, d
   return files;
 }
 
-/** Summarize matching warm samples; DOM candidates are never substituted for audited paint. */
 export async function createWarmReloadComparison(results: ComparisonResult[], directory: string) {
   if (results.some((result) => result.arm !== "base" && result.arm !== "candidate")) {
     throw new Error("Comparison accepts only base and candidate arms");

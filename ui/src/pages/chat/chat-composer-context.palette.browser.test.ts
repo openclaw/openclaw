@@ -48,7 +48,6 @@ describe("mounted context usage palette", () => {
       container.append(probe);
       const dangerPercent = Math.min(Math.max((percent - 85) / 10, 0), 1) * 100;
       probe.style.color = "color-mix(in srgb, var(--warn), var(--danger) " + dangerPercent + "%)";
-      // Dark, light, and imported OKLCH tokens change with no template rerender.
       for (const [warn, danger] of [
         ["#fbbf24", "#f87171"],
         ["oklch(0.75 0.15 80)", "oklch(0.78 0.16 310)"],

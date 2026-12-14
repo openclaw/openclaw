@@ -220,7 +220,6 @@ it("keeps restored indexed packages usable under a fresh owner after marker comp
   expect(markerPaths.map((marker) => fs.existsSync(marker))).toEqual([false, true]);
   expect(fs.readFileSync(state.configPath, "utf8")).toBe(configBefore);
 
-  // Continuation needs fresh ownership and metadata, not saved compensation snapshots.
   await withPluginLifecycleLease({ env: state.env }, async (lease) => {
     const freshRecords = await loadInstalledPluginIndexInstallRecords({ env: state.env });
     expect(freshRecords).toEqual(records);
@@ -285,7 +284,6 @@ it("retains an initiating-owner read failure across install error normalization"
   const refusal = new Error("initiating-owner store read failed");
   let checks = 0;
   vi.spyOn(pluginUpdates, "updateNpmInstalledPlugins").mockImplementationOnce(async (params) => {
-    // Use the update error boundary without launching a package child.
     vi.spyOn(pluginInstaller, "installPluginFromNpmSpec").mockImplementationOnce(async () => {
       await Promise.resolve();
       await params.beforePersistentEffect?.();
@@ -365,7 +363,6 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
     await runPostCorePluginConvergence({
       ...params,
       beforePersistentEffect: () => {
-        // Observe the submission turn; no lease, filesystem result or clock is mocked.
         inAdmissionTurn = true;
         queueMicrotask(() => {
           inAdmissionTurn = false;

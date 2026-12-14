@@ -27,7 +27,6 @@ export function findPluginConfigEntry(
   return undefined;
 }
 
-/** Resolves whether workspace plugin config allows one plugin manifest record. */
 export function isWorkspacePluginAllowedByConfig(params: {
   config: OpenClawConfig | undefined;
   isImplicitlyAllowed?: (pluginId: string) => boolean;

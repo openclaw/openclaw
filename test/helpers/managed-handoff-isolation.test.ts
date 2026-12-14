@@ -159,7 +159,6 @@ it.each([
     const root = temporary.make("openclaw-handoff-unavailable-identity-");
     const binding = phase === "validate" ? createManagedHandoffTestBinding(root) : undefined;
     const original = fs.lstatSync;
-    // Inject only the unavailable OS identity; keep actual directory and alias checks.
     vi.stubGlobal("process", { ...process, platform: "win32" });
     vi.spyOn(fs, "lstatSync").mockImplementation(((...args: Parameters<typeof original>) => {
       const stat = original(...args);

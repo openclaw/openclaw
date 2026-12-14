@@ -159,8 +159,6 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
     if (attachments.length) {
       entries.push(menuDivider("attachment-divider"));
     }
-    // Capabilities can arrive mid-click. Grow their scroll region above the
-    // attachment controls so those controls stay at the menu's anchored edge.
     return [
       { kind: "group", id: "root-list", class: "chat-plugin-menu-scroll", items: entries },
       ...attachments,
@@ -224,7 +222,6 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
 }
 
 export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProps) {
-  // These values outlive subview mounts, including the controlled reset on close.
   const [searching, setSearching] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [searchHeight, setSearchHeight] = createSignal<number>();
@@ -252,7 +249,6 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     props.menu.onViewChange(view);
     onSettled(() => {
       const active = surface.ownerDocument.activeElement;
-      // A controlled close can settle before Menu applies it; newer focus also wins.
       if (
         overlay.open &&
         props.open &&

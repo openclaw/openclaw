@@ -135,6 +135,8 @@ Leaving `agents.defaults.timeoutSeconds` unset gives each model attempt the 48-h
 - `params` merge precedence (config): `agents.defaults.params` (global base), then `agents.defaults.models["provider/model"].params` (shared per-model), then `agents.entries.*.models["provider/model"].params` (agent-specific per-model), then `agents.entries.*.params` (agent-wide). Later layers override by key. See [Prompt Caching](/reference/prompt-caching) for details.
 - Nucleus sampling accepts `params.topP` or `params.top_p`. If both are present after config merging, `topP` wins; a per-request `topP` overrides either spelling. Google forwards the value on Interactions, GenerateContent, and Vertex routes. Provider-specific sampling restrictions still apply.
 - `params.seed` requests reproducible sampling where the provider supports it. Google forwards it on Interactions, GenerateContent, and Vertex routes, and Mistral receives it as `random_seed`. Google does not forward `presencePenalty` or `frequencyPenalty`.
+- `params.repetitionRecovery`: `"stop"` (default) or `"continue-once"` for the built-in agent loop. For example, set `agents.defaults.models["ollama/qwen3"].params.repetitionRecovery` to `"continue-once"` to opt in for that model. An agent-specific model entry can override it; global and agent-wide `params` do not enable recovery. If the repetition detector stops output after tools have finished but before delivering an answer, OpenClaw can make one more request to the same model from the saved tool results. That request includes a one-time internal reminder to return to the outstanding task and use recorded results rather than repeat completed actions. It adds latency and may incur another model charge. A second repetition stop ends the run; disabling retries or cancelling the run still stops it. This setting does not change repetition detection.
+- `params.repetitionGuard`: `"standard"` (default) or `"aggressive"` for the built-in agent loop. Aggressive mode can stop irregular multi-line loops earlier, but can also truncate intentional repetitive records. Native/external harnesses are unaffected. See [output budgets and repetition stops](/gateway/local-models#output-budgets-and-repetition-stops).
 - Model `params.thinking` sets that model's thinking default; an agent-specific model entry overrides the shared entry. Per-message and session choices, followed by the agent's `thinkingDefault`, take precedence over either model setting. See [thinking resolution order](/tools/thinking#resolution-order).
 - `models.providers.openrouter.params.provider`: OpenRouter-wide default provider-routing policy. OpenClaw forwards this to OpenRouter's request `provider` object; per-model `agents.defaults.models["openrouter/<model>"].params.provider` and agent params override by key. See [OpenRouter provider routing](/providers/openrouter#advanced-configuration).
 - `params.extra_body`/`params.extraBody`: advanced pass-through JSON merged into `api: "openai-completions"` request bodies for native OpenAI and OpenAI-compatible proxies. For example, `extraBody: { safety_identifier: "<stable-user-id-hash>" }` sends an explicitly configured [safety identifier](/providers/openai/advanced#native-vs-openai-compatible-routes). If it collides with generated request keys, the extra body wins, except that `extra_body.tool_choice` is omitted when the final request has no tools; non-native completions routes still strip OpenAI-only `store` afterward.
@@ -149,6 +151,36 @@ Leaving `agents.defaults.timeoutSeconds` unset gives each model attempt the 48-h
 - Runtime policy belongs on providers or models, not on `agents.defaults`. Use `models.providers.<provider>.agentRuntime` for provider-wide rules or `agents.defaults.models["provider/model"].agentRuntime` / `agents.entries.*.models["provider/model"].agentRuntime` for model-specific rules. A provider/model prefix alone never selects a harness. With runtime unset or `auto`, OpenAI may select Codex implicitly only for an exact official HTTPS Platform Responses or ChatGPT Responses route with no authored request override. See [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
 - Config writers that mutate these fields (for example `/models set`, `/models set-image`, and fallback add/remove commands) save the current object form and preserve existing fallback lists when possible.
 - `maxConcurrent`: max parallel agent runs across sessions (each session still serialized). By default, OpenClaw uses `max(8, available CPU parallelism * 4)`, based on `os.availableParallelism()` with `os.cpus().length` as a fallback. This allows 32 runs on 8 available CPUs and 192 on 48. An explicit value overrides the CPU-derived default, including after upgrades.
+
+## `agents.defaults.modelProfile`
+
+Select the behavior profile for the model and runtime already chosen by normal
+model routing. Omit this key, or set `"auto"`, to keep automatic profile selection.
+A named value must be an available canonical `namespace/name` profile reference.
+For example, `"openclaw/base"` selects the shared base profile explicitly.
+
+```json5
+{
+  agents: {
+    defaults: { modelProfile: "openclaw/base" },
+    entries: {
+      research: { modelProfile: "auto" },
+    },
+  },
+}
+```
+
+`agents.entries.<id>.modelProfile` overrides the shared default. An omitted
+per-agent value inherits it; explicit `"auto"` restores automatic selection for
+that agent, even when the default names a profile. The example keeps automatic
+selection for `research` and the base profile for other agents.
+
+Profiles supply behavior defaults, including prompt components and supported
+runtime settings. They do not select the model, provider, credentials, or runtime.
+Existing per-message, session, and configured parameter overrides retain their
+precedence. A missing profile or one incompatible with the selected route fails
+selection with the canonical profile error; OpenClaw does not silently fall back
+to a different profile. Changing this key applies when the next run is prepared.
 
 <a id="agentsdefaultsmodelselectionscope" />
 

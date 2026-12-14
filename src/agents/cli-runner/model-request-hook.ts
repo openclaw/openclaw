@@ -8,7 +8,6 @@ import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcri
 import { buildAgentHookConversationMessages } from "../harness/hook-history.js";
 import type { RunCliAgentParams } from "./types.js";
 
-/** Text a CLI backend receives for one turn or one steered input. */
 export type CliModelRequestPayload = {
   prompt: string;
   prependContext?: string;
@@ -16,7 +15,6 @@ export type CliModelRequestPayload = {
   images?: Array<ImageContent & { displayName?: string }>;
 };
 
-/** Final gate before OpenClaw hands text to a CLI backend. Throws to stop the dispatch. */
 export type CliModelRequestGate = (
   payload: CliModelRequestPayload,
   currentMessage?: unknown,
@@ -48,7 +46,6 @@ export function readCliPromptContext(
     : undefined;
 }
 
-/** Plugins may rewrite text only; any other shape stops the dispatch. */
 function readCliModelRequestPayload(value: unknown, allowImages: boolean): CliModelRequestPayload {
   const invalid = () =>
     new Error(
@@ -112,25 +109,18 @@ function readCliModelRequestPayload(value: unknown, allowImages: boolean): CliMo
   };
 }
 
-/**
- * CLI runtimes have no provider payload: the backend owns its wire request. The hook sees and
- * may rewrite the text OpenClaw hands to the CLI, with the same opt-in, timeout, and
- * fail-closed policy as embedded provider requests.
- */
 export function createCliModelRequestGate(params: {
   hookRunner: HookRunner;
   hookContext: PluginHookAgentContext;
   provider: string;
   model: string;
   requestKind?: PluginHookModelRequestKind;
-  /** Model-facing history for this turn, current user turn last. */
   messages: () => Promise<readonly unknown[]>;
 }): CliModelRequestGate {
   return async (payload, currentMessage) => {
     if (!params.hookRunner.hasHooks("before_model_request")) {
       return payload;
     }
-    // Handlers may edit the event payload in place, as on embedded runs.
     const requestPayload: CliModelRequestPayload = { ...payload };
     const result = await params.hookRunner.runBeforeModelRequest(
       {
@@ -153,7 +143,6 @@ export function createCliModelRequestGate(params: {
   };
 }
 
-/** Gate for one CLI run; its prepared user row carries provenance and sender metadata. */
 export function createCliRunModelRequestGate(params: {
   hookRunner: ReturnType<typeof getGlobalHookRunner> | undefined;
   hookContext: PluginHookAgentContext;

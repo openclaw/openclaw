@@ -13,7 +13,6 @@ import {
 } from "./embedded-agent-runner/usage-accumulator.js";
 import { deriveSessionTotalTokens } from "./usage.js";
 
-/** Keep context on the parent model call; a terminal result may bill many calls. */
 export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   const claudeStreamJson = isClaudeStreamJsonDialect(params);
   let parentStreamId: string | undefined;
@@ -29,8 +28,6 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     const isClaudeTerminalResult =
       claudeStreamJson && parsed.type === "result" && !isClaudeSubagentRecord(parsed);
     if (isClaudeTerminalResult && nextUsage) {
-      // Each result bills one query. A background-task continuation can finish another
-      // query in this turn; the CLI's dollar total, by contrast, spans the warm process.
       const continuation = resultTotals.total > 0;
       mergeUsageIntoAccumulator(resultTotals, nextUsage);
       if (continuation) {
@@ -40,7 +37,6 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       }
       reportedUsage = diagnosticUsage ?? nextUsage;
     } else if (isClaudeTerminalResult && parsed.openclaw_source_reply === true) {
-      // A host-ended query may flush final per-call counters but no native total.
       for (const call of queryCalls.values()) {
         mergeUsageIntoAccumulator(resultTotals, call);
       }
@@ -68,7 +64,6 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
         refinedParentId = undefined;
       }
       const delta = evt?.type === "message_delta" && parentStreamId !== undefined;
-      // Claude deltas refine the current call; null counters mean unchanged, not zero.
       const previous = delta && parentStreamId === measuredParentId ? usage : undefined;
       const patch = delta && isRecord(evt.usage) ? evt.usage : undefined;
       const measured = patch

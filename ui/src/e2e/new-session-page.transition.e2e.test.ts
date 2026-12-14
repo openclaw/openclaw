@@ -69,7 +69,6 @@ async function expectPlainJson(prompt: Locator, message: string) {
   const text = prompt.locator(".chat-text");
   await text.locator("pre code").waitFor({ state: "visible" });
   await pollLocatorText(text.locator("pre code")).toBe(message);
-  // Human JSON stays literal: its only control is the wrap toggle, shown while a row soft-wraps.
   expect(await text.locator("button:not(.code-block-wrap), details").count()).toBe(0);
 }
 
@@ -205,7 +204,6 @@ async function assertCreateRecovery(page: Page, { width, content }: CreateRecove
   expect(new URL(page.url()).pathname).toBe("/new");
   expect(await message.isVisible()).toBe(false);
   expect(await placeSelect.isVisible()).toBe(false);
-  // The visible chat header now owns the titlebar, not a second draft-scroll inset.
   const pendingChat = page.locator("openclaw-pending-session-create");
   const header = width < 900 ? ".agent-chat__header--mobile" : ".chat-pane__header";
   expect(await pendingChat.locator(header).isVisible()).toBe(true);
@@ -311,7 +309,6 @@ suite.define(() => {
         params: { agentId: "main", message: `run this separately on ${label}` },
       });
       await expect.poll(() => new URL(page.url()).pathname).toBe("/new");
-      // Admission must never replace the launcher with a fake transcript.
       expect(await page.locator(".new-session-page__starting").count()).toBe(0);
       await expectValue(composer, `run this separately on ${label}`);
       await gateway.resolveDeferred("sessions.create");
@@ -320,7 +317,6 @@ suite.define(() => {
       await expect
         .poll(() => composer.evaluate((element) => element === document.activeElement))
         .toBe(true);
-      // Start the next draft without a click; the completed submission cannot take it back.
       await page.keyboard.type("Plan the next task");
       await expectValue(composer, "Plan the next task");
       await page.locator(".app-toast").getByText("Session started", { exact: true }).waitFor();
@@ -383,7 +379,6 @@ suite.define(() => {
         await gateway.resolveDeferred("agent.wait", { endedAt: Date.now(), runId, status: "ok" });
       }
       const toast = page.locator(".app-toast");
-      // A finished run shows only the session name and Open session.
       await toast
         .getByRole("link", { name: "Open session", exact: true })
         .waitFor({ timeout: 10_000 });
@@ -640,7 +635,6 @@ suite.define(() => {
       expect(await submittedPrompt.isVisible()).toBe(true);
       expect(await submittedPrompt.count()).toBe(1);
 
-      // Keep either the submitted preview or Chat visible in every handoff frame.
       await page.evaluate(() => {
         const frames: SessionTransitionFrames = {
           invalid: 0,

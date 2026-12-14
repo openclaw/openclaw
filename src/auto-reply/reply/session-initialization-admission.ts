@@ -81,8 +81,6 @@ export function acknowledgeCommittedReplyInitialization(
   transition: SessionAdmissionTransition,
   isUserInput: boolean,
 ) {
-  // Gateway/recorded inputs transfer custody upstream, not again at dispatch.
-  // Plain channel inputs without a recorder are accepted by this initialization.
   if (isUserInput && !params.inputOwnedByRecorder) {
     cancelSelfSnooze(target);
   }
@@ -101,7 +99,6 @@ export function assertReplySessionInitializationAllowed(
 ) {
   const error = resolveSessionWorkStartBlock(sessionKey, entry, {
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
-    // A typed reset ends the paused lifecycle and starts no model work for it.
     ...(resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
     allowPendingWorkspace: captureAgentWorkspaceReadiness(sessionKey) ? true : undefined,
   });
@@ -121,8 +118,6 @@ export async function resolveInitSessionStateAttemptContext(
     commandTargetSessionKey,
     conversationBinding,
   } = await resolveSessionConversationBinding({ cfg, ctx, mode });
-  // Escaped ACP commands run under the source model owner. Their handlers resolve
-  // the bound target separately; initialization must not mix that key with the source owner.
   const boundSessionKey =
     conversationBinding &&
     !isPluginOwnedSessionBindingRecord(conversationBinding) &&
@@ -175,14 +170,12 @@ function resolveInitializationSessionReader(
   attemptContext: InitSessionStateAttemptContext,
 ) {
   const reader = getReplyOperationSessionReader(params.replyOperation);
-  // A bound or command target has its own owner; never redirect the source borrow.
   if (attemptContext.retargetedSession && reader?.sessionKey !== attemptContext.sessionKey) {
     return undefined;
   }
   return reader;
 }
 
-/** Reset hooks and parent forks require hot transcripts before taking the writer lane. */
 export async function prepareReplySessionInitialization(
   params: InitSessionStateParams,
   attemptContext: InitSessionStateAttemptContext,
@@ -257,7 +250,6 @@ export function resolveReplySessionInitializationOptions(
   };
 }
 
-/** Resolves durable ownership before utility preprocessing can invoke another model. */
 export async function resolveReplySessionPreprocessingState(
   params: Pick<InitSessionStateParams, "cfg" | "ctx">,
 ): Promise<ReplySessionPreprocessingState> {

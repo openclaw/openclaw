@@ -14,7 +14,6 @@ export class CronOperatorSourceError extends Error {
   }
 }
 
-/** A refused operator source ends the job's runs for good; any other error keeps propagating. */
 export function cronOperatorSourceRefusal(
   error: unknown,
   job?: Pick<CronStoredJob, "requiresOperatorSource">,

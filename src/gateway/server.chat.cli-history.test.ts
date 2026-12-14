@@ -180,7 +180,6 @@ test("chat.history refreshes a warm worker after an accepted document steer is s
       },
     ];
     const identity = { importedFrom: "claude-cli", cliSessionId, externalId: "accepted-input" };
-    // Claude records direct stdin as a queued command, not a second displayable user row.
     const native = [
       createClaudeTextHistoryLines([{ role: "user", uuid: "independent", content: caption }]),
       JSON.stringify({
@@ -361,7 +360,6 @@ test("chat.history pages when every older claude-cli import duplicates a local r
       "utf-8",
     );
     await writeStoredMainSession(sessionDir, sessionId, cliSessionId);
-    // Both imported copies precede the limit-1 tail window of 40 raw messages.
     await writeMainSessionTranscript(
       [
         createTextTranscriptEvent("user", "dup user question", { timestamp: dupBaseMs }),

@@ -1,9 +1,8 @@
+import { MEMORY_IMPORT_PATH_PATTERN } from "openclaw/plugin-sdk/memory-host-markdown";
 import { Type } from "typebox";
 import { RememberInput } from "./remember-contract.js";
 
-const MemoryImportPath = Type.String({
-  pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$",
-});
+const MemoryImportPath = Type.String({ pattern: MEMORY_IMPORT_PATH_PATTERN });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
@@ -28,6 +27,7 @@ export const MemoryImportProgressInput = Type.Union([
     {
       operation: Type.Literal("complete"),
       file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
+      readReceipt: Type.Optional(Type.String()),
       result: Type.Optional(Type.Union([learning, reviewed])),
     },
     { additionalProperties: false },

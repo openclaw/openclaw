@@ -83,6 +83,10 @@ describe("model fallback transcript dividers", () => {
   });
 
   it("shows a different fallback, restoration and later reuse of the same fallback", () => {
+    const requestedSpeedNotice = {
+      ...notice,
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: false },
+    };
     const restored = {
       ...notice,
       timestamp: 4000,
@@ -90,6 +94,7 @@ describe("model fallback transcript dividers", () => {
       openclawDeliveryMirror: {
         kind: "model-fallback",
         phase: "restored",
+        requestedFastMode: "ultrafast",
         runId: "run-2",
         fromModel: "secondary/model-c",
         toModel: "primary/model-a",
@@ -99,21 +104,33 @@ describe("model fallback transcript dividers", () => {
       ...notice,
       timestamp: 3000,
       __openclaw: { id: "switch-2", runId: "run-1", seq: 3 },
-      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, toModel: "secondary/model-c" },
+      openclawDeliveryMirror: {
+        ...notice.openclawDeliveryMirror,
+        toModel: "secondary/model-c",
+        requestedFastMode: "ultrafast",
+        reason: undefined,
+      },
     };
     const again = {
       ...notice,
       timestamp: 5000,
       __openclaw: { id: "switch-3", runId: "run-3", seq: 5 },
     };
-    const history = [notice, other, restored, again];
+    const history = [requestedSpeedNotice, other, restored, again];
     const items = buildItems({ messages: structuredClone(history) });
     expect(items.filter((item) => item.kind === "divider")).toEqual([
-      expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-b" }),
-      expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-c" }),
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-b",
+        description: "Reason: empty response",
+      }),
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-c",
+        description: undefined,
+      }),
       expect.objectContaining({
         key: expect.stringContaining("restore-1"),
         label: "Returned to selected model: secondary/model-c → primary/model-a",
+        description: "Speed: Ultrafast",
         timestamp: 4000,
       }),
       expect.objectContaining({
@@ -122,6 +139,23 @@ describe("model fallback transcript dividers", () => {
       }),
     ]);
     expect(items.filter((item) => item.kind === "group")).toHaveLength(0);
+  });
+
+  it("does not repeat a fallback whose only change is the requested speed", () => {
+    const standard = {
+      ...notice,
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: false },
+    };
+    const ultrafast = {
+      ...notice,
+      timestamp: 3000,
+      __openclaw: { id: "switch-2", runId: "run-1", seq: 3 },
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: "ultrafast" },
+    };
+    const items = buildItems({ messages: [standard, ultrafast] });
+    expect(items.filter((item) => item.kind === "divider")).toEqual([
+      expect.objectContaining({ key: expect.stringContaining("switch-1") }),
+    ]);
   });
 
   it("does not interpret an unknown phase as a transition", () => {

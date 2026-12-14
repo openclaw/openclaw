@@ -100,7 +100,6 @@ it("records what admission settled as a warning step of the run", async () => {
     requestedChannel: "extended-stable",
     packageActivationSteps: [{ ...step, durationMs: 0, exitCode: 0, warnings: [warning] }],
   });
-  // The step is in run history before the first target decision can refuse the update.
   await expect(withCommandProcessScope(() => inspect())).rejects.toBe(reported);
   expect(getUpdateRun(run.runId, { env: state.env })?.steps).toEqual(
     expect.arrayContaining([

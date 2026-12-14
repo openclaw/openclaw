@@ -46,8 +46,6 @@ export default definePluginEntry({
         if (!contribution || !ctx.profilePromptOrigins) {
           return contribution;
         }
-        // These legacy defaults may complete the shared GPT-5 profile, but must not
-        // replace another profile's authored text or resurrect an explicit null.
         return {
           ...(ctx.profilePromptOrigins.instructions === "openclaw/gpt-5"
             ? { stablePrefix: contribution.stablePrefix }
@@ -79,7 +77,7 @@ export default definePluginEntry({
           path: OPENAI_QUICKSILVER_OFFER_PATH,
           auth: "plugin",
           match: "exact",
-          handler: quicksilverSession.handler,
+          handler: quicksilverSession.bindHandler(context),
         });
         api.lifecycle.registerRuntimeLifecycle({
           id: "openai-quicksilver-realtime-browser-session",

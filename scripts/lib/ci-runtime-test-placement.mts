@@ -1,7 +1,5 @@
 import type { CompactNodeTestShard, NodeTestShardGroup } from "./ci-node-test-plan.mts";
 
-// Optimize complete existing jobs only; an unavailable placement never removes
-// work or changes a runner anchor. The planner owns the shared admission policy.
 export function rebalanceRuntimeTestJobs(
   jobs: CompactNodeTestShard[],
   {
@@ -34,7 +32,6 @@ export function rebalanceRuntimeTestJobs(
         }
       | undefined;
     for (const group of donor.groups) {
-      // An inherited job allowance could increase on a different host.
       if (
         group.pretestBuildMode !== "runtime" ||
         group.env?.OPENCLAW_VITEST_MAX_WORKERS === undefined
@@ -46,7 +43,6 @@ export function rebalanceRuntimeTestJobs(
         continue;
       }
       for (const recipient of jobs) {
-        // A group may already have a stronger placement than its declared class.
         if (recipient === donor || runnerRank(recipient) < runnerRank(donor)) {
           continue;
         }
@@ -57,8 +53,6 @@ export function rebalanceRuntimeTestJobs(
         const combined = [...prepared, group];
         const recipientSeconds = cost(combined);
         const maximum = Math.max(cost(remaining), recipientSeconds);
-        // When the retained donor dominates both choices, keep more receiver
-        // headroom instead of selecting whichever job happened to appear first.
         if (
           admits(combined, () => recipientSeconds) &&
           (!best ||
@@ -81,8 +75,6 @@ export function rebalanceRuntimeTestJobs(
     }
   }
   for (const job of jobs) {
-    // An over-budget unchanged plan is still runnable; estimates are not gates
-    // for test coverage. Only proposed replacements must satisfy admission.
     if (job.pretestBuildMode === "runtime") {
       job.predictedSeconds = Math.ceil(cost(job.groups));
     }

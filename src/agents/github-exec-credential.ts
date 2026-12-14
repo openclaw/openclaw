@@ -15,7 +15,6 @@ async function privateProfileStat(profileDir: string) {
     throw new Error(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE);
   }
   if (process.platform === "win32") {
-    // Windows mode bits do not establish privacy; require verified owner-only ACL access.
     const permissions = await inspectPathPermissions(profileDir);
     if (
       !permissions.ok ||
@@ -34,14 +33,12 @@ async function privateProfileStat(profileDir: string) {
   return stat;
 }
 
-/** Called only inside the local launcher, never by the Gateway or its supervision pipeline. */
 export async function readGitHubExecToken(profileDir: string, host?: string): Promise<string> {
   try {
     const githubHost = resolveConfiguredGitHubHost({ gateway: { github: { host } } });
     const profile = await privateProfileStat(profileDir);
     const realProfileDir = await fs.realpath(profileDir);
     const filePath = path.join(profileDir, "hosts.yml");
-    // Reject FIFOs/devices before the secure reader opens them; its timeout bounds reads.
     const hosts = await fs.lstat(filePath);
     if (!hosts.isFile() || hosts.isSymbolicLink() || hosts.nlink !== 1) {
       throw new Error(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE);
@@ -61,7 +58,6 @@ export async function readGitHubExecToken(profileDir: string, host?: string): Pr
       ) {
         throw new Error(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE);
       }
-      // Keep YAML diagnostics private, reject malformed documents, and disallow alias expansion.
       const document = parseDocument(snapshot.buffer.toString("utf8"), { prettyErrors: false });
       if (document.errors.length || document.warnings.length) {
         throw new Error(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE);
@@ -80,7 +76,6 @@ export async function readGitHubExecToken(profileDir: string, host?: string): Pr
       snapshot.buffer.fill(0);
     }
   } catch {
-    // Never retain a filesystem/YAML cause: it may contain the credential or private paths.
     throw new Error(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE);
   }
 }

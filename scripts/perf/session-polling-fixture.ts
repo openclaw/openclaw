@@ -1,4 +1,3 @@
-// Offline synthetic state for the real Gateway session polling workload.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -61,7 +60,6 @@ try {
     if (bound >= placements - 1) {
       throw new Error("Orphan recovery needs a no-binding and an absent-entry placement");
     }
-    // listAsync orders session IDs lexically; skip the three warm retry batches.
     const index = Array.from({ length: placements }, (_, value) => value).toSorted(
       (left, right) => {
         const leftId = `polling-${left}`;

@@ -148,9 +148,7 @@ process.exit(code);
   const prepareName = options.runner ? "prepare_runner" : "prepare_sut";
   const prepareStart = scriptSource.indexOf(`${prepareName}() {`);
   const systemdStart = scriptSource.indexOf(
-    options.runner
-      ? "\n  # The trusted runner can become only B."
-      : '\n  loginctl enable-linger "$SUT_USER"',
+    options.runner ? "\n  printf 'Defaults:" : '\n  loginctl enable-linger "$SUT_USER"',
     prepareStart,
   );
   expect(prepareStart).toBeGreaterThan(0);

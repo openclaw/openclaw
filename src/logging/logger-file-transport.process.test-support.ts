@@ -33,7 +33,6 @@ async function withoutSyncFs(operation: () => Promise<void>): Promise<void> {
     restore.push(() => Object.defineProperty(owner, key, descriptor));
   };
   try {
-    // Linux exposes unsupported methods such as lchmodSync as undefined.
     for (const key of Object.keys(fs).filter(
       (name) => name.endsWith("Sync") && typeof Reflect.get(fs, name) === "function",
     )) {
@@ -122,7 +121,6 @@ async function proveDefaultTargets(): Promise<void> {
   process.env.OPENCLAW_STATE_DIR = path.join(unsafe, "rejected-state");
   applyLoggingConfig(undefined);
   await withoutSyncFs(async () => {
-    // An unsafe default directory drops file logs; reporting the path must not fail the caller.
     assert.equal((await getResolvedLoggerSettings()).file, undefined);
     child.warn("refused default target");
     await fileLogTransport.flush();
@@ -169,8 +167,6 @@ async function proveInFlightRescue(): Promise<void> {
   fs.appendFileSync = (target, data, options) => {
     append(target, data, options);
     if (!rescue && data.toString().startsWith(firstPayload)) {
-      // Let the real append close its descriptor, then rescue before the transport
-      // handles the append result. The native worker owns both the queue and this I/O.
       rescue = Promise.resolve().then(() => {
         const issued = read();
         fileLogTransport.enqueue({ ...entries[0]!, payload: queuedPayload });
@@ -202,7 +198,6 @@ if (!isMainThread && workerData.interruptAppend) {
   fs.promises.open = (...args) => {
     const pending = open(...args);
     parentPort!.postMessage("opening", []);
-    // Hold FileHandle delivery, not the native open or the descriptor it allocates.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     return pending;
   };
@@ -223,7 +218,6 @@ await runWithWorkerStartObserver(
       "Logger construction must preserve the environment captured by runtime workers",
     );
     let lateWriterImport: string | undefined;
-    // An in-place update can remove the old hashed writer chunk before this first flush.
     const hooks = isMainThread
       ? undefined
       : registerHooks({
@@ -354,7 +348,6 @@ await runWithWorkerStartObserver(
     }
     assert.match(fs.readFileSync(target, "utf8"), /warm transport/);
 
-    // The existing explicit diagnostic opt-in keeps source-map resolution available.
     process.env.TSLOG_SOURCE_MAPS = "on";
     setLoggerOverride({ level: "info", file: path.join(directory, "diagnostic.log") });
     const diagnostic = getLogger();

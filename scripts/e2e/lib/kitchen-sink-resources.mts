@@ -81,7 +81,6 @@ async function sampleResourcePhase(
   try {
     return summarizeResourcePhase(name, before, await sample(), operations, error);
   } catch (cause) {
-    // Losing a measurement must not lose the receipt for already completed work.
     return {
       name,
       status: "failed",
@@ -100,7 +99,6 @@ async function sampleResourcePhase(
   }
 }
 
-/** Count only responses whose caller-owned result assertions completed. No retries. */
 export async function measureResourceOperations(options: {
   name: string;
   count: number;
@@ -124,7 +122,6 @@ export async function measureResourceOperations(options: {
       break;
     }
     if (options.splitFirst && index === 0 && options.count > 1) {
-      // Observe outside the operation catch: a lost sample cannot fail an already asserted call.
       const first = await sampleResourcePhase(`${options.name}-first`, before, options.sample, {
         ...operations,
       });
@@ -152,7 +149,6 @@ export async function measureResourceOperations(options: {
     return last;
   }
   breakdown.push(last);
-  // Children share the midpoint; the aggregate retains its original outer counter boundaries.
   return {
     ...(midpoint && last.after
       ? summarizeResourcePhase(options.name, before, last.after, operations, error)
@@ -161,7 +157,6 @@ export async function measureResourceOperations(options: {
   };
 }
 
-/** Only compare the matched host phases; plugin tools have no empty-host equivalent. */
 export function compareResourcePhases(
   baseline: KitchenSinkResourcePhase[],
   plugin: KitchenSinkResourcePhase[],

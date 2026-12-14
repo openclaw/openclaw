@@ -259,6 +259,38 @@ struct ChatMediaImageBoxTests {
         #expect(viewer.chrome.strip[3] == nil)
     }
 
+    @Test(.testWaitLimit) func `restored local photo skips fallback after display declines`() async throws {
+        let items = (0..<3).map {
+            ChatImageViewerItem(artifactId: "sent:photo-\($0).jpg:100", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let counter = Counter()
+        let revisit = AsyncStream<Void>.makeStream()
+        defer { revisit.continuation.finish() }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            display: { id, rendition, _ in
+                if case .original = rendition, id == items[0].artifactId,
+                   counter.loads > 0 { revisit.continuation.yield() }
+                return false
+            },
+            load: { id in
+                if id == items[0].artifactId { counter.loads += 1 }
+                return .data(.init(data: Self.png, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        let original = try await Self.loadedImage(in: viewer)
+        viewer.showPage(2)
+        _ = try await Self.loadedImage(in: viewer)
+        viewer.showPage(0)
+        var visits = revisit.stream.makeAsyncIterator()
+        _ = await visits.next()
+        #expect(viewer.chrome.shareImage === original)
+        #expect(counter.loads == 1)
+    }
+
     @Test func `returning to a discarded page reuses its completed image`() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -511,6 +543,70 @@ struct ChatMediaImageBoxTests {
 
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
+    func testReadingLineStaysStillWhenClippedPhotoGrows() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let position = ChatReadingPosition()
+        position.setMode(nil)
+        let release = AsyncStream<Void>.makeStream()
+        defer {
+            release.continuation.finish()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let id = UUID().uuidString
+        let ids = (0..<24).map { _ in UUID() }
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 150, height: 450)).pngData { _ in }
+        let photo = ChatMediaImageAttachment(
+            artifactId: id,
+            label: "Portrait",
+            width: nil,
+            height: nil,
+            resolverReady: true,
+            load: { _ in
+                var iterator = release.stream.makeAsyncIterator()
+                _ = await iterator.next()
+                return .data(.init(data: bytes, mimeType: "image/png"))
+            })
+        let host = UIHostingController(rootView: List(0..<ids.count, id: \.self) { index in
+            Group {
+                if index == 2 {
+                    photo
+                } else {
+                    Color.clear.frame(height: 74)
+                }
+            }
+            .background(ChatReadingRowMarker(key: .cell(.row(ids[index])), owner: position))
+        }.listStyle(.plain).environment(\.openClawReadingPosition, position))
+        host.safeAreaRegions = []
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        func collection(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView { return list }
+            return view.subviews.lazy.compactMap { collection(in: $0) }.first
+        }
+        let list = try XCTUnwrap(collection(in: host.view))
+        func row(_ index: Int) throws -> CGRect {
+            try XCTUnwrap(list.layoutAttributesForItem(at: IndexPath(item: index, section: 0))).frame
+        }
+        let placeholder = try row(2)
+        list.setContentOffset(CGPoint(x: 0, y: placeholder.midY), animated: false)
+        list.layoutIfNeeded()
+        position.readerSettled()
+        let before = try row(3).minY - list.contentOffset.y
+        XCTAssertGreaterThan(before, 0)
+        release.continuation.yield()
+        for _ in 0..<100 where try row(2).height <= placeholder.height + 20 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        list.layoutIfNeeded()
+        XCTAssertEqual(try row(3).minY - list.contentOffset.y, before, accuracy: 1)
+    }
+
     func testManagedPortraitKeepsItsDimensionsOnRemountBeforeBytesArrive() async throws {
         let id = "portrait-\(UUID().uuidString)"
         let size = CGSize(width: 120, height: 240)
@@ -581,6 +677,104 @@ final class TranscriptImageShareTests: XCTestCase {
             page.view.subviews.compactMap { $0 as? UILabel }
                 .contains { $0.text == String(localized: "Couldn’t load image.") },
             "Undecodable original must show an error")
+        XCTAssertNil(viewer.chrome.shareImage)
+    }
+
+    func testRemovalAfterLateThumbnailShowsMessage() async throws {
+        typealias Receive = @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void
+        let started = expectation(description: "Original requested")
+        var original: Receive?
+        var thumbnail: Receive?
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).image { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }
+        let pixels = try XCTUnwrap(preview.cgImage)
+        let items = (0..<4).map {
+            ChatImageViewerItem(artifactId: "photo-\($0)", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 3,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            stripLoad: { _ in nil },
+            display: { id, variant, receive in
+                guard id == "photo-3" else { return true }
+                if variant == .original {
+                    original = receive
+                    started.fulfill()
+                } else {
+                    thumbnail = receive
+                }
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        await fulfillment(of: [started], timeout: 2)
+        await viewer.loadStripThumbnails(visible: [3])
+        let sendOriginal = try XCTUnwrap(original)
+        let sendThumbnail = try XCTUnwrap(thumbnail)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        await sendOriginal(.unavailable)
+        await sendThumbnail(.image(pixels))
+        XCTAssertNotNil(page.image)
+        XCTAssertNil(viewer.chrome.shareImage)
+
+        func assertRemoved(_ page: ChatImageViewerPageController, line: UInt = #line) {
+            XCTAssertNil(page.image, line: line)
+            XCTAssertNil(page.shareImage, line: line)
+            XCTAssertNil(viewer.chrome.shareImage, line: line)
+            XCTAssertNil(viewer.chrome.strip[3], line: line)
+            XCTAssertTrue(
+                page.view.subviews.compactMap { $0 as? UILabel }
+                    .contains { $0.text == String(localized: "Image removed.") },
+                line: line)
+        }
+        await sendThumbnail(.removed)
+        assertRemoved(page)
+        await sendThumbnail(.image(pixels))
+        assertRemoved(page)
+        await sendOriginal(.image(pixels))
+        assertRemoved(page)
+        viewer.showPage(0)
+        viewer.showPage(3)
+        try assertRemoved(XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController))
+    }
+
+    func testStripFallbackFinishingAfterRemovalDoesNotRestorePreview() async throws {
+        let started = expectation(description: "Original requested")
+        var receiveOriginal: (@MainActor @Sendable (OpenClawChatImageUpdate) async -> Void)?
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).image { _ in }
+        let items = ["first", "second"].map {
+            ChatImageViewerItem(artifactId: $0, label: "Photo", title: nil, pixelSize: nil)
+        }
+        var completedFallback = false
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            stripLoad: { id in
+                guard id == "first", let receiveOriginal else { return nil }
+                await receiveOriginal(.removed)
+                completedFallback = true
+                return preview
+            },
+            display: { id, variant, receive in
+                guard id == "first", variant == .original else { return false }
+                receiveOriginal = receive
+                started.fulfill()
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        await fulfillment(of: [started], timeout: 2)
+        await viewer.loadStripThumbnails(visible: [0])
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        XCTAssertTrue(completedFallback)
+        XCTAssertNil(page.image)
+        XCTAssertNil(viewer.chrome.strip[0])
         XCTAssertNil(viewer.chrome.shareImage)
     }
 

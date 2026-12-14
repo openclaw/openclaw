@@ -156,7 +156,9 @@ another update. Run `openclaw update status` to check the result.
 
 **Update never finishes, or rolls back after 20 minutes:** on affected builds,
 `OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
-starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+starting the prepared release. Current builds refuse such an update before
+downloading it and record `restart-unavailable` in `openclaw update status`.
+An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
@@ -196,8 +198,8 @@ installation still maintains plugins and restarts only when needed and requested
 Older installed updaters still perform their first hop with their shipped update
 flow. The compatibility and recovery details below also cover those older
 updaters; they do not describe in-place replacement by the release updater.
-If a Windows login item already points to the updated package, a terminal update
-can finish with the Gateway stopped. Run `openclaw gateway start` when prompted.
+If a Windows login item already points to the updated package, the update starts
+it again. If that start fails, run `openclaw gateway start` when prompted.
 
 Failed-update recovery on Linux restarts an installed Gateway through systemd.
 If a foreground OpenClaw process owns that service's state directory, recovery
@@ -482,8 +484,21 @@ keep these invariants. Implementation details and rationale are
 - **Keep service ownership.** Revalidate the selected installation and native
   service before activation, keep a resident-launcher-owned service on that
   owner, and leave node-only package installs on their existing update route.
+  A node-only package that still holds an unstarted pending trial routes to its
+  package installer unchanged only when the trial's recorded previous
+  installation and the running package resolve to the same physical directory
+  when routing runs, including a versioned package-manager directory that has
+  not moved; a moved or missing root never qualifies. Before the swap it
+  refuses with a retry time until Doctor's run admission treats that identityless
+  run as abandoned (30 minutes without activity). The installer settles only the
+  trial selected when routing ran, never one published later, as interrupted
+  and removes it only when the package transaction completes after verified
+  activation, or when an already-current package update finishes without error;
+  dry runs, refusals, failed swaps, rollbacks and Git installs keep the receipt
+  and its run, and a newer receipt is never touched.
+  Dev switches, started trials and real release slots keep the release owner.
   Owners: `src/update/convert-service.ts`, `src/update/convert-service.test.ts`,
-  `src/update/cli.system-service.test.ts`.
+  `src/update/cli.system-service.test.ts`, `src/update/installation-identity.ts`.
 - **Preserve the launcher boundary.** The launcher's frozen fields and trial IPC
   are pinned by `src/update/frozen-contract.test.ts`; launcher format or IPC
   changes are protocol/version bumps and need explicit approval under `AGENTS.md`.
@@ -704,6 +719,12 @@ the shell's CLI version. Check `openclaw status`, `openclaw doctor`, or
 `openclaw update` or use the CLI from the service's install root. Changing only
 the Node executable in a service definition does not update its OpenClaw package.
 
+Gateway startup warns when the `openclaw` command on the Gateway's own `PATH`
+reports a different version than the Gateway. The Gateway puts the directory of
+its own Node executable first on that `PATH`, so with Node in `/usr/bin` a
+root-installed copy there is found before the service's own npm prefix. The
+warning names the copy it found. A second copy of the same version does not warn.
+
 ```bash
 openclaw update
 ```
@@ -736,6 +757,30 @@ The Mac app's node worker releases its SQLite reader after each read. An older
 app can keep the reader open. If an in-place update names that worker during
 candidate admission, the Gateway is still serving its previous version. Quit
 OpenClaw.app, rerun `openclaw update`, and reopen the app.
+
+A node-only package install can keep a Gateway update that was prepared before
+its node service existed and never started. Earlier updaters then report the
+update as prepared but not active on every run, and the CLI version does not
+change. When the leftover update's recorded installation and the running
+package are still the same physical directory, `openclaw update` now updates the
+package through its package manager and, once the new package is committed,
+records that unstarted update as interrupted and removes it. If the package has
+since moved to another directory or that directory is gone (for example after a
+pnpm upgrade into a new versioned directory), it is not covered and keeps the
+Gateway update route. If that update was active in the last 30 minutes,
+`openclaw update` stops before changing anything and tells you when to run it
+again. A dry run or a cancelled, refused, failed or rolled-back update leaves it
+in place. If it cannot be removed after the package is committed, the update
+still succeeds and says so. If OpenClaw still runs from the same package path,
+run `openclaw update` again with a release that includes this fix; that run finds
+the package current and removes it. Otherwise, check `openclaw update status`
+before starting a Gateway. If another Gateway update owns the installation by
+then, OpenClaw says so and leaves that update alone. A Gateway service, a dev
+channel switch, a started update, or a converted release keeps the Gateway
+update route. On an affected older version, stopping the node and installing a
+release with this fix once through the same package manager (for example,
+`npm i -g openclaw@latest`) helps only if the package stays in the same physical
+directory, as an npm global install does; a reinstall cannot guarantee that.
 
 When the target Doctor contains the node-launcher repair, it also replaces a
 legacy direct `dist/index.js node run` service command with the node launcher
@@ -1223,6 +1268,13 @@ shadows, and record a `plugin-operator-managed` warning in the outcome and updat
 history. Verify that copy against the updated OpenClaw version, or remove its
 path from `plugins.load.paths` to use the managed installation again. This does
 not grant the local copy trusted plugin privileges.
+An official plugin whose install record still points at `extensions/<id>` in an
+OpenClaw git checkout that the running install does not bundle (for example, after
+moving from a git install to npm) is replaced once no `plugins.load.paths` entry
+selects it: `openclaw update repair`, `openclaw doctor --fix`, and post-update
+convergence install the official package beside the old copy and leave the checkout
+untouched. If that install fails, the record keeps the checkout copy and Doctor warns
+with the `openclaw plugins install <package> --force` command to retry.
 An explicit package artifact (for example, a tarball path or URL) is validated
 and installed even when its version matches; matching versions do not prove
 that two artifacts contain the same code.
@@ -2089,6 +2141,14 @@ owner's instructions: restoring source alone does not restore state.
 These diagnostics also enter the warning log, subject to normal logging settings
 and rotation. After resolving the refusal cause, retry the update. Once the
 upgrade succeeds, subsequent updates check the new version before activation.
+
+### Check for updates in Settings
+
+For self-managed npm package installs on Stable or Beta, **Settings → Updates →
+Check for updates** checks the npm registry even when background checks are off.
+Stable checks the `latest` tag. Beta follows the same policy as `openclaw update
+status`, comparing `beta` and `latest`. If the check fails, retry it. Checking does
+not install an update, restart the Gateway, or change an existing update hold.
 
 ### From chat
 

@@ -3,6 +3,7 @@ import { normalizeLegacySessionEntryDelivery } from "../../infra/state-migration
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { conversationIdentityFromMsgContext } from "./conversation-identity-inbound.js";
 import { conversationIdentityFromSessionEntry as conversationIdentityFromCanonicalSessionEntry } from "./conversation-identity.js";
+import { isBindableConversationAddress } from "./conversation-record-policy.js";
 import type { SessionEntry, SessionOrigin } from "./types.js";
 
 type LegacyDeliveryFixture = SessionEntry & {
@@ -101,6 +102,43 @@ it.each([
     peerId: "peer-b",
     ...expected,
   });
+});
+
+it.each([
+  ["telegram:staff:-100123", "group"],
+  ["telegram:staff:-100123:topic:7", "group"],
+  ["telegram:-100123:direct-topic:77", "group"],
+  ["-100123:direct-topic:77", "group"],
+  ["telegram:group:-100123:direct-topic:77", "group"],
+  ["tg:bot2:group:-100123", "group"],
+  ["group:telegram:-100123", "group"],
+  ["telegram:group:tg:-100123:topic:7", "group"],
+  ["telegram:group:@mygroup", "group"],
+  ["telegram:group:@mygroup:topic:7", "group"],
+  ["telegram:staff:group:@mygroup", "group"],
+  ["telegram:staff:12345:topic:7", "direct"],
+  ["telegram:staff:@mygroup", "direct"],
+  ["telegram:@mygroup", "direct"],
+] as const)("classifies the external Telegram address %s as %s", (target, kind) => {
+  expect(stored({ deliveryContext: route("telegram", target) })).toMatchObject({ kind });
+  expect(
+    isBindableConversationAddress({ kind: "direct", channel: "telegram", delivery_target: target }),
+  ).toBe(kind === "direct");
+});
+
+it("captures a cron turn's external Telegram forum destination as a group", () => {
+  const target = "telegram:-100123:topic:7";
+  const live = liveIdentity({
+    InternalTurnSource: "cron",
+    OriginatingChannel: "telegram",
+    OriginatingTo: target,
+    From: "telegram:23456",
+    MessageThreadId: 7,
+  });
+  expect(live).toMatchObject({ kind: "group", deliveryTarget: target, threadId: "7" });
+  expect(live?.conversationRef).toBe(
+    stored({ deliveryContext: route("telegram", target, "7") })?.conversationRef,
+  );
 });
 
 it("matches live and persisted thread addresses", () => {

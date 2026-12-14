@@ -100,7 +100,6 @@ it.each(["restart", "local publication"] as const)(
         expect(loads).toHaveBeenCalledTimes(2);
         expect(cron.getJob(job.id)).toMatchObject(job);
       } else {
-        // Readback joins the queued publication before the worker arms the job.
         await expect(cron.readJob(job.id)).resolves.toMatchObject({ id: job.id });
       }
       expect((await cron.status()).nextWakeAtMs).toBe(job.state.nextRunAtMs);
@@ -184,7 +183,6 @@ it("drains accepted provisioning work outside the publisher's temporary scope", 
 
     cron.stop();
     const drainedAfterRefresh = cron.waitForIdle().then(() => refreshSettled);
-    // A separate store operation can settle while accepted provisioning is still suspended.
     await cron.status();
     release.resolve();
     expect(await drainedAfterRefresh).toBe(true);
@@ -221,7 +219,6 @@ it("reconciles non-timed jobs provisioned while startup execution is pending", a
   };
   await writeCronStoreSnapshot({ storePath, jobs: [startup] });
   const reconciliation = vi.fn(async () => {
-    // Watcher reconciliation reads through the facade, outside its mutation lock.
     return (await cron.list({ includeDisabled: true })).map((entry) => entry.id);
   });
   state.deps.onProvisionedJobsReloaded = async () => {

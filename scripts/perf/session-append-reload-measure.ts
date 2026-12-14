@@ -1,17 +1,3 @@
-/**
- * Prepared-message append capture and post-commit reload-decision microbenchmark.
- * Synthetic user, assistant, tool-call and tool-result payloads; no database/provider.
- * The capture pass models the host's structuredClone, not its complete actor admission.
- * Request bytes use V8 serialization, excluding the broker's framing/authority messages.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-append-reload-measure.ts
- *   --owner-file src/agents/sessions/session-manager-append-codec.ts --iterations 5000
- * Add --allocation for a separate sampled-allocation pass. Save the base owner beside
- * its source so relative imports resolve, then alternate base/candidate at least five
- * times. Acceptance: unchanged decisions/bytes and reduced reload CPU/allocation.
- * Use session-actor-writer-append-measure.ts --message-view --owner-module
- * src/agents/sessions/session-manager-append-codec.ts for the complete writer kernel.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

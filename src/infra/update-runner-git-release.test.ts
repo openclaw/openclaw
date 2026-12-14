@@ -31,31 +31,20 @@ const target = vi.hoisted(() => ({
   conversionTargets: [] as string[],
   runtimeVerified: false,
   runningRoot: "",
-  /** The commit the update selects; defaults to the checkout's HEAD. */
   revision: undefined as string | undefined,
-  /** Candidate builds the target selection started. */
   builds: 0,
-  /** Targets the update admitted through its inspection hook. */
   inspected: [] as (string | undefined)[],
-  /** Release roots whose runtime artifacts do not verify. */
   broken: [] as string[],
-  /** The commit local replay leaves checked out; defaults to the selected revision. */
   replayed: undefined as string | undefined,
-  /** Runs while the candidate builds, as a concurrently starting service would. */
   duringBuild: undefined as (() => Promise<void>) | undefined,
-  /** Roots the candidate validator checked. */
   validated: [] as string[],
-  /** The target fails its candidate checks before the switch. */
   targetFails: false,
-  /** Runs inside the candidate validator, as a service starting meanwhile would. */
   duringValidation: undefined as (() => Promise<void>) | undefined,
-  /** The caller's mutation check refuses the update. */
   mutationRefused: false,
   fetchFails: false,
 }));
 // mock-isolation: the build runs as a fixture; the real preflight would install and compile a checkout.
 vi.mock("./update-runner-git-preflight.js", () => ({
-  // The first release is built from the commit that serves now.
   runGitCandidatePreflight: async (params: {
     gitRoot: string;
     targetRevision: string;
@@ -96,7 +85,6 @@ vi.mock("./update-runner-git-target.js", async (importOriginal) => ({
     if (params.beforeRuntimeVerified && revision === params.beforeSha) {
       return { status: "skipped", reason: "already-current" };
     }
-    // Like the real preflight: admission, checkout and replay, admission again, then build.
     await params.beforeCandidate(revision);
     const checkedOut = target.replayed ?? revision;
     await git(
@@ -122,7 +110,6 @@ vi.mock("./update-runner-git-target.js", async (importOriginal) => ({
 }));
 vi.mock("./update-git-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-git-runtime.js")>()),
-  // The running release is at the requested commit but its runtime artifacts are incomplete.
   verifyGitUpdateRecovery: async (params: { root: string; sha: string | null }) => {
     const root = await fs.realpath(params.root);
     return params.sha &&
@@ -182,7 +169,6 @@ afterEach(async () => {
 });
 
 describe.skipIf(process.platform === "win32")("Git release updates", () => {
-  /** One release at the checkout's only commit, selected by the link. */
   async function singleReleaseInstall() {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "git-release-run-")));
     roots.push(dir);
@@ -231,7 +217,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
 
     expect(target.beforeRuntimeVerified).toEqual([false]);
     expect(result.status, JSON.stringify(result.steps)).toBe("ok");
-    // The successful result carries the new release's verdict, not the incomplete one's.
     expect(result.recovery).toMatchObject({ serviceRestartSafe: true });
     expect(await fs.realpath(slot)).not.toBe(running);
     expect(beforeGitMutation).toHaveBeenCalledOnce();
@@ -245,9 +230,7 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
     const result = await convert(slot, { beforeGitMutation });
 
     expect(target.beforeRuntimeVerified).toEqual([true]);
-    // Post-core finalization would otherwise run build scripts inside the release.
     expect(result).toMatchObject({ status: "skipped", sourceRuntimePrepared: true });
-    // A release that equals the running one changes nothing, so nothing is copied.
     expect(beforeGitMutation).not.toHaveBeenCalled();
   });
 
@@ -277,13 +260,11 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
     await convert(worktree);
 
     expect(target.conversionTargets).toEqual([serving]);
-    // The healthy serving commit differs from the checkout, so the target is still built.
     expect(target.beforeRuntimeVerified).toEqual([false]);
   });
 
   it("builds the first release from the commit the checkout's dist was built from", async () => {
     const { checkout, serving, pulled } = await checkoutWithTwoCommits();
-    // Built at 1.0.0, then pulled without rebuilding: the Gateway still serves 1.0.0.
     await writeBuildInfo(checkout, serving);
     await pulled();
 
@@ -321,10 +302,8 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
       const candidate = path.resolve(prefix, trial.target);
       await fs.mkdir(path.join(candidate, "dist"), { recursive: true });
       await fs.writeFile(path.join(candidate, "dist", "index.js"), 'throw new Error("boot");');
-      // The CLI exposure replaces only the npm bin entry; the original dist remains intact.
       const entry = path.join(previous, "openclaw.mjs");
       await fs.writeFile(entry, gitReleaseForwardingEntry(launcher));
-      // An active collection may retire Git releases, never the external npm package.
       const stale = await createGitReleaseDirs(prefix);
       await fs.mkdir(stale.releaseRoot);
       await fs.utimes(stale.releasePrefix, threeDaysAgo, threeDaysAgo);
@@ -349,10 +328,8 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
       expect(await fs.realpath(slot)).toBe(previous);
       expect(start(["--version"]).stdout).toContain("npm cli");
       expect(target.conversionTargets).toEqual([]);
-      // A later update must not displace the working fallback link.
       expect(prepareGitReleaseLayout()).toBeUndefined();
       expect(await fs.realpath(slot)).toBe(previous);
-      // Age and lack of a keep entry cannot make an external npm package collectible.
       await fs.utimes(previous, threeDaysAgo, threeDaysAgo);
       await fs.utimes(path.dirname(candidate), threeDaysAgo, threeDaysAgo);
       await collectGitReleases({ prefix, keep: [], prune: async () => {}, runningRoot: null });
@@ -389,13 +366,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
     expect(target.conversionTargets).toEqual([]);
   });
 
-  /**
-   * The install an update leaves when it fails after the link switched but before any
-   * Gateway started the new release: the link names release 2.0.0, which never served,
-   * and `.trial` is armed with `attempts: 0` and falls back to 1.0.0, which serves.
-   * With `pending`, a `--no-restart` update left 2.0.0 for the next service start instead.
-   * With `linkedCheckout`, the install checkout is a linked worktree of a repository built at 2.0.0.
-   */
   async function halfSwitchedInstall(
     left: { pending?: boolean; linkedState?: boolean; linkedCheckout?: boolean } = {},
   ) {
@@ -403,7 +373,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "git-release-left-")));
     roots.push(dir);
     if (left.linkedState) {
-      // The state directory is a link to another depth, as macOS `/tmp` is `/private/tmp`.
       await fs.mkdir(path.join(dir, "x", "y", "real-state"), { recursive: true });
       await fs.symlink(path.join(dir, "x", "y", "real-state"), path.join(dir, "state"));
     }
@@ -505,18 +474,15 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
   it.each([
     ["", false, false],
     [", also when the launcher starts it during validation", true, false],
-    // Its own build is the evidence, not the build of the repository it is a worktree of.
     [", with a linked-worktree checkout", false, true],
   ])("finishes activating a placed release that never served%s", async (_l, started, linked) => {
     const install = await halfSwitchedInstall({ linkedCheckout: linked });
     target.duringValidation = started ? install.countStart : undefined;
-    // The fallback was deselected days ago; age alone must not remove it.
     await fs.utimes(path.dirname(install.serving), threeDaysAgo, threeDaysAgo);
     const result = await install.update(install.commits["2.0.0"]!);
     expect(result.status, JSON.stringify(result.steps)).toBe("ok");
     expect(result.before).toMatchObject({ sha: install.commits["1.0.0"], version: "1.0.0" });
     expect(result.after).toMatchObject({ sha: install.commits["2.0.0"], version: "2.0.0" });
-    // Reused, not rebuilt; still admitted and checked; its trial still falls back to 1.0.0.
     expect(target.builds).toBe(0);
     expect(target.inspected).toContain(install.commits["2.0.0"]);
     expect(target.validated).toEqual([install.unserved]);
@@ -564,7 +530,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
     const release = await mark(install);
     try {
       const result = await install.update(install.commits["3.0.0"]!);
-      // The launcher owns a started trial's state rollback: the next trial falls back to it.
       expect((await install.readTrial()).previous).toBe(install.unserved);
       expect(result.steps.some((entry) => entry.name === "git-release-placement")).toBe(false);
     } finally {
@@ -670,12 +635,8 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
   it.each([
     ["is gone", "serving", [".."], ""],
     ["lost its Git metadata", "serving", [".git"], ""],
-    // Only the checkout's build reporting its commit shows that the fallback serves.
     ["has no evidence that it serves", "checkout", ["dist"], ""],
-    // After any Gateway's release lease, even from a failed boot, the checkout proves nothing.
     ["is incomplete and a Gateway took a release lease", "serving", [], "lease"],
-    // An older publisher recorded never-started 2.0.0 as the fallback of a 3.0.0 trial, and
-    // the repository the linked checkout belongs to is built at 2.0.0.
     ["never started and only its repository's build reports it", "serving", [], "linked"],
   ] as const)("changes nothing and refuses when the fallback %s", async (_l, root, gone, also) => {
     const install = await halfSwitchedInstall({ linkedCheckout: also === "linked" });
@@ -701,7 +662,7 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
     expect(await fs.realpath(install.slot)).toBe(link);
     expect(await fs.readFile(install.trialFile, "utf8")).toBe(trial);
     expect(result.steps.at(-1)?.stderrTail).toContain("openclaw triage");
-    target.fetchFails = true; // A restart after an early failure would start the placed release.
+    target.fetchFails = true;
     expect((await install.update(install.commits["3.0.0"]!)).recovery).toMatchObject(unsafe);
   });
 
@@ -744,7 +705,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
   it("collects a deselected release only once it is old and not the updater's own", async () => {
     const install = await halfSwitchedInstall({ linkedState: true });
     await install.update(install.commits["1.0.0"]!);
-    // Both through the symlinked state directory, as the updater sees them.
     const prefix = path.dirname(install.slot);
     const release = path.dirname(install.unserved);
     await fs.utimes(release, threeDaysAgo, threeDaysAgo);
@@ -811,7 +771,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
         });
       };
       target.runtimeVerified = false;
-      // A newer commit at the same version: the fixture's `--version` answers 1.0.0.
       await fs.writeFile(path.join(checkout, "next.txt"), "next");
       await git(checkout, "add", ".");
       await git(checkout, "commit", "-qm", "next");
@@ -827,15 +786,12 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
       const served = await fs.realpath(gitReleaseSlot(prefix));
       expect(served.split(path.sep)).not.toContain("node_modules");
       if (!deferReleaseActivation) {
-        // Old PATH entries keep working, but cannot select a release independently.
         expect(path.resolve(path.dirname(legacy), await fs.readlink(legacy))).toBe(
           gitReleaseSlot(prefix),
         );
         expect(await fs.realpath(legacy)).toBe(served);
         return;
       }
-      // --no-restart leaves the running Gateway's build path alone; the next start selects the
-      // pending release through the launcher and the new link.
       expect(await fs.realpath(legacy)).toBe(await fs.realpath(legacyRelease));
       const trial = JSON.parse(
         await fs.readFile(path.join(prefix, PACKAGE_RELEASES_DIR, GIT_RELEASE_TRIAL), "utf8"),
@@ -843,7 +799,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
       expect(trial.pending).toBe(true);
       const candidate = path.resolve(prefix, trial.target);
       expect(candidate).not.toBe(served);
-      // The deferred start selects the target and the legacy link follows it.
       spawnSync(process.execPath, [path.join(prefix, GIT_RELEASE_LAUNCHER), "gateway"], {
         encoding: "utf8",
       });
@@ -855,7 +810,6 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
   it("leaves the legacy slot selected when conversion fails before activation", async () => {
     const { dir, checkout, serving, pulled } = await checkoutWithTwoCommits();
     const prefix = path.join(dir, "state", "git-install");
-    // Older main builds kept the link and its releases under lib/node_modules.
     const legacy = path.join(prefix, "lib", "node_modules", "openclaw");
     const legacyRelease = path.join(
       prefix,

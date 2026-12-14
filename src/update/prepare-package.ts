@@ -40,7 +40,6 @@ export async function preparePackage(params: {
     ...baseEnv,
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
-  // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   const run = async (argv: string[], cwd: string) => {
     const result = await runCommandWithTimeout(argv, {
@@ -56,7 +55,6 @@ export async function preparePackage(params: {
   };
   let reason = "package-install-failed";
   try {
-    await fs.mkdir(params.staging, { recursive: true });
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {
@@ -64,7 +62,6 @@ export async function preparePackage(params: {
         [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
         params.staging,
       );
-      // The owned staging directory, not npm's potentially large/truncated stdout, owns the archive.
       const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
       );
@@ -90,7 +87,6 @@ export async function preparePackage(params: {
       manifestBytes = await fs.readFile(manifestPath);
       await fs.rm(archivePath);
     } else {
-      // Admit the whole archive before npm can run any package's install scripts.
       await inspectTarArchive(archive);
       manifestBytes = await readArchiveEntry(archivePath, "package/package.json", {
         maxBytes: 1024 * 1024,
@@ -112,7 +108,6 @@ export async function preparePackage(params: {
     if (!version) {
       throw new Error("Prepared package has no package version.");
     }
-    // Bun is admitted by its SQLite capability contract in preflight, not engines.node.
     if (!bun && manifest.engines?.node) {
       const runtime = await runCommandWithTimeout([params.node, "--version"], {
         baseEnv: env,
@@ -133,8 +128,6 @@ export async function preparePackage(params: {
     }
     await params.onStep?.("install", "in_progress");
     if (bun) {
-      // Root dev peers and checkout workspaces do not belong to the published runtime.
-      // Preserve runtime install scripts, but not development/prepare hooks.
       let changed =
         Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
       delete manifest.devDependencies;
@@ -148,13 +141,9 @@ export async function preparePackage(params: {
       if (changed) {
         await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       }
-      // Bun also imports checkout workspaces from pnpm's configuration.
       await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
-      // Bun rejects --production with --trust.
       await run([params.node, "install", "--trust"], releaseRoot);
     } else {
-      // A global install in our private prefix keeps all dependencies under the package.
-      // Installing in the extracted project instead lets npm replace its bundled bytes.
       const prefix = path.join(params.staging, "npm-prefix");
       await fs.mkdir(prefix);
       const npmVersion = readPackageManagerProbeValue(
@@ -165,13 +154,10 @@ export async function preparePackage(params: {
         throw new Error("Unable to determine the npm version for package installation.");
       }
       if (process.platform === "win32" && satisfies(npmVersion, "12.0.0 - 12.0.2")) {
-        // npm/cli#9914 (12.1.0) fixed matching --allow-scripts against Windows archive paths.
         throw new Error(
           `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.1.0 or later and retry.`,
         );
       }
-      // Only the default global npmrc moves with --prefix. Use two synthetic paths outside
-      // staging: npm rejects release UUIDs in config-get output as possible secrets.
       const probePrefix = path.join(
         path.parse(path.resolve(prefix)).root,
         "openclaw-npm-config-probe",
@@ -188,8 +174,6 @@ export async function preparePackage(params: {
         globalConfig === path.join(probePrefix, "etc", "npmrc") &&
         (await globalConfigAt(path.join(probePrefix, "other"))) !== globalConfig
       ) {
-        // A global npmrc can set prefix itself (Fedora's sets /usr/local). Ask for the
-        // prefix *before* loading that file.
         const ownerPrefix = readPackageManagerProbeValue(
           await run(
             [...params.npm, "prefix", "--global", "--globalconfig", path.join(prefix, "no-npmrc")],

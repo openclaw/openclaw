@@ -1,4 +1,4 @@
-import { withWorktreeGitConfig } from "./checkout-git-config.js";
+import { withWorktreeGitConfig, worktreeHasGitlinks } from "./checkout-git-config.js";
 import { resolveWorktreeCheckoutKey } from "./checkout-policy-key.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
@@ -30,6 +30,9 @@ export async function isWarmWorktreeClean(
     killProcessTree: true,
   };
   const output = await withWorktreeGitConfig(record.path, sourceOnly, gitOptions, async (git) => {
+    if (sourceOnly && (await worktreeHasGitlinks(git, record.path, gitOptions))) {
+      return undefined;
+    }
     if (
       (await resolveWorktreeCheckoutKey({
         destination: record.path,
@@ -57,7 +60,6 @@ export async function isWarmWorktreeClean(
   );
 }
 
-/** One consumable slot shares the template registry's custody and crash/idle cleanup. */
 export async function takeWarmWorktree(
   env: NodeJS.ProcessEnv,
   request: WorktreeWarmPoolRequest,
@@ -79,8 +81,6 @@ export async function takeWarmWorktree(
   ) {
     return undefined;
   }
-  // Unpublication is atomic with exclusive reader admission. A preparing slot
-  // is never consumable, even if another request observed it before this claim.
   const retained = await retainWorktreeTemplate(
     env,
     record,
