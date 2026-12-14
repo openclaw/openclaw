@@ -449,13 +449,7 @@ export async function executePluginOwnedProcess(params: {
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
     if (run.beforePrompt) {
-      await run.beforePrompt();
-      run.onExecutionPhase?.({
-        phase: "process_spawned",
-        provider: run.provider,
-        model: params.context.modelId,
-        backend: params.context.backendResolved.id,
-      });
+      await run.beforePrompt("transport");
     }
     const execution = params.execute({
       command,

@@ -467,6 +467,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             isGroup: entry.isGroup,
             historyKey,
             historyMap: deps.groupHistories,
+            capturedEntries: history?.capturedHistory ?? [],
             limit: deps.historyLimit,
           },
           afterRecord: () => {

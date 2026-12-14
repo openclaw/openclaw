@@ -84,6 +84,7 @@ export type RunCliAgentParams = Pick<
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
+  authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
   runtimeFactsInTurn?: true;
   imagePrompt?: string;
@@ -128,7 +129,7 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
-  beforePrompt?: () => Promise<void>;
+  beforePrompt?: (source?: "transport") => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
     provider?: string;

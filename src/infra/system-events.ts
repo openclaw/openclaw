@@ -415,14 +415,19 @@ export function claimSystemEventTurn(
       ? []
       : events.filter((event) => turnOwners.get(event) === owner && current?.includes(event));
   };
+  const adopt = (selected: SystemEvent[]) => {
+    owner.started = true;
+    adoptSelectedSystemEventEntries(key, selected);
+  };
   return {
     start() {
-      if (currentEvents().length !== events.length) {
+      const current = currentEvents();
+      if (current.length !== events.length) {
         throw new Error("Session event occurrence was cancelled before admission");
       }
-      owner.started = true;
-      adoptSelectedSystemEventEntries(key, events);
+      adopt(current);
     },
+    settleStarted: () => adopt(currentEvents()),
     cancel: () => consumeSelectedSystemEventEntries(key, currentEvents()).length > 0,
     release() {
       const current = currentEvents();
@@ -624,6 +629,16 @@ export async function prepareAutomationSystemEvents(
       : [];
   });
   const first = pending[0];
+  const settleStarted = () => {
+    for (const event of selected) {
+      const owner = turnOwners.get(event);
+      if (owner) {
+        owner.started = true;
+      }
+    }
+    adoptSelectedSystemEventEntries(sessionKey, selected);
+    release();
+  };
   return {
     events: selected.map(cloneSystemEvent),
     overflowIds,
@@ -654,12 +669,9 @@ export async function prepareAutomationSystemEvents(
     },
     start() {
       assertCurrent();
-      for (const event of selected) {
-        turnOwners.get(event)!.started = true;
-      }
-      adoptSelectedSystemEventEntries(sessionKey, selected);
-      release();
+      settleStarted();
     },
+    settleStarted,
   };
 }
 

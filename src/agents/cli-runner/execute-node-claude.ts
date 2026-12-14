@@ -122,6 +122,7 @@ export function createCliAbortError(signal: AbortSignal | undefined): Error {
 
 export async function executeNodeClaudeRun(params: {
   context: PreparedCliRunContext;
+  onDispatch?: () => void;
   nodePlacement: NodeClaudePlacement;
   executionArgs: string[];
   stdinPayload: string;
@@ -137,6 +138,7 @@ export async function executeNodeClaudeRun(params: {
   nodeRunTruncated: boolean;
 }> {
   const contextParams = params.context.params;
+  const beforePrompt = contextParams.beforePrompt;
   const startedAt = Date.now();
   const hardTimeoutMs = Math.min(contextParams.timeoutMs, NODE_CLI_MAX_TIMEOUT_MS);
   const hardDeadlineAt = startedAt + hardTimeoutMs;
@@ -169,7 +171,6 @@ export async function executeNodeClaudeRun(params: {
     const systemPrompt = skillRuntime?.skillsPrompt
       ? [params.nodeSystemPrompt, skillRuntime.skillsPrompt].filter(Boolean).join("\n\n")
       : params.nodeSystemPrompt;
-    const beforePrompt = contextParams.beforePrompt;
     const invokeNode = async (approval?: {
       decision: "allow-once" | "allow-always";
       plan: SystemRunApprovalPlan;
@@ -181,20 +182,10 @@ export async function executeNodeClaudeRun(params: {
         return hardTimeoutResult();
       }
       return await invokeNodeClaudeCliRun({
+        assertCurrent: params.onDispatch ? contextParams.assertCurrent : undefined,
         beforeDispatch:
-          !approval && beforePrompt
-            ? async () => {
-                signal.throwIfAborted();
-                await beforePrompt();
-                signal.throwIfAborted();
-                contextParams.onExecutionPhase?.({
-                  phase: "process_spawned",
-                  provider: contextParams.provider,
-                  model: params.context.modelId,
-                  backend: params.context.backendResolved.id,
-                });
-              }
-            : undefined,
+          !approval && beforePrompt ? () => beforePrompt("transport") : undefined,
+        onDispatchReady: approval ? undefined : params.onDispatch,
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,
         stdin: params.stdinPayload,

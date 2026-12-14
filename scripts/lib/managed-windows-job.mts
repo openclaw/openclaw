@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isSupported, WindowsJob } from "@openclaw/proc-safe/windows-job";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.ts";
@@ -34,6 +35,7 @@ export type ManagedWindowsJob = {
   close: () => void;
   readonly admission: Promise<void>;
   readonly ready: Promise<void>;
+  readonly notStarted: boolean;
   readonly commandPid: number | undefined;
   isControlMessage: (message: unknown) => boolean;
   certify: () => Promise<WindowsJobExtinction>;
@@ -101,6 +103,7 @@ function launchWindowsJobChild(
   void ready.promise.catch(() => {});
   let child: ChildProcess | undefined;
   let admitted = false;
+  let spawnRefused = false;
   let exited = false;
   let stopped = false;
   let closed = false;
@@ -112,6 +115,9 @@ function launchWindowsJobChild(
   const job: ManagedWindowsJob = {
     admission: admission.promise,
     ready: ready.promise,
+    get notStarted() {
+      return !admitted || spawnRefused;
+    },
     get commandPid() {
       return commandPid;
     },
@@ -200,6 +206,12 @@ function launchWindowsJobChild(
       },
       stdio: stdio.map((entry, fd) => (entry === "ipc" || entry === "ignore" ? entry : fd)),
     };
+    const inputFd = stdio[0] === "pipe" ? stdio.length : undefined;
+    if (inputFd !== undefined) {
+      stdio[0] = "ignore";
+      stdio.push("pipe");
+      launch.stdio[0] = inputFd;
+    }
     if (!stdio.includes("ipc")) {
       stdio.push("ipc");
     }
@@ -212,6 +224,15 @@ function launchWindowsJobChild(
       windowsHide: options.windowsHide,
       signal: options.signal,
     });
+    if (inputFd !== undefined) {
+      const input = launched.stdio[inputFd];
+      if (input instanceof Writable) {
+        launched.stdin = input;
+        launched.stdio[0] = input;
+        launched.stdio[inputFd] = null;
+        input.once("finish", () => input.destroy());
+      }
+    }
     child = launched;
     const fail = (error: Error) => {
       admission.reject(error);
@@ -267,6 +288,8 @@ function launchWindowsJobChild(
           new WindowsJobSetupError("job-admission-failed", new Error(control.error)),
         );
       } else if (control.type === "error") {
+        spawnRefused =
+          control.syscall === "spawn" || control.syscall?.startsWith("spawn ") === true;
         launched.emit(
           "error",
           Object.assign(new Error(control.error), {

@@ -65,6 +65,7 @@ export type SpawnSecretInput = {
 };
 
 export type ProcessAdapterConstruction = {
+  onPendingLaunch?: (mayHaveStarted: () => boolean) => void;
   sandboxTransport?: true;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
@@ -148,6 +149,7 @@ export type SpawnInput =
       windowsVerbatimArguments?: boolean;
       input?: string;
       prepareInput?: () => void | Promise<void>;
+      onInputSubmitted?: () => void;
       prepareTargetSpawn?: (stage?: "launcher") => void | Promise<void>;
       stdinMode?: ChildStdinMode;
       secretInput?: SpawnSecretInput;

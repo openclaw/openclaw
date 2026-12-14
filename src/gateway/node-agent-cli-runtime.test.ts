@@ -73,7 +73,15 @@ describe("invokeNodeClaudeCliRun", () => {
 
   it("dispatches only after the command policy allows the advertised command", async () => {
     mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
-    mocks.invoke.mockResolvedValue({ ok: true });
+    const dispatched = vi.fn();
+    mocks.invoke.mockImplementation(
+      async (params: Parameters<GatewayRequestContext["nodeRegistry"]["invoke"]>[0]) => {
+      await params.authorizeDispatch?.();
+      params.isDispatchAuthorized?.();
+      dispatched();
+      return { ok: true };
+      },
+    );
 
     const credentials = {
       env: { CLAUDE_CODE_OAUTH_TOKEN: "selected-node-token" },
@@ -82,7 +90,7 @@ describe("invokeNodeClaudeCliRun", () => {
     const handedOff = vi.fn<() => void>();
     const beforeDispatch = () => Promise.resolve().then(handedOff);
     await expect(invoke({ ...credentials, beforeDispatch })).resolves.toEqual({ ok: true });
-    expect(handedOff).toHaveBeenCalledBefore(mocks.invoke);
+    expect(handedOff).toHaveBeenCalledBefore(dispatched);
     expect(mocks.invoke.mock.calls[0]?.[0]).toMatchObject({
       expectedConnId: "conn-1",
       expectedPairingGeneration: "generation-1",

@@ -81,6 +81,7 @@ import bootstrapExtraFilesHook from "../../hooks/bundled/bootstrap-extra-files/h
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
+  enqueueAutomationSystemEvent,
   peekDeliverableSystemEventEntries,
   peekSystemEventEntries,
   prepareAutomationSystemEvents,
@@ -834,6 +835,71 @@ it("keeps a one-shot eligible when its notice write hits a lock after runner adm
       resetSystemEventsForTest();
     }
   }));
+
+it.for(["stop", "custody-changed"] as const)(
+  "settles a scheduled notice when dispatch is reported after %s",
+  (reason, { signal, onTestFinished }) =>
+    runEventFixture("scheduled-dispatch-stop", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:scheduled-dispatch-stop" };
+      await replaceSessionEntry(scope, { sessionId: "scheduled-dispatch-stop", updatedAt: 1 });
+      const job = makeCronJob({
+        agentId: scope.agentId,
+        sessionTarget: `session:${scope.sessionKey}`,
+      });
+      let stopped = false;
+      let current = true;
+      const assertCurrent = () => {
+        if (!current) {
+          throw new Error("notice custody changed");
+        }
+      };
+      const onSettled = vi.fn();
+      enqueueAutomationSystemEvent(
+        "pending notice",
+        { sessionKey: resolveSystemEventQueueKey(scope.sessionKey, scope.agentId) },
+        {
+          jobId: job.id,
+          assertCurrent,
+          onSettled,
+        },
+      );
+      using execution = vi
+        .spyOn(agentExecution, "executeAgentTurn")
+        .mockImplementationOnce(async (params) => {
+          const event = expectDefined(
+            params.followupRun.run.internalEventExecution,
+            "scheduled event",
+          );
+          await event.beforeScheduledStart?.("launched");
+          expect(onSettled).not.toHaveBeenCalled();
+          if (reason === "stop") {
+            stopped = expectDefined(params.replyOperation, "event operation").abortByUser();
+          } else {
+            current = false;
+          }
+          expect.soft(() => event.onStarted("cli")).toThrow();
+          expect.soft(onSettled).not.toHaveBeenCalled();
+          event.onCliLaunch?.();
+          event.onStarted("launched");
+          throw new Error("operation stopped after dispatch");
+        });
+      const result = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        assertCurrent,
+        ...scope,
+        cfg,
+        job,
+        text: request,
+        abortSignal: signal,
+        deliveryAttemptFence: null,
+      });
+      expect(execution).toHaveBeenCalledOnce();
+      expect(stopped).toBe(reason === "stop");
+      expect(onSettled).toHaveBeenCalledExactlyOnceWith(true);
+      expect(result).toMatchObject({ status: "error", executionStarted: true });
+    }),
+);
 
 it("keeps a stopped event input in preparation through committed staging", ({
   signal,

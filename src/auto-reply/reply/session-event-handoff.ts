@@ -203,11 +203,13 @@ export function enqueueSessionEventForHost(
       target?.deliveryContext?.channel,
     ]);
   });
-  const accept = () => {
+  const accept = (source?: "cli") => {
     if (accepted || settlement === "finished") {
       return;
     }
-    assertCurrent();
+    if (source !== "cli") {
+      assertCurrent();
+    }
     accepted = true;
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
@@ -240,16 +242,21 @@ export function enqueueSessionEventForHost(
     assertCurrent();
   };
   let stopRestartTyping: (() => void) | undefined;
-  const commitStart = (runId?: string) => {
-    assertCurrent();
+  const commitStart = (runId?: string, source?: "cli") => {
     if (started) {
       return;
     }
-    options.scheduledAutomation?.onStarted?.();
-    input.claim.ownership.start();
+    if (source === "cli") {
+      options.scheduledAutomation?.onStarted?.("cli");
+      input.claim.ownership.settleStarted();
+    } else {
+      assertCurrent();
+      options.scheduledAutomation?.onStarted?.();
+      input.claim.ownership.start();
+    }
     input.configPolicy.start();
     started = true;
-    accept();
+    accept(source);
     const progress = options.restartProgress;
     if (!progress || options.source !== "restart" || !runId) {
       return;
@@ -282,9 +289,9 @@ export function enqueueSessionEventForHost(
       log.warn("Restart progress unavailable; continuing the resumed turn");
     }
   };
-  const start = (runId?: string) => {
-    if (!options.scheduledAutomation?.beforeNoticeExposure || started) {
-      commitStart(runId);
+  const start = (runId?: string, source?: "cli") => {
+    if (source === "cli" || !options.scheduledAutomation?.beforeNoticeExposure || started) {
+      commitStart(runId, source);
     }
   };
   const prepareStart = async (runId?: string) => {
@@ -675,7 +682,9 @@ export function enqueueSessionEventForHost(
             }
           },
           beforeStart: () => prepareStart(),
-          ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
+          ...(options.scheduledAutomation
+            ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
+            : {}),
           onStarted: start,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;

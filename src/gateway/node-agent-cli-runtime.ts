@@ -26,6 +26,7 @@ export async function invokeNodeClaudeCliRun(params: {
   timeoutMs: number;
   idleTimeoutMs: number;
   onProgress: (chunk: string) => void;
+  onDispatchReady?: () => void;
   signal?: AbortSignal;
   skillRuntime?: NodeClaudeSkillRuntime;
 }): Promise<NodeInvokeResult> {
@@ -89,16 +90,19 @@ export async function invokeNodeClaudeCliRun(params: {
     idleTimeoutMs: params.idleTimeoutMs,
     idempotencyKey: randomUUID(),
     onProgress: params.onProgress,
+    onDispatchReady: params.onDispatchReady,
+    authorizeDispatch: params.beforeDispatch
+      ? async () => {
+          await params.beforeDispatch?.();
+          return true;
+        }
+      : undefined,
     ...(params.signal ? { signal: params.signal } : {}),
     isDispatchAuthorized: () => {
       params.assertCurrent?.();
       return true;
     },
   };
-  if (params.beforeDispatch) {
-    params.assertCurrent?.();
-    await params.beforeDispatch();
-  }
   const result = params.skillRuntime
     ? await invokeNodeClaudeSkillRuntime({
         registry: context.nodeRegistry,

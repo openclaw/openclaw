@@ -327,8 +327,12 @@ export async function runCronSessionTurn(
             ? "busy"
             : true;
         },
-        onStarted: () => {
-          notices.start();
+        onStarted: (source) => {
+          if (source === "cli") {
+            notices.settleStarted();
+          } else {
+            notices.start();
+          }
           noticesStarted = true;
         },
         sourceDelivery: delivery?.sourceDelivery,
