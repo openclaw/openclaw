@@ -309,7 +309,8 @@ export const UpdateRunChangedEventSchema = closedObject({
 
 /** Existing update.run response fields remain available alongside the durable run identity. */
 export const UpdateRunResultSchema = closedObject({
-  runId,
+  // Refusals before run creation have no ID; ledger and event IDs remain required.
+  runId: Type.Union([runId, Type.Null()]),
   ok: Type.Boolean(),
   result: Type.Unknown(),
   ackDelivered: Type.Optional(Type.Boolean()),

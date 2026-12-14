@@ -25,6 +25,40 @@ describe("native protocol build artifacts", () => {
     expect(swift).toContain(
       "public struct TalkClientCloseParams: Codable, Sendable {\n    public let sessionkey: String\n    public let voicesessionid: String",
     );
+    const nullableScalars = [
+      ...swift.matchAll(
+        /public struct (\w+): Codable, Sendable \{([\s\S]*?)(?=\npublic (?:struct|enum)|$)/g,
+      ),
+    ]
+      .flatMap(([, model, body]) => {
+        if (body === undefined) {
+          throw new Error("Missing generated Swift model body");
+        }
+        return [...body.matchAll(/self\.(\w+) = try container\.decode\((\w+)\?\.self/g)].map(
+          ([, property, type]) => `${model}.${property}: ${type}?`,
+        );
+      })
+      .toSorted();
+    expect(nullableScalars).toEqual(
+      expect.arrayContaining([
+        "ProgressCardChangedEvent.revision: Double?",
+        "SessionsTitlePrepareResult.title: String?",
+        "UpdateRunRecord.confirmedatms: Int64?",
+        "UpdateRunResult.runid: String?",
+      ]),
+    );
+    expect(nullableScalars.some((field) => field.endsWith(": Int?"))).toBe(false);
+    console.info("Generated required nullable Swift scalars:", JSON.stringify(nullableScalars));
+    const updateRunResult = swift
+      .split("public struct UpdateRunResult: Codable, Sendable {")[1]
+      ?.split("\npublic ")[0];
+    expect(updateRunResult).toBeDefined();
+    expect(updateRunResult).toContain("public let runid: String?");
+    expect(updateRunResult).toContain("        runid: String?,\n");
+    expect(updateRunResult).toContain(
+      "self.runid = try container.decode(String?.self, forKey: .runid)",
+    );
+    expect(updateRunResult).toContain("try container.encode(runid, forKey: .runid)");
   });
 
   it("generates through a symlink, skips unchanged outputs, recovers deletion, and invalidates schema changes", () => {
