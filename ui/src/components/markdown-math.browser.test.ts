@@ -306,6 +306,26 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(search.matches!({ role: "assistant", content: String.raw`\(x-1\)` })).toBe(false);
   });
 
+  it("does not join an indexed root’s radicand and index into a phrase", async () => {
+    const equation = String.raw`\(\sqrt[3]{8}\)`;
+    const host = mount(`${equation} Literal: 8 3.`);
+    await typeset(host);
+    const search = compileTranscriptSearch("8 3");
+    expect(search.matches!({ role: "assistant", content: equation })).toBe(false);
+    expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("8 3");
+  });
+
+  it("finds a comma adjacent to a displayed equation label", async () => {
+    const content = String.raw`\((25\text{ ms}, 40\text{ ms})\)`;
+    const host = mount(content);
+    await typeset(host);
+    const search = compileTranscriptSearch("25 ms,");
+    expect(search.matches!({ role: "assistant", content })).toBe(true);
+    expect(
+      search.highlightMatcher!.firstMatch(host)?.range.toString().replaceAll("\u00a0", " "),
+    ).toBe("25 ms,");
+  });
+
   it("finds and highlights a visible phrase across equation markup", async () => {
     await loadMarkdownMath();
     for (const [source, command] of [

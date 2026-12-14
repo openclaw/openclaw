@@ -174,9 +174,9 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       return !hidden && Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
     }
     const separator =
-      node.localName === "mfrac" || node.localName === "mtable"
+      node.localName === "mfrac" || node.localName === "mroot" || node.localName === "mtable"
         ? "￼"
-        : /^(?:mroot|msub|msup|msubsup|munder|mover|munderover|mtr)$/u.test(node.localName)
+        : /^(?:msub|msup|msubsup|munder|mover|munderover|mtr)$/u.test(node.localName)
           ? " "
           : "";
     const text = Array.from(node.childNodes, (child) => read(child, hidden)).join(separator);
@@ -205,7 +205,7 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       (!previous ||
         (previous.localName === "mo" &&
           /^[\p{Ps}=+−±∓×÷⋅<>≤≥≠]$/u.test(previous.textContent ?? "")));
-    return unaryMinus ? text : ` ${text} `;
+    return unaryMinus ? text : `${text === "," ? "" : " "}${text} `;
   };
   return read(mathml);
 }
