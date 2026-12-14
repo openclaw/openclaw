@@ -913,12 +913,12 @@ it.skipIf(process.platform === "win32")(
         expect(await readFiles(retained)).toEqual(before);
         expect((await fs.lstat(orphan)).isSymbolicLink()).toBe(true);
         expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
-        expect(loadSessionEntry(session)).toMatchObject(entry);
-        await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
       }
     } finally {
       await fs.chmod(directory, mode);
     }
+    expect(loadSessionEntry(session)).toMatchObject(entry);
+    await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
   },
 );
 

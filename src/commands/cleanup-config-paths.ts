@@ -154,8 +154,8 @@ export function admitRetainedConfigPaths(config: OpenClawConfig) {
       const runtime = optionalRecord(entry.runtime, `${field}.runtime`);
       stable(runtime?.type, `${field}.runtime.type`);
       if (runtime?.type === "acp") {
-        const acp = optionalRecord(runtime.acp, `${field}.runtime.acp`);
-        stable(acp?.agent, `${field}.runtime.acp.agent`);
+        const runtimeAcp = optionalRecord(runtime.acp, `${field}.runtime.acp`);
+        stable(runtimeAcp?.agent, `${field}.runtime.acp.agent`);
       }
     }
   }
