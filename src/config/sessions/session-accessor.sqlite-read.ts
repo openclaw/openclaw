@@ -57,7 +57,10 @@ import type {
   SessionTranscriptMatchDiagnostics,
   SessionTranscriptReadSnapshot,
 } from "./session-history-read.types.js";
-import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
+import {
+  isDroppedCompletedAssistantHistoryMessage,
+  isVisibleHistoryNonMessageEvent,
+} from "./session-history-visibility.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { SessionTranscriptStorageUnavailableError } from "./session-transcript-projection-error.js";
@@ -71,6 +74,7 @@ import {
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
+  transcriptPredicateSql,
 } from "./transcript-payload.js";
 
 export { readTranscriptEventAtSeqInTransaction };
@@ -600,24 +604,68 @@ export function findLatestTranscriptHistoryEventInDatabase(
     const rows = executeSqliteQuerySync(
       database.db,
       db
-        .selectFrom("session_transcript_active_events as active")
-        .innerJoin("transcript_events as event", (join) =>
+        .selectFrom("transcript_events as event")
+        .innerJoin("session_transcript_active_events as active", (join) =>
           join
-            .onRef("event.session_id", "=", "active.session_id")
-            .onRef("event.seq", "=", "active.event_seq"),
+            .onRef("active.session_id", "=", "event.session_id")
+            .onRef("active.event_seq", "=", "event.seq"),
         )
-        .select([transcriptEventJsonSql(database.db, "event").as("event_json")])
+        .select([
+          "active.event_seq",
+          transcriptPredicateSql(database.db, "message_role", "event").as("message_role"),
+          transcriptPredicateSql(database.db, "navigation_type", "event").as("navigation_type"),
+          transcriptPredicateSql(database.db, "navigation_display", "event").as(
+            "navigation_display",
+          ),
+        ])
+        .select((eb) =>
+          eb
+            .or([
+              eb("event.navigation_json", "is not", null),
+              eb("event.event_json", "is not", null),
+            ])
+            .as("predicate_available"),
+        )
         .where("active.session_id", "=", sessionId)
         .orderBy("active.active_position", "desc"),
     ).rows;
-    for (const row of rows) {
-      // SAFETY: Active transcript rows store serialized TranscriptEvent payloads.
-      const event = JSON.parse(row.event_json) as TranscriptEvent;
+    const readEventAtSeq = (seq: number): TranscriptEvent | undefined => {
+      const payload = executeSqliteQueryTakeFirstSync(
+        database.db,
+        db
+          .selectFrom("transcript_events")
+          .select(transcriptEventJsonSql(database.db).as("event_json"))
+          .where("session_id", "=", sessionId)
+          .where("seq", "=", seq),
+      );
+      if (typeof payload?.event_json !== "string") {
+        return undefined;
+      }
+      return JSON.parse(payload.event_json) as TranscriptEvent;
+    };
+    const qualifies = (event: TranscriptEvent): boolean => {
+      // SAFETY: TranscriptEvent payloads carry their message when they are message rows.
+      const message = readTranscriptEventMessage(event);
+      if (message !== undefined) {
+        return !isDroppedCompletedAssistantHistoryMessage(message);
+      }
       const record = asOptionalRecord(event);
-      if (
-        readTranscriptEventMessage(event) !== undefined ||
-        (record !== undefined && isVisibleHistoryNonMessageEvent(record))
-      ) {
+      return record !== undefined && isVisibleHistoryNonMessageEvent(record);
+    };
+    for (const row of rows) {
+      if (row.predicate_available) {
+        const candidateMessage =
+          typeof row.message_role === "string" && row.message_role.length > 0;
+        const candidateNonMessage =
+          row.navigation_type === "reset" ||
+          row.navigation_type === "compaction" ||
+          (row.navigation_type === "custom_message" && row.navigation_display === 1);
+        if (!candidateMessage && !candidateNonMessage) {
+          continue;
+        }
+      }
+      const event = readEventAtSeq(row.event_seq);
+      if (event && qualifies(event)) {
         return { event };
       }
     }

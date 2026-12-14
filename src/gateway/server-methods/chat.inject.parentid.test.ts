@@ -242,6 +242,18 @@ it.each([
     advances: true,
   },
   {
+    label: "keeps a duplicate out of unread activity after an empty completed assistant row",
+    boundary: "empty-assistant",
+    duplicate: true,
+    advances: false,
+  },
+  {
+    label: "counts a distinct post after an empty completed assistant row as unread activity",
+    boundary: "empty-assistant",
+    duplicate: false,
+    advances: true,
+  },
+  {
     label: "counts a duplicate ACP post after a displayed compaction as unread activity",
     boundary: "compaction",
     duplicate: true,
@@ -306,6 +318,19 @@ it.each([
             tokensBefore: 1200,
           }),
         ).toBe(true);
+      }
+      if (boundary === "empty-assistant") {
+        // Chat history removes completed assistant rows without display material before
+        // it compares neighbouring deliveries.
+        await appendTranscriptMessage(fixture, {
+          eventId: "acp-empty-assistant",
+          message: {
+            role: "assistant",
+            content: [],
+            stopReason: "stop",
+            timestamp: settled,
+          },
+        });
       }
       const text = duplicate ? reply : "Report received again";
       expect(

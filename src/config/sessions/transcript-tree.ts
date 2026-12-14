@@ -422,6 +422,21 @@ export function selectSessionTranscriptTreePathNodes<T>(
   return valid ? path.toReversed() : [];
 }
 
+/** Walks back from the leaf and returns the node nearest to it that matches. */
+export function findLastSessionTranscriptTreePathNode<T>(
+  tree: SessionTranscriptTree<T>,
+  leafId: string | null,
+  match: (node: SessionTranscriptTreeNode<T>) => boolean,
+): SessionTranscriptTreeNode<T> | undefined {
+  let found: SessionTranscriptTreeNode<T> | undefined;
+  const valid = visitSessionTranscriptTreePathNodes(tree.byId, leafId, new Set(), (node) => {
+    if (found === undefined && match(node)) {
+      found = node;
+    }
+  });
+  return valid ? found : undefined;
+}
+
 export function visitSessionTranscriptTreePathNodes<T>(
   byId: Pick<ReadonlyMap<string, SessionTranscriptTreeNode<T>>, "get">,
   leafId: string | null,

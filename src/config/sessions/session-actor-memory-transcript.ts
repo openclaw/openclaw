@@ -22,7 +22,10 @@ import { createSessionActorMemoryPending } from "./session-actor-memory-pending.
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
 import { isReadableSessionMessage } from "./session-entry-codec.js";
-import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
+import {
+  isDroppedCompletedAssistantHistoryMessage,
+  isVisibleHistoryNonMessageEvent,
+} from "./session-history-visibility.js";
 import type {
   InitialSessionEntryCommit,
   SessionMetadataOperations,
@@ -36,7 +39,7 @@ import {
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { SessionTurnCommitted, SessionTurnPlan } from "./session-turn.types.js";
 import { resolveSessionWorkStartError } from "./session-work-start.js";
-import { selectSessionTranscriptTreePathNodes } from "./transcript-tree.js";
+import { findLastSessionTranscriptTreePathNode } from "./transcript-tree.js";
 import { mergeSessionEntry } from "./types.js";
 
 type MetadataInput = SessionMetadataOperations["session.metadata.append"]["input"];
@@ -316,13 +319,14 @@ export function createSessionActorMemoryTranscript(options: {
           throw new Error(error ?? opts.acceptedResultGuard.errorMessage);
         }
       }
-      const previousTranscriptMessageEvent = selectSessionTranscriptTreePathNodes(
+      const previousTranscriptMessageEvent = findLastSessionTranscriptTreePathNode(
         tree(),
         tree().leafId,
-      ).findLast(
         ({ entry: event }) =>
           isRecord(event) &&
-          ((event.type === "message" && isRecord(event.message)) ||
+          ((event.type === "message" &&
+            isRecord(event.message) &&
+            !isDroppedCompletedAssistantHistoryMessage(event.message)) ||
             isVisibleHistoryNonMessageEvent(event)),
       )?.entry;
       const previousTranscriptMessage =
@@ -342,7 +346,9 @@ export function createSessionActorMemoryTranscript(options: {
             throw new Error(predicate.errorMessage);
           }
         } else if (predicate) {
-          const latest = selectSessionTranscriptTreePathNodes(tree(), tree().leafId).findLast(
+          const latest = findLastSessionTranscriptTreePathNode(
+            tree(),
+            tree().leafId,
             ({ entry: event }) =>
               isRecord(event) &&
               event.type === "message" &&
