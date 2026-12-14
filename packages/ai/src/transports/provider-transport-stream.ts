@@ -33,7 +33,7 @@ type ProviderTransportStreamContext = {
 function createProviderOwnedGoogleTransportStreamFn(
   model: Model,
   ctx?: ProviderTransportStreamContext,
-): StreamFn | undefined {
+): TransportStream | undefined {
   const resolveStream = (provider: string) =>
     getAiTransportHost().plugin.resolveProviderStream({
       provider,
@@ -49,21 +49,26 @@ function createProviderOwnedGoogleTransportStreamFn(
         model,
       },
     });
-  const streamFn = resolveStream(model.provider) ?? resolveStream("google") ?? undefined;
-  return streamFn
-    ? (requestModel, context, options) =>
-        streamFn(requestModel, context, {
-          ...options,
-          headers: resolveOpencodeSessionHeaders(requestModel, options),
-        })
-    : undefined;
+  const streamFn: TransportStream | undefined =
+    resolveStream(model.provider) ?? resolveStream("google");
+  if (!streamFn) {
+    return undefined;
+  }
+  const wrapped: TransportStream = (requestModel, context, options) =>
+    streamFn(requestModel, context, {
+      ...options,
+      headers: resolveOpencodeSessionHeaders(requestModel, options),
+    });
+  wrapped.resolveOutputTokens = streamFn.resolveOutputTokens;
+  return wrapped;
 }
 
 type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets">;
 type OutputReservation = (
   model: Model,
   options: OutputOptions,
-) => number | undefined | Promise<number | undefined>;
+) => number | null | undefined | Promise<number | null | undefined>;
+export type TransportStream = StreamFn & { resolveOutputTokens?: OutputReservation };
 
 const reserveResponses: OutputReservation = (model, options) =>
   sanitizeOpenAICodexResponsesParams(model, {
@@ -72,7 +77,7 @@ const reserveResponses: OutputReservation = (model, options) =>
 
 type TransportDispatch = {
   reserveOutput?: OutputReservation;
-  create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
+  create: (model: Model, ctx?: ProviderTransportStreamContext) => TransportStream | undefined;
 };
 
 const responsesTransport: TransportDispatch = {
@@ -108,8 +113,6 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
   ],
   ["google-generative-ai", { create: createProviderOwnedGoogleTransportStreamFn }],
 ]);
-
-type TransportStream = StreamFn & { resolveOutputTokens?: OutputReservation };
 
 /**
  * How each API's transport sends `StreamOptions.cachePrewarm`, a read of the cached prefix: with no
