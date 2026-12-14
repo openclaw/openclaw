@@ -401,7 +401,8 @@ describe.each(["missing", "valid-main-only", "dangling-link"] as const)(
             process.platform === "win32" &&
             (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
           ) {
-            return context.skip();
+            context.skip();
+            return;
           }
           throw error;
         }
