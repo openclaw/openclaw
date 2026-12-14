@@ -397,6 +397,39 @@ it("keeps a waiting topic first in line through a long preview wait", async () =
   expect(previews[0]).toBe("quiet topic");
 });
 
+it("keeps a waiting topic first in line while previews yield to a pending reply", async () => {
+  vi.useFakeTimers();
+  const held = deferred<Response>();
+  const { api, sent } = floodApi("preview-yield-wait", (call) =>
+    call.text === "final answer" ? held.promise : response(success),
+  );
+  const first = runReplaceableTelegramRequest(() => api.editMessageText(-100123, 5, "topic 5"), {
+    message_thread_id: 5,
+  });
+  await tick(1_100);
+  await first;
+  const quiet = retryPreview(
+    () => api.editMessageText(-100123, 2, "quiet topic"),
+    { message_thread_id: 9 },
+    Date.now() + 40_000,
+  );
+  await tick(500);
+  const final = api.sendMessage(-100123, "final answer", { message_thread_id: 3 });
+  await tick(1_000);
+  const busy = setInterval(() => {
+    void runReplaceableTelegramRequest(() => api.editMessageText(-100123, 1, "busy topic"), {
+      message_thread_id: 7,
+    }).catch(() => undefined);
+  }, 250);
+  finishClock(60_000, () => Promise.all([quiet, final]));
+  await tick(10_000);
+  held.resolve(messageResponse("final answer"));
+  await tick(10_000);
+  clearInterval(busy);
+  const previews = sent.filter(({ method }) => method === "editMessageText");
+  expect(previews.map(({ text }) => text).slice(0, 2)).toEqual(["topic 5", "quiet topic"]);
+});
+
 it("sends a preview's fallback call without waiting for the next preview turn", async () => {
   vi.useFakeTimers();
   const { api, sent } = floodApi("preview-fallback", (_call, count) =>

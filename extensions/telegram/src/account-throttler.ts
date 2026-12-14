@@ -365,15 +365,22 @@ class GroupRequestScheduler {
     if (this.retiredReason) {
       return Promise.reject(this.retiredReason);
     }
+    const yieldToReply = (
+      preview: GroupPreviewRequest,
+      skip: (waitMs: number, reason: string) => T,
+    ) => {
+      this.holdPreviewTurn(preview.lane, 1_000, Date.now());
+      return skip(1_000, "yielded to a pending reply");
+    };
     if (replaceable && this.pendingPriority > 0) {
-      return Promise.resolve(replaceable.skip(1_000, "yielded to a pending reply"));
+      return Promise.resolve(yieldToReply(replaceable.preview, replaceable.skip));
     }
     return new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
         run: replaceable
           ? async () =>
               this.pendingPriority > 0
-                ? replaceable.skip(1_000, "yielded to a pending reply")
+                ? yieldToReply(replaceable.preview, replaceable.skip)
                 : await run()
           : run,
         skip: replaceable?.skip,
@@ -455,9 +462,19 @@ class GroupRequestScheduler {
       nextLane === undefined || nextLane === lane ? 0 : TELEGRAM_GROUP_PREVIEW_INTERVAL_MS,
     );
     if (waitMs > 0) {
-      this.previewWaiters.set(lane, nowMs + waitMs + TELEGRAM_GROUP_PREVIEW_INTERVAL_MS);
+      this.holdPreviewTurn(lane, waitMs, nowMs);
     }
     return waitMs;
+  }
+
+  private holdPreviewTurn(lane: string, waitMs: number, nowMs: number): void {
+    this.previewWaiters.set(
+      lane,
+      Math.max(
+        this.previewWaiters.get(lane) ?? 0,
+        nowMs + waitMs + TELEGRAM_GROUP_PREVIEW_INTERVAL_MS,
+      ),
+    );
   }
 
   private takeNext(
