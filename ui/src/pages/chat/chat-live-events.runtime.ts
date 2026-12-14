@@ -317,6 +317,7 @@ function applyPageGatewayEvent(
       handleChatGatewayEvent(
         state,
         {
+          // SAFETY: server-chat.ts builds this notice from typed canonical public error fields.
           ...(payload.data.error as ChatFailureFeedback),
           ...payload,
           sessionKey: payload.sessionKey,
