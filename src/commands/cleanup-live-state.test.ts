@@ -517,17 +517,19 @@ for (const layout of ["configured", "database-link", "agent-layout", "cold-link"
         configuredStore = state.path("configured-history", "sessions.sqlite");
         await fs.mkdir(path.dirname(configuredStore));
         await fs.symlink(storePath, configuredStore);
-        // Only the configured alias may reveal its physical cold directory.
+      } else if (layout === "cold-link") {
+        workspace = state.path("selected-cold-history");
+        await fs.rename(coldDirectory, workspace);
+        await fs.symlink(workspace, coldDirectory, "dir");
+      }
+      if (layout === "database-link" || layout === "agent-layout") {
+        // Configured paths alone must reveal these cold directories.
         unregisterOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
         expect(
           (await inspectOpenClawRegisteredAgentDatabases({ env: state.env })).some(
             (entry) => entry.path === storePath,
           ),
         ).toBe(false);
-      } else if (layout === "cold-link") {
-        workspace = state.path("selected-cold-history");
-        await fs.rename(coldDirectory, workspace);
-        await fs.symlink(workspace, coldDirectory, "dir");
       }
       const config = {
         agents: {
@@ -555,6 +557,14 @@ for (const layout of ["configured", "database-link", "agent-layout", "cold-link"
       await fs.writeFile(path.join(sibling, "MEMORY.md"), "removable workspace");
       config.agents.entries.main.workspace = sibling;
       await state.writeConfig(config);
+      if (layout === "agent-layout") {
+        unregisterOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
+        expect(
+          (await inspectOpenClawRegisteredAgentDatabases({ env: state.env })).some(
+            (entry) => entry.path === storePath,
+          ),
+        ).toBe(false);
+      }
       await uninstallWorkspaces(true);
       await uninstallWorkspaces();
       await expect(fs.lstat(sibling)).rejects.toMatchObject({ code: "ENOENT" });

@@ -233,6 +233,8 @@ async function retainedPaths(
   const coldStorageDatabases = new Set([
     ...registered.map((entry) => entry.path),
     ...sessionDatabases,
+    // Configured native stores can contain history before a registry row exists.
+    ...agentDirs.map((dir) => path.join(dir, "openclaw-agent.sqlite")),
   ]);
   const databases = [
     resolveOpenClawStateSqlitePath(env),
