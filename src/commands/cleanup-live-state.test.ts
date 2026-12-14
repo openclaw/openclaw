@@ -1760,14 +1760,16 @@ it.skipIf(process.platform === "win32").for(["workspace", "tracked"] as const)(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "refuses an unreadable implicit plugin entry before a readable fallback and recovers",
-  async (context) => {
+it.skipIf(process.platform === "win32").for(["implicit", "runtime"] as const)(
+  "refuses incomplete %s plugin inspection while ordinary fallback works and recovers",
+  async (kind, context) => {
     if (process.getuid?.() === 0) {
       context.skip("Root bypasses directory access permissions.");
       return;
     }
-    const state = await makeState();
+    const state = await makeState(
+      kind === "runtime" ? { OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" } : undefined,
+    );
     const workspace = state.path("selected-workspace");
     await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-data");
@@ -1779,7 +1781,11 @@ it.skipIf(process.platform === "win32")(
       scope: "state",
       relativePath: "retention-owner/data",
     });
-    const installed = state.statePath("extensions", "retention-owner");
+    const bundle = state.path("bundled-plugins");
+    const installed =
+      kind === "runtime"
+        ? path.join(bundle, "retention-owner")
+        : state.statePath("extensions", "retention-owner");
     await fs.mkdir(path.dirname(installed), { recursive: true });
     await fs.rename(plugin, installed);
     const privateDir = path.join(installed, "private");
@@ -1792,50 +1798,71 @@ it.skipIf(process.platform === "win32")(
       path.join(installed, "index.js"),
       "throw new Error('fallback must not execute')",
     );
+    if (kind === "runtime") {
+      await fs.writeFile(path.join(installed, "entry.ts"), "throw new Error('must not execute')");
+      await fs.writeFile(
+        path.join(installed, "package.json"),
+        JSON.stringify({
+          openclaw: { extensions: ["./entry.ts"], runtimeExtensions: ["./index.ts"] },
+        }),
+      );
+    }
     await state.writeConfig({
       agents: { entries: { main: { workspace } } },
       plugins: { enabled: false },
     });
+    const envOverrides =
+      kind === "runtime"
+        ? { OPENCLAW_BUNDLED_PLUGINS_DIR: bundle, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0" }
+        : {};
     const inspect = () =>
       withPluginCache(createPluginCache(), () =>
-        discoverOpenClawPlugins({ env: state.env, workspaceDir: workspace, installRecords: {} }),
+        discoverOpenClawPlugins({
+          env: { ...state.env, ...envOverrides },
+          workspaceDir: workspace,
+          installRecords: {},
+        }),
       );
-    const mode = (await fs.stat(privateDir)).mode & 0o777;
-    await fs.chmod(privateDir, 0);
-    try {
-      await expect(fs.stat(path.join(installed, "index.ts"))).rejects.toMatchObject({
-        code: "EACCES",
-      });
-      const partial = inspect();
-      expect(partial.candidates).toContainEqual(
-        expect.objectContaining({ source: path.join(installed, "index.js") }),
+    await withEnvAsync(envOverrides, async () => {
+      const mode = (await fs.stat(privateDir)).mode & 0o777;
+      await fs.chmod(privateDir, 0);
+      try {
+        await expect(fs.stat(path.join(installed, "index.ts"))).rejects.toMatchObject({
+          code: "EACCES",
+        });
+        const partial = inspect();
+        expect(partial.candidates).toContainEqual(
+          expect.objectContaining({ source: path.join(installed, "index.js") }),
+        );
+        expect(partial.diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: "plugin-discovery-inspection-failed",
+            source: path.join(installed, "index.ts"),
+            errorCode: "EACCES",
+          }),
+        );
+        await expectWorkspaceRefusalPreserves(
+          [state.configPath, retained],
+          "Cannot verify retained plugin resources",
+        );
+      } finally {
+        await fs.chmod(privateDir, mode);
+      }
+      const restored = inspect();
+      expect(restored.candidates).toContainEqual(
+        expect.objectContaining({
+          source: kind === "runtime" ? target : path.join(installed, "index.ts"),
+        }),
       );
-      expect(partial.diagnostics).toContainEqual(
+      expect(restored.diagnostics).not.toContainEqual(
         expect.objectContaining({
           code: "plugin-discovery-inspection-failed",
           source: path.join(installed, "index.ts"),
-          errorCode: "EACCES",
         }),
       );
-      await expectWorkspaceRefusalPreserves(
-        [state.configPath, retained],
-        "Cannot verify retained plugin resources",
-      );
-    } finally {
-      await fs.chmod(privateDir, mode);
-    }
-    const restored = inspect();
-    expect(restored.candidates).toContainEqual(
-      expect.objectContaining({ source: path.join(installed, "index.ts") }),
-    );
-    expect(restored.diagnostics).not.toContainEqual(
-      expect.objectContaining({
-        code: "plugin-discovery-inspection-failed",
-        source: path.join(installed, "index.ts"),
-      }),
-    );
-    await expectWorkspaceRefusalPreserves([state.configPath, retained]);
-    expect(await fs.readlink(resource)).toBe(retained);
+      await expectWorkspaceRefusalPreserves([state.configPath, retained]);
+      expect(await fs.readlink(resource)).toBe(retained);
+    });
   },
 );
 

@@ -9,6 +9,7 @@ import {
   type RootFileOpenFailure,
 } from "../infra/boundary-file-read.js";
 import { resolveRootPath } from "../infra/boundary-path.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { pluginPathFailureDiagnostic } from "./discovery-availability.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPackageManifestMetadata, type PackageManifest } from "./manifest.js";
@@ -16,7 +17,7 @@ import {
   isTypeScriptPackageEntry,
   listBuiltRuntimeEntryCandidates,
 } from "./package-entrypoints.js";
-import { checkPluginCacheEntry } from "./plugin-cache-files.js";
+import { checkPluginCacheEntry, pluginCacheStatSync } from "./plugin-cache-files.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { groupPluginRecords } from "./record-groups.js";
 
@@ -252,6 +253,25 @@ export async function validatePackageExtensionEntriesForInstall(params: {
   return { ok: true };
 }
 
+function findExistingPackageEntry(
+  params: PackageEntrySourceParams,
+  candidates: readonly string[],
+): string | undefined {
+  for (const candidate of candidates) {
+    const source = path.resolve(params.packageDir, candidate);
+    try {
+      if (pluginCacheStatSync(source, true)) {
+        return candidate;
+      }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+        params.diagnostics.push(pluginPathFailureDiagnostic(source, params.origin, error));
+      }
+    }
+  }
+  return undefined;
+}
+
 function resolvePackageEntrySource(params: PackageEntrySourceParams): string | null {
   const source = path.resolve(params.packageDir, params.entryPath);
   const rejectHardlinks = params.rejectHardlinks ?? true;
@@ -263,20 +283,15 @@ function resolvePackageEntrySource(params: PackageEntrySourceParams): string | n
     }
   }
 
-  // Missing output permits fallback; failed inspection must not disappear behind it.
-  for (const candidate of candidates) {
-    const inspected = resolveSafePackageEntry({
+  // Probe failures remain visible to cleanup, but do not select an entry.
+  // Once selected, a candidate must pass safety validation without fallback.
+  const candidate = findExistingPackageEntry(params, candidates) ?? source;
+  return (
+    resolveSafePackageEntry({
       ...params,
       entryPath: path.relative(params.packageDir, candidate),
-    });
-    if (!inspected) {
-      return null;
-    }
-    if (inspected.existingSource) {
-      return inspected.existingSource;
-    }
-  }
-  return null;
+    })?.existingSource ?? null
+  );
 }
 
 function resolveSafePackageEntry(
@@ -337,14 +352,9 @@ function resolvePackageRuntimeEntrySource(
 
   if (params.origin === "config" || params.origin === "global") {
     const builtEntryCandidates = listBuiltRuntimeEntryCandidates(safeEntry.relativePath);
-    for (const candidate of builtEntryCandidates) {
-      const inspected = resolveSafePackageEntry({ ...params, entryPath: candidate });
-      if (!inspected) {
-        return null;
-      }
-      if (inspected.existingSource) {
-        return inspected.existingSource;
-      }
+    const candidate = findExistingPackageEntry(params, builtEntryCandidates);
+    if (candidate) {
+      return resolvePackageEntrySource({ ...params, entryPath: candidate });
     }
     if (
       (params.requireBuiltRuntimeEntry ?? params.origin === "global") &&

@@ -4,7 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { discoverConfiguredPluginLoadPaths, discoverOpenClawPlugins } from "./discovery.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
-import { resolvePackageRuntimeExtensionSources } from "./package-entry-resolution.js";
+import {
+  resolvePackageRuntimeExtensionSources,
+  resolvePackageSetupSource,
+} from "./package-entry-resolution.js";
 import { pluginCacheStatSync } from "./plugin-cache-files.js";
 import { resetPluginCache } from "./plugin-cache.js";
 
@@ -195,33 +198,113 @@ it.skipIf(process.platform === "win32")(
     });
     expect(discovery.candidates).toEqual([]);
     expect(discovery.diagnostics).toContainEqual(
-      expect.objectContaining({ code: "plugin-discovery-inspection-failed", errorCode: "symlink" }),
+      expect.objectContaining({ code: "plugin-discovery-inspection-failed", errorCode: "ELOOP" }),
     );
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "does not hide an uninspectable runtime entry behind a readable JavaScript fallback",
-  () => {
-    const root = tempDirs.make("openclaw-runtime-fallback-");
-    fs.writeFileSync(path.join(root, "entry.ts"), "source");
-    fs.symlinkSync("runtime.ts", path.join(root, "runtime.ts"));
-    fs.writeFileSync(path.join(root, "runtime.js"), "fallback");
-    const diagnostics: Parameters<typeof resolvePackageRuntimeExtensionSources>[0]["diagnostics"] =
-      [];
-    expect(
-      resolvePackageRuntimeExtensionSources({
-        packageDir: root,
-        extensions: ["./entry.ts"],
-        origin: "bundled",
-        sourceLabel: root,
-        rejectHardlinks: false,
-        manifest: { openclaw: { runtimeExtensions: ["./runtime.ts"] } },
-        diagnostics,
+it.skipIf(process.platform === "win32").each([
+  ["runtime", true],
+  ["setup", true],
+  ["compiled", true],
+  ["runtime", false],
+  ["setup", false],
+] as const)("preserves the %s probe diagnostic with a later candidate: %s", (kind, hasFallback) => {
+  const root = tempDirs.make("openclaw-runtime-fallback-");
+  const entry = kind === "compiled" ? "src/entry.ts" : "entry.ts";
+  const first = kind === "compiled" ? "dist/entry.js" : "runtime.ts";
+  const fallback = kind === "compiled" ? "dist/entry.mjs" : "runtime.js";
+  for (const file of [entry, first, fallback]) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  }
+  fs.writeFileSync(path.join(root, entry), "source");
+  fs.symlinkSync(path.basename(first), path.join(root, first));
+  if (hasFallback) {
+    fs.writeFileSync(path.join(root, fallback), "fallback");
+  }
+  const params: Parameters<typeof resolvePackageRuntimeExtensionSources>[0] = {
+    packageDir: root,
+    extensions: [entry],
+    origin: kind === "compiled" ? "global" : "bundled",
+    sourceLabel: root,
+    rejectHardlinks: kind === "compiled",
+    manifest: {
+      openclaw:
+        kind === "setup"
+          ? { setupEntry: entry, runtimeSetupEntry: first }
+          : kind === "runtime"
+            ? { runtimeExtensions: [first] }
+            : {},
+    },
+    diagnostics: [],
+  };
+  const resolved =
+    kind === "setup"
+      ? [resolvePackageSetupSource(params)]
+      : resolvePackageRuntimeExtensionSources(params);
+  expect(resolved).toEqual(
+    hasFallback ? [path.join(root, fallback)] : kind === "setup" ? [null] : [],
+  );
+  expect(params.diagnostics).toContainEqual(
+    expect.objectContaining({
+      code: "plugin-discovery-inspection-failed",
+      source: path.join(root, first),
+      errorCode: "ELOOP",
+    }),
+  );
+});
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["outside", "directory", "unreadable", "hardlink"] as const)(
+  "does not bypass a selected %s entry with a later fallback",
+  (kind) => {
+    const root = tempDirs.make("openclaw-selected-runtime-");
+    const outside = tempDirs.make("openclaw-outside-runtime-");
+    const entry = "src/entry.ts";
+    const first = kind === "hardlink" ? "dist/entry.js" : "runtime.ts";
+    const fallback = kind === "hardlink" ? "dist/entry.mjs" : "runtime.js";
+    fs.mkdirSync(path.join(root, "src"));
+    fs.mkdirSync(path.dirname(path.join(root, first)), { recursive: true });
+    fs.writeFileSync(path.join(root, entry), "source");
+    fs.writeFileSync(path.join(root, fallback), "fallback");
+    const selected = path.join(root, first);
+    if (kind === "directory") {
+      fs.mkdirSync(selected);
+    } else if (kind === "outside" || kind === "hardlink") {
+      const target = path.join(outside, "entry.js");
+      fs.writeFileSync(target, "outside");
+      if (kind === "outside") {
+        fs.symlinkSync(target, selected);
+      } else {
+        fs.linkSync(target, selected);
+      }
+    } else {
+      fs.writeFileSync(selected, "unreadable");
+      const open = fs.openSync;
+      vi.spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+        if (String(target) === selected) {
+          throw Object.assign(new Error("selected entry is unreadable"), { code: "EACCES" });
+        }
+        return open(target, flags, mode);
+      });
+    }
+    const params: Parameters<typeof resolvePackageRuntimeExtensionSources>[0] = {
+      packageDir: root,
+      extensions: [entry],
+      origin: kind === "hardlink" ? "global" : "bundled",
+      sourceLabel: root,
+      rejectHardlinks: kind === "hardlink",
+      manifest: { openclaw: kind === "hardlink" ? {} : { runtimeExtensions: [first] } },
+      diagnostics: [],
+    };
+    expect(resolvePackageRuntimeExtensionSources(params)).toEqual([]);
+    expect(params.diagnostics).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          kind === "unreadable" ? "extension entry unreadable" : "extension entry escapes",
+        ),
       }),
-    ).toEqual([]);
-    expect(diagnostics).toContainEqual(
-      expect.objectContaining({ code: "plugin-discovery-inspection-failed", errorCode: "symlink" }),
     );
   },
 );
