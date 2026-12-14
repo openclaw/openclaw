@@ -5,15 +5,10 @@ import type {
   SubagentAdmissionRejection,
   SubagentSessionEffects,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
-import { resolveCompletionRequesterContinuationChainId } from "../../auto-reply/continuation/delegate-fold-payment.js";
-import { getRuntimeConfig } from "../../config/config.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import {
-  parseAgentSessionKey,
   parseRawSessionConversationRef,
   parseThreadSessionSuffix,
 } from "../../sessions/session-key-utils.js";
@@ -203,44 +198,6 @@ export type CapturedPluginSubagentRequesterIdentity = {
   lifecycleRevision?: string;
   continuationChainId?: string;
 };
-
-/**
- * Captures the completion requester's durable incarnation eagerly at closure creation time
- * (before deferred admission can observe a replacement at the same key).
- */
-export function capturePluginSubagentRequesterIdentity(
-  requester: PluginSubagentRequesterContext | undefined,
-): CapturedPluginSubagentRequesterIdentity | undefined {
-  if (!requester) {
-    return undefined;
-  }
-  const requesterAgentId = parseAgentSessionKey(requester.sessionKey)?.agentId;
-  if (!requesterAgentId) {
-    return undefined;
-  }
-  try {
-    const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
-      agentId: requesterAgentId,
-    });
-    const entry = loadSessionEntry({
-      sessionKey: requester.sessionKey,
-      storePath,
-      readConsistency: "latest",
-      hydrateSkillPromptRefs: false,
-    });
-    if (!entry?.sessionId) {
-      return undefined;
-    }
-    const continuationChainId = resolveCompletionRequesterContinuationChainId(entry);
-    return {
-      sessionId: entry.sessionId,
-      ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
-      ...(continuationChainId ? { continuationChainId } : {}),
-    };
-  } catch {
-    return undefined;
-  }
-}
 
 export async function registerPluginSubagentRunFromGateway(params: {
   runId: string;

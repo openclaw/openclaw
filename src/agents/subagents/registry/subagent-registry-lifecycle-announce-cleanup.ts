@@ -420,7 +420,7 @@ export const startSubagentAnnounceCleanupFlow = (
     await finalizeSubagentCleanup(
       context,
       entry,
-      cleanup,
+      requesterIdentityUnproven ? "keep" : cleanup,
       resolveAnnounceCleanupOutcome(announceOutcome, {
         delivered: shouldCreditPriorDelivery,
         handedOff,

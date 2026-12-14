@@ -1,3 +1,4 @@
+import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -622,6 +623,7 @@ async function runSubagentAnnounceFlowBound(
       return "undelivered";
     }
     if (continuation.requesterIdentityUnproven) {
+      shouldDeleteChildSession = false;
       params.onRequesterIdentityUnproven?.();
       return "delivered";
     }
@@ -750,6 +752,23 @@ async function runSubagentAnnounceFlowBound(
         }
 
         failureStage = "completion-delivery";
+        if (continuation.continuationEnabled && continuation.expectedRequesterTarget) {
+          const latestRequester = await readRequesterSessionEntry(
+            targetRequesterSessionKey,
+            targetRequesterAgentId,
+          );
+          if (
+            !matchesContinuationRequesterIncarnation(
+              latestRequester.entry,
+              continuation.expectedRequesterTarget,
+            )
+          ) {
+            shouldDeleteChildSession = false;
+            params.onRequesterIdentityUnproven?.();
+            obligation.consume();
+            return;
+          }
+        }
         // Send to the requester session. For nested subagents this is an internal
         // follow-up injection (deliver=false) so the orchestrator receives it.
         const directIdempotencyKey = buildAnnounceIdempotencyKey(announceId);

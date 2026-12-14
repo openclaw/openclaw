@@ -10,6 +10,7 @@ import {
   getDelegateRecord,
   type QueuedDelegateCutoff,
 } from "../auto-reply/continuation/delegate-flow-store.js";
+import { matchesContinuationRequesterIncarnation } from "../auto-reply/continuation/delegate-fold-payment.js";
 import {
   createContinuationOwnerSessionLoader,
   registerContinuationDelegateDispatchClaim,
@@ -280,6 +281,11 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   bracketElectionResolved?: boolean;
   bracketElectionUnresolved?: boolean;
   requesterIdentityUnproven?: boolean;
+  expectedRequesterTarget?: {
+    sessionId: string;
+    lifecycleRevision: string;
+    chainId: string;
+  };
 }> {
   const ownerSession = createContinuationOwnerSessionLoader(
     params.childSessionKey,
@@ -325,6 +331,21 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     originRun?.completionRequesterSessionId &&
     originRun.completionRequesterLifecycleRevision &&
     originRun.completionRequesterContinuationChainId,
+  );
+  const provedOriginTarget =
+    originHasFullRequesterBinding && originRun
+      ? {
+          sessionId: originRun.completionRequesterSessionId!,
+          lifecycleRevision: originRun.completionRequesterLifecycleRevision!,
+          chainId: originRun.completionRequesterContinuationChainId!,
+        }
+      : undefined;
+  const liveRequesterEntry = provedOriginTarget
+    ? await loadSessionEntryByKey(params.targetRequesterSessionKey, params.targetRequesterAgentId)
+    : undefined;
+  const liveRequesterMatchesOrigin = Boolean(
+    provedOriginTarget &&
+    matchesContinuationRequesterIncarnation(liveRequesterEntry, provedOriginTarget),
   );
   const originPartialTarget =
     originRun &&
@@ -375,9 +396,10 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       ...(accounting.childChainFoldHeld
         ? { childChainFoldHeld: accounting.childChainFoldHeld }
         : {}),
-      ...(accounting.isContinuationChainDelegate && !originHasFullRequesterBinding
+      ...(accounting.isContinuationChainDelegate && !liveRequesterMatchesOrigin
         ? { requesterIdentityUnproven: true }
         : {}),
+      ...(provedOriginTarget ? { expectedRequesterTarget: provedOriginTarget } : {}),
     };
   }
   if (accounting.childChainFoldHeld) {
@@ -926,6 +948,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     ...(originDelegateFlowStatus ? { originDelegateFlowStatus } : {}),
     ...(bracketElectionResolved ? { bracketElectionResolved: true } : {}),
     ...(bracketElectionUnresolved ? { bracketElectionUnresolved: true } : {}),
-    ...(!originHasFullRequesterBinding ? { requesterIdentityUnproven: true } : {}),
+    ...(!liveRequesterMatchesOrigin ? { requesterIdentityUnproven: true } : {}),
+    ...(provedOriginTarget ? { expectedRequesterTarget: provedOriginTarget } : {}),
   };
 }

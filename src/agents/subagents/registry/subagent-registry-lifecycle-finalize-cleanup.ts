@@ -1,9 +1,12 @@
+import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER } from "../../../state/late-subagent-bracket-fence.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
+import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.js";
 import {
   planAnnounceCleanup,
   resolveAnnounceCleanupOutcome,
@@ -411,10 +414,23 @@ export const finalizeResumedAnnounceGiveUp = async (
     entry.completionRequesterLifecycleRevision &&
     entry.completionRequesterContinuationChainId,
   );
-  if (continuationEnabled && !hasProvedRequesterTuple) {
+  let liveRequesterMatchesOrigin = hasProvedRequesterTuple;
+  if (continuationEnabled && hasProvedRequesterTuple) {
+    const requesterAgentId = resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry);
+    const liveRequesterEntry = await loadSessionEntryByKey(
+      entry.requesterSessionKey,
+      requesterAgentId,
+    );
+    liveRequesterMatchesOrigin = matchesContinuationRequesterIncarnation(liveRequesterEntry, {
+      sessionId: entry.completionRequesterSessionId!,
+      lifecycleRevision: entry.completionRequesterLifecycleRevision!,
+      chainId: entry.completionRequesterContinuationChainId!,
+    });
+  }
+  if (continuationEnabled && !liveRequesterMatchesOrigin) {
     await finishSubagentCleanup(context, {
       entry,
-      cleanup: cleanup ?? entry.cleanup,
+      cleanup: "keep",
       cleanupGeneration,
       completedAt,
       stateContext,

@@ -72,12 +72,17 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
         // Fail closed when the live session occurrence changed from the boot snapshot OR
         // differs from the accepted run's recorded historical requester occurrence (both
         // sessionId and lifecycleRevision must match), or when the chain binding mismatches.
+        // Any recovery write that advances the chain count or changes the chain name MUST
+        // prove the historical occurrence (never apply a predecessor marker without one).
         const bootOccurrenceMismatch =
           !expectedSessionId || !isSameSessionOccurrence(sessionEntry, bootOccurrence);
+        const advancesOrRenamesChain =
+          nextState.currentChainCount !== (sessionEntry.continuationChainCount ?? 0) ||
+          nextState.chainId !== sessionEntry.continuationChainId;
         const historicalMismatch =
-          nextState.expectedRequesterOccurrence !== undefined &&
-          (!nextState.expectedRequesterOccurrence.sessionId ||
-            !nextState.expectedRequesterOccurrence.lifecycleRevision ||
+          (advancesOrRenamesChain || nextState.expectedRequesterOccurrence !== undefined) &&
+          (!nextState.expectedRequesterOccurrence?.sessionId ||
+            !nextState.expectedRequesterOccurrence?.lifecycleRevision ||
             !isSameSessionOccurrence(sessionEntry, {
               sessionId: nextState.expectedRequesterOccurrence.sessionId,
               lifecycleRevision: nextState.expectedRequesterOccurrence.lifecycleRevision,

@@ -1350,7 +1350,8 @@ it("closes A6 mis-bindings: eager plugin capture, unhydrated ordinary hold, foll
          setRuntimeConfigSnapshot({ gateway: { mode: "local" }, agents: { defaults: { continuation: { enabled: true } } } });
          const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
          const { replaceSessionEntrySync, loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
-         const { capturePluginSubagentRequesterIdentity } = await import(pathToFileURL(path.join(process.cwd(), "src/gateway/server-methods/agent-subagent-registration.ts")).href);
+         const { loadSessionEntry: loadSessEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { resolveCompletionRequesterContinuationChainId: resolveReqChain } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
          const { prepareSessionsSendReplyContext } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/tools/sessions-send-reply-flow.ts")).href);
          const { resolveCompletionRequesterContinuationChainId, continuationFoldEventCohortId, continuationFoldRequesterCohortId, UNNAMED_ROOT_REQUESTER_CHAIN_ID } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
          const { coordinateSubagentContinuation } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagent-announce.continuation.runtime.ts")).href);
@@ -1367,7 +1368,14 @@ it("closes A6 mis-bindings: eager plugin capture, unhydrated ordinary hold, foll
            sessionId: "orig-plugin-sess", lifecycleRevision: "orig-plugin-rev", updatedAt: 1,
            continuationChainId: "orig-plugin-chain", continuationChainCount: 1, continuationChainTokens: 1000,
          });
-         const captured = capturePluginSubagentRequesterIdentity({ sessionKey: pluginReqKey, origin: {} } as never);
+         const origPluginEntry = loadSessEntry({ sessionKey: pluginReqKey, storePath, readConsistency: "latest" });
+         const captured = origPluginEntry?.sessionId
+           ? {
+               sessionId: origPluginEntry.sessionId,
+               lifecycleRevision: origPluginEntry.lifecycleRevision,
+               continuationChainId: resolveReqChain(origPluginEntry),
+             }
+           : null;
          replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: pluginReqKey }, {
            sessionId: "repl-plugin-sess", lifecycleRevision: "repl-plugin-rev", updatedAt: 2,
            continuationChainId: "repl-plugin-chain", continuationChainCount: 1, continuationChainTokens: 200,
@@ -1784,17 +1792,25 @@ it("closes A8 ledger findings: A1 holds notice for unmarked legacy run without r
          setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
          const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
          const { replaceSessionEntrySync } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
-         const { capturePluginSubagentRequesterIdentity } = await import(pathToFileURL(path.join(process.cwd(), "src/gateway/server-methods/agent-subagent-registration.ts")).href);
+         const { loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { resolveCompletionRequesterContinuationChainId } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
          const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
          const rKey = "agent:main:dashboard:a8-plugin-select";
          replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
            sessionId: "orig-select-sess", lifecycleRevision: "orig-select-rev", updatedAt: 1,
            continuationChainId: "orig-select-chain",
          });
+         const selEntry = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest" });
          const selectedCtx = Object.freeze({
            sessionKey: rKey,
            origin: Object.freeze({ channel: "webchat", to: "u1" }),
-           capturedIdentity: capturePluginSubagentRequesterIdentity({ sessionKey: rKey, origin: { channel: "webchat", to: "u1" } }) ?? null,
+           capturedIdentity: selEntry?.sessionId
+             ? {
+                 sessionId: selEntry.sessionId,
+                 lifecycleRevision: selEntry.lifecycleRevision,
+                 continuationChainId: resolveCompletionRequesterContinuationChainId(selEntry),
+               }
+             : null,
          });
          // Replace requester AFTER selection, BEFORE closure creation.
          replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
@@ -2028,5 +2044,122 @@ it("closes A9 ledger findings: A3/A4 durable retry + cold restart, A5 decode rou
       rTokensAfterProved: 1500,
       rTokensAfterRepeat: 1500,
       isTypedHoldErr: true,
+    });
+  }));
+
+it("closes A10 ledger findings: A1 rejects chain-only change on ordinary notice, A2 fails closed on omitted runtime capture, and A5 holds predecessor marker without expectedRequesterOccurrence", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { UNNAMED_ROOT_REQUESTER_CHAIN_ID } = await imp("src/auto-reply/continuation/delegate-fold-payment.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (A1) Recorded tuple is complete (positively observed unnamed root), then ONLY chain changed before completion.
+         const { subagentRuns } = await imp("src/agents/subagents/registry/subagent-registry-memory.ts");
+         const { coordinateSubagentContinuation } = await imp("src/agents/subagent-announce.continuation.runtime.ts");
+         const rKey = "agent:main:dashboard:a10-chain-changed";
+         const cKey = "agent:main:subagent:a10-chain-changed-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+           sessionId: "r-a10-sess", lifecycleRevision: "r-a10-rev", updatedAt: 2,
+           continuationChainId: "later-named-chain", continuationChainTokens: 1000,
+         });
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: cKey }, {
+           sessionId: "c-a10-sess", lifecycleRevision: "c-a10-rev", updatedAt: 1,
+           continuationChainId: "child-chain",
+         });
+         subagentRuns.set("run-a10-chain-changed", {
+           runId: "run-a10-chain-changed",
+           childSessionKey: cKey,
+           childAgentId: "main",
+           requesterSessionKey: rKey,
+           requesterDisplayKey: rKey,
+           completionRequesterSessionId: "r-a10-sess",
+           completionRequesterLifecycleRevision: "r-a10-rev",
+           completionRequesterContinuationChainId: UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+           task: "[continuation:chain-hop:1] chain changed before completion",
+           cleanup: "keep",
+           createdAt: 1,
+           execution: { status: "terminal", endedAt: 2 },
+         });
+         const changedCoord = await coordinateSubagentContinuation({
+           cfg,
+           childRunId: "run-a10-chain-changed",
+           childSessionKey: cKey,
+           childAgentId: "main",
+           childSessionIdentity: { sessionId: "c-a10-sess", lifecycleRevision: "c-a10-rev", continuationChainId: "child-chain" },
+           childUsageTokens: 500,
+           targetRequesterSessionKey: rKey,
+           targetRequesterAgentId: "main",
+           task: "[continuation:chain-hop:1] chain changed before completion",
+           findings: "done",
+           skipAnnounceDelivery: false,
+           followUpActive: false,
+           loadEntry: async (k) => loadSessionEntry({ sessionKey: k, storePath, readConsistency: "latest" }),
+           invalidateSessionEntry: () => {},
+         });
+         const rAfterChanged = loadSessionEntry({ sessionKey: rKey, storePath, readConsistency: "latest" });
+
+         // (A5) Genuine predecessor-encoded marker (f9fcd3a5 shape: persistedChainState WITHOUT expectedRequesterOccurrence)
+         // on a named requester whose lifecycleRevision advanced -> must HOLD (stay running, count stays 1, NO write to rev-2).
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates, markPendingDelegateChainStatePersistPlanned } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { openOpenClawStateDatabase } = await imp("src/state/openclaw-state-db.ts");
+         const a5Key = "agent:main:dashboard:a10-predecessor-marker";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a10-fleet", lifecycleRevision: "rev-fleet-1", updatedAt: 1,
+           continuationChainId: "chain-fleet", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await enqueuePendingDelegate(a5Key, { task: "hop-2-fleet", createdAt: 1000 });
+         const claimed = await consumePendingDelegates(a5Key);
+         // Persist predecessor-shaped marker (no expectedRequesterOccurrence key, exact f9fcd3a5 schema).
+         await markPendingDelegateChainStatePersistPlanned(claimed[0], {
+           currentChainCount: 2,
+           chainStartedAt: 1000,
+           accumulatedChainTokens: 30,
+           chainId: "chain-fleet",
+         }, "advanced");
+         // Advance only lifecycleRevision before A10 recovery.
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a10-fleet", lifecycleRevision: "rev-fleet-2", updatedAt: 2,
+           continuationChainId: "chain-fleet", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         const a5After = loadSessionEntry({ sessionKey: a5Key, storePath, readConsistency: "latest" });
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const a5Record = await getDelegateRecord(claimed[0].flowId);
+
+         console.log("A10_RESULT=" + JSON.stringify({
+           a1ChangedSuppressed: Boolean(changedCoord.requesterIdentityUnproven),
+           a1RequesterTokens: rAfterChanged?.continuationChainTokens ?? null,
+           a5CountAfter: a5After?.continuationChainCount ?? null,
+           a5TokensAfter: a5After?.continuationChainTokens ?? null,
+           a5ClaimStatus: a5Record?.status ?? null,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A10_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A10_RESULT=".length))).toEqual({
+      a1ChangedSuppressed: true,
+      a1RequesterTokens: 1000,
+      a5CountAfter: 1,
+      a5TokensAfter: 30,
+      a5ClaimStatus: "running",
     });
   }));

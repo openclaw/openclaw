@@ -36,7 +36,6 @@ import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.
 import { CommandLane } from "../process/lanes.js";
 import { hasOperatorBoundary } from "./operator-role-policy.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "./operator-scopes.js";
-import { capturePluginSubagentRequesterIdentity } from "./server-methods/agent-subagent-registration.js";
 import type { GatewayContextResolver, GatewayRequestOptions } from "./server-methods/types.js";
 import { forkPluginSession, runPluginForkedTurn } from "./server-plugin-forked-turn.js";
 import {
@@ -581,7 +580,7 @@ export function createGatewaySubagentRuntime(
             capturedIdentity:
               rawPluginSubagentRequester.capturedIdentity !== undefined
                 ? rawPluginSubagentRequester.capturedIdentity
-                : (capturePluginSubagentRequesterIdentity(rawPluginSubagentRequester) ?? null),
+                : null,
           })
         : undefined;
       const scope = getPluginRuntimeGatewayRequestScope();

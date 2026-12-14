@@ -228,6 +228,17 @@ function targetMatchesEntry(
   );
 }
 
+/**
+ * Exact current-incarnation check (sessionId + lifecycleRevision + chainId, including
+ * observed unnamed-root) shared by continuation accounting and notice delivery.
+ */
+export function matchesContinuationRequesterIncarnation(
+  entry: Pick<SessionEntry, "sessionId" | "continuationChainId" | "lifecycleRevision"> | undefined,
+  expectedTarget: ContinuationFoldChargeTarget,
+): boolean {
+  return entry !== undefined && targetMatchesEntry(entry, expectedTarget);
+}
+
 type ReceiptMatch = "exact" | "conflicting" | "absent";
 
 function classifyReceipt(
