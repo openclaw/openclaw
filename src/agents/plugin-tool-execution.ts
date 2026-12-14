@@ -245,7 +245,7 @@ export function preparePluginToolExecutionCapabilities(params: {
                 spec.assertCurrent?.();
                 const remote = await backend.runShellCommand({
                   script: 'exec "$@"',
-                  args: argv,
+                  args: [...argv],
                   ...(input !== undefined ? { stdin: input } : {}),
                   allowFailure: true,
                   signal: combined,

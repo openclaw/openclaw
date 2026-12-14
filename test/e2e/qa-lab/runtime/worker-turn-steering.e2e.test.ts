@@ -994,12 +994,12 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             return folder;
           }
           if (placement === "profile") {
-            // A cancelled or stopped correction writes nothing, so its workspace need not change.
+            // A stopped correction writes nothing, so its workspace need not change.
             await settlement.wait(
               operator!,
               key,
               signal,
-              scenario === "cancel" || isStop || isBurst ? undefined : baseManifestRef,
+              isStop || isBurst ? undefined : baseManifestRef,
             );
           }
           const described = (await describe()).session;

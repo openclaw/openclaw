@@ -90,6 +90,7 @@ it.each([
       }
       return { executeRemoteExecTurn: execute };
     });
+    // mock-isolation: Hold the execution import to observe claim retention while it loads.
     vi.doMock("./workspace-result-finalize.js", load);
     const environments = fixture.unusedEnvironments();
     const provider = createProvider(environments);
