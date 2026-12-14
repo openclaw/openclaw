@@ -170,6 +170,91 @@ describe("model fallback transcript dividers", () => {
     expect(items.some((item) => item.kind === "divider")).toBe(false);
   });
 
+  describe("context handoff", () => {
+    const reply = (model: string, timestamp: number, contextHandoff?: object) => ({
+      role: "assistant",
+      provider: "fixture",
+      model,
+      content: [{ type: "text", text: `Answer from ${model}` }],
+      stopReason: "stop",
+      timestamp,
+      __openclaw: { id: `reply-${timestamp}`, ...(contextHandoff ? { contextHandoff } : {}) },
+    });
+    const switchTo = (model: string, previous: string, timestamp: number) => ({
+      role: "user",
+      content: "Keep going",
+      timestamp,
+      __openclaw: {
+        id: `input-${timestamp}`,
+        modelSelection: {
+          provider: "fixture",
+          model,
+          previous: { provider: "fixture", model: previous },
+        },
+      },
+    });
+    const fallback = (timestamp: number) => ({
+      ...notice,
+      timestamp,
+      __openclaw: { id: `fallback-${timestamp}`, runId: "run-2" },
+      openclawDeliveryMirror: {
+        kind: "model-fallback",
+        runId: "run-2",
+        fromModel: "fixture/b",
+        toModel: "fixture/c",
+      },
+    });
+    const transitions = (messages: unknown[]) =>
+      buildItems({ messages }).flatMap((item) =>
+        item.kind === "notice" || item.kind === "divider" ? [item] : [],
+      );
+
+    it("labels a turn's last model change only when its switch view was recorded", () => {
+      const detail = (omitted: number) =>
+        `Earlier messages omitted: ${omitted} · Full history still saved`;
+      const items = transitions([
+        reply("a", 1000),
+        switchTo("b", "a", 2000),
+        reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }),
+        // A warm return replays the whole history and records nothing.
+        switchTo("a", "b", 4000),
+        reply("a", 5000),
+        switchTo("b", "a", 6000),
+        // The failed model's error reply records its view too; the turn's last change is labeled.
+        reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
+        reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
+        fallback(8000),
+        // A changed default shows no model change, so the view draws its own divider, once.
+        { role: "user", content: "Next", timestamp: 9000, __openclaw: { id: "input-9000" } },
+        reply("d", 10_000, { previousModel: "fixture/c", omitted: 4 }),
+        reply("d", 11_000, { previousModel: "fixture/c", omitted: 4 }),
+        { role: "user", content: "Later", timestamp: 12_000, __openclaw: { id: "input-12000" } },
+        reply("d", 13_000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          kind: "notice",
+          icon: "arrowLeftRight",
+          label: "Context handoff fixture/a → fixture/b",
+          modelChange: { from: "fixture/a", to: "fixture/b" },
+          handoffDetail: detail(12),
+        }),
+        expect.objectContaining({ label: "Model changed from fixture/b to fixture/a." }),
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+        expect.objectContaining({
+          key: expect.stringContaining("fallback-8000"),
+          label: "Context handoff fixture/b → fixture/c",
+          handoffDetail: detail(9),
+        }),
+        expect.objectContaining({
+          label: "Context handoff fixture/c → fixture/d",
+          modelChange: { from: "fixture/c", to: "fixture/d" },
+          handoffDetail: detail(4),
+        }),
+      ]);
+    });
+  });
+
   it("does not interpret a malformed marker as a switch", () => {
     const malformed = {
       ...notice,

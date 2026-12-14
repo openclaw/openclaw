@@ -241,6 +241,8 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
+      /** The turn after the change got a bounded history; what it was sent. */
+      handoffDetail?: string;
       sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;
