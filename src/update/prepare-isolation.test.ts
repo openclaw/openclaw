@@ -7,7 +7,6 @@ import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents
 import { createPnpmRunnerSpawnSpec } from "../../scripts/pnpm-runner.mts";
 import { prepareGit } from "./prepare-git.js";
 import { bin, executable, node, repository, root } from "./prepare.test-support.js";
-import { resolvePrefix } from "./store.js";
 
 const exec = promisify(execFile);
 
@@ -20,116 +19,82 @@ it.each([
     override: undefined,
     cacheError,
   })),
+  { override: undefined, cacheError: "path-is-file" },
+  { override: "shared", cacheError: "path-is-file" },
 ])(
-  "prepares releases with cache override $override and default cache error $cacheError",
+  "selects cache override $override with storage condition $cacheError",
   async ({ override, cacheError }) => {
     const target = await repository();
-    const commands = path.join(root, "build-environment.jsonl");
-    const pnpm = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(/^#![^\n]*\n/u, "");
-    await executable(
-      "pnpm",
-      `if (process.argv[2] === 'build') require('node:fs').appendFileSync(${JSON.stringify(commands)}, JSON.stringify({
-  command: process.argv[2], cacheRoot: process.env.BUILD_ALL_CACHE_ROOT, path: process.env.PATH
-}) + '\\n');
-${pnpm}`,
-    );
     vi.stubEnv("BUILD_ALL_CACHE_ROOT", path.join(root, "ambient-cache"));
-    const configuredRoot = override === "absolute" ? path.join(root, "custom-cache") : override;
-    const env = {
-      ...process.env,
-      OPENCLAW_STATE_DIR: path.join(root, "selected-state"),
-      BUILD_ALL_CACHE_ROOT: configuredRoot,
-      PATH: `${path.join(root, "selected-path")}${path.delimiter}${process.env.PATH}`,
-    };
-    const sharedCache = path.join(resolvePrefix(env), ".artifacts", "build-all-cache");
-    const expectedCache =
+    const state = path.join(root, "selected-state");
+    const shared = path.join(state, "git-install", ".artifacts", "build-all-cache");
+    const configured =
       override === "absolute"
         ? path.join(root, "custom-cache")
-        : override === "  .cache/build  "
-          ? "  .cache/build  "
-          : sharedCache;
-    if (cacheError) {
-      const writeFile = fs.writeFile.bind(fs);
+        : override === "shared"
+          ? shared
+          : override;
+    const explicitFailure = override === "shared";
+    if (cacheError === "path-is-file") {
+      await fs.mkdir(path.dirname(shared), { recursive: true });
+      await fs.writeFile(shared, "not a cache directory");
+    } else if (cacheError) {
+      const write = fs.writeFile.bind(fs);
       vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
-        if (typeof file === "string" && file.startsWith(sharedCache + path.sep)) {
-          throw Object.assign(new Error("default cache storage unavailable"), {
-            code: cacheError,
-          });
+        if (typeof file === "string" && file.startsWith(shared + path.sep)) {
+          throw Object.assign(new Error("cache storage unavailable"), { code: cacheError });
         }
-        await writeFile(file, data, options);
+        await write(file, data, options);
       });
-    }
-    const expectedBuilds: Array<{ command: string; cacheRoot: string; path: string }> = [];
-    const generations = !override && !cacheError ? ["first", "second"] : ["first"];
-    for (const generation of generations) {
-      const prepared = await prepareGit({
-        ...target,
-        staging: path.join(root, generation),
-        node,
-        env,
-        timeoutMs: 30_000,
-      });
-      expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true });
-      expectedBuilds.push({
-        command: "build",
-        cacheRoot: cacheError
-          ? path.join(root, generation, "openclaw", ".artifacts", "build-all-cache")
-          : expectedCache,
-        path: `${bin}${path.delimiter}${env.PATH}`,
-      });
-    }
-    const observed: Array<{ command: string; cacheRoot: string; path: string }> = (
-      await fs.readFile(commands, "utf8")
-    )
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(observed).toEqual(expectedBuilds);
-    expect(process.env.BUILD_ALL_CACHE_ROOT).toBe(path.join(root, "ambient-cache"));
-    expect(env.BUILD_ALL_CACHE_ROOT).toBe(configuredRoot);
-  },
-);
-
-it.each([false, true])(
-  "keeps an unusable cache from blocking a build only when it is the default (explicit=%s)",
-  async (explicit) => {
-    const target = await repository();
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      OPENCLAW_STATE_DIR: path.join(root, "selected-state"),
-      BUILD_ALL_CACHE_ROOT: undefined,
-    };
-    const sharedCache = path.join(resolvePrefix(env), ".artifacts", "build-all-cache");
-    await fs.mkdir(path.dirname(sharedCache), { recursive: true });
-    await fs.writeFile(sharedCache, "not a cache directory");
-    if (explicit) {
-      env.BUILD_ALL_CACHE_ROOT = sharedCache;
     }
     const pnpm = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(/^#![^\n]*\n/u, "");
     await executable(
       "pnpm",
-      `if (process.argv[2] === 'build') {
-  const fs = require('node:fs');
+      `if (process.argv[2] === "build") {
+  const fs = require("node:fs"); const path = require("node:path");
   const cache = process.env.BUILD_ALL_CACHE_ROOT;
-  fs.mkdirSync(cache, { recursive: true });
-  fs.writeFileSync(require('node:path').join(cache, 'cached.txt'), 'verified fixture artifact');
+  fs.writeFileSync("cache-env.json", JSON.stringify({cacheRoot:cache,path:process.env.PATH}));
+  fs.mkdirSync(cache.trim(), {recursive:true});
+  fs.writeFileSync(path.join(cache.trim(), "cached.txt"), "fixture artifact");
 }
 ${pnpm}`,
     );
-    const staging = path.join(root, "staging");
-    const result = await prepareGit({ ...target, staging, node, env, timeoutMs: 30_000 });
-    if (explicit) {
-      expect(result).toMatchObject({ ok: false, reason: "build-failed" });
-    } else {
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-      expect(
-        await fs.readFile(
-          path.join(staging, "openclaw", ".artifacts", "build-all-cache", "cached.txt"),
-          "utf8",
-        ),
-      ).toBe("verified fixture artifact");
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: state,
+      BUILD_ALL_CACHE_ROOT: configured,
+      PATH: `${path.join(root, "selected-path")}${path.delimiter}${process.env.PATH}`,
+    };
+    for (const generation of !override && !cacheError ? ["first", "second"] : ["first"]) {
+      const staging = path.join(root, generation);
+      const candidate = path.join(staging, "openclaw");
+      const result = await prepareGit({ ...target, staging, node, env, timeoutMs: 30_000 });
+      expect(result, JSON.stringify(result)).toMatchObject(
+        explicitFailure ? { ok: false, reason: "build-failed" } : { ok: true },
+      );
+      const expected =
+        cacheError && !explicitFailure
+          ? path.join(candidate, ".artifacts", "build-all-cache")
+          : override === " \t "
+            ? shared
+            : (configured ?? shared);
+      expect(JSON.parse(await fs.readFile(path.join(candidate, "cache-env.json"), "utf8"))).toEqual(
+        {
+          cacheRoot: expected,
+          path: `${bin}${path.delimiter}${env.PATH}`,
+        },
+      );
+      if (!explicitFailure) {
+        expect(
+          await fs.readFile(path.resolve(candidate, expected.trim(), "cached.txt"), "utf8"),
+        ).toBe("fixture artifact");
+      }
     }
-    expect(await fs.readFile(sharedCache, "utf8")).toBe("not a cache directory");
+    if (cacheError === "path-is-file") {
+      expect(await fs.readFile(shared, "utf8")).toBe("not a cache directory");
+    }
+    expect(env.BUILD_ALL_CACHE_ROOT).toBe(configured);
+    expect(process.env.BUILD_ALL_CACHE_ROOT).toBe(path.join(root, "ambient-cache"));
   },
 );
 

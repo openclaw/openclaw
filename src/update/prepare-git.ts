@@ -89,14 +89,7 @@ async function resolveDefaultBuildCacheRoot(releaseRoot: string, env: NodeJS.Pro
       await fs.rm(probe, { recursive: true, force: true });
     }
     return shared;
-  } catch (error) {
-    if (
-      !["EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT", "ENOTDIR", "EEXIST"].some((code) =>
-        hasErrnoCode(error, code),
-      )
-    ) {
-      throw error;
-    }
+  } catch {
     return path.join(releaseRoot, ".artifacts", "build-all-cache");
   }
 }
