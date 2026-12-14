@@ -913,6 +913,7 @@ async function resolveReplyFromConfig(
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
+          run: resolvedOpts,
           ctx,
           sessionCtx,
           cfg,

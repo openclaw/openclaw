@@ -1,8 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { createCoreCodingTools } from "../../agents/core-coding-tools.js";
+import { detectAndLoadPromptImages } from "../../agents/embedded-agent-runner/run/images.js";
+import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
+import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { TINY_PNG_BASE64 } from "../../gateway/server-methods/chat-message.test-fixtures.js";
 import { cleanOldMedia } from "../../media/store.js";
 import {
   createSandboxMediaContexts,
@@ -13,15 +18,35 @@ import { stageReplyMedia } from "./stage-reply-media.js";
 async function stage(
   home: string,
   sessionEntry: SessionEntry,
-  sessionKey = "agent:main:main",
-  cfg: OpenClawConfig = {},
+  {
+    sessionKey = "agent:main:main",
+    cfg = {},
+    run,
+    image = false,
+  }: {
+    sessionKey?: string;
+    cfg?: OpenClawConfig;
+    run?: Parameters<typeof stageReplyMedia>[0]["run"];
+    image?: boolean;
+  } = {},
 ) {
-  const source = path.join(home, ".openclaw", "media", "inbound", "synthetic.png");
+  const source = path.join(
+    home,
+    ".openclaw",
+    "media",
+    "inbound",
+    image ? "synthetic.png" : "synthetic.txt",
+  );
   await fs.mkdir(path.dirname(source), { recursive: true });
-  await fs.writeFile(source, sessionEntry.sessionId);
+  await fs.writeFile(
+    source,
+    image ? Buffer.from(TINY_PNG_BASE64, "base64") : sessionEntry.sessionId,
+  );
   const workspaceDir = path.join(home, "workspace");
   const contexts = createSandboxMediaContexts(source);
+  contexts.ctx.media![0]!.contentType = image ? "image/png" : "text/plain";
   const result = await stageReplyMedia({
+    run,
     ...contexts,
     cfg,
     agentId: "main",
@@ -48,8 +73,12 @@ it("keeps device-folder media in managed storage instead of the Gateway workspac
 
 it("keeps host inputs readable per session without populating the shared workspace", () =>
   withHome("gateway-media-", async (home) => {
-    const first = await stage(home, entry, "agent:main:direct:first");
-    const second = await stage(home, { ...entry, sessionId: "second" }, "agent:main:direct:second");
+    const first = await stage(home, entry, { sessionKey: "agent:main:direct:first" });
+    const second = await stage(
+      home,
+      { ...entry, sessionId: "second" },
+      { sessionKey: "agent:main:direct:second" },
+    );
     const firstPath = first.result.staged.get(0)!;
     expect(await fs.readFile(firstPath, "utf8")).toBe("session");
     expect(await fs.readFile(second.result.staged.get(0)!, "utf8")).toBe("second");
@@ -64,16 +93,78 @@ it("keeps host inputs readable per session without populating the shared workspa
 
 it.each([
   {
-    source: "session permissions",
+    source: "the session",
     session: { ...entry, permissionMode: "workspace" as const },
     cfg: {},
   },
-  { source: "tool configuration", session: entry, cfg: { tools: { fs: { workspaceOnly: true } } } },
+  { source: "the configuration", session: entry, cfg: { tools: { fs: { workspaceOnly: true } } } },
 ])("keeps inputs readable when $source restricts tools to the workspace", ({ session, cfg }) =>
   withHome("workspace-media-", async (home) => {
-    const { workspaceDir, result } = await stage(home, session, "agent:main:main", cfg);
+    const { workspaceDir, result } = await stage(home, session, { cfg });
     const staged = result.staged.get(0)!;
     expect(path.relative(workspaceDir, staged).split(path.sep)[0]).toBe("media");
     expect(await fs.readFile(staged, "utf8")).toBe("session");
   }),
 );
+
+it("uses the admitted restriction when the stored session has full access", () =>
+  withHome("admitted-media-", async (home) => {
+    const { workspaceDir, result } = await stage(
+      home,
+      { ...entry, permissionMode: "full" },
+      {
+        run: { admittedSessionSettings: { permissionMode: "workspace" } },
+      },
+    );
+    expect(path.relative(workspaceDir, result.staged.get(0)!).split(path.sep)[0]).toBe("media");
+  }));
+
+it("keeps a participant's upload readable through the workspace guard", () =>
+  withHome("participant-media-", async (home) => {
+    const sessionKey = "agent:main:shared";
+    const root = path.join(home, "workspace");
+    const operatorAuthority = createParticipationTestAuthority({
+      kind: "send",
+      sessionKey,
+      profileId: "guest",
+      tools: ["read"],
+      source: {
+        agentId: "main",
+        sessionId: entry.sessionId,
+        lifecycleRevision: null,
+        creatorProfileId: "owner",
+        root,
+      },
+    });
+    const { result } = await stage(home, entry, { sessionKey, run: { operatorAuthority } });
+    const tools = createCoreCodingTools({
+      ...prepareCoreToolPolicy({ pluginExecutionAuthority: operatorAuthority }),
+      codingRoot: root,
+      containmentRoot: root,
+      includeBaseCodingTools: true,
+      shellTools: "disabled",
+      execDefaults: {},
+      processDefaults: {},
+    });
+    const read = tools.find((tool) => tool.name === "read")!;
+    const reply = await read.execute("file", { path: result.staged.get(0)! });
+    expect(reply.content).toContainEqual({ type: "text", text: "session" });
+  }));
+
+it("loads workspace-only images even when full tool access is stored", () =>
+  withHome("vision-media-", async (home) => {
+    const cfg = { tools: { fs: { workspaceOnly: true } } };
+    const { ctx, workspaceDir } = await stage(
+      home,
+      { ...entry, permissionMode: "full" },
+      { cfg, image: true },
+    );
+    const loaded = await detectAndLoadPromptImages({
+      prompt: "Describe this image",
+      model: { input: ["image"] },
+      media: ctx.media,
+      workspaceDir,
+      workspaceOnly: true,
+    });
+    expect(loaded.images).toHaveLength(1);
+  }));

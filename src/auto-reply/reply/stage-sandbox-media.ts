@@ -15,10 +15,7 @@ import {
 import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
-import {
-  resolveOpenClawToolsFsPolicy,
-  type PreparedSessionPermissionPolicy,
-} from "../../agents/tool-fs-policy.js";
+import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { runWorkspaceFilesystemOperation } from "../../agents/workspace-filesystem.js";
 import { captureWorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
@@ -68,7 +65,7 @@ type StageSandboxMediaParams = {
   skillsSnapshot?: SkillSnapshot;
   preparedWorkspace?: NonNullable<Awaited<ReturnType<typeof prepareSandboxWorkspaceForSession>>>;
   preparedBridge?: SandboxFsBridge;
-  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  requireWorkspaceOnly?: boolean;
   remoteMediaMode?: "sandbox-or-cache" | "cache";
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -196,18 +193,15 @@ async function stageSandboxMediaIntoWorkspace(
         slugifySessionKey(sessionKey),
       );
     } else {
-      const policy = resolveOpenClawToolsFsPolicy({
-        cfg,
-        agentId,
-        sessionPermissionPolicy: params.sessionPermissionPolicy,
-      });
-      effectiveWorkspaceDir = policy?.workspaceOnly
-        ? workspaceDir
-        : path.join(
-            getMediaDir(),
-            "session-inputs",
-            hashTextSha256(JSON.stringify([agentId, sessionKey])),
-          );
+      // Native image loading honors the configured root even with full session tool access.
+      effectiveWorkspaceDir =
+        params.requireWorkspaceOnly || resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId })
+          ? workspaceDir
+          : path.join(
+              getMediaDir(),
+              "session-inputs",
+              hashTextSha256(JSON.stringify([agentId, sessionKey])),
+            );
     }
   }
   if (!effectiveWorkspaceDir) {
