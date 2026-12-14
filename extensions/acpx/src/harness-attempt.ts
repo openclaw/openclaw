@@ -479,7 +479,14 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
-  const joinedText = () => (text ? `${text}\n\n${segmentText}` : segmentText);
+  const joinedText = () => {
+    if (!text) {
+      return segmentText;
+    }
+    const reply = segmentText.replace(/^\r?\n\r?\n/u, "");
+    const control = `${SILENT_REPLY_TOKEN}\n`;
+    return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
+  };
   const finishSegment = () => {
     if (isSilentReplyText(segmentText)) {
       sawSilentSegment = true;
@@ -1265,6 +1272,9 @@ export async function runAcpHarnessAttempt(params: {
         if (event.type === "status") {
           contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
           contextUsed = asPositiveFiniteNumber(event.used) ?? contextUsed;
+          if (event.tag === "usage_update" && params.agent === "antigravity") {
+            fallbackBoundary = true;
+          }
         }
       },
       onPromptStarted: () => {
