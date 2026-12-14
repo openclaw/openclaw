@@ -3626,10 +3626,13 @@ CLI
       node -e 'const env=require("./service-env.json"); delete env.OPENCLAW_PROFILE; require("fs").writeFileSync("service-env.json",JSON.stringify(env))'
       node -e 'const s=require("./status.json");s.service.runtime.status="unknown";s.service.layout={entrypoint:s.service.command.programArguments[1]};require("fs").writeFileSync("unknown.json",JSON.stringify(s))'
       mv status.json stopped.json
-      cp unknown.json status.json
-      if gateway_status_before="$PWD/stopped.json" prepare_stopped_git_gateway node "$PWD/linked" > recheck.log 2>&1; then
-        echo "accepted inconclusive rebuilt status"
-      fi
+      node -e 'const s=require("./unknown.json");delete s.service.layout;require("fs").writeFileSync("absent.json",JSON.stringify(s))'
+      for layout in unknown absent; do
+        cp "$layout.json" status.json
+        if gateway_status_before="$PWD/stopped.json" prepare_stopped_git_gateway node "$PWD/linked" > recheck.log 2>&1; then
+          echo "accepted inconclusive rebuilt status ($layout)"
+        fi
+      done
       echo '{"service":{"loaded":false}}' > status.json
       for prior in stopped unknown; do
         if gateway_status_before="$PWD/$prior.json" prepare_stopped_git_gateway node "$PWD/linked" > recheck.log 2>&1; then

@@ -541,8 +541,9 @@ batches use GitHub-hosted runners after observed Boat RAM and swap exhaustion; t
 parallelism and file inventory are unchanged. The manifest translates the resolved physical two-CPU Blacksmith class
 to `boat` (four CPUs, 8 GiB) and the four-CPU class to `boat-large` (eight CPUs,
 16 GiB). Canonical scheduled first attempts use the same account start budget
-as ordinary CI: at most 20 jobs per run, with daily, hourly, and minute headroom.
-Missing or unavailable limits select no Boat jobs. Overflow uses
+as ordinary CI, with daily, hourly, and minute headroom. The hourly workflow
+admits at most two eligible Boat jobs per run. Missing or unavailable limits
+select no Boat jobs. Overflow uses
 `ubuntu-24.04`; inactive matrices consume no allowance. This is a snapshot,
 not an atomic reservation across concurrent workflows. Logical planner labels
 and test concurrency stay unchanged. Manual dispatches and retries use
