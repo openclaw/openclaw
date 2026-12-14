@@ -3,20 +3,48 @@ import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { type Client, Message } from "../internal/discord.js";
 
-type Edit = GatewayMessageUpdateDispatchData & { content: string };
+type Edit = GatewayMessageUpdateDispatchData & { content: string; revision: bigint };
 type EditListener = (edit: Edit) => void;
 const active = new WeakMap<Client, Map<string, Set<EditListener>>>();
 
-export function applyDiscordHistoryEdit(client: Client, edit: GatewayMessageUpdateDispatchData) {
+function parseDiscordRevision(value: unknown): bigint | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const match =
+    /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:[.]([0-9]{1,6}))?(Z|[+-][0-9]{2}:[0-9]{2})$/u.exec(
+      value,
+    );
+  if (!match) {
+    return undefined;
+  }
+  const [, date, fraction = "", offset] = match;
+  const local = new Date(`${date}Z`);
+  const timestamp = Date.parse(`${date}${offset}`);
   if (
-    !edit.author?.id ||
-    typeof edit.edited_timestamp !== "string" ||
-    typeof edit.content !== "string"
+    !Number.isFinite(timestamp) ||
+    !Number.isFinite(local.getTime()) ||
+    !local.toISOString().startsWith(`${date}.`)
   ) {
+    return undefined;
+  }
+  return BigInt(timestamp) * 1_000n + BigInt(fraction.padEnd(6, "0"));
+}
+
+export function applyDiscordHistoryEdit(client: Client, edit: GatewayMessageUpdateDispatchData) {
+  if (!edit.author?.id || typeof edit.content !== "string") {
     return;
   }
-  const caption = { ...edit, content: edit.content };
-  for (const listener of active.get(client)?.get(edit.channel_id) ?? []) {
+  const listeners = active.get(client)?.get(edit.channel_id);
+  if (!listeners) {
+    return;
+  }
+  const revision = parseDiscordRevision(edit.edited_timestamp);
+  if (revision === undefined) {
+    return;
+  }
+  const caption = { ...edit, content: edit.content, revision };
+  for (const listener of listeners) {
     listener(caption);
   }
 }
@@ -50,12 +78,17 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
     subscribe,
     track(message: Message, initialBody: string, render: (message: Message) => string) {
       const original = message.rawData;
+      let revision =
+        parseDiscordRevision(original.edited_timestamp) ?? parseDiscordRevision(original.timestamp);
       let body = initialBody;
       const read = () => body;
       rows.set(message.id, {
         authorId: original.author.id,
         read,
         apply(edit) {
+          if (revision !== undefined && edit.revision <= revision) {
+            return;
+          }
           body = render(
             new Message(client, {
               ...original,
@@ -63,6 +96,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
               mentions: edit.mentions ?? original.mentions,
             }),
           );
+          revision = edit.revision;
         },
       });
       return read;

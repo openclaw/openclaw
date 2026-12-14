@@ -117,7 +117,7 @@ describe("Discord native recent history through process context", () => {
     setDiscordRuntime(createPluginRuntimeMock());
   });
 
-  it("keeps a cold history correction and cached attachment on the same selected row", async () => {
+  it("keeps the latest native caption and cached attachment on the same selected row", async () => {
     const attachment = {
       id: "image-899",
       filename: "delivery.png",
@@ -126,26 +126,34 @@ describe("Discord native recent history through process context", () => {
       size: 12,
       content_type: "image/png",
     };
-    const original = nativeMessage(899, "Thursday", { attachments: [attachment] });
+    const original = nativeMessage(899, "Thursday", {
+      attachments: [attachment],
+      edited_timestamp: "2026-01-01T00:00:09.000200Z",
+    });
+    const laterRest = nativeMessage(900, "REST caption", {
+      edited_timestamp: "2026-01-01T00:00:09.000350Z",
+    });
     const client = new Client(
       { clientId: "777", token: "fixture" },
       { listeners: [new DiscordMessageUpdateListener()] },
     );
-    const edit = (content: string, overrides: Partial<APIMessage> = {}) =>
+    const edit = (content: string, revision: string | null, overrides: Partial<APIMessage> = {}) =>
       client.dispatchGatewayEvent(GatewayDispatchEvents.MessageUpdate, {
         id: original.id,
         channel_id: original.channel_id,
         author: original.author,
-        edited_timestamp: "2026-01-01T00:00:12.000Z",
+        edited_timestamp: revision,
         content,
         ...overrides,
       });
     const image = { path: "/fixture/delivery.png", contentType: "image/png", messageId: "899" };
     vi.spyOn(client.rest, "get").mockImplementation(async (url: string) => {
       if (url === "/channels/c1/messages") {
-        return [nativeMessage(900, "first row"), original];
+        return [laterRest, original];
       }
-      await edit("Friday");
+      await edit("stale before REST revision", "2026-01-01T00:00:09.000100Z", { id: laterRest.id });
+      await edit("Friday", "2026-01-01T01:00:09.000300+01:00");
+      await edit("stale during lookup", "2026-01-01T00:00:09.000250Z");
       return { roles: ["333"], nick: "Reviewer" };
     });
     const ctx = await recentContext({
@@ -160,29 +168,48 @@ describe("Discord native recent history through process context", () => {
     const stop = historyEdits.subscribe();
     const retention = new AbortController();
     try {
-      const result = await buildProcessContext({
-        ctx,
-        text: "Which day?",
-        mediaList: [],
-        historyEdits,
+      const { payload, selected, read } = await (async () => {
+        try {
+          const result = await buildProcessContext({
+            ctx,
+            text: "Which day?",
+            mediaList: [],
+            historyEdits,
+          });
+          const payload = result?.ctxPayload;
+          expect(payload?.InboundHistory?.map((row) => row.messageId)).toEqual(["899", "900"]);
+          expect(payload?.InboundHistory?.[1]?.body).toBe("REST caption");
+          const selected = payload!.InboundHistory![0]!;
+          expect(selected.body).toContain("Friday");
+          expect(selected.media).toEqual([image]);
+          return {
+            payload,
+            selected,
+            read: historyEdits
+              .replyOptions(payload!, 20)
+              ?.retainQueuedRows?.(() => [selected], retention.signal),
+          };
+        } finally {
+          stop();
+        }
+      })();
+      await edit("Saturday", "2026-01-01T00:00:09.000500Z");
+      await edit("stale queued edit", "2026-01-01T00:00:09.000400Z");
+      await edit("same instant", "2025-12-31T19:00:09.000500-05:00");
+      await edit("no revision", null);
+      await edit("bad revision", "2026-02-30T00:00:09.000600Z");
+      await edit("not this channel", "2026-01-01T00:00:09.000600Z", { channel_id: "other" });
+      await edit("not this author", "2026-01-01T00:00:09.000700Z", {
+        author: { ...original.author, id: "222" },
       });
-      const payload = result?.ctxPayload;
-      expect(payload?.InboundHistory?.map((row) => row.messageId)).toEqual(["899", "900"]);
-      const selected = payload!.InboundHistory![0]!;
-      expect(selected.body).toContain("Friday");
-      expect(selected.media).toEqual([image]);
-      const read = historyEdits
-        .replyOptions(payload!, 20)
-        ?.retainQueuedRows?.(() => [selected], retention.signal);
-      await edit("not this channel", { channel_id: "other" });
-      await edit("not this author", { author: { ...original.author, id: "222" } });
-      expect(read?.(selected)).toContain("Friday");
-      await edit("Saturday");
-      expect(read?.(selected)).toBe(selected.body.replace("Friday", "Saturday"));
+      const latest = selected.body.replace("Friday", "Saturday");
+      expect(read?.(selected)).toBe(latest);
       expect(payload?.BodyForAgent).toBe("Which day?");
       expect(selected.media).toEqual([image]);
+      retention.abort();
+      await edit("after settlement", "2026-01-01T00:00:10.000000Z");
+      expect(read?.(selected)).toBe(latest);
     } finally {
-      stop();
       retention.abort();
     }
   });
