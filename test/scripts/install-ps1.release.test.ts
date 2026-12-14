@@ -365,7 +365,10 @@ function Invoke-NpmCommand {
             if ($script:DryUninstall) { return }
             if ($script:UninstallFails) {
                 if ($layout -eq 'broken') { [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
-                if ($layout -eq 'separate') { Remove-Item -LiteralPath $npmShim; [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
+                if ($layout -eq 'separate') {
+                    if (Test-Path $npmShim) { Remove-Item -LiteralPath $npmShim }
+                    [IO.File]::WriteAllText($npmEntry, 'process.exit(42)')
+                }
                 $global:LASTEXITCODE = 17
                 return
             }
@@ -377,7 +380,7 @@ function Invoke-NpmCommand {
     }
 }
 try {
-    foreach ($layout in @('nested', 'late-error', 'broken', 'shared', 'separate', 'shared-alias', 'coexisting')) {
+    foreach ($layout in @('nested', 'late-error', 'broken', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
         $env:Path = $oldPath
         $env:USERPROFILE = Join-Path $root $layout
         $gitBin = Join-Path $env:USERPROFILE '.local/bin'
@@ -414,6 +417,21 @@ try {
         $env:Path = $script:NpmPrefix
         $script:SavedPath = "$script:NpmPrefix;$gitBin"
         $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $script:SavedNodeFails = $false
+        if ($layout -eq 'shared') {
+            [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
+            $null = Main
+            if ($script:InstallExitCode -ne 1 -or [IO.File]::ReadAllText($npmShim) -cne "REM customized$crlf$npmBytes") { throw 'Overwrote custom shared command' }
+            [IO.File]::WriteAllText($npmShim, $npmBytes)
+            $script:InstallExitCode = 0
+        }
+        if ($layout -eq 'edited-batch') {
+            $batch = $npmBytes.Replace(':start', ':start' + $crlf + 'set "OPENCLAW_PROFILE=work"')
+            [IO.File]::WriteAllText($npmShim, $batch)
+            $output = Main 6>&1 | Out-String -Width 4096
+            $saved = @(Get-ChildItem -LiteralPath $script:NpmPrefix -Force -File -Filter '.openclaw-shim-backup-*' | Where-Object { [IO.File]::ReadAllText($_.FullName) -ceq $batch })
+            if ($script:InstallExitCode -or (Test-Path $npmEntry) -or $saved.Count -ne 1 -or !$output.Contains($saved[0].FullName)) { throw 'Lost separate edited batch on success' }
+            continue
+        }
         if ($layout -eq 'nested') {
             $existing = $GitDir
             $parent = Join-Path $script:PackageRoot 'new'
@@ -511,7 +529,7 @@ try {
             $script:ForcedRefresh = $false
             $companions = @($npmShellShim, $npmPowerShellShim)
             $hashes = @{}
-            foreach ($file in $companions) { $hashes[(Get-FileHash -LiteralPath $file).Hash] = $file }
+            foreach ($file in ($companions + $npmShim)) { $hashes[(Get-FileHash -LiteralPath $file).Hash] = $file }
             $output = Main 6>&1 | Out-String -Width 4096
             if (!$script:ForcedRefresh) { throw 'Startup still bound to npm skipped service refresh' }
             if ($script:InstallExitCode -ne 1 -or (Get-OpenClawCommandPath) -ne $gitWrapper -or !(Test-Path $npmEntry)) { throw 'Partial uninstall did not retain Git and the separate npm package' }
@@ -522,7 +540,7 @@ try {
             foreach ($backup in Get-ChildItem -LiteralPath $script:NpmPrefix -Force -File -Filter '.openclaw-shim-backup-*') {
                 $file = $hashes[(Get-FileHash -LiteralPath $backup.FullName).Hash]
                 if (!$file -or !$output.Contains($backup.FullName)) { throw 'Missing original npm launcher or backup path' }
-                Move-Item -LiteralPath $backup.FullName -Destination $file
+                if ($file -ne $npmShim) { Move-Item -LiteralPath $backup.FullName -Destination $file }
             }
             $script:SavedPath = "$gitBin;$script:NpmPrefix"
             foreach ($file in $companions) {

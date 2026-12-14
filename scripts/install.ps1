@@ -2499,8 +2499,8 @@ function Start-NpmShimBackup {
         [switch]$KeepOriginal
     )
     $backupPath = Join-Path (Split-Path -Parent $Path) (".openclaw-shim-backup-" + [guid]::NewGuid().ToString("N"))
+    if ($Path -like "*.cmd") { $backupPath += ".cmd" }
     if ($KeepOriginal) {
-        $backupPath += ".cmd"
         [System.IO.File]::Copy($Path, $backupPath)
     } else {
         [System.IO.File]::Move($Path, $backupPath)
@@ -2624,6 +2624,10 @@ function Switch-OpenClawToGit {
         }
         if ($previousNpmRoot -and $shared -and $npmSelected) {
             $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
+        } elseif (-not $newWrapper -and -not (Test-PreviousGitWrapper)) {
+            Write-Host "[!] Move the unrecognized command file $gitWrapper aside before retrying." -ForegroundColor Yellow
+            Fail-Install
+            return
         }
         $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
         if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
@@ -2676,7 +2680,11 @@ function Switch-OpenClawToGit {
 
         if ($mayRetireNpm) {
             $backups = [System.Collections.Generic.List[object]]::new()
+            $expectedLauncher = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw/openclaw.mjs"
             try {
+                if (-not $shared -and $npmSelected) {
+                    $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher $expectedLauncher
+                }
                 Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -GitWrapper $gitWrapper -Backups $backups
                 $restoreNpm = $false
             } catch {
@@ -2684,7 +2692,6 @@ function Switch-OpenClawToGit {
                 Fail-Install
                 $npmLauncher = Join-Path $previousNpmRoot "openclaw.mjs"
                 $oldShim = if ($npmShimBackup) { $npmShimBackup.BackupPath } else { $previousCommand }
-                $expectedLauncher = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw/openclaw.mjs"
                 $restoreNpm = $false
                 $hasLauncher = Test-Path -LiteralPath $npmLauncher -PathType Leaf
                 $hasShim = Test-NpmOpenClawCmdShim -Path $oldShim -ExpectedLauncher $expectedLauncher
@@ -2696,10 +2703,7 @@ function Switch-OpenClawToGit {
                 }
                 if ($restoreNpm) {
                     foreach ($backup in $backups) { Restore-NpmShimBackup -Backup $backup }
-                } elseif ($hasShim -and -not $shared) {
-                    $backups.Add((Start-NpmShimBackup -Path $oldShim))
-                }
-                if (-not $restoreNpm) {
+                } else {
                     Write-Host "[!] The Git wrapper is still available at $gitWrapper. Check the previous npm package and shims before retrying retirement." -ForegroundColor Yellow
                 }
                 return
@@ -2715,10 +2719,10 @@ function Switch-OpenClawToGit {
     } finally {
         if ($previousNpmRoot) {
             if ($restoreNpm) {
-                if ($newWrapper -or $npmShimBackup) {
+                if ($newWrapper -or ($shared -and $npmShimBackup)) {
                     Remove-PreviousGitWrapper
-                    Restore-NpmShimBackup -Backup $npmShimBackup
                 }
+                Restore-NpmShimBackup -Backup $npmShimBackup
                 $npmBin = Split-Path -Parent $previousCommand
                 $env:Path = (@($npmBin) + @($env:Path -split ";" | Where-Object { $_ -ine $npmBin })) -join ";"
             }
