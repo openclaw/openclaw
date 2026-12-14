@@ -385,6 +385,7 @@ function Invoke-NpmCommand {
     $global:LASTEXITCODE = 0
     switch ($Arguments -join ' ') {
         'root -g' {
+            if ($script:PrefixRecovers) { $script:PrefixRecovers = $false; $global:LASTEXITCODE = 17; return }
             if ($script:PrefixFails) { $global:LASTEXITCODE = 17; return }
             return Join-Path $script:NpmPrefix 'node_modules'
         }
@@ -683,6 +684,12 @@ try {
         if ($layout -eq 'shared-alias') {
             $savedLaunchers = @{}
             foreach ($hash in $editedHashes) { $savedLaunchers[$hash] = $output }
+        }
+        if ($layout -eq 'separate') {
+            $script:PrefixRecovers = $true
+            $script:DoctorRan = $false
+            $repair = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -or !$script:DoctorRan -or $repair -match 'Previous npm install retired|Could not check npm') { throw 'Git-only repair skipped npm recheck or Doctor' }
         }
         if ($layout -in @('shared', 'shared-alias')) {
             foreach ($file in Get-ChildItem -LiteralPath $gitBin -Force -File -Filter '.openclaw-shim-backup-*') {

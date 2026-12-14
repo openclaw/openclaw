@@ -2703,7 +2703,19 @@ function Switch-OpenClawToGit {
                 $env:Path = $processPath
             }
             if ($npmLookupFailed) {
-                throw "Git was rebuilt, but npm cleanup could not be verified. Check that npm root -g shows the original npm location, then retry with the same Git directory."
+                try { $prefix = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath) } catch { $prefix = $null }
+                $candidates = if ($prefix) { $prefix } else {
+                    Write-Host "[!] Could not check npm. Continuing the Git repair without removing npm." -ForegroundColor Yellow
+                    Get-NpmGlobalBinCandidates -NpmPrefix $env:npm_config_prefix
+                    "$(Get-SavedWindowsPath);$env:Path" -split ";"
+                }
+                foreach ($candidate in $candidates) {
+                    if (!$candidate -or ![IO.Path]::IsPathRooted($candidate)) { continue }
+                    if (Test-IncompleteNpmPrefix -Prefix $candidate) {
+                        throw "Git was rebuilt, but npm cleanup is incomplete. Check that npm root -g shows $candidate, then retry with the same Git directory."
+                    }
+                    if ($script:InstallExitCode -ne 0) { return }
+                }
             }
             if ($previousNpmRoot) {
                 $null = Resolve-PreviousNpmShim -NpmCommand (Get-NpmCommandPath) -PackageRoot $previousNpmRoot
