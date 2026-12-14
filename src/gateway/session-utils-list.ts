@@ -145,26 +145,32 @@ export function selectSessionEntries(
           index: params.profileIndex,
         }
       : undefined;
+  const incremental =
+    params.partitions &&
+    params.retained &&
+    !params.opts.activityPulseBoundaries &&
+    (profile || !params.opts.involvingProfileId);
+  const people =
+    params.opts.includePeople && (profile || incremental)
+      ? new Map<string, NonNullable<SessionsListResult["people"]>[number]>()
+      : undefined;
   const facetParams: SessionListFilterParams = profile
     ? {
         ...params,
         opts: { ...params.opts, involvingProfileId: undefined },
         profilePass: { kind: "facets" },
       }
-    : params;
-  const incremental =
-    params.partitions &&
-    params.retained &&
-    (profile || (!params.opts.includePeople && !params.opts.involvingProfileId));
+    : people
+      ? {
+          ...params,
+          collectPeopleCandidates: true,
+        }
+      : params;
   const rank =
     (params.opts.sortBy ?? "updatedAt") === "updatedAt"
       ? (params.personalPinRank ?? params.sharedPinRank)
       : undefined;
   let filteredResult: SessionListFilteredEntries;
-  const people =
-    profile && params.opts.includePeople
-      ? new Map<string, NonNullable<SessionsListResult["people"]>[number]>()
-      : undefined;
   let peopleSessionCount = 0;
   let peopleIncomplete = false;
   const mergePeople = (part: SessionListFilteredEntries) => {
@@ -176,6 +182,9 @@ export function selectSessionEntries(
     for (const [id, person] of part.peopleCandidates) {
       const previous = people.get(id);
       if (previous) {
+        previous.identity = person.identity;
+        previous.label = person.label;
+        previous.avatarUrl = person.avatarUrl;
         previous.sessionCount += person.sessionCount;
       } else {
         people.set(id, { ...person });
@@ -237,9 +246,8 @@ export function selectSessionEntries(
       } else {
         hits++;
       }
-      if (profile) {
-        mergePeople(part);
-      } else {
+      mergePeople(part);
+      if (!profile) {
         countParts?.push(part);
         pages.push(part.entries);
         ownerPages.push(part.ownerEntries);
@@ -251,12 +259,20 @@ export function selectSessionEntries(
       }
     }
     recordSessionRowPartitionCache(hits, misses, getMainThreadTaskName());
+    const facet = !profile && people ? projectSessionPeopleFacet(people, undefined) : undefined;
     filteredResult = {
       entries: mergeSessionEntryPages(pages, pageEnd, params.opts.sortBy, rank),
       ownerEntries: mergeSessionEntryPages(ownerPages, ownerLimit, params.opts.sortBy, rank),
       totalCount,
       ownerFacet: sortSessionOwnerFacet(owners),
       ...(countParts ? mergeSessionListOwnerCounts(countParts) : {}),
+      ...(facet
+        ? {
+            people: facet.people,
+            peopleIncomplete: peopleIncomplete || facet.overflow,
+            peopleSessionCount,
+          }
+        : {}),
       ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
     };
   } else {
