@@ -226,17 +226,24 @@ export async function captureSessionEventTargetForHost(
       entry,
     }).chatType;
     let nativeChannelId = sessionDeliveryOrigin(entry)?.nativeChannelId;
+    const deliveryChannel = deliveryContext?.channel;
+    if (
+      (deliveryChannel === "slack" || deliveryChannel === "telegram") &&
+      nativeChannelId?.includes(":")
+    ) {
+      nativeChannelId = undefined;
+    }
     if (
       entry &&
-      deliveryContext?.channel === "discord" &&
+      (deliveryChannel === "discord" || deliveryChannel === "slack") &&
       chatType === "direct" &&
       nativeChannelId
     ) {
-      const binding = deliveryContext.to
+      const binding = deliveryContext?.to
         ? await resolveCurrentConversationByDelivery(
             { agentId, env, storePath },
             {
-              channel: deliveryContext.channel,
+              channel: deliveryChannel,
               accountId: normalizeAccountId(deliveryContext.accountId),
               target: deliveryContext.to,
               threadId: deliveryContext.threadId?.toString(),

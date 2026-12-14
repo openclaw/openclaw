@@ -238,46 +238,106 @@ describe("session event target custody", () => {
     expect(ctx.OriginatingTo).toBe(deliveryContext.to);
   });
 
-  it("requires ingress evidence before using a rebound Discord DM's native ID", async ({
-    nativeState: { env },
-  }) => {
-    const sharedSessionKey = "agent:main:main";
-    const peerId = "222222222222222222";
-    const deliveryContext = { channel: "discord", accountId: "default", to: `user:${peerId}` };
-    const database = openOpenClawAgentDatabase({ agentId: "main", env });
-    const writeOrigin = (nativeChannelId: string, observed: boolean) =>
-      writeSessionEntry(
-        database,
-        sharedSessionKey,
-        {
-          sessionId: "shared-dm-session",
-          chatType: "direct",
-          updatedAt: observed ? 2 : 1,
-          delivery: normalizeSessionDeliveryState({
-            context: deliveryContext,
-            origin: {
-              provider: "discord",
-              accountId: "default",
-              chatType: "direct",
-              from: `discord:${peerId}`,
-              to: deliveryContext.to,
-              nativeChannelId,
-            },
-          }),
-        },
-        observed ? { routeContext: { peerId } } : {},
-      );
-    writeOrigin("123456789012345678", false);
-    const unverified = await captureTarget("main", sharedSessionKey, { env });
-    expect(unverified.deliveryContext).toMatchObject(deliveryContext);
-    expect(unverified.settings?.nativeChannelId).toBeUndefined();
+  it.for([
+    {
+      channel: "discord",
+      peerId: "222222222222222222",
+      to: "user:222222222222222222",
+      oldNativeId: "123456789012345678",
+      verifiedId: "987654321098765432",
+    },
+    {
+      channel: "slack",
+      peerId: "team:T01234567:user:U98765432",
+      to: "team:T01234567:user:U98765432",
+      oldNativeId: "D01234567",
+      verifiedId: "D98765432",
+    },
+  ] as const)(
+    "requires inbound evidence for a rebound $channel DM",
+    async ({ channel, peerId, to, oldNativeId, verifiedId }, { nativeState: { env } }) => {
+      const sharedSessionKey = "agent:main:main";
+      const deliveryContext = { channel, accountId: "default", to };
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      const writeOrigin = (nativeChannelId: string, observed: boolean) =>
+        writeSessionEntry(
+          database,
+          sharedSessionKey,
+          {
+            sessionId: "shared-dm-session",
+            chatType: "direct",
+            updatedAt: observed ? 2 : 1,
+            delivery: normalizeSessionDeliveryState({
+              context: deliveryContext,
+              origin: {
+                provider: channel,
+                accountId: "default",
+                chatType: "direct",
+                from: `${channel}:${peerId}`,
+                to: deliveryContext.to,
+                nativeChannelId,
+              },
+            }),
+          },
+          observed ? { routeContext: { peerId } } : {},
+        );
+      writeOrigin(oldNativeId, false);
+      const unverified = await captureTarget("main", sharedSessionKey, { env });
+      expect(unverified.deliveryContext).toMatchObject(deliveryContext);
+      expect(unverified.settings?.nativeChannelId).toBeUndefined();
 
-    const verifiedId = "987654321098765432";
-    writeOrigin(verifiedId, true);
-    const verified = await captureTarget("main", sharedSessionKey, { env });
-    expect(verified.deliveryContext).toMatchObject(deliveryContext);
-    expect(verified.settings?.nativeChannelId).toBe(verifiedId);
-  });
+      writeOrigin(verifiedId, true);
+      const verified = await captureTarget("main", sharedSessionKey, { env });
+      expect(verified.deliveryContext).toMatchObject(deliveryContext);
+      expect(verified.settings?.nativeChannelId).toBe(verifiedId);
+    },
+  );
+
+  it.for([
+    {
+      channel: "slack",
+      to: "team:T01234567:channel:C01234567",
+      peerId: "team:T01234567:channel:C01234567",
+      chatType: "channel",
+      threadId: undefined,
+    },
+    {
+      channel: "telegram",
+      to: "telegram:-1001234567890:topic:42",
+      peerId: "-1001234567890:topic:42",
+      chatType: "group",
+      threadId: 42,
+    },
+  ] as const)(
+    "does not expose a saved $channel routing peer as ChatId",
+    async ({ channel, to, peerId, chatType, threadId }, { nativeState: { env } }) => {
+      const deliveryContext = { channel, to, accountId: "default", threadId };
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "legacy-channel-session",
+        chatType,
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({
+          context: deliveryContext,
+          origin: { provider: channel, chatType, nativeChannelId: peerId, threadId },
+        }),
+      });
+      const target = await captureTarget("main", sessionKey, { env });
+      const ctx = buildSessionEventContext({
+        cfg: {},
+        ...eventScope,
+        text: "Process completed",
+        options: { source: "exec" },
+        occurrenceId: "legacy-routing-peer",
+        deliveryContext: target.deliveryContext,
+        target,
+        assertCurrent() {},
+      });
+      expect(ctx.OriginatingTo).toBe(to);
+      expect(ctx.ChatId).toBeUndefined();
+      expect(ctx.MessageThreadId).toBe(threadId);
+    },
+  );
 
   it.for([
     { channel: "discord", recipient: "111111111111111111", chatType: "direct" },
@@ -356,7 +416,9 @@ describe("session event target custody", () => {
             },
           }),
         },
-        channel === "discord" ? { routeContext: { peerId: firstPeer } } : {},
+        channel === "discord" || channel === "slack"
+          ? { routeContext: { peerId: channel === "slack" ? previousTo : firstPeer } }
+          : {},
       );
       await bindOutboundSessionEntry({
         cfg: { session: { store: storePath, dmScope: "main" } },
