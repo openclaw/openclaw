@@ -68,7 +68,6 @@ it("validates core parent authority with trusted tooling, never candidate code",
   const sha = "a".repeat(40);
   const branch = `release-publish/${sha.slice(0, 12)}-123`;
   mkdirSync(join(root, "scripts"));
-  // Candidate code must not execute while admitting a release.
   writeFileSync(
     join(root, "scripts/validate-release-publish-approval.mjs"),
     'throw new Error("candidate approval validator executed");\n',
@@ -142,7 +141,6 @@ it("attests and uploads the gated parent receipt before dispatching children", (
     "Attest release approval receipt",
     "Upload release approval receipt",
   ]);
-  // Platform approvals may follow the parent receipt before package verification.
   const verifyIndex = names.indexOf("Verify all prepared plugin bytes before publication");
   expect(verifyIndex).toBeGreaterThan(names.indexOf("Upload release approval receipt"));
   expect(verifyIndex).toBeLessThan(names.indexOf("Dispatch publish workflows"));
@@ -292,7 +290,6 @@ it.each([
           }),
     },
   });
-  // Zizmor bot-conditions rejects `if: github.actor == ...`; the guard lives in bash.
   containsAll(step?.run, [
     'if [[ "${GITHUB_ACTOR}" != "github-actions[bot]" ]]; then',
     "release-approval-receipt.mjs verify",
@@ -419,7 +416,6 @@ it.each([
     expect(policyFor("receipt", bot)).toBe("active");
     expect(policyFor("", "release-manager")).toBe("manual-recovery");
     if (workflow === plugin) {
-      // Human-approved bot children keep the existing finish-after-failure contract.
       expect(policyFor("", bot)).toBe("active-or-failure");
     }
 

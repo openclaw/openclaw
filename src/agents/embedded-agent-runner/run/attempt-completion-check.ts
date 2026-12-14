@@ -1,5 +1,6 @@
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
+import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
 
 type CompletionAction =
@@ -10,14 +11,13 @@ export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
   canRevise: boolean,
 ) {
-  const state =
-    canRevise && !attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"
-      ? attempt.completionCheck
-      : undefined;
+  const state = canRevise && !attempt.silentExpected ? attempt.completionCheck : undefined;
   if (!state) {
     return undefined;
   }
+  const scribeCheck = resolveReplyExpectation(attempt) !== "optional";
   if (
+    scribeCheck &&
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
@@ -29,9 +29,13 @@ export function prepareAttemptCompletionCheck(
       attempt.config?.agents?.defaults?.userTimezone,
     );
   }
-  const scribe = state.conversationScribe;
-  const memory = state.memoryScribe;
-  if (!scribe && !memory?.sources) {
+  const scribe = scribeCheck ? state.conversationScribe : undefined;
+  const memory = scribeCheck ? state.memoryScribe : undefined;
+  const fileChanges =
+    attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
+      ? state.uncheckedFileChanges
+      : undefined;
+  if (!scribe && !memory?.sources && !fileChanges) {
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
@@ -40,7 +44,7 @@ export function prepareAttemptCompletionCheck(
   };
 
   return {
-    deferTerminalDelivery: true,
+    deferTerminalDelivery: Boolean(scribe || memory?.sources),
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
       const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
@@ -50,7 +54,16 @@ export function prepareAttemptCompletionCheck(
           ? undefined
           : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
       if (!remaining) {
-        return undefined;
+        const notice = fileChanges?.takeNotice();
+        return notice
+          ? {
+              message: {
+                customType: "openclaw.unchecked-file-changes",
+                display: false,
+                content: notice,
+              },
+            }
+          : undefined;
       }
       if (scribe?.failure) {
         return { failure: scribe.failure };

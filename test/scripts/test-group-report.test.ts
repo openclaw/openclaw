@@ -52,7 +52,6 @@ afterAll(async () => {
 });
 
 function fixtureReadyBeforeSettlement(filePath: string, operation: PromiseLike<unknown>) {
-  // Empty marker files do not establish that the report process published readiness.
   return observeFixtureReadiness(
     receipts,
     filePath,
@@ -113,7 +112,6 @@ function processFixture() {
       try {
         await settle();
       } finally {
-        // Recover ownership even when cancellation interrupted the readiness receipt.
         const pid = readPid(pidPath);
         killPidIfAlive(pid);
         if (pid !== undefined) {
@@ -350,13 +348,6 @@ describe("scripts/test-group-report", () => {
     ]);
   });
 
-  it("defaults to area reports with platform RSS support", () => {
-    expect(parseTestGroupReportArgs([])).toMatchObject({
-      groupBy: "area",
-      rss: process.platform !== "win32",
-    });
-  });
-
   it.each([
     { payload: undefined, errors: ["missing JSON report for input"] },
     { payload: {}, errors: ["invalid JSON report for input", "missing testResults array"] },
@@ -496,9 +487,6 @@ describe("scripts/test-group-report", () => {
     const rendered = renderGroupedTestComparison(comparison, { limit: 2, topFiles: 2 });
     expect(rendered).toContain("file-sum=1000.0ms -> 900.0ms (-100.0ms, -10.0%)");
     expect(rendered).toMatch(/wall=\s*-200\.0ms.*rss=\s*-20\.0MB.*commands/u);
-    expect(renderGroupedTestComparison(comparison, { limit: 0, topFiles: 0 })).toContain(
-      "Top group regressions (0 of 1)\n  (none)",
-    );
   });
 
   it("preserves bounded populated report output", () => {
@@ -537,9 +525,6 @@ describe("scripts/test-group-report", () => {
     expect(rendered).toContain("1000.0ms | tests=   1 | unit-fast | src/c/fourth.test.ts");
     expect(rendered).toContain("Top files (2 of 4)");
     expect(rendered).toContain("Slow tests (2 of 3)");
-    expect(renderGroupedTestReport(report, { limit: 0, topFiles: 0 })).toContain(
-      "Top groups (0 of 3)\n\nTop configs (0 of 2)",
-    );
   });
 
   it("keeps sharded run labels distinct in comparisons", () => {

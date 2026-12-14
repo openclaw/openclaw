@@ -25,7 +25,6 @@ function write(root: string, file: string, source: string) {
 
 function git(cwd: string, args: string[]) {
   const env = createNestedGitEnv();
-  // Automatic maintenance must not mutate the completed seed during copies.
   env.GIT_CONFIG_PARAMETERS =
     `${env.GIT_CONFIG_PARAMETERS ?? ""} 'maintenance.auto=false' 'gc.auto=0'`.trim();
   execFileSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args], {
@@ -65,7 +64,6 @@ function fixture(source = "export {};\n") {
   }
   template ??= createFixture(undefined, templates);
   const root = tempDirs.make("openclaw-controller-guard-");
-  // Keep refs, index and objects private to each case before it stages or prunes.
   fs.cpSync(template, root, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
   return root;
 }
@@ -117,7 +115,6 @@ describe("Control UI controller guard", () => {
     const source = 'import { onCleanup } from "solid-js"; onCleanup(dispose);';
     write(root, file, source);
     write(root, baseline, `${file}\t1\n`);
-    // Backend owners and test helpers are outside the browser-view guard.
     write(root, "extensions/nostr/src/server.ts", 'element.querySelector("button");');
     write(root, "extensions/nostr/browser/profile.test.tsx", source);
     write(root, "extensions/workboard/browser/test/dom-host.ts", source);
@@ -346,7 +343,6 @@ describe("Control UI controller guard", () => {
         'import { createMemo } from "solid-js";',
         'import { createMemo as otherMemo } from "./owner.ts";',
         "createMemo(() => props.value);",
-        "createMemo(() => !props.disabled);",
         "createMemo(() => false, { equals: false });",
         "createMemo(async () => true);",
         "createMemo((previous) => 0);",

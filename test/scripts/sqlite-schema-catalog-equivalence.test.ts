@@ -11,7 +11,10 @@ import {
 import { fingerprintSqliteSchemaCatalog } from "../../src/infra/sqlite-schema-fingerprint.js";
 import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
-import { getOpenClawAgentMigrationSchema } from "../../src/state/openclaw-agent-schema-history.js";
+import {
+  AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  getOpenClawAgentMigrationSchema,
+} from "../../src/state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
@@ -57,7 +60,6 @@ describe("generated SQLite schema catalogs", () => {
       database.exec(sql);
       const generated = readGeneratedSqliteCatalog(sql);
       const fingerprint = readGeneratedSqliteFingerprint(sql);
-      // Native per-object PRAGMAs are independent of the batched runtime reader.
       const nativeCatalog = readNativeCatalog(database);
       expect(generated).toEqual(nativeCatalog);
       expect(
@@ -78,11 +80,9 @@ describe("generated SQLite schema catalogs", () => {
       OPENCLAW_AGENT_SCHEMA_SQL,
       DAEMON_RUNTIME_PIN_SCHEMA_SQL,
     ];
-    // Include pre-v8 non-session stores as well as released session layouts.
     for (let version = 1; version <= OPENCLAW_AGENT_SCHEMA_VERSION; version += 1) {
       expected.push(getOpenClawAgentMigrationSchema(version));
     }
-    // Runtime projections depend on these flags, not individual migration versions.
     for (const includeVersionLazyAdditiveTables of [false, true]) {
       for (const includeAgentDeletionJournal of [false, true]) {
         expected.push(
@@ -107,7 +107,6 @@ describe("generated SQLite schema catalogs", () => {
     ["runtime 1/0", "537b715e8837d0ad7ba5c85a331e69c24f2d4e3594d5b2ce84dffd909f000242"],
     ["runtime 1/1", "df787440d666b59909bf906a96936af7f802c1e747e5928f8863de00aea0b9c1"],
   ])("serves the pre-Workshop-activity %s catalog after a build swap", (_layout, hash) => {
-    // An installed reader supplies the hash of its original SQL to the replacement assets.
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
@@ -125,11 +124,11 @@ describe("generated SQLite schema catalogs", () => {
 
   it("keeps the pre-cleanup agent catalog readable after a build swap", () => {
     const hash = "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e";
-    const current = readGeneratedSqliteFingerprint(OPENCLAW_AGENT_SCHEMA_SQL);
-    expect(current).toBeDefined();
-    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(current?.fingerprint);
+    const preIndex = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX);
+    expect(preIndex).toBeDefined();
+    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preIndex?.fingerprint);
     expect(readSqliteAgentCatalog(hash)).toEqual(
-      readGeneratedSqliteCatalog(OPENCLAW_AGENT_SCHEMA_SQL),
+      readGeneratedSqliteCatalog(AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX),
     );
   });
 
