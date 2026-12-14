@@ -1755,6 +1755,44 @@ if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
     );
 
     it(
+      "preserves staging when interrupted during final synchronous verification",
+      async () =>
+        withFixture(async (f) => {
+          const stage = await f.prepare();
+          const marker = join(f.root, "final-verification-interrupted");
+          const preload = join(f.root, "interrupt-final-verification.mjs");
+          writeFileSync(
+            preload,
+            `import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+const rename=fs.renameSync;
+fs.renameSync=(from,to,...args)=>{
+  const result=rename(from,to,...args);
+  if(String(to)===${JSON.stringify(join(stage.root, "staging.json"))}&&JSON.parse(fs.readFileSync(to,'utf8')).state==='removing'){
+    fs.writeFileSync(${JSON.stringify(marker)},'interrupted');
+    process.kill(process.pid,'SIGTERM');
+  }
+  return result;
+};
+syncBuiltinESMExports();
+`,
+          );
+          const result = await f.wrapper(["recover", stage.receipt.id], {
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
+              .filter(Boolean)
+              .join(" "),
+          });
+          expect(existsSync(marker)).toBe(true);
+          expect(JSON.parse(result.stdout), result.stderr).toMatchObject({ recovered: false });
+          expect(result.status, result.stdout + result.stderr).toBe(143);
+          expect(existsSync(join(stage.root, "recovery.lock"))).toBe(false);
+          expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe("retained source\n");
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+        }),
+      120_000,
+    );
+
+    it(
       "allows only one concurrent recovery owner and detects changed receipts during verification",
       async ({ signal }) =>
         withFixture(async (f) => {

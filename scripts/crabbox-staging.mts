@@ -21,6 +21,7 @@ import {
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as yieldToSignals } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { inflateSync } from "node:zlib";
 import { z } from "zod";
@@ -2297,6 +2298,9 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     }
     saveReceipt({ ...receipt, state: "removing", hold: undefined, witness: selectedWitness });
     witness.revalidate();
+    await yieldToSignals();
+    await yieldToSignals();
+    options.signal?.throwIfAborted();
     assertCurrentReceipt();
     rmSync(join(root, "payload"), { recursive: true, force: true });
     rmSync(join(root, manifestName));
