@@ -160,15 +160,19 @@ export function createBrowserRequestHandler(owner: {
 }) {
   return (
     message: MailboxMessage,
-    pendingAck?: MailboxAck,
-  ): Promise<AuthorityAccepted | AuthorityRefusal> =>
+    reserveAck?: () => MailboxAck | undefined,
+  ): Promise<AuthorityAccepted | AuthorityRefusal | undefined> =>
     owner.serialize(async () => {
       const current = await owner.load();
       const next = applyMemberBrowserRequest(current, message, Math.floor(Date.now() / 1000));
       if ("ok" in next) {
         return next;
       }
-      if (pendingAck) {
+      if (reserveAck) {
+        const pendingAck = reserveAck();
+        if (!pendingAck) {
+          return undefined;
+        }
         await owner.commit({
           ...next,
           discovery: { ...next.discovery, pending_mailbox_ack: pendingAck },

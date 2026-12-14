@@ -52,7 +52,7 @@ export async function applyMailboxMessage(
   sink: Pick<MailboxSink, "submit" | "redeem" | "redeemNode" | "memberBrowserRequest">,
   settle: (result: AuthorityAccepted | AuthorityRefusal) => Promise<void> = async () => {},
   signal?: AbortSignal,
-  noticeAck?: MailboxAck,
+  reserveNoticeAck?: () => MailboxAck | undefined,
 ): Promise<Array<AuthorityAccepted | AuthorityRefusal>> {
   const payload = message.payload;
   const results: Array<AuthorityAccepted | AuthorityRefusal> = [];
@@ -78,7 +78,10 @@ export async function applyMailboxMessage(
       }),
     );
   } else if (payload.kind === "member_browser_request" && sink.memberBrowserRequest) {
-    await record(await sink.memberBrowserRequest(message, noticeAck));
+    const result = await sink.memberBrowserRequest(message, reserveNoticeAck);
+    if (result) {
+      await record(result);
+    }
   } else if (payload.kind === "node_redemption") {
     await record(await sink.redeemNode(payload.redemption));
   } else if (payload.kind === "member_recovery") {
@@ -192,12 +195,18 @@ function finishPage(page: MailboxAck, cursor: string): MailboxAck {
   );
 }
 
-function matchesReceipt(message: MailboxMessage, receipt: MailboxReceipt) {
-  return receipt.id === message.message_id && receipt.expiresAt === receiptExpiry(message);
-}
-
-function hasReceipt(page: MailboxAck, kind: keyof MailboxReceipts, message: MailboxMessage) {
-  const matches = (receipt: MailboxReceipt) => matchesReceipt(message, receipt);
+function hasReceipt(page: MailboxAck, message: MailboxMessage) {
+  const kind =
+    message.payload.kind === "invite_redemption"
+      ? "incorrectEmail"
+      : message.payload.kind === "member_browser_request"
+        ? "processed"
+        : undefined;
+  if (!kind) {
+    return false;
+  }
+  const matches = (receipt: MailboxReceipt) =>
+    receipt.id === message.message_id && receipt.expiresAt === receiptExpiry(message);
   return receiptGroups(page).some((group) => group[kind]?.some(matches));
 }
 
@@ -242,20 +251,6 @@ export function startMailboxReader(params: {
     }
     return batch;
   };
-  const receiptKind = (message: MailboxMessage): keyof MailboxReceipts | undefined => {
-    if (message.payload.kind === "invite_redemption") {
-      return "incorrectEmail";
-    }
-    if (
-      message.payload.kind === "member_browser_request" &&
-      (message.payload.action === "request" || message.payload.action === "cancel") &&
-      message.payload.expires_at > Date.now() / 1000 &&
-      params.sink.memberBrowserRequest
-    ) {
-      return "processed";
-    }
-    return undefined;
-  };
   const loop = async () => {
     let backoff = BACKOFF_INITIAL_MS;
     let pendingAck = params.sink.pendingAck;
@@ -278,29 +273,6 @@ export function startMailboxReader(params: {
             },
             earlier,
           );
-          if (
-            !pendingAck.covered &&
-            !pendingAck.processed &&
-            pendingAck.cursor !== null &&
-            pendingAck.incorrectEmail.length > MAILBOX_PAGE_SIZE &&
-            receiptCount(next)
-          ) {
-            const forward = await read(pendingAck.cursor, 0);
-            if (controller.signal.aborted) {
-              return;
-            }
-            const unfinished = (receipt: MailboxReceipt) =>
-              forward.messages.some((message) => matchesReceipt(message, receipt));
-            pendingAck = {
-              cursor: pendingAck.cursor,
-              incorrectEmail: next.incorrectEmail.filter(unfinished),
-              covered: {
-                incorrectEmail: next.incorrectEmail.filter((receipt) => !unfinished(receipt)),
-              },
-            };
-            needsSave = true;
-            continue;
-          }
           if (needsSave || pendingCount(next) !== pendingCount(pendingAck)) {
             await params.sink.saveCursor(cursor, pendingCount(next) ? next : undefined);
             pendingAck = next;
@@ -366,19 +338,18 @@ export function startMailboxReader(params: {
           if (controller.signal.aborted) {
             return;
           }
-          const kind = receiptKind(message);
-          if (kind && hasReceipt(page, kind, message)) {
+          if (hasReceipt(page, message)) {
             continue;
           }
-          const full = kind && receiptCount(page) >= MAX_RECEIPTS;
-          if (full && kind === "processed") {
-            break;
-          }
           let blocked = false;
-          const noticeAck =
-            kind === "processed"
-              ? withReceipt(page, kind, mailboxReceipt(message, batch.cursor, params.clawId))
-              : undefined;
+          const reserveReceipt = (kind: keyof MailboxReceipts) => {
+            if (receiptCount(page) >= MAX_RECEIPTS) {
+              blocked = true;
+              return undefined;
+            }
+            page = withReceipt(page, kind, mailboxReceipt(message, batch.cursor, params.clawId));
+            return page;
+          };
           await applyMailboxMessage(
             message,
             params.sink,
@@ -388,12 +359,9 @@ export function startMailboxReader(params: {
                   message.payload.kind === "invite_redemption" &&
                   result.code === "incorrect_email"
                 ) {
-                  if (full) {
-                    blocked = true;
+                  if (!reserveReceipt("incorrectEmail")) {
                     return;
                   }
-                  const receipt = mailboxReceipt(message, batch.cursor, params.clawId);
-                  page = withReceipt(page, "incorrectEmail", receipt);
                   pendingAck =
                     message === batch.messages.at(-1) ? finishPage(page, batch.cursor) : page;
                   needsSave = true;
@@ -416,15 +384,14 @@ export function startMailboxReader(params: {
                   );
               }
               if (result.ok) {
-                if (noticeAck) {
-                  page = noticeAck;
+                if (message.payload.kind === "member_browser_request") {
                   pendingAck = page;
                 }
                 await params.onEffects(result.events);
               }
             },
             controller.signal,
-            noticeAck,
+            () => reserveReceipt("processed"),
           );
           if (blocked) {
             break;
