@@ -448,6 +448,27 @@ describe("hooks CLI metadata config keys", () => {
     });
   });
 
+  it.each([
+    ["disable", "display-name", "--agent", "客服"],
+    ["--agent", "客服", "enable", "display-name"],
+  ])("rejects an unrepresentable workspace selector before hook discovery: %j", async (...args) => {
+    configureExplicitFleet();
+    await expect(runHooks(...args)).rejects.toThrow("__exit__:1");
+    expect(capture.runtimeErrors.at(-1)).toContain("Invalid --agent id");
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+    expect(mocks.buildWorkspaceHookStatus).not.toHaveBeenCalled();
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unrepresentable agent before requesting a hook report", async () => {
+    configureExplicitFleet();
+    await expect(runHooks("check", "--agent", "客服")).rejects.toMatchObject({
+      humanOutput: expect.stringContaining("Invalid --agent id"),
+    });
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+    expect(mocks.buildWorkspaceHookStatus).not.toHaveBeenCalled();
+  });
+
   it("leaves config unchanged when the selected hook agent is invalid", async () => {
     const explicitFleet = configureExplicitFleet();
     const initialConfig = structuredClone(explicitFleet);

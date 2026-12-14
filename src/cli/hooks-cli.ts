@@ -28,7 +28,7 @@ import { loadWorkspaceHookEntries } from "../hooks/workspace.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plugin-ids.js";
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
@@ -276,17 +276,19 @@ function resolveHooksReportTarget(config: OpenClawConfig, rawAgentId?: string) {
   if (rawAgentId !== undefined && !requested) {
     throw new Error("--agent must not be blank");
   }
-  const requestedAgentId = requested ? normalizeAgentId(requested) : undefined;
-  if (requestedAgentId) {
-    resolveConfiguredAgentId(config, requestedAgentId);
+  const normalized = requested ? normalizeAgentIdStrict(requested) : undefined;
+  if (normalized && !normalized.ok) {
+    throw new Error(
+      `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+    );
   }
-  const agentId =
-    requestedAgentId ??
-    tryResolveLegacyCompatibilityAgentId(config) ??
-    resolveDefaultAgentId(config, {
-      surface: "hooks status reporting",
-      hint: "Pass --agent <id> to select a configured agent.",
-    });
+  const agentId = normalized
+    ? resolveConfiguredAgentId(config, normalized.value)
+    : (tryResolveLegacyCompatibilityAgentId(config) ??
+      resolveDefaultAgentId(config, {
+        surface: "hooks status reporting",
+        hint: "Pass --agent <id> to select a configured agent.",
+      }));
   return { agentId, workspaceDir: resolveAgentWorkspaceDir(config, agentId) };
 }
 
