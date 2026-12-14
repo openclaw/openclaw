@@ -152,12 +152,12 @@ export async function sendMessageNextcloudTalk(
         errorMsg = `Nextcloud Talk send failed: ${errorBody}`;
       }
 
-      throw Object.assign(new Error(errorMsg), {
-        status,
-        ...(status === 400 || status === 401 || status === 403 || status === 404
-          ? { deliveryStatus: "rejected" }
-          : {}),
-      });
+      const failure = new Error(errorMsg);
+      Object.defineProperty(failure, "status", { value: status });
+      if (status === 400 || status === 401 || status === 403 || status === 404) {
+        Object.defineProperty(failure, "deliveryStatus", { value: "rejected" });
+      }
+      throw failure;
     }
 
     let messageId = "unknown";
