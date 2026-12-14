@@ -214,7 +214,7 @@ it("runs a script copy only with the cloner’s authority across another operato
       expect((await loadCronStore(storePath)).jobs).toEqual(beforeDeniedSave);
       await expect(
         rpc(ui(editor, "operator.cron"), "cron.update", {
-          id,
+          ...save,
           patch: { ...settings, name: "Script copy", payload },
         }),
       ).rejects.toThrow(/role on this Gateway does not allow/i);

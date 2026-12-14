@@ -1275,7 +1275,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
           {
             id: job.id,
             expectedConfigRevision: resolveCronJobConfigRevision(paused),
-            patch: { enabled: false, name: job.name, payload: job.payload },
+            patch: { name: job.name, payload: job.payload },
           },
           { client, context, hasCurrentClientAuthority: () => true },
         );

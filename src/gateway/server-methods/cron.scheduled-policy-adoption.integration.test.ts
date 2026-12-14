@@ -370,7 +370,10 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
 });
 
 it("lets a channel owner resume and reschedule only a currently authorized job", async () => {
-  const { storePath, service, context, makeJob } = createFixture();
+  const warning = "Some waiting webhook notices may not be delivered.";
+  const { storePath, service, context, makeJob } = createFixture({
+    deferredNoticeWarning: async () => warning,
+  });
   const author = await recoveryFixture(
     expectDefined(stateDir, "test state"),
     ensureProfileForEmail("automation-author@example.test").id,
@@ -483,7 +486,6 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
         id: job.id,
         expectedConfigRevision: resolveCronJobConfigRevision(afterPause),
         patch: {
-          enabled: false,
           name: job.name,
           schedule: job.schedule,
           payload: job.payload,
@@ -494,9 +496,11 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
       },
       { client: author.client, hasCurrentClientAuthority: () => true },
     );
-    const [resaveOk, , resaveError] = expectDefined(resave.mock.calls[0], "resave response");
+    const [resaveOk, result, resaveError] = expectDefined(resave.mock.calls[0], "resave response");
     expect(resaveOk, resaveError?.message).toBe(true);
+    expect(result).toMatchObject({ enabled: false, warning });
     const reauthorized = expectDefined(await service.readJob(job.id), "reauthorized paused job");
+    expect(reauthorized).not.toHaveProperty("warning");
     expect(reauthorized.enabled).toBe(false);
     expect(reauthorized.operatorSource?.executionRevision).toBe(
       resolveCronOperatorExecutionRevision(reauthorized),

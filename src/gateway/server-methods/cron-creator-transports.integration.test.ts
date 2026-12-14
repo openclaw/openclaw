@@ -871,7 +871,7 @@ it.each([false, true])("reauthorizes a held parent (legacySource=%s)", async (le
       {
         id: job.id,
         expectedConfigRevision: resolveCronJobConfigRevision(held),
-        patch: { enabled: false, name: bound.name, payload: bound.payload },
+        patch: { name: bound.name, payload: bound.payload },
       },
       {
         client: recipient,
