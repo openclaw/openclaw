@@ -317,20 +317,23 @@ describe("cleanup path removals", () => {
     await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.skipIf(process.platform === "win32")(
-    "preserves workspaces below a traversable but non-listable ancestor",
-    async (context) => {
+  it.skipIf(process.platform === "win32").for(["inside", "outside"] as const)(
+    "preserves workspaces below a non-listable ancestor with selected config %s state",
+    async (location, context) => {
       if (process.getuid?.() === 0) {
         context.skip("Root bypasses directory read permissions.");
         return;
       }
-      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+      const outside = location === "outside";
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture(outside);
       const workspace = path.join(stateDir, "workspace");
       const notes = path.join(workspace, "notes.txt");
       await fs.mkdir(workspace);
       await fs.writeFile(notes, "Reachable workspace notes");
       const mode = (await fs.stat(tmpRoot)).mode & 0o777;
-      await fs.chmod(tmpRoot, 0o111);
+      // An outside selected config needs write access for unlink; neither case
+      // grants read access to the ancestor containing the known paths.
+      await fs.chmod(tmpRoot, outside ? 0o333 : 0o111);
       try {
         await expect(fs.readdir(tmpRoot)).rejects.toMatchObject({ code: "EACCES" });
         await expect(fs.realpath(stateDir)).resolves.toBe(stateDir);
