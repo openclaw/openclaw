@@ -169,6 +169,18 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     finishLoop,
     completeBoot,
     releaseLockIfHeld: () => releaseLockIfHeld(),
+    // The boot write settles under the request deadline before the short bound; a planned
+    // restart writes it after the drain, so it keeps the request deadline throughout.
+    boundTeardown: () => {
+      if (!lock && !pendingRestartCompletion) {
+        const arm = () => cleanup.boundTeardownAfterCustodyRelease();
+        if (bootCompletion) {
+          void bootCompletion.then(arm, arm);
+        } else {
+          arm();
+        }
+      }
+    },
     markRestartHandoffUnavailable: () => markRestartHandoffUnavailable(),
     reacquireAndResumeInProcessRestart: (owner) => reacquireAndResumeInProcessRestart(owner),
     forceExitAfterStabilityBundle: (...args) => forceExitAfterStabilityBundle(...args),
@@ -180,6 +192,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   const releaseLockIfHeld = async (): Promise<void> => {
     await cleanup.releaseStateCustody(lock, bootCompletion);
     lock = null;
+    if (terminalExitCode !== undefined) {
+      cleanup.boundTeardownAfterCustodyRelease();
+    }
   };
   const finishRestoredUpdate = async (
     code: number,
@@ -724,6 +739,12 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         const updateRunId = managedUpdateOwner
           ? managedUpdateOwner.updateRunId
           : activeRestartRequest?.restartIntent?.updateRunId;
+        if (isRestart && updateRunId) {
+          await eagerLifecycleRuntime.recordUpdateRestartFence(
+            updateRunId,
+            performance.timeOrigin + acceptedRequest.acceptedAtMs,
+          );
+        }
         await runWithProcessCleanupBudget(
           budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),
           () =>
@@ -814,8 +835,16 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           },
         );
         if (!forcedExitStarted && cleanup.canClearRequestWatchdogs()) {
-          clearForceExitTimer();
-          requestWatchdogs.delete(clearForceExitTimer);
+          const clearRequestWatchdog = () => {
+            clearForceExitTimer();
+            requestWatchdogs.delete(clearForceExitTimer);
+          };
+          // The request deadline also bounds a planned restart's boot write, started by finishLoop.
+          if (bootCompletion) {
+            void bootCompletion.then(clearRequestWatchdog, clearRequestWatchdog);
+          } else {
+            clearRequestWatchdog();
+          }
         }
       }
     })().finally(() => {

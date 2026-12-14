@@ -138,6 +138,7 @@ async function runColdMutationWorker(
     mutateSessionColdTranscriptInWorker,
     assertSessionColdSourceCurrent,
     prepareColdBatchCommit,
+    prepareColdSweepNavigation,
   } = await import("./session-cold-storage-worker.js");
   const { prepareSessionColdSourceGuard, SessionColdSourceRefusedError } =
     await import("./session-cold-storage-source-guard.worker.js");
@@ -217,6 +218,10 @@ async function runColdMutationWorker(
           data.plan.kind === "cold-batch"
             ? prepareColdBatchCommit(data.plan, assertPending)
             : undefined;
+        const preparedSweep =
+          data.plan.kind === "cold-sweep" && data.plan.afterSeq !== undefined
+            ? prepareColdSweepNavigation(data.plan, assertPending)
+            : undefined;
         const preparedDetach =
           data.plan.kind === "cold-detach"
             ? (
@@ -237,6 +242,7 @@ async function runColdMutationWorker(
             preparedDetach,
             batch,
             assertPending,
+            preparedSweep,
           ),
         );
       }
