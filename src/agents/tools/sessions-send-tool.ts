@@ -131,7 +131,7 @@ async function executeSessionsSendWithDeadline(
             boundedOptions,
             toolCallId,
             { params, mode, timeoutSeconds, onAdmissionComplete: admissionComplete.resolve },
-            retain,
+            boundedOptions.replyDestination ? undefined : retain,
           ),
         );
         const admissionExpired = await raceWithTimeout(

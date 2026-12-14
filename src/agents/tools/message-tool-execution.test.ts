@@ -580,7 +580,24 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           message: "Second agenda.",
         });
         expect(unconfirmed.details).toMatchObject({ post: "unconfirmed", session: "not_started" });
-        vi.spyOn(messageActionRunner, "runMessageAction").mockResolvedValueOnce({
+        const reset = Object.assign(new Error("connection dropped"), { code: "ECONNRESET" });
+        post.mockRejectedValueOnce(reset);
+        const dropped = await tool.execute("lost-ack", {
+          ...args,
+          run: true,
+          message: "Review the follow-up.",
+        });
+        expect(dropped.details).toMatchObject({
+          post: "unconfirmed",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
+        vi.spyOn(messageActionRunner, "runMessageAction").mockRejectedValueOnce(reset);
+        await expect(tool.execute("before-dispatch", { ...args, run: true })).rejects.toThrow(
+          "connection dropped",
+        );
+        vi.mocked(messageActionRunner.runMessageAction).mockResolvedValueOnce({
           kind: "send",
           action: "send",
           channel,

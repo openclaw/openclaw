@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -29,6 +30,10 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
+import {
+  isAmbiguousDeliveryTransportError,
+  isProvenDeliveryNotSentError,
+} from "../../infra/delivery-recovery.shared.js";
 import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
@@ -130,6 +135,8 @@ import { readSessionsSendContent } from "./sessions-send-tool.input.js";
 import { SESSIONS_SEND_DESCRIPTION_MAX_LENGTH } from "./sessions-send-tool.schema.js";
 import { PostedSessionReply } from "./sessions-send-tool.types.js";
 
+const uncertainRunNotice =
+  "Post unconfirmed. Do not resend; inspect the destination before deciding what to do next.";
 const partialRunNotice =
   "Only part of the message was delivered. Do not resend it; inspect the destination.";
 
@@ -546,6 +553,7 @@ function* createMessageToolSteps(
       assertActionCurrent();
 
       const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      let postDispatched = false;
       let beforeTextSend: MessageActionInput["beforeTextSend"];
       let runTarget:
         | {
@@ -735,7 +743,11 @@ function* createMessageToolSteps(
                   assertDirectAdapterHandoff: assertActionCurrent,
                   onPlatformSendDispatch: messageActionAuthorization.scheduled
                     ? async () => assertActionCurrent()
-                    : undefined,
+                    : run
+                      ? async () => {
+                          postDispatched = true;
+                        }
+                      : undefined,
                   skipQueue: Boolean(messageActionAuthorization.scheduled),
                   senderIsOwner: options?.senderIsOwner,
                   conversationReadOrigin: options?.conversationReadOrigin,
@@ -780,6 +792,23 @@ function* createMessageToolSteps(
                 post: "partial",
                 session: "not_started",
                 notice: partialRunNotice,
+              });
+            }
+            if (
+              run &&
+              postDispatched &&
+              !isProvenDeliveryNotSentError(error) &&
+              (isAmbiguousDeliveryTransportError(error) ||
+                collectNestedErrorCandidates(error).some(
+                  (cause) =>
+                    cause instanceof Error &&
+                    (cause.name === "TimeoutError" || cause.name === "AbortError"),
+                ))
+            ) {
+              return jsonResult({
+                post: "unconfirmed",
+                session: "not_started",
+                notice: uncertainRunNotice,
               });
             }
             const partialResult = projectScheduledMessageActionPartialResult({
@@ -1049,7 +1078,7 @@ function* createMessageToolSteps(
             if (partial) {
               runNotice = partialRunNotice;
             } else if (!confirmed) {
-              runNotice = "Post unconfirmed. Check the destination before retrying.";
+              runNotice = uncertainRunNotice;
             } else if (!message) {
               runNotice =
                 "The destination or final text could not be verified. Inspect the post; do not resend it.";

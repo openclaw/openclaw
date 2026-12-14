@@ -120,6 +120,7 @@ async function refuseSelfHeldAdmission(cause: unknown) {
 it.each([
   [true, false, false, "live"],
   [false, false, false, "live"],
+  [false, false, false, "posted"],
   [false, true, false, "live"],
   [false, false, true, "live"],
   [false, false, true, "cancelled"],
@@ -296,6 +297,15 @@ it.each([
                   agentSessionId: sourceId,
                   runId: "source-run",
                   onYield,
+                  ...(handoffState === "posted"
+                    ? {
+                        replyDestination: {
+                          channel: "nextcloud-talk",
+                          accountId: "work",
+                          to: "nextcloud-talk:example",
+                        },
+                      }
+                    : {}),
                 }).execute("original-send", {
                   sessionKey: targetKey,
                   message: "original continuation",
@@ -305,6 +315,13 @@ it.each([
           ),
         );
         expect(dispatch, JSON.stringify(result.details)).toHaveBeenCalledOnce();
+        if (handoffState === "posted") {
+          expect(result.details).toMatchObject({ status: "error" });
+          expect(handoffs).not.toHaveBeenCalled();
+          expect(onYield).not.toHaveBeenCalled();
+          expect(effect).not.toHaveBeenCalled();
+          return;
+        }
         expect(result.details).toMatchObject(
           parentOwned
             ? {
