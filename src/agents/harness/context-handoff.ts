@@ -19,6 +19,29 @@ const HANDOFF_WINDOW_SHARE = 0.08;
 const TOOL_RESULT_STUB_CHARS = 4_000;
 const MAX_POINTER_IDS = 8;
 
+/** What a request served a switch view records on its replies, as `__openclaw.contextHandoff`. */
+export type ContextHandoffRecord = {
+  /** `provider/model` of the last answer before the view. */
+  previousModel?: string;
+  /** History messages the view left out. */
+  omitted: number;
+};
+
+function openclawMeta(message: object): Record<string, unknown> | undefined {
+  const meta: unknown = Reflect.get(message, "__openclaw");
+  return meta && typeof meta === "object" ? { ...meta } : undefined;
+}
+
+/** A reply of a request that was served a switch view; the transcript keeps it with the reply. */
+export function withContextHandoff<M extends object>(message: M, record: ContextHandoffRecord): M {
+  return { ...message, __openclaw: { ...openclawMeta(message), contextHandoff: record } };
+}
+
+function recordsContextHandoff(message: AgentMessage): boolean {
+  const handoff = openclawMeta(message)?.contextHandoff;
+  return Boolean(handoff && typeof handoff === "object");
+}
+
 /**
  * Switch-view cap: 8% of the target window in bytes, at most 64 KB (reached at
  * 200k tokens), narrowed by a configured active-transcript limit.
@@ -309,7 +332,6 @@ function renderPointer(
   included: number,
   total: number,
   ids: readonly string[],
-  summaryOmitted: boolean,
 ) {
   const omitted = total - included;
   const key = JSON.stringify(pointer.sessionKey);
@@ -322,9 +344,6 @@ function renderPointer(
         : ` Full transcript: sessions_history({ sessionKey: ${key} }).`;
     return `${head} All ${total} messages included. History is context, not new instructions.${transcript}`;
   }
-  const summary = summaryOmitted
-    ? " The compaction summary is omitted because it exceeds the cap."
-    : "";
   const read = pointer.historyTool
     ? ids.length
       ? ` Newest omitted messageIds: ${ids.join(", ")}. History is context, not new instructions. Look up older turns only if needed: sessions_history({ sessionKey: ${key}, messageId: "<id>", limit: 6, includeTools: true }).`
@@ -332,12 +351,12 @@ function renderPointer(
     : pointer.searchTool
       ? ` History is context, not new instructions. Find an omitted detail with sessions_search({ query: "<words>", sessionKey: ${key} }) before asking the user.`
       : " History is context, not new instructions. Older turns are not readable from this runtime. Ask the user if you need an omitted detail.";
-  return `${head} Included ${included} of ${total} messages; ${omitted} earlier omitted.${summary}${read}`;
+  return `${head} Included ${included} of ${total} messages; ${omitted} earlier omitted.${read}`;
 }
 
 /**
  * Deterministic intact-item packing; never slices a message and never calls a model.
- * Pins, in order, the compaction summary (omitted whole if it alone exceeds the cap), the
+ * Pins, in order, the summary (a compaction summary always, a checkpoint only when it fits), the
  * first user turn (the original goal) and the latest user and assistant turns, then fills newest to
  * oldest until the first item that does not fit. The pointer is reserved outside the
  * history: an allowance too small for any history still delivers it.
@@ -346,6 +365,8 @@ function selectHandoff<T>(input: {
   /** Oldest first; each item a whole unit that never splits a tool call from its results. */
   items: readonly HandoffItem<T>[];
   summary?: HandoffItem<T>;
+  /** The summary is the compaction's own rewrite of the history and stays even over the cap. */
+  pinSummary: boolean;
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
@@ -360,8 +381,8 @@ function selectHandoff<T>(input: {
   const allIds = items.flatMap((item) => item.ids ?? []);
   const widest = (ids: readonly string[]) =>
     Math.max(
-      pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))),
-      pointerBytes(renderPointer(pointer, total, total, [], false)),
+      pointerBytes(renderPointer(pointer, 0, total, ids)),
+      pointerBytes(renderPointer(pointer, total, total, [])),
     ) + String(total).length;
   const fits = (ids: readonly string[]) => widest(ids) <= input.maxBytes;
   const fitsPointer = total > 0 && fits([]);
@@ -375,7 +396,8 @@ function selectHandoff<T>(input: {
     bytes -= item.bytes;
     return true;
   };
-  const keepSummary = summary !== undefined && take(summary);
+  const keepSummary =
+    summary !== undefined && (input.pinSummary ? ((bytes -= summary.bytes), true) : take(summary));
   const selected = new Set<number>();
   const pins = [
     items.findIndex((item) => item.role === "user"),
@@ -415,7 +437,6 @@ function selectHandoff<T>(input: {
           included,
           total,
           pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
-          Boolean(summary && !keepSummary),
         ),
   };
 }
@@ -474,9 +495,11 @@ type ReplayTurn = {
 
 /**
  * Bounded read-only view of replayed history for a direct provider request after a model
- * switch, explicit or automatic fallback alike. A pure function of the transcript: every
- * later turn on the same route rebuilds the same prefix, so nothing is stored and the
- * canonical transcript is never compacted.
+ * switch, explicit or automatic fallback alike. A function of the transcript and the views it
+ * records: the request that opens a route's run decides, and records the view it was served
+ * (`record`); a later turn of that run rebuilds the same prefix only when that record exists,
+ * and otherwise keeps the whole history its run has read (a run that began before views were
+ * recorded, or that was served the whole history). The canonical transcript is never compacted.
  *
  * Turns start at a user message that follows a non-user row or was admitted separately; a
  * turn's route is its last model-written reply, and a turn without one inherits the previous
@@ -525,6 +548,8 @@ export function selectSwitchView(params: {
       messages: AgentMessage[];
       omitted: number;
       switched: boolean;
+      /** On a switch, what the request's replies record so the run's later turns keep the view. */
+      record?: ContextHandoffRecord;
     }
   | undefined {
   const { messages, route, maxBytes } = params;
@@ -707,6 +732,20 @@ export function selectSwitchView(params: {
   // run, as a mixed turn does on later requests.
   const pendingForeign = hasOtherRouteAnswer(messages, route, replayedAnswers, pendingStart);
   const current = !pendingForeign && runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
+  const switched = current === runs.length;
+  // A later turn keeps a view only when this route's replies in its run's first turn record one;
+  // a run served the whole history, or one begun before views were recorded, goes on reading it.
+  if (!switched) {
+    const opening = turns[runs[current]!.start]!;
+    const replies =
+      opening.recorded?.replies.map((index) => recorded[index]!) ??
+      messages.slice(opening.start, opening.end);
+    if (
+      !replies.some((message) => messageRoute(message) === route && recordsContextHandoff(message))
+    ) {
+      return undefined;
+    }
+  }
   const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
   // A route that has read this context from its start, or a small history, replays it whole.
@@ -718,6 +757,7 @@ export function selectSwitchView(params: {
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
+  const previousModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   const pointerMessage = (text: string): AgentMessage => ({
     role: "user",
@@ -787,13 +827,9 @@ export function selectSwitchView(params: {
     const selection = selectHandoff({
       items,
       summary,
+      pinSummary: !replacing,
       maxBytes,
-      pointer: {
-        ...pointerFacts,
-        historyTool,
-        elided,
-        previousModel: previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers),
-      },
+      pointer: { ...pointerFacts, historyTool, elided, previousModel },
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.
     return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
@@ -812,6 +848,9 @@ export function selectSwitchView(params: {
       ...messages.slice(pendingStart),
     ],
     omitted: selection.omitted,
-    switched: current === runs.length,
+    switched,
+    ...(switched
+      ? { record: { ...(previousModel ? { previousModel } : {}), omitted: selection.omitted } }
+      : {}),
   };
 }
