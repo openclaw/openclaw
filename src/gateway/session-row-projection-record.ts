@@ -55,7 +55,6 @@ type SharedFacts = {
 
 export type PreparedSessionRowDatabaseFacts = SessionRowDatabaseFacts & SharedFacts;
 
-/** Undefined shared facets await their owner; null is acknowledged absence. */
 export type RetainedSessionRowDatabaseFacts = SessionRowDatabaseFacts & Partial<SharedFacts>;
 
 export function isPreparedSessionRowDatabaseFacts(
@@ -70,7 +69,6 @@ export function isPreparedSessionRowDatabaseFacts(
   );
 }
 
-/** Opaque legacy/external ownership must be prepared again whenever its row becomes dirty. */
 export function canRetainSessionRowRuntimeOwnership(facts: PreparedSessionRowDatabaseFacts) {
   return (
     facts.runtimeOwnershipDependencies.length > 0 ||
@@ -93,25 +91,19 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   agentId: string;
   storeTarget: SessionStoreTarget;
   storedEntry?: SessionEntry;
-  /** Committed archive metadata awaits the lineage registry before entry acquisition. */
   entryAcquisitionPending?: true;
-  /** Accepted under retained database custody; presentation consumes the whole snapshot. */
   pendingDatabaseFacts?: PreparedSessionRowDatabaseFacts;
-  /** Presentation retains committed facets until their owner publishes or the row is demoted. */
   retainedDatabaseFacts?: RetainedSessionRowDatabaseFacts;
-  /** Durable search metadata survives archive demotion, until its owner invalidates it. */
+  missingWorktree?: SessionWorktreeObservation;
   preparedAcpMeta?: SessionAcpMeta | null;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
   runtimeOwnershipDependencies?: readonly PluginStateReadDependency[];
   databaseFactsRevision: number;
   publishedSource?: SessionEntryPublicationSource;
-  /** Category uncertainty keeps identity resident; earlier structural uncertainty dominates. */
   unresolvedDatabaseFacts?: true | "category";
-  /** Current committed sharing facts remain usable while display materialization is dirty. */
   sharingEntry?: SessionEntry;
   entry?: SessionEntry;
   selection: ReturnType<typeof readSessionListSelectionFacts>;
-  /** One accepted selection snapshot shared by recents and list consumers. */
   selectionSnapshot?: SelectionRow;
   materialized?: ReturnType<typeof rowProjection.replaceSessionRowFacts>;
   materializedSequence?: number;
@@ -127,8 +119,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   hasBoard?: boolean;
   membership: ReadonlySet<string>;
   parents: Set<string>;
+  disclosureControllerKey?: string;
   generation: string | symbol;
-  /** Exact private reads retain their session claim only for the consuming frame. */
   privateSource?: { identity: SessionActorVersion["epoch"]; assertCurrent(): void };
   preparedPrivate?: {
     relatedRows: Record<string, Pick<EntryRow, "key" | "agentId" | "storeTarget" | "entry">>;
@@ -139,6 +131,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   };
 };
 
+export type FactsChange = { kind: "reset" } | { kind: "row"; key: string };
+
 export type SelectionChange =
   | { kind: "reset" }
   | {
@@ -148,9 +142,7 @@ export type SelectionChange =
       agentId: string;
       storePath: string;
       row: SelectionRow | undefined;
-      /** Display-only replacements still update indexed entry references. */
       factsChanged?: boolean;
-      /** Synchronous internal publication scope; deferred refreshes have no causal label. */
       scope?: string;
     };
 
@@ -193,14 +185,13 @@ export type Query = {
   key?: string;
   sessionIdOrKey?: string;
   candidateSessionIdsOrKeys?: ReadonlySet<string>;
-  /** Prepared qualified rows carry identity; raw keys retain alias resolution. */
   parentSessionKey?: string | Pick<Row, "key" | "agentId">;
   sortBy?: Parameters<typeof compareSessionEntryPairs>[2] | null;
 };
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
 export type SnapshotOptions = Pick<Inputs, "now" | "excludedChildKeys"> & {
   childActivity?: SessionChildActivity;
-  backgroundProcessCount?: number;
+  yieldWait?: Parameters<typeof rowProjection.presentSessionRow>[1]["yieldWait"];
   includeDerivedTitles?: boolean;
   includeLastMessage?: boolean;
   active?: boolean;
@@ -230,7 +221,6 @@ export function dependents(
 }
 export type RelatedRows = "parents" | "children" | "all";
 
-/** Children consume parent model overrides, not its changing progress or display metadata. */
 function changesSessionRowDependents(before: Row["storedEntry"], after: Row["storedEntry"]) {
   return (
     !before ||
@@ -246,7 +236,6 @@ function changesSessionRowDependents(before: Row["storedEntry"], after: Row["sto
   );
 }
 
-/** Expire accepted facts and pending replies, retaining only installed owner facts. */
 export function invalidateDatabaseFacts(row: Row, retained?: RetainedSessionRowDatabaseFacts) {
   row.databaseFactsRevision++;
   row.pendingDatabaseFacts = undefined;
@@ -269,7 +258,6 @@ export function create(target: RowTarget, entry?: SessionEntry): Row {
   };
 }
 
-/** Memory acquisition and prepared actor facts share one transient row constructor. */
 export function createIncognitoSessionRow(params: {
   cfg: Inputs["cfg"];
   key: string;
@@ -318,12 +306,10 @@ export function createIncognitoSessionRow(params: {
   });
 }
 
-/** Seed the complete identity inventory before any row selects its stored lineage. */
 export function seedSessionRowEntries(params: {
   targets: GatewayStoredSessionTargets;
   rows: ReadonlyMap<string, Row>;
   replaced: ReadonlySet<string>;
-  /** Keys published during the read keep their live rows; the projection marks them dirty. */
   touched: ReadonlySet<string>;
   sources: ReadonlyMap<string, unknown>;
   remove: (id: string) => void;
@@ -352,7 +338,6 @@ export function seedSessionRowEntries(params: {
     }
   }
   for (const [id, row] of rows) {
-    // A store that left topology retires its rows even when they were published during the read.
     if (!admitted.has(id) && !(touched.has(row.key) && sources.has(row.storeTarget.storePath))) {
       remove(id);
     }
@@ -369,6 +354,7 @@ export function renewGeneration(row: Row): Row {
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts: undefined,
+    missingWorktree: undefined,
     preparedAcpMeta: undefined,
     preparedRuntimeOwnership: undefined,
     runtimeOwnershipDependencies: undefined,
@@ -390,8 +376,15 @@ export type MaterializedRow = EntryRow & Required<Pick<Row, "materialized">>;
 export function hasEntry(row: Row | undefined): row is EntryRow {
   return Boolean(row?.entry);
 }
+export function hasPendingSessionRowMetadata(row: Row) {
+  return (
+    row.unresolvedDatabaseFacts ||
+    row.entryAcquisitionPending ||
+    row.sharingEntry !== row.storedEntry
+  );
+}
+
 export function ready(row: Row | undefined): row is MaterializedRow {
-  // Acquisition can advance metadata before rendering, including after pending facts expire.
   return Boolean(
     row?.entry &&
     row.unresolvedDatabaseFacts !== "category" &&
@@ -412,7 +405,6 @@ export function publishTranscriptFields(
   cfg: Inputs["cfg"],
   context: SessionListRowContext,
 ): boolean {
-  // Same-generation metadata may change while transcript work is awaiting publication.
   const fallbackModel = resolveGatewaySessionActiveModel({
     cfg,
     agentId: row.agentId,
@@ -500,13 +492,12 @@ export function present(
     activeModel: active ? (live ?? undefined) : record.fallbackModel,
     excludedChildKeys: options.excludedChildKeys,
     childActivity: options.childActivity,
-    backgroundProcessCount: options.backgroundProcessCount,
+    yieldWait: options.yieldWait,
     preparedRunState: options.preparedRunState,
   });
   Object.assign(row, options.preparedFacts ?? record.facts?.present());
   row.hasBoard = record.hasBoard;
   row.titlePending = isTitlePending(record);
-  // Undefined omits wire fields without converting each presented row to dictionary storage.
   if (!options.includeDerivedTitles) {
     row.derivedTitle = undefined;
   }
@@ -517,7 +508,6 @@ export function present(
   return row;
 }
 
-/** The wire snapshot and lifecycle identity come from the same materialized record. */
 export function snapshot(
   row: MaterializedRow | undefined,
   context: SessionListRowContext,
@@ -579,7 +569,6 @@ function selectSessionRowParent(
   };
 }
 
-/** Drop reader-only graphs while retaining cold metadata and index identity. */
 export function dematerialize(row: Row): Row {
   return {
     ...row,
@@ -626,7 +615,6 @@ export function readSessionRowParents(
   return row.parents;
 }
 
-/** Reproject held lineage without acquiring board, transcript, or database facts. */
 export function readSessionRowLineage(
   row: Row,
   storedEntry: SessionEntry,
@@ -640,9 +628,6 @@ export function readSessionRowLineage(
     (key) =>
       selectSessionRowParent(cfg, key, row.agentId, row.storeTarget.storePath, referenced).key,
   );
-  // Check projected lineage first. A changed timestamp or label also settles common
-  // metadata writes without comparing the rest of the decoded entry.
-  // Deferred archives have newer stored metadata but have not accepted its projection yet.
   const entry =
     row.entry &&
     row.entry.parentSessionKey === projected.parentSessionKey &&
@@ -659,8 +644,8 @@ export function readSessionRowLineage(
   return {
     entry,
     parents,
-    // Agent and cron classification depend only on the unchanged row key.
     selection:
+      selection.pinnedAt === previous.pinnedAt &&
       selection.isDock === previous.isDock &&
       selection.isSystem === previous.isSystem &&
       selection.isSubagent === previous.isSubagent &&
@@ -690,7 +675,6 @@ export function acquireSessionRowEntry(params: {
   const lineage = readSessionRowLineage(row, storedEntry, cfg, context, params.referenced);
   const { entry, parents } = lineage;
   const reparented = row.parents !== parents;
-  // Lineage projection preserves all other stored fields; compare only the keys it rewrites.
   const changed =
     entry !== row.entry ||
     reparented ||
@@ -702,7 +686,6 @@ export function acquireSessionRowEntry(params: {
     }
     return row;
   }
-  // Archive custody can retain new stored metadata before its lineage is acquired.
   const refreshChildren = changesSessionRowDependents(row.entry, entry);
   const refreshParents =
     reparented ||
@@ -715,12 +698,22 @@ export function acquireSessionRowEntry(params: {
       : Symbol("row");
   const retainedDatabaseFacts =
     row.retainedDatabaseFacts?.entry === storedEntry ? row.retainedDatabaseFacts : undefined;
+  const previousWorktree = row.entry?.worktree;
+  const worktree = entry.worktree;
   let next: Row = {
     ...row,
     storedEntry,
     entryAcquisitionPending: undefined,
     pendingDatabaseFacts: undefined,
     retainedDatabaseFacts,
+    missingWorktree:
+      row.missingWorktree &&
+      worktree &&
+      previousWorktree?.id === worktree.id &&
+      previousWorktree.branch === worktree.branch &&
+      previousWorktree.repoRoot === worktree.repoRoot
+        ? row.missingWorktree
+        : undefined,
     databaseFactsRevision: row.databaseFactsRevision + (retainedDatabaseFacts ? 0 : 1),
     ...lineage,
     sharingEntry: storedEntry,
@@ -732,6 +725,7 @@ export function acquireSessionRowEntry(params: {
         : undefined,
     ...(generation !== row.generation
       ? {
+          missingWorktree: undefined,
           fallbackTitle: undefined,
           lastMessagePreview: undefined,
           lastAssistantMessage: undefined,

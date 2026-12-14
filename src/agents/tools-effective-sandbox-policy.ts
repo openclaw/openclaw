@@ -8,7 +8,6 @@ import { isActiveRemoteExecPlacementForSession } from "../gateway/worker-environ
 import { resolvePreparedSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 
-/** Project saved sandbox policy without preparing a runtime or borrowing viewer authority. */
 export async function resolveSessionToolPreviewSandboxPolicy(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -33,6 +32,5 @@ export async function resolveSessionToolPreviewSandboxPolicy(params: {
         sessionId: params.sessionEntry?.sessionId,
       })
     : undefined;
-  // Remote execution supplies the configured sandbox tools even with local mode off.
   return isActiveRemoteExecPlacementForSession(placement, params) ? sandbox.toolPolicy : undefined;
 }

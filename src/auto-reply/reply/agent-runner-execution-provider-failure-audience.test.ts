@@ -60,7 +60,6 @@ async function admit(sessionCtx: TemplateContext, owners: readonly string[] = ow
     cfg: owners.length ? { commands: { ownerAllowFrom: [...owners] } } : {},
     commandAuthorized: false,
   });
-  // Match get-reply-run-execute: retain admission on the queued run; rendering has no owner config.
   const followup = createFollowupRun({
     senderId: sessionCtx.SenderId,
     senderE164: sessionCtx.SenderE164,
@@ -71,11 +70,7 @@ async function admit(sessionCtx: TemplateContext, owners: readonly string[] = ow
       agents: { defaults: { userTimezone: "America/New_York" } },
     },
   });
-  followup.providerFailureAudience = resolveProviderFailureAudience(
-    command,
-    sessionCtx.Provider,
-    sessionCtx.ChatType,
-  );
+  followup.providerFailureAudience = resolveProviderFailureAudience(command, sessionCtx.Provider);
   return followup;
 }
 
@@ -126,7 +121,6 @@ describe("provider failures in configured shared rooms", () => {
           model: "gpt-5.5",
           profileId,
           status: 402,
-          // A saved login's cooldown is not a promise about a billing recovery.
           soonestCooldownExpiry: resetAt,
         }),
       cause: billing,
@@ -203,7 +197,6 @@ describe("provider failures in configured shared rooms", () => {
         { isError: true, text: "⚠️ Tool returned HTTP 503" },
         { nonTerminalToolErrorWarning: true },
       );
-      // The error-only overload case exercises the legacy formatter that can replace the whole batch.
       const siblings = overloaded ? [warning] : [{ text: "Earlier answer" }, warning];
       const followupRun = await admit(ctx);
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -378,7 +371,6 @@ describe("provider failures in configured shared rooms", () => {
     );
     expectMemberNotice(payload.text);
     expect(payload.text).toMatch(/rate.limit|limit|too many requests/iu);
-    // ICU versions differ in the separator between the date and time.
     expect(payload.text).toMatch(/Jan(?:uary)? 1, 2099\D+10:00(?::00)?\sAM (?:EST|GMT-5)/iu);
   });
 

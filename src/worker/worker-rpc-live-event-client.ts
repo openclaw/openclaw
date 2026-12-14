@@ -18,14 +18,10 @@ type BufferedLiveEvent = {
   runId: string;
   event: WorkerLiveEvent;
   blockedAck?: number;
-  // Claim the old send high-water once so the Gateway clears speculative
-  // preview gaps before an authoritative terminal retry is renumbered.
   resyncFromSeq?: number;
   completion?: Deferred;
 };
 
-// Keep worker requests below the Gateway's 16-frame ingress ceiling while allowing
-// preview delivery to advance independently of any one cumulative ACK.
 const MAX_IN_FLIGHT = 8;
 const MAX_BUFFERED_PREVIEWS = 1_024;
 
@@ -38,8 +34,6 @@ export class WorkerLiveEventClient {
   private maxSentSeqValue: number;
   private replayGeneration = 0;
   private lastResync: { ackedSeq: number; expectedSeq: number } | undefined;
-  // A preview may fail before finishing is enqueued; retain its send high-water
-  // so that later terminal delivery still clears the resulting sequence gap.
   private terminalResyncFromSeq: number | undefined;
   private previewDegraded = false;
   private disposed = false;
@@ -62,8 +56,6 @@ export class WorkerLiveEventClient {
       return false;
     }
     if (event.kind === "exec_audit") {
-      // Best-effort observations only use the active send window. Drop them
-      // before allocating a sequence so they cannot leave an ACK gap.
       if (this.buffered.length >= MAX_IN_FLIGHT || !Value.Check(WorkerLiveEventSchema, event)) {
         return false;
       }

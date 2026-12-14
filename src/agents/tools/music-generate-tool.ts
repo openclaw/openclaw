@@ -141,7 +141,6 @@ export function createMusicGenerateTool(
       status: createMusicGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
-        // Generation may finish in a background task; carry the turn's admitted authority to it.
         const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "music",
@@ -257,6 +256,7 @@ export function createMusicGenerateTool(
               workspaceDir: options?.workspaceDir,
               cwd: options?.cwd,
               fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
               sandbox: sandboxConfig,
               ssrfPolicy: remoteMediaSsrfPolicy,
               signal,
@@ -370,7 +370,6 @@ export function createMusicGenerateTool(
                               .map((line) =>
                                 sanitizeGeneratedMediaDisplayText(line)
                                   .replace(/^(\s*)(media):/iu, "$1$2：")
-                                  // An open provider fence would swallow the trusted attachment lines appended below.
                                   .replace(/^( {0,3})(`{3,}|~{3,})/u, "$1\\$2"),
                               ),
                           ),

@@ -76,7 +76,6 @@ export class OperationError extends Error {
   diagnostic: Diagnostic;
   constructor(operation: Operation, code: OperationCode, exitCode?: number, output = "") {
     super(`${operation}:${code}`);
-    // Export recognized categories, never arbitrary tool output or process arguments.
     const markers: [string, string][] = [
       ["unable to find a destination", "destination-unavailable"],
       ["could not resolve package dependencies", "package-resolution-failed"],
@@ -121,7 +120,6 @@ export class OperationError extends Error {
           this.diagnostic.context.push(`xctest-${status}`);
         }
       }
-      // Keep failure locations actionable without exporting assertion text, paths, or credentials.
       const locations = [...output.matchAll(IOS_RELEASE_TEST_FAILURE_LOCATION)].map(
         (match) => `${match[1]}:${match[2]}`,
       );
@@ -345,7 +343,6 @@ export async function runTrials(mode: Mode, deps: TrialDependencies) {
             }
           }
         };
-        // Sample serially, only after preparation has completed.
         await measure(testStarted);
         collector = (async () => {
           let next = testStarted! + SAMPLE_INTERVAL_MS;
@@ -431,7 +428,6 @@ export async function runTrials(mode: Mode, deps: TrialDependencies) {
       }
       trial.status = trial.errors.length === 0 ? "passed" : "failed";
     }
-    // Unconfirmed cleanup cannot safely share a host with another trial.
     if (cleanupFailed) {
       return { trials, arms, complete: false };
     }
@@ -589,7 +585,6 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  // The native adapter imports this module, so finish module evaluation before loading it.
   void main().catch(() => {
     console.error("iOS E2E failed before proof could be written.");
     process.exitCode = 1;

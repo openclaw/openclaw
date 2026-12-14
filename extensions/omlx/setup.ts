@@ -1,5 +1,6 @@
 import type { ProviderAppGuidedSetupContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
+  applyProviderAuthConfigPatch,
   buildApiKeyCredential,
   ensureApiKeyFromEnvOrPrompt,
   normalizeOptionalSecretInput,
@@ -72,7 +73,6 @@ function setupResult(
           [OMLX_PROVIDER_ID]: {
             ...provider,
             models: listing.setupModels,
-            // Auth patches deep-merge; explicit undefined removes prior endpoint credentials.
             auth: provider.auth,
             authHeader: provider.authHeader,
             headers: headerPatch(previous?.headers, provider.headers),
@@ -154,7 +154,6 @@ export async function configureOmlxInteractive(
 ): Promise<ProviderAuthResult> {
   const baseUrl = await ctx.prompter.text({
     message: "oMLX base URL",
-    // Prefill only a saved URL: a prefilled default makes typed input append to it.
     initialValue: ctx.config.models?.providers?.omlx?.baseUrl,
     placeholder: OMLX_DEFAULT_BASE_URL,
     validate: (value) => {
@@ -331,7 +330,25 @@ export async function configureOmlxNonInteractive(
             : "omlx:default"
         : listing.provider.apiKey),
   };
-  return config;
+  if (ctx.opts.customImageInput === undefined) {
+    return config;
+  }
+  const selected = listing.setupModels.find((model) => model.id === modelId);
+  return applyProviderAuthConfigPatch(config, {
+    models: {
+      providers: {
+        [OMLX_PROVIDER_ID]: {
+          models: [
+            {
+              id: modelId,
+              name: selected?.name ?? modelId,
+              input: ctx.opts.customImageInput ? ["text", "image"] : ["text"],
+            },
+          ],
+        },
+      },
+    },
+  });
 }
 
 async function listOmlxModels(params: {
@@ -349,7 +366,6 @@ async function listOmlxModels(params: {
   const baseUrl = (params.baseUrl ?? configured?.baseUrl ?? OMLX_DEFAULT_BASE_URL)
     .trim()
     .replace(/\/+$/, "");
-  // Saved endpoint credentials must never follow a URL entered during setup.
   let existing =
     (configured?.baseUrl ?? OMLX_DEFAULT_BASE_URL).trim().replace(/\/+$/, "") === baseUrl
       ? configured
@@ -378,7 +394,6 @@ async function listOmlxModels(params: {
               await import("openclaw/plugin-sdk/provider-auth-runtime")
             ).resolveApiKeyForProvider({
               provider: OMLX_PROVIDER_ID,
-              // Catalog probes must keep the configured key ahead of ambient credentials.
               cfg: {
                 ...params.config,
                 models: {
@@ -419,19 +434,25 @@ async function listOmlxModels(params: {
     if (result.kind !== "success") {
       return result;
     }
+    const inheritedApi = existing?.api;
+    const models = existing?.models ?? [];
     const provider: ModelProviderConfig = {
       ...existing,
       baseUrl,
       api: "openai-completions",
       apiKey: existing?.apiKey ?? (apiKey ? OMLX_API_KEY_ENV_VAR : OMLX_LOCAL_API_KEY),
       ...(request ? { request } : {}),
-      models: existing?.models ?? [],
+      models:
+        inheritedApi && inheritedApi !== "openai-completions"
+          ? models.map((row) => (row.api ? row : { ...row, api: inheritedApi }))
+          : models,
     };
-    // Current oMLX lists model_type (llm/vlm/embedding/audio); the shared owner
-    // retains non-chat rows for pinned sessions, while setup offers likely chat only.
     provider.models = buildOpenAICompatibleLiveModels(
       result.rows.map(({ model }) => model),
       provider,
+      undefined,
+      undefined,
+      "configured",
     );
     const chatModels = provider.models.filter(
       (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
@@ -442,7 +463,6 @@ async function listOmlxModels(params: {
       provider,
       rows: result.rows,
       chatModels,
-      // Replace mode opts out of discovery. Ordinary setup owns only the connection.
       setupModels:
         params.config.models?.mode === "replace"
           ? [

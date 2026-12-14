@@ -56,8 +56,8 @@ struct ChatStatusStripView: View {
     private func row(_ status: OpenClawChatStatus) -> some View {
         HStack(spacing: 10) {
             ZStack {
-                self.mark(status.tone)
-                    .id(status.tone)
+                self.mark(status)
+                    .id(Self.markID(status))
                     .transition(Self.swap)
             }
             // One sentence at a time: the old one is gone before the new one is readable, while the
@@ -73,6 +73,7 @@ struct ChatStatusStripView: View {
             .padding(.vertical, 10)
             // Full width: the sentence takes the row up to the action, which keeps its own width.
             .frame(maxWidth: status.isWide ? .infinity : nil, alignment: .leading)
+            .layoutPriority(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: status.text))
             .accessibilityAddTraits(.isStaticText)
@@ -123,6 +124,14 @@ struct ChatStatusStripView: View {
                 Text(verbatim: status.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if let compact = status.compactText, !self.dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: status.text)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text(verbatim: compact)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } else {
             Text(verbatim: status.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -135,18 +144,33 @@ struct ChatStatusStripView: View {
         insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.1)),
         removal: .opacity.animation(.easeIn(duration: 0.08)))
 
-    private func mark(_ tone: OpenClawChatStatus.Tone) -> some View {
+    private static func markID(_ status: OpenClawChatStatus) -> String {
+        if status.tone == .progress { return status.progress == nil ? "progress" : "progress-ring" }
+        if let provider = status.providerMark { return "provider-\(provider)" }
+        return self.symbol(status)
+    }
+
+    private static func symbol(_ status: OpenClawChatStatus) -> String {
+        if let systemImage = status.systemImage { return systemImage }
+        return status.tone == .info ? "info.circle" : "exclamationmark.circle"
+    }
+
+    private func mark(_ status: OpenClawChatStatus) -> some View {
         ZStack {
-            switch tone {
-            case .progress:
+            if status.tone == .progress, let progress = status.progress {
+                ChatStatusStripProgressRing(progress: progress)
+            } else if status.tone == .progress {
                 // The app's spinner in neutral ink: waiting is not an error.
                 ProgressView()
                     .controlSize(.small)
                     .tint(OpenClawChatTheme.muted)
-            case .info:
-                Image(systemName: "info.circle")
-            case .error:
-                Image(systemName: "exclamationmark.circle")
+            } else if let provider = status.providerMark {
+                ChatProviderMark(providerID: provider)
+            } else if status.tone == .critical {
+                Image(systemName: Self.symbol(status))
+                    .foregroundStyle(OpenClawChatTheme.danger)
+            } else {
+                Image(systemName: Self.symbol(status))
             }
         }
         // The symbol takes the sentence's own size, so it scales with it.
@@ -184,6 +208,7 @@ struct ChatStatusStripView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .disabled(self.isPerforming)
         .accessibilityIdentifier("chat-status-strip-action")
     }
@@ -209,6 +234,24 @@ struct ChatStatusStripView: View {
     }
 }
 
+/// A determinate circular progress mark the size of the small spinner it replaces, in the same neutral ink.
+private struct ChatStatusStripProgressRing: View {
+    let progress: Double
+    @ScaledMetric(relativeTo: .subheadline) private var size: CGFloat = 16
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(OpenClawChatTheme.muted.opacity(0.3), lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: min(max(self.progress, 0), 1))
+                .stroke(OpenClawChatTheme.muted, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.smooth(duration: 0.24), value: self.progress)
+        }
+        .frame(width: self.size, height: self.size)
+    }
+}
+
 enum ChatStatusStripMetrics {
     /// The action's 44 pt target is the strip's own height, so a strip with an action is no taller.
     static let height: CGFloat = 44
@@ -223,6 +266,43 @@ enum ChatStatusStripMetrics {
     static let fadeOut: Duration = .milliseconds(260)
     /// A shortened host keeps at least this much of itself; below it the sentence wraps instead.
     static let shortestName: CGFloat = 56
+}
+
+/// The selected model's missing or failed sign-in, as the strip's standing state: today's phrase with Sign in,
+/// which opens Provider accounts in the model sheet. With no model connected at all, the phrase says so and the
+/// action is Set up a model, to the same page. It leaves when the model can send again.
+struct ChatModelSignInStrip: ViewModifier {
+    static let id = "model-sign-in"
+
+    let viewModel: OpenClawChatViewModel
+    @Environment(\.openClawChatComposerPanels) private var panels
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.viewModel.composerModelAvailabilityMessage, initial: true) { _, message in
+            guard let message else {
+                self.viewModel.statusStrip.clear(Self.id)
+                return
+            }
+            let panels = self.panels
+            let noModel = self.viewModel.hasNoConnectedModel
+            let title = if self.viewModel.selectedModelUnavailableReason == .authFailed {
+                String(localized: "Sign in again")
+            } else if noModel {
+                String(localized: "Set up a model")
+            } else {
+                String(localized: "Sign in")
+            }
+            // The owner clears it, so a chat switch that keeps the same model doesn't drop it.
+            self.viewModel.statusStrip.post(OpenClawChatStatus(
+                id: Self.id,
+                priority: OpenClawChatStatusPriority.modelSignIn,
+                text: message,
+                tone: .error,
+                systemImage: noModel ? "exclamationmark.circle" : "key",
+                action: OpenClawChatStatus.Action(title: title) { panels?.openAccounts() },
+                scope: .app))
+        }
+    }
 }
 
 #endif

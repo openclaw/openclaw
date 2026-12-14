@@ -94,8 +94,6 @@ list the ops agent's sessions first. Call `sessions_send` with:
 - **Replies, not history:** the reply belongs to the authorized sent turn and comes
   back only inline, within `timeoutSeconds`; a later reply is not delivered.
   `send` does not grant list, history, search, status, or session-control access.
-  `watch: true` additionally requires normal status visibility; send-only access
-  cannot subscribe to otherwise hidden session state.
 
 <Warning>
 Send-only access is permission to ask the target agent to act. It does not prevent
@@ -207,10 +205,10 @@ Controls inline attachment support for `sessions_spawn`.
 - `model`: default model for spawned sub-agents. If omitted, sub-agents inherit the caller's model.
 - `allowAgents`: default allowlist of configured target agent ids for `sessions_spawn` when the requester agent does not set its own `subagents.allowAgents` (`["*"]` = any configured target; default: same agent only). Stale entries whose agent config was deleted are rejected by `sessions_spawn` and omitted from `agents_list`; run `openclaw doctor --fix` to clean them up.
 - `maxConcurrent`: max concurrent ordinary sub-agent runs per immediate spawning/controller session. Default: `8`; independent sessions do not share this budget. Swarm collector children use `tools.swarm.maxConcurrent` instead. Codex-native subagents use Codex's separate scheduler and limits.
-- `maxChildrenPerAgent`: separate admission limit on active children per session. Default: `5`; raising `maxConcurrent` does not raise this limit.
+- `maxChildrenPerAgent` limits active children per parent session (default `5`, range `1–100`). ACP spawns subject to sub-agent policy also check this limit. Raising `maxConcurrent` does not raise this admission limit.
 - `runTimeoutSeconds`: timeout (seconds) for `sessions_spawn` when the caller does not pass its own override. Default: `0` (no timeout); the `900` shown above is a common opt-in value, not the built-in default.
 - `announceTimeoutMs`: per-call timeout (milliseconds) for gateway `agent` announce delivery attempts. Default: `120000`. Transient retries can make the total announce wait longer than one configured timeout.
-- `archiveAfterMinutes`: minutes after a sub-agent session completes before it is auto-archived. Default: `60`; `0` disables auto-archive.
+- `archiveAfterMinutes`: retention in minutes for completed swarm collector results and fallback cleanup for one-shot runs with `cleanup: "delete"`. Default: `60`; `0` disables the deadline. See [Sub-agent auto-archive](/tools/subagents/thread-bound-sessions#auto-archive).
 - Per-subagent tool policy: `tools.subagents.tools.allow` / `tools.subagents.tools.deny`.
 
 ## `tools.swarm`

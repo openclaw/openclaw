@@ -125,8 +125,6 @@ describe("assertScheduledCodexAppAuthorityRuntime", () => {
       }),
     ).toBe(connectionIdentity);
 
-    // Configured authority is endpoint-owned; prepared-profile accounts do not
-    // replace it when the endpoint is reauthenticated between scheduled runs.
     for (const accountId of [undefined, "account-1", "account-2"]) {
       expect(() =>
         assertScheduledCodexAppAuthorityRuntime(

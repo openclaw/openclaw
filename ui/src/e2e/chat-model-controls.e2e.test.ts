@@ -11,34 +11,32 @@ const suite = createControlUiE2eSuite({ name: "Control UI model and effort contr
 
 async function expectComposerControlsToFit(
   composers: Locator,
-  { count = 1, unified = false, minimumPickerWidth = 44, message = "composer controls fit" } = {},
+  { count = 1, minimumEffortWidth = 44, message = "composer controls fit" } = {},
 ) {
   await expect
     .poll(
       () =>
         composers.evaluateAll(
-          (inputs, expected) =>
+          (inputs, minimumWidth) =>
             inputs.map((input) => {
               const model = input.querySelector('[data-chat-model-select="true"]');
               const effort = input.querySelector('[data-chat-thinking-select="true"]');
               const actions = input.querySelector(".agent-chat__composer-actions");
-              if (!model || !actions || (expected.unified ? effort !== null : effort === null)) {
+              if (!model || !effort || !actions) {
                 return null;
               }
               const composerBox = input.getBoundingClientRect();
               const modelBox = model.getBoundingClientRect();
-              const effortBox = effort?.getBoundingClientRect();
+              const effortBox = effort.getBoundingClientRect();
               const actionsBox = actions.getBoundingClientRect();
-              const controls = effortBox
-                ? [modelBox, effortBox, actionsBox]
-                : [modelBox, actionsBox];
+              const controls = [modelBox, effortBox, actionsBox];
               return {
-                visible: [model, actions, ...(effort ? [effort] : [])].every((control) =>
+                visible: [model, effort, actions].every((control) =>
                   control.checkVisibility({ visibilityProperty: true }),
                 ),
                 targetSizes:
                   controls.every((box) => box.width > 0 && box.height > 0) &&
-                  (effortBox ?? modelBox).width >= expected.minimumPickerWidth,
+                  effortBox.width >= minimumWidth,
                 inside: controls.every(
                   (box) =>
                     box.left >= composerBox.left - 1 &&
@@ -47,13 +45,13 @@ async function expectComposerControlsToFit(
                     box.bottom <= composerBox.bottom + 1,
                 ),
                 ordered:
-                  (!effortBox || modelBox.right <= effortBox.left + 1) &&
-                  ((effortBox ?? modelBox).right <= actionsBox.left + 1 ||
-                    Math.max(modelBox.bottom, effortBox?.bottom ?? 0) <= actionsBox.top + 1),
+                  modelBox.right <= effortBox.left + 1 &&
+                  (Math.max(modelBox.right, effortBox.right) <= actionsBox.left + 1 ||
+                    Math.max(modelBox.bottom, effortBox.bottom) <= actionsBox.top + 1),
                 rectangles: [composerBox, ...controls].map((box) => box.toJSON()),
               };
             }),
-          { unified, minimumPickerWidth },
+          minimumEffortWidth,
         ),
       { message },
     )
@@ -73,8 +71,6 @@ suite.define(() => {
     async (route) => {
       await suite.withPage({ viewport: { width: 1240, height: 794 } }, async ({ page }) => {
         await installMockGateway(page, {
-          // A configured default keeps /new on its composer; without one it already
-          // shows the full-page model setup action rather than a model picker.
           agentModel: route === "new" ? "example/model-a" : null,
           models: [],
           presenceUsers: [{ id: "synthetic-operator", self: true }],
@@ -96,7 +92,6 @@ suite.define(() => {
           await setup.press("Enter");
         }
         await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/model-providers");
-        // The connect link lands on the provider catalog with its search focused.
         const search = page.locator("[data-models-catalog-search]");
         await expect
           .poll(() => search.evaluate((node) => node === document.activeElement))
@@ -207,7 +202,6 @@ suite.define(() => {
       expect(await option.textContent()).not.toContain("via ClawRouter");
       expect(await option.getAttribute("aria-selected")).toBe("true");
       await page.keyboard.press("Escape");
-      // A fresh canonical descriptor must preserve the same model and effort facts.
       await evaluateControlUiContext(page, async (app) => {
         const reconcile = app.sessions.captureReconcile();
         const { session } = await app.sessions.describe(
@@ -295,7 +289,6 @@ suite.define(() => {
       const refresh = picker.locator(".chat-controls__model-search-wrap [data-chat-model-refresh]");
       expect(await refresh.count()).toBe(0);
       const search = picker.locator("[data-chat-model-search]");
-      // Shortcuts activate after the cold panel loads and stay live when it reopens.
       await trigger.press("/");
       expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       const requestsBeforeReopen = (await gateway.getRequests("models.list")).length;
@@ -347,7 +340,6 @@ suite.define(() => {
         .getByRole("button", { name: "Collapse sidebar", exact: true });
       const toggleSidebar = async () => {
         for (const pressed of ["false", "true"]) {
-          // Sessions reopens a collapsed panel; the panel header collapses it.
           await (pressed === "false" ? collapse : sessions).click();
           await expect.poll(() => sessions.getAttribute("aria-pressed")).toBe(pressed);
           await page.locator(".shell").evaluate(async (shell) => {
@@ -487,7 +479,6 @@ suite.define(() => {
         expect(await currentOption.getAttribute("aria-selected")).toBe("true");
         expect(await picker.locator('[data-chat-account-option="more"]').count()).toBe(0);
         expect(await gateway.getRequests(rpc)).toHaveLength(baseline);
-        // The fixture overflows. Reaching the footer via focus or wheel loads the next page.
         if (input === "keyboard") {
           await manage.focus();
         } else {
@@ -554,7 +545,6 @@ suite.define(() => {
         } else {
           await workOption.hover();
           await page.mouse.down();
-          // A peer message refreshes history between pointer down and activation.
           const historyRequests = await gateway.deferNext("chat.history");
           await gateway.emitGatewayEvent("session.message", {
             sessionKey,
@@ -573,7 +563,6 @@ suite.define(() => {
         if (input === "pointer") {
           await gateway.resolveDeferred("chat.history");
         }
-        // A pending model override must not change the confirmed account.
         await expect.poll(() => currentOption.isVisible()).toBe(true);
         expect(await currentOption.textContent()).toContain(personal.label);
         expect(await currentOption.getAttribute("aria-selected")).toBe("true");
@@ -607,7 +596,7 @@ suite.define(() => {
   });
 
   it.each(["chat", "new"])(
-    "keeps model and effort controls reachable as the %s composer changes width",
+    "keeps independent model and effort controls within the %s composer",
     async (route) => {
       await suite.withPage({ viewport: { width: 393, height: 852 } }, async ({ page }) => {
         const longName =
@@ -668,12 +657,12 @@ suite.define(() => {
         const model = composer.locator('[data-chat-model-select="true"]');
         const effort = composer.locator('[data-chat-thinking-select="true"]');
         await expect.poll(() => model.getAttribute("aria-label")).toContain(longName);
+        await composer.locator("textarea").click();
+        await expect.poll(() => effort.isVisible()).toBe(true);
         for (const width of [320, 375, 393, 430, 560, 768, 1280]) {
           await page.setViewportSize({ width, height: 900 });
           await composer.locator("textarea").click();
-          const phone = !(await effort.isVisible());
           await expectComposerControlsToFit(composer, {
-            unified: phone,
             message: `nonoverlapping ${route} controls at ${width}px`,
           });
           const label = await model
@@ -698,46 +687,57 @@ suite.define(() => {
           expect(
             await menu.locator("[data-chat-thinking-slider], [data-chat-speed-option]").count(),
           ).toBe(0);
-          if (phone) {
-            const preferences = menu.locator('[data-tab-value="preferences"]');
-            await preferences.click();
-            await expect.poll(() => menu.getByRole("slider").isVisible()).toBe(true);
-            await expect
-              .poll(() => menu.getByRole("radio", { name: "Fast", exact: true }).isVisible())
-              .toBe(true);
-            await menu.getByRole("tab", { name: "Models" }).click();
-            await menu.getByRole("button", { name: "Search models" }).click();
-          }
           await revealChatModelOption(composer, "openai/gpt-5.6-luna");
           await expect
             .poll(() => menu.getByRole("option", { name: new RegExp(longName) }).count())
             .toBe(1);
-          // Escape clears a search query before it dismisses the picker.
           await menu.locator("[data-chat-model-search]").fill("");
           await page.keyboard.press("Escape");
           await expect
             .poll(() => model.evaluate((node) => node === document.activeElement))
             .toBe(true);
         }
-        // On desktop the separate trigger describes the current effort in text.
-        const effortLabel = effort.locator(".chat-controls__inline-select-label");
-        await effortLabel.waitFor();
+        await page.setViewportSize({ width: 393, height: 852 });
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await composer.locator("textarea").click();
+        await expect.poll(() => composer.getAttribute("data-composer-layout")).toBeNull();
+        await composer.evaluate(async (input) => {
+          await Promise.all(input.getAnimations().map((animation) => animation.finished));
+        });
+        const needle = effort.locator(".chat-controls__effort-gauge-needle");
+        const needleAngle = () =>
+          needle.evaluate((node) => {
+            const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
+            return Math.round((Math.atan2(matrix.b, matrix.a) * 180) / Math.PI);
+          });
+        await expect.poll(needleAngle).toBe(120);
+        expect(
+          await needle.evaluate((node) =>
+            Number.parseFloat(getComputedStyle(node).transitionDuration),
+          ),
+        ).toBeGreaterThan(0);
+        expect(await needle.evaluate((node) => node.namespaceURI)).toBe(
+          "http://www.w3.org/2000/svg",
+        );
         await effort.click();
         const slider = composer.locator('[data-chat-thinking-slider="true"]');
         await expect.poll(() => slider.isVisible()).toBe(true);
         await slider.press("Home");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("low");
-        await expect.poll(() => effortLabel.textContent()).toMatch(/low/i);
+        await expect.poll(needleAngle).toBe(-120);
         if (route === "chat") {
           expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
             key: "agent:main:main",
             thinkingLevel: "low",
           });
         }
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        expect(await needle.evaluate((node) => getComputedStyle(node).transitionProperty)).toBe(
+          "none",
+        );
         await slider.press("End");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
-        await expect.poll(() => effortLabel.textContent()).toMatch(/high/i);
-        // The expanded picker suppresses its trigger hint while owning Escape.
+        expect(await needleAngle()).toBe(120);
         await slider.hover();
         const openTooltips = page.locator("openclaw-tooltip[open]");
         await expect.poll(() => openTooltips.count()).toBe(0);
@@ -745,9 +745,45 @@ suite.define(() => {
         await effort.hover();
         await expect.poll(() => openTooltips.count()).toBe(0);
         expect(await slider.isVisible()).toBe(true);
-        expect(await slider.getAttribute("aria-valuetext")).toMatch(/high/i);
+        expect(await slider.inputValue()).toBe("1");
         expect(await effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await slider.evaluate((node) => node === document.activeElement)).toBe(true);
+        if (route === "chat") {
+          await gateway.waitForRequest("sessions.patch", { match: { thinkingLevel: "high" } });
+          const box = await slider.boundingBox();
+          if (!box) {
+            throw new Error("Compact effort slider must be visible");
+          }
+          const y = box.y + box.height / 2;
+          const low = { thinkingLevel: "low" };
+          const beforeClick = (await gateway.getRequests("sessions.patch", low)).length;
+          await page.mouse.click(box.x + 8, y);
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("Low");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeClick,
+                match: low,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "low" });
+
+          const high = { thinkingLevel: "high" };
+          const beforeDrag = (await gateway.getRequests("sessions.patch", high)).length;
+          await page.mouse.move(box.x + 8, y);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width - 8, y, { steps: 12 });
+          await page.mouse.up();
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("High");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeDrag,
+                match: high,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "high" });
+        }
         await page.keyboard.press("Escape");
         await expect.poll(() => slider.isVisible()).toBe(false);
         await expect
@@ -765,7 +801,7 @@ suite.define(() => {
               ),
             )
             .toBe(true);
-          await expectComposerControlsToFit(panes, { count: 2, minimumPickerWidth: 0 });
+          await expectComposerControlsToFit(panes, { count: 2, minimumEffortWidth: 0 });
         }
         await model.click();
         await composer.locator("[data-chat-model-search]").fill("Speed only");
@@ -801,7 +837,7 @@ suite.define(() => {
     { provider: "example", reasoning: false, capability: "non-reasoning" },
     { provider: "metadata-fixture", reasoning: true, capability: "no-effort" },
   ])(
-    "exposes only supported $provider $capability preferences in the mobile model sheet",
+    "keeps $provider $capability capabilities reachable without a model-menu bridge",
     async ({ provider, reasoning }) => {
       await suite.withPage({ viewport: { width: 320, height: 852 } }, async ({ page }) => {
         const gateway = await installMockGateway(page, {
@@ -844,15 +880,9 @@ suite.define(() => {
         const composer = page.locator(".agent-chat__input");
         const model = composer.locator('[data-chat-model-select="true"]');
         await expect.poll(() => model.getAttribute("aria-busy")).toBe("false");
-        await composer.locator("textarea").click();
-        await expectComposerControlsToFit(composer, { unified: true });
-        await model.click();
-        const menu = composer.locator(".chat-controls__model-menu");
-        await menu.getByRole("option", { name: /Basic/ }).first().waitFor();
-        const preferences = menu.locator('[data-tab-value="preferences"]');
+        const effort = composer.locator('[data-chat-thinking-select="true"]');
         if (provider !== "openai") {
-          expect(await preferences.count()).toBe(0);
-          expect(await menu.getByRole("slider").count()).toBe(0);
+          await expect.poll(() => effort.count()).toBe(0);
           expect(
             (await gateway.getRequests("sessions.patch")).some(
               ({ params }) => params && Object.hasOwn(params, "thinkingLevel"),
@@ -860,20 +890,20 @@ suite.define(() => {
           ).toBe(false);
           return;
         }
-        await expect.poll(() => preferences.textContent()).toContain("Standard");
-        await preferences.click();
-        expect(await menu.getByRole("slider").count()).toBe(0);
-        const fast = menu.getByRole("radio", { name: "Fast", exact: true });
-        await fast.click();
+        await expect.poll(() => effort.getAttribute("aria-label")).toBe("Speed: Standard");
+        await composer.locator("textarea").click();
+        await expectComposerControlsToFit(composer);
+        await effort.click();
+        expect(await composer.locator("[data-chat-thinking-slider]").count()).toBe(0);
+        await composer.getByRole("radio", { name: "Fast", exact: true }).click();
         expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
           key: "agent:main:main",
           fastMode: true,
         });
-        await expect.poll(() => fast.getAttribute("aria-checked")).toBe("true");
-        await expect.poll(() => preferences.textContent()).toContain("Fast");
+        await expect.poll(() => effort.getAttribute("aria-label")).toBe("Speed: Fast");
         await page.keyboard.press("Escape");
         await expect
-          .poll(() => model.evaluate((node) => node === document.activeElement))
+          .poll(() => effort.evaluate((node) => node === document.activeElement))
           .toBe(true);
       });
     },

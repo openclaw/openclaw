@@ -1,4 +1,3 @@
-// Exercise registered sessions_spawn through real Gateway, storage, and provider HTTP.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -275,7 +274,6 @@ async function withProofGateway(
         hooks: { enabled: false },
       };
       if (!scenario.cli) {
-        // Retry pacing has focused coverage; this fixture proves model fallback.
         const agentDir = resolveAgentDir(cfg, "main");
         await fs.mkdir(agentDir, { recursive: true });
         await fs.writeFile(
@@ -325,7 +323,6 @@ async function withProofGateway(
         },
       });
     },
-    // Release held provider responses before Gateway shutdown joins accepted work.
     () => provider?.releaseHeldResponses(),
     () => gateway && disconnectGatewayClient(gateway.client),
     () => gateway?.server.close({ reason: `${prefix} complete` }),
@@ -365,7 +362,6 @@ const scenarios: Scenario[] = [
   { name: "configured agent ladder", backup: "backup" },
   { name: "configured qualified alias", configuredAlias: true, backup: "backup" },
   { name: "inherited primary with distinct child ladder", inherited: true, backup: "child-backup" },
-  // Selecting the configured primary keeps its ladder; a different model remains strict.
   { name: "configured profile preference", configuredProfile: true, backup: "backup" },
   { name: "explicit configured primary", model: PRIMARY, backup: "backup" },
   {
@@ -386,14 +382,12 @@ const scenarios: Scenario[] = [
   },
 ];
 
-// Each Gateway owns a fresh state directory; completed children must not cross fixtures.
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
 describe("sessions_spawn model fallback through the Gateway", () => {
   let restoreRetrySleep: () => void;
   beforeAll(() => {
     const sleepWithAbort = backoff.sleepWithAbort;
-    // Exercise every retry, including abortable waits, without real provider backoff.
     const retrySleep = vi
       .spyOn(backoff, "sleepWithAbort")
       .mockImplementation((ms, signal, options) =>
@@ -584,7 +578,16 @@ describe("sessions_spawn model fallback through the Gateway", () => {
               openclawRunError: {
                 runId: settledRunId,
                 summary: expect.stringMatching(/\S/),
-                cause: { provider: "proof-primary", failoverReason: "rate_limit" },
+                cause: {
+                  provider: "proof-primary",
+                  model: failedModel,
+                  failoverReason: "rate_limit",
+                },
+                presentation: {
+                  title: "Rate limit reached",
+                  description: "The model provider is limiting requests to the selected model.",
+                  recoveries: ["choose_model"],
+                },
               },
             }),
           ]);
@@ -679,13 +682,11 @@ describe("CLI model and tool inheritance through MCP", () => {
             const context = resolveMcpRequestContext(httpRequest, cfg, {
               senderIsOwner: true,
               boundClientGrant: currentGrant,
-              boundGrantToken: grant.token,
             });
             httpRequest.destroy();
             const scoped = await resolveMcpLoopbackScopedTools({
               cfg,
               context,
-              grantToken: grant.token,
               admittedRunContext,
               isGrantCurrent: currentGrant.isCurrent,
               bundledTools: [

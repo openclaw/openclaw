@@ -45,6 +45,7 @@ import {
   handleChatAttachmentPaste,
 } from "../chat/components/chat-attachments.ts";
 import { AttachmentPreview, AttachmentReadStatus } from "../chat/components/chat-attachments.tsx";
+import { ComposerTalkStartButton } from "../chat/components/chat-composer-controls.tsx";
 import {
   adjustTextareaHeight,
   handleTextareaOverflowInteraction,
@@ -86,7 +87,6 @@ function submitNewSession(
   options.onSubmit();
 }
 
-/** Draft message box styled as the chat composer shell so both pickers match. */
 function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessionComposerTextarea) {
   const { attachmentDraft, context } = options;
   const readSignal = attachmentDraft.reads.readSignal;
@@ -142,9 +142,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
       return;
     }
     const hasSubmitModifier = event.metaKey || event.ctrlKey;
-    // While plain Enter sends, the modified chord starts in the background like
-    // the command palette. A modifier-enter preference keeps it for Send, so
-    // Shift selects the background start there.
     const isBackgroundShortcut = hasSubmitModifier && (event.shiftKey || !options.requiresModifier);
     const background = Boolean(!event.altKey && isBackgroundShortcut && options.onBackgroundSubmit);
     if (!background && (event.shiftKey || (options.requiresModifier && !hasSubmitModifier))) {
@@ -154,8 +151,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
       event.preventDefault();
       return;
     }
-    // A reasoned gate consumes the press and reveals its explanation.
-    // Only silent gates (busy button, empty draft) keep Enter native.
     if (options.canSubmit || options.submitDisabledReason !== undefined) {
       event.preventDefault();
       if (background) {
@@ -293,8 +288,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
 }
 
-// Gate rendering, not a shared pending promise: drafts retired before idle
-// must not leave lazy read callbacks retaining their DOM. Admission stays warm.
 const [petAdmitted, admitPet] = createSignal(false);
 const LobsterPet = lazy(() => import("../../components/lobster-pet.tsx"), {
   export: "LobsterPet",
@@ -305,7 +298,6 @@ const ChatInviteAccess = lazy(() => import("../chat/components/chat-invite-acces
 
 type NewSessionComposerFrame = ReturnType<typeof prepareComposer>;
 
-/** The draft-keyed field owns its editor/history; same-draft updates retain both. */
 function NewSessionComposerInput(props: {
   options: NewSessionComposerOptions;
   frame: NewSessionComposerFrame;
@@ -443,7 +435,6 @@ function NewSessionComposerInput(props: {
 
 export function NewSessionComposer(props: {
   contextControls?: SolidElement;
-  mobileComposer?: boolean;
   options: NewSessionComposerOptions;
   surroundings?: () => Pick<LobsterComposerElements, "root" | "obstacles"> | undefined;
 }) {
@@ -472,7 +463,6 @@ export function NewSessionComposer(props: {
   });
   const frame = createMemo(() => prepareComposer(options(), textarea));
   const placeholder = createComposerPlaceholder(options, textarea);
-  // The textarea owner retires stale command requests and closes menus when its scope changes.
   createEffect(
     () =>
       [
@@ -687,7 +677,6 @@ export function NewSessionComposer(props: {
                 >
                   <NewSessionModelControlView
                     control={options().modelControl}
-                    mobileComposer={props.mobileComposer}
                     options={{
                       agent: options().agent,
                       agentId: options().agentId,
@@ -707,10 +696,17 @@ export function NewSessionComposer(props: {
             >
               {options().voiceControl}
               <Show when={!options().dictationActive}>
-                <StartControl
-                  options={options()}
-                  onSubmit={() => submitNewSession(options(), textarea)}
-                />
+                <Show
+                  when={options().onStartTalk}
+                  fallback={
+                    <StartControl
+                      options={options()}
+                      onSubmit={() => submitNewSession(options(), textarea)}
+                    />
+                  }
+                >
+                  {(start) => <ComposerTalkStartButton onStart={() => start()()} />}
+                </Show>
               </Show>
             </div>
           </div>

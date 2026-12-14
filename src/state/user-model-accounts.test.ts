@@ -228,7 +228,6 @@ it.each(["direct", "merged", "missing target", "unflattened chain"])(
         kind === "unflattened chain"
           ? ensureProfileForEmail("owner-successor@example.test", options).id
           : "missing-profile";
-      // Simulate damaged persisted lineage; only the merge writer may flatten it.
       db.prepare("UPDATE user_profiles SET merged_into = ? WHERE id = ?").run(
         successor,
         kind === "missing target" ? source.id : target.id,

@@ -53,7 +53,6 @@ function posixNpmRegistryEnv(registry: string | undefined): string {
     return "";
   }
   const quoted = shellQuote(registry);
-  // The candidate registry must also serve plugins provisioned after the core swap.
   return `export NPM_CONFIG_REGISTRY=${quoted} npm_config_registry=${quoted}\n`;
 }
 

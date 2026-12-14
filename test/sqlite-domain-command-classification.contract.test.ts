@@ -11,7 +11,6 @@ type DomainCommands<Backend extends { execute: (...args: never[]) => unknown }> 
   true
 >;
 
-// Exhaustive against each backend contract: new commands must enter the diagnostic census.
 const domains = {
   "extensions/memory-core/src/memory-entry-origins.worker.ts": {
     delete: true,

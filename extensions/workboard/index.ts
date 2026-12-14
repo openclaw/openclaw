@@ -181,7 +181,7 @@ export default definePluginEntry({
       store.runOperation(async () => {
         await syncWorkboardSubagentEnded({
           store,
-          worktrees: api.runtime.worktrees,
+          runtime: api.runtime,
           event,
           onMatched: automationNudge.nudge,
         });
@@ -206,7 +206,6 @@ export default definePluginEntry({
         optional: true,
       },
     );
-    // The docked Board agent needs these without a tools.allow entry.
     api.registerTool(
       {
         contextVersion: 2,

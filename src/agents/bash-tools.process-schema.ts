@@ -6,11 +6,8 @@ const sessionProperties = {
   name: Type.Optional(Type.String()),
 };
 const inputProperties = {
-  followUp: Type.Optional(Type.String()),
   stdinWritable: Type.Boolean(),
   waitingForInput: Type.Boolean(),
-  idleMs: Type.Number(),
-  lastOutputAt: Type.Number(),
 };
 const exitProperties = {
   exitCode: Type.Optional(Type.Number()),
@@ -48,6 +45,7 @@ const ProcessListOutputSchema = Type.Union([
               ...sessionListProperties,
               status: Type.Literal("running"),
               pid: Type.Optional(Type.Number()),
+              followUp: Type.Optional(Type.String()),
               ...inputProperties,
             },
             closed,
@@ -94,7 +92,6 @@ const ProcessLogOutputSchema = Type.Union([
   Type.Object(
     {
       ...logProperties,
-      // An exited session still in the running registry retains input details.
       status: Type.Union([Type.Literal("running"), Type.Literal("completed")]),
       ...inputProperties,
     },
@@ -137,7 +134,6 @@ const ProcessControlOutputSchema = Type.Union([
   ProcessControlCompletedSchema,
 ]);
 
-/** Structured process details, shared by eager and lazy tool construction. */
 export const ProcessToolOutputSchema = defineToolOutputSchema({
   inputProperty: "action",
   variants: {

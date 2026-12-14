@@ -34,7 +34,6 @@ type PluginStateStoreErrorOptions = {
   owner?: { pid: number; threadId: number; version: string };
 };
 
-/** Typed error thrown for plugin-state validation and sqlite failures. */
 export class PluginStateStoreError extends Error {
   readonly code: PluginStateStoreErrorCode;
   readonly operation: PluginStateStoreOperation;

@@ -1,12 +1,3 @@
-// Owner microbench for redundant extension normalization/decoding.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/extension-defensive-measure.ts timing 4000
-// Repeat with allocation. Optional third argument selects an extracted source root.
-// Compare base/candidate in fresh processes, swapping CPU placement between pairs.
-// Five batches per owner after 100 warmups; fixtures: 40 shared stores / 1,000 agents,
-// padded Discord conversation targets, and a 2,500-character tool-progress detail.
-// Accept identical results with less CPU/allocation; string-only deletions may be neutral.
-// Measures owner work, not whole-Gateway latency. Network clients are synthetic sinks;
-// Knowledge uses published registry snapshots and does not start storage workers.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -38,7 +29,6 @@ assert(mode === "timing" || mode === "allocation");
 assert(Number.isSafeInteger(iterations) && iterations >= 5 && iterations % 5 === 0);
 assert(global.gc, "Run with --expose-gc");
 
-// The measured synchronous registry reads never consult the host runtime.
 const stores = new Stores(
   { runtime: {} as OpenClawPluginApi["runtime"] },
   parsePolicy(undefined),

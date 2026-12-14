@@ -1,5 +1,3 @@
-// Real message-tool settlement and reply ownership cross the real retry/terminal loop.
-// Only channel I/O and model attempts are scripted; no live provider or channel is contacted.
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type {
   ChannelMessageActionContext,

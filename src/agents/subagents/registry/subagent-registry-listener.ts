@@ -54,8 +54,6 @@ export function createSubagentRegistryListener(config: {
       if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
         return;
       }
-      // Runtime row changes follow terminal persistence. Raw model end events
-      // also describe pause notices and unfinished tool handoffs.
       void runWithGatewayIndependentRootWorkContinuation(async () => {
         for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {
           if (child.waitForMessage && isYieldedSubagentRun(child)) {
@@ -74,7 +72,6 @@ export function createSubagentRegistryListener(config: {
       if (evt.stream !== "lifecycle") {
         return;
       }
-      // Own lifecycle writes before their first await.
       void runWithGatewayIndependentRootWorkContinuation(async () => {
         const phase = evt.data?.phase;
         let entry = runs.get(evt.runId);
@@ -99,7 +96,6 @@ export function createSubagentRegistryListener(config: {
             await mutateSubagentRuns(
               [runId],
               (rows) => {
-                // mutateSubagentRuns checks assertCurrent before this synchronous plan.
                 const current = rows.get(runId)!;
                 if (
                   current.execution.status === "terminal" ||
@@ -137,12 +133,9 @@ export function createSubagentRegistryListener(config: {
         if (phase !== "end" && phase !== "error") {
           return;
         }
-        // A graceful restart's abort is not this child's outcome while restart resume owns its row.
         if (evt.data?.stopReason === "restart" && (await hasRestartResumeCustody(entry))) {
           return;
         }
-        // A retry's start may still be publishing when its terminal event arrives.
-        // Join the existing per-run mutation queue before selecting that attempt.
         const observed = await mutateSubagentRuns(
           [runId],
           (rows) => ({ value: rows.get(runId)! }),
@@ -171,8 +164,6 @@ export function createSubagentRegistryListener(config: {
         const completion = await prepareSubagentTerminalObservation({
           entry,
           terminal: terminalOutcome,
-          // A lifecycle yield is authoritative for ordinary continuations, even
-          // when the abort signal also reports timeout. Collectors need a result.
           yielded:
             evt.data?.yielded === true &&
             (!entry.collect ||

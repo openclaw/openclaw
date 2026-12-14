@@ -244,11 +244,9 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
         "ws:wizard.next",
       );
       await vi.advanceTimersByTimeAsync(500);
-      // Fail before awaiting the blocked save, so the unfixed deadlock cannot consume 300 seconds.
       expect(fixture.logReload.warn).toHaveBeenCalledWith(
         expect.stringMatching(/channel reload proceeding .*waiting for the plugin lifecycle lease/),
       );
-      // Settle the holder's worker cleanup before advancing the waiter's fake retry clock.
       await firstReload;
       const result = await fixture.leaseClock.waitFor(next);
       await whenAdmittedWizardSessionSettled(wizard);

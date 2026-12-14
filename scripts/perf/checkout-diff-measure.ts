@@ -1,24 +1,3 @@
-// Synthetic checkout.diff workload through the production read/worker owners.
-// Cold owner comparison (no cache; first call reported separately):
-//   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/checkout-diff-measure.ts \
-//     --state-dir <fixture> --boundary owner --samples 5 [--diff-owner <baseline.ts>]
-// Seed with --tracked 20000 --changed-tracked 200 --untracked 100; near-limit
-// patches and binary content are included in the changed tracked set. Add
-// --changed-tracked 400 --changed-lines 300 to cross the 100k-line stats-only
-// threshold. Run AB/BA on the same fixture, then repeat with --allocation for a
-// separate sampled pass.
-// --boundary read measures the warm cache, whereas owner measures every cold load.
-// Accept identical response hashes and fewer filesystem reads with lower CPU/allocation;
-// report wall-time spread and host load instead of gating on noisy short tails.
-// Git byte counts measure captured output passed to the owner, after output caps.
-// Seed with --detached to measure detached checkouts. --revisions-owner <baseline.ts>
-// selects a saved session-diff-revisions.ts for owner comparisons on the same fixture.
-// --boundary revision measures the fresh checkout-revision owner, including Git status
-// and filesystem census work; --revision-owner <baseline.ts> selects its saved source.
-// Run both arms on the same fixture and require identical responseSha256 values.
-// --prepared-status (owner only) carries the production revision owner's status
-// into collection. Preparation is outside the measured collector interval in both
-// arms; use --diff-owner for the baseline collector that discards this inventory.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -298,8 +277,6 @@ if (values.boundary === "owner" || values.boundary === "revision") {
         return { format: "module-typescript", shortCircuit: true, source };
       }
       if (url === contextWrapperUrl) {
-        // Only the measured owner sees this context. Git runs through its real host
-        // path so CPU/allocation are attributable to this process without a worker seam.
         return {
           format: "module",
           shortCircuit: true,
@@ -468,7 +445,6 @@ async function seed() {
   await git("-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "test: seed synthetic diff");
   const historyBase = (await git("rev-parse", "HEAD")).stdout.trim();
   if (historyCommits) {
-    // Fast-import creates real changing trees without rescanning the large checkout per commit.
     const commits = Array.from({ length: historyCommits }, (_, index) => {
       const content = `Synthetic history ${index + 1}\n`;
       const message = `test: synthetic history ${index + 1}\n`;
@@ -849,7 +825,6 @@ async function measure() {
 }
 
 function observeGitQueues() {
-  // Keep measurement instrumentation out of the production API and apply it to both revisions.
   registerHooks({
     load(url, context, nextLoad) {
       const result = nextLoad(url, context);
@@ -1177,7 +1152,6 @@ async function measureRpc(fixture: Awaited<ReturnType<typeof readFixture>>) {
       });
       if (values.cold && !coldToSteady && firstContentMs.size === tabs) {
         contentReadyAtMs = performance.now() - started;
-        // Tag completions consistently and drain their diagnostics before changing phase.
         coldToSteady = waitForDiagnosticEventsDrained().then(() => {
           measurementPhase = "steady";
         });
@@ -1277,7 +1251,6 @@ async function measureRpc(fixture: Awaited<ReturnType<typeof readFixture>>) {
                   Math.max(0, Math.min(computing ? 500 : pollMs, deadline - performance.now())),
                 );
                 if (!computing) {
-                  // Include computing retries and timer delays, but exclude the refresh cadence.
                   refreshStarted = performance.now();
                   refreshPhase = measurementPhase;
                 }

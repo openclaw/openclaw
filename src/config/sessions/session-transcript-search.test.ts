@@ -1,4 +1,3 @@
-/** SQLite-native transcript search: in-transaction indexing, reconcile, and query bounds. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -85,7 +84,6 @@ async function appendUserMessage(sessionId: string, sessionKey: string, text: st
   });
 }
 
-// Keep projection fixtures deterministic; the worker suite covers host scheduling.
 function searchSessionTranscripts(params: SessionTranscriptSearchParams) {
   const { found, ...result } = searchSessionTranscriptsReadOnlySync(params);
   const indexing =
@@ -462,7 +460,6 @@ describe("searchSessionTranscripts", () => {
       { agentId: "main", env: env() },
     );
 
-    // The native method is always invoked with its captured connection below.
     // oxlint-disable-next-line typescript/unbound-method
     const prepare = DatabaseSync.prototype.prepare;
     const statements: Array<{
@@ -476,7 +473,6 @@ describe("searchSessionTranscripts", () => {
     ) {
       const statement = prepare.call(this, query);
       if (query.includes("snippet(")) {
-        // Older Node bindings execute Kysely reads through iterate() instead of all().
         for (const method of ["all", "iterate"] as const) {
           const execute = statement[method].bind(statement);
           vi.spyOn(statement, method).mockImplementation(
@@ -514,7 +510,6 @@ describe("searchSessionTranscripts", () => {
         const captured = statements[0]!;
         const { db, query, bindings } = captured;
         const literal = options.match === "prefix" ? '"need"*' : `"${options.query ?? "needle"}"`;
-        // The previous query is the equivalence oracle; it still pays the unbounded snippet cost.
         const baseline = prepare
           .call(
             db,
@@ -572,7 +567,6 @@ describe("searchSessionTranscripts", () => {
           ]),
         );
         expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:M5$/.test(line))).toHaveLength(1);
-        // SQLite bytecode must reject the key set before requesting any outer FTS content.
         const bytecode = prepare.call(db, `EXPLAIN ${query}`).all(...bindings);
         const matchScan = bytecode.find((row) => row.opcode === "VFilter" && row.p4 === "M5")!;
         const firstContent = bytecode.find(
@@ -582,7 +576,6 @@ describe("searchSessionTranscripts", () => {
         if (options.role || options.order === "recent") {
           expect(Number(firstContent?.addr)).toBeGreaterThan(Number(scopeCheck.addr));
         } else {
-          // Ranking rejects losing scores without loading their FTS content columns.
           expect(firstContent).toBeUndefined();
         }
       }
@@ -607,7 +600,6 @@ describe("searchSessionTranscripts", () => {
       });
       const counted = query.replace(/(snippet\([^)]*\))/gu, "count_filtered_snippet($1)");
       const cursor = prepare.call(db, counted).iterate(...bindings);
-      // Reading four candidates must evaluate four snippets, rather than every match.
       try {
         for (let row = 0; row < 4; row++) {
           expect(cursor.next().done).toBe(false);
@@ -629,7 +621,6 @@ describe("searchSessionTranscripts", () => {
       "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'stale'; DELETE FROM transcript_events WHERE session_id = 'stale'",
     );
 
-    // A retained window can hold stale FTS rows even when no hot transcript needs reconciliation.
     expect(listSessionsNeedingTranscriptIndexReconcile(db)).toEqual([]);
     const params = { agentId: "main", env: env(), query: "needle" };
     expect(searchSessionTranscripts({ ...params, sessionId: "stale" })).toMatchObject({
@@ -771,7 +762,6 @@ describe("searchSessionTranscripts", () => {
     await appendUserMessage("session-1", "agent:main:main", "anchor row");
     await appendUserMessage("session-2", "agent:main:sibling", "anchor sibling");
     const db = agentDatabase();
-    // Simulate derived rows left by an out-of-band writer with foreign keys disabled.
     db.exec(`
       PRAGMA foreign_keys = OFF;
       INSERT INTO session_transcript_active_events

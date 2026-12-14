@@ -24,7 +24,6 @@ import {
   resolveLmstudioProviderHeaders,
 } from "./runtime.js";
 
-/** Acquires live inventory for the registered catalog; public helper calls stay advisory. */
 export function discoverLmstudioProvider(ctx: ProviderCatalogContext): Promise<{
   provider: ModelProviderConfig;
 } | null>;
@@ -71,7 +70,6 @@ export async function discoverLmstudioProvider(
   const resolvedDiscoveryApiKey = hasAuthorizationHeader
     ? undefined
     : (discoveryApiKey ?? configuredDiscoveryApiKey);
-  // CLI/runtime-resolved key takes precedence over static provider config key.
   const resolvedApiKey = apiKey ?? explicit?.apiKey;
   const baseUrl = resolveLmstudioInferenceBase(explicit?.baseUrl);
   const quiet = !apiKey && !explicit && !resolvedDiscoveryApiKey;

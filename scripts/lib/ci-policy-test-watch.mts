@@ -22,16 +22,11 @@ type PolicyTestWatch = {
   watchGlobs: readonly string[];
 };
 
-// These tests read source trees instead of importing every file whose policy
-// they enforce. Boundary and contract suites have dedicated always-on lanes;
-// this inventory covers the remaining tests that changed targeting cannot
-// discover from imports alone.
 const policyTestWatches: readonly PolicyTestWatch[] = [
   ...vitestDeclaredInputs.map(([testFile, input]): PolicyTestWatch => ({
     testFile,
     watchGlobs: [input],
   })),
-  // The generator checks bundle freshness and the observer checks the reviewed digest.
   ...[
     "test/scripts/runtime-script-assets.test.ts",
     "test/scripts/installed-terminal-observer.test.ts",
@@ -56,28 +51,23 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   })),
   {
-    // A Node-only suite must execute, not silently skip, when its runtime policy changes.
     testFile: "src/infra/git-release.test.ts",
     watchGlobs: ["scripts/lib/ci-test-runtime.mts"],
   },
   {
-    // Scenario coverage and taxonomy are filesystem inventories, not imports.
     testFile: "extensions/qa-lab/src/coverage-report.test.ts",
     watchGlobs: ["qa/scenarios/**", "taxonomy.yaml"],
   },
   {
-    // Copilot consumes this shared replay contract through the SDK facade (three hops).
     testFile: "extensions/github-copilot/replay-policy.test.ts",
     watchGlobs: ["src/plugins/provider-replay-helpers.ts"],
   },
   {
-    // bash32Sources discovers every .sh helper under these roots via git ls-files.
     testFile: "test/scripts/build-and-run-mac.test.ts",
     watchGlobs: ["scripts/{lib,pr-lib,e2e/lib,docker/install-sh-common}/**/*.sh"],
     includeDotPaths: true,
   },
   {
-    // Match the native scanner's source roots, not all Apple/Android build inputs.
     testFile: "test/scripts/native-app-i18n.test.ts",
     watchGlobs: [
       "apps/ios/**/*.{swift,plist}",
@@ -89,7 +79,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "apps/android/wear/src/main/res/values/*.xml",
     ],
   },
-  // Copied release fixtures need the complete helper closure beyond the hub cutoff.
   ...[
     "test/scripts/ocm-npm-workspace-deps.test.ts",
     "test/scripts/control-ui-performance.test.ts",
@@ -102,12 +91,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   })),
   {
-    // The node-host integration proves the official-plugin version floor through a facade.
     testFile: "src/node-host/codex-node-plugin.integration.test.ts",
     watchGlobs: ["src/plugins/official-runtime-plugins.ts"],
   },
   {
-    // Catalog artwork is read from every bundled manifest's package directory.
     testFile: "src/plugins/bundled-plugin-icons.test.ts",
     watchGlobs: [
       "extensions/*/openclaw.plugin.json",
@@ -119,15 +106,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["extensions/*/openclaw.plugin.json"],
   },
   {
-    // YAML code/docs references are not import edges. A removed path can be
-    // either side of a rename; one catalog scan checks every remaining reference.
     testFile: "extensions/qa-lab/src/scenario-catalog.test.ts",
     watchGlobs: ["**"],
     includeDotPaths: true,
     missingOnly: true,
   },
   {
-    // The Node-driven browser inventory names test files without importing them.
     testFile: "test/vitest-ui-package-config.test.ts",
     watchGlobs: ["ui/**/*.test.{ts,tsx}"],
     missingOnly: true,
@@ -135,11 +119,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   ...NODE_WORKER_E2E_TEST_FILES.map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: NODE_WORKER_E2E_OWNER_GLOBS,
-    // Packaged processes do not consume the unit fixtures under these owners.
     excludeTestOnly: true,
   })),
-  // Busy fixture hubs stop the aggressive import walk at one hop. These
-  // consumers enter through the manifest fixture, so retain their second hop.
   ...[
     "test/scripts/ci-workflow-native-generated.test.ts",
     "test/scripts/ci-workflow-ui-full.test.ts",
@@ -158,22 +139,16 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift",
     ],
   },
-  // Browser-served route owners are not imports of the Playwright entry point.
   ...UI_E2E_OWNER_WATCHES.map(({ testFile, watchGlobs }): PolicyTestWatch => ({
     testFile: resolveUiTypeScriptPath(testFile),
     watchGlobs,
     sourceOnly: true,
   })),
-  // New or removed modules and new import edges can escape a static inventory.
-  // Watch source edits conservatively: the absent inventory entry cannot own its guard.
-  // Provisioning uses the explicit copied-input watch below; these guards detect new edges.
   ...[
     "test/scripts/pr-wrapper-source-closure.test.ts",
     "test/scripts/eager-import-closure.test.ts",
     "test/scripts/type-suppression-inventory.test.ts",
     "test/scripts/plugin-sdk-surface-report.test.ts",
-    // Bundles each standalone worker at test time: one new edge can pull the Gateway graph
-    // into a private worker build, which only release packaging measures otherwise.
     "test/scripts/runtime-process-build-graph.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
@@ -181,13 +156,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["{src,extensions,packages,scripts,ui/src}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
   })),
   {
-    // This fixture evaluates named update modules, not arbitrary repository sources.
-    // Include the native integrity worker and its runtime/bootstrap dependencies.
     testFile: "test/scripts/update-restart-module-outcome.test.ts",
     sourceOnly: true,
     watchGlobs: [
       "{scripts,packages}/**",
       "src/{cli,daemon,infra,logging,plugins,process,security,shared,state,utils}/**",
+      "src/pairing/join-code.ts",
       "src/test-utils/node-process.ts",
       "test/scripts/ci-workflow.test-support.ts",
       "test/vitest/**",
@@ -199,7 +173,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     includeDotPaths: true,
     testFile: "test/scripts/lint-suppressions.test.ts",
-    // The inventory includes JavaScript test suffixes that sourceOnly would exclude.
     watchGlobs: ["{src,extensions,scripts,ui}/**/*.{ts,tsx,js,jsx,mjs,cjs}"],
   },
   {
@@ -221,7 +194,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "vitest.config.ts",
     ],
   },
-  // These owner contracts enter production through fixture adapters or a facade.
   {
     testFile: "src/gateway/server.agents.config-readiness.test.ts",
     watchGlobs: [
@@ -235,12 +207,9 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["src/gateway/config-reload.ts"],
   },
   {
-    // sessions.create reaches fork normalization through four imports, beyond the PR walk.
     testFile: "src/gateway/server.sessions.create.fork-search.test.ts",
     watchGlobs: ["src/config/sessions/session-accessor.sqlite-parent-fork.ts"],
   },
-  // server.close() reaches these owners through the kernel's lazy shutdown
-  // runtime, four or five import hops away; aggressive selection walks two.
   ...[
     "src/gateway/server.agent-execution-shutdown.test.ts",
     "src/gateway/server.agent-late-admission.test.ts",
@@ -248,9 +217,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile,
     watchGlobs: ["src/gateway/server-close.ts", "src/gateway/server-run-shutdown.ts"],
   })),
-  // These E2Es boot a real Gateway or built CLI as a child process, so the
-  // import graph reaches only the test-instance helper. Without owner watches
-  // they ran on PRs only when that helper changed and drifted for days.
   {
     testFile: "test/gateway-restart-resume.e2e.test.ts",
     watchGlobs: [
@@ -303,9 +269,9 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     sourceOnly: true,
   },
   {
-    // Late shutdown imports fail only after an in-place update; the preload sees them first.
     testFile: "test/scripts/gateway-shutdown-late-imports.built-cli.e2e.test.ts",
     watchGlobs: [
+      "src/acp/{turn-approvals,control-plane/manager}.ts",
       "src/gateway/server{,-close,-close.runtime,-lifecycle,-shutdown,-shutdown.runtime}.ts",
       "src/cli/gateway-cli/run-loop*.ts",
       "src/cli/one-shot-exit.ts",
@@ -417,7 +383,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile,
     watchGlobs: ["qa/scenarios/**"],
   })),
-  // Filename-launched workers and native subprocess owners are not static imports.
   ...[
     "extensions/browser/chrome-extension/background.initial-target.test.ts",
     "extensions/browser/chrome-extension/background.relay-lifecycle.test.ts",
@@ -908,7 +873,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    // The test loads the packaged worker through its runtime entrypoint.
     testFile: "src/config/sessions/session-transcript-reconcile.lifecycle-phases.test.ts",
     watchGlobs: ["src/config/sessions/session-transcript-reconcile.worker.ts"],
   },
@@ -1349,7 +1313,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    // The rollback fixture loads this worker through factory-created descriptors.
     testFile: "src/cli/update-cli/update-command-database-rollback.test.ts",
     watchGlobs: ["src/infra/update-physical-database-generations.ts"],
   },
@@ -1513,7 +1476,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "test/scripts/upgrade-survivor-installed-version.test.ts",
     watchGlobs: ["scripts/e2e/lib/upgrade-survivor/run.sh"],
   },
-  // Native maintainer fixtures copy and launch their shell owner instead of importing it.
   ...[
     "test/scripts/pr-baseline-proof.test.ts",
     "test/scripts/pr-correction-preparation.test.ts",
@@ -2141,8 +2103,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    // Sole CI owner of the skill's node:test and Python suites: no Vitest config
-    // routes those files, so test-only skill edits must select this wrapper.
     testFile: "test/scripts/telegram-e2e-userbot-skill.test.ts",
     watchGlobs: [
       ".agents/skills/telegram-e2e-userbot/agents/openai.yaml",
@@ -2163,7 +2123,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   })),
   ...["test/scripts/android-app-i18n.test.ts", "test/scripts/apple-app-i18n.test.ts"].map(
     (testFile): PolicyTestWatch => ({
-      // Both suites read this inventory by filename, not through the import graph.
       testFile,
       ownerGlobs: ["apps/.i18n/native-source.json"],
       watchGlobs: ["apps/.i18n/native-source.json"],
@@ -2192,7 +2151,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["extensions/codex/src/app-server/**/*.test.ts"],
   },
   {
-    // Tests outside ordinary suite roots need an explicit full-suite owner or exclusion.
     testFile: "test/vitest-projects-config.test.ts",
     watchGlobs: [
       "!(src|test|extensions|packages|ui)/**/!(*.live|*.e2e).{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
@@ -2248,7 +2206,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["src/cron/failure-notification-text.ts"],
   })),
   {
-    // Reads the bundled Anthropic manifest to pin the manifest-free alias table.
     testFile: "src/agents/model-ref-shared.test.ts",
     watchGlobs: ["extensions/anthropic/openclaw.plugin.json"],
   },
@@ -2287,7 +2244,6 @@ function matchesPolicyPattern(
   return matchesGlob(candidate, pattern);
 }
 
-/** Resolve watched tests, optionally restricting to complete owners of the changed input. */
 export function resolvePolicyTestTargets(
   changedPaths: readonly string[],
   options: { baseRef?: string; completeOwnersOnly?: boolean; cwd?: string } = {},
@@ -2320,7 +2276,6 @@ export function resolvePolicyTestTargets(
       if (!options.baseRef) {
         return false;
       }
-      // Disable rename detection so a new destination is audited as an addition.
       return (
         execFileSync(
           "git",

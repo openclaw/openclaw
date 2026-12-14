@@ -58,14 +58,6 @@ export function resolveDiscordMessageBatchText(
     .join("\n");
 }
 
-/** Adds native media text only for history surfaces that cannot carry structured facts. */
-export function resolveDiscordMessageHistoryText(
-  message: Message,
-  options?: { includeForwarded?: boolean },
-): string {
-  return formatDiscordMessageHistoryText(message, resolveDiscordMessageText(message, options));
-}
-
 export function formatDiscordMessageHistoryText(message: Message, text: string): string {
   const mediaText = formatDiscordMediaText({
     attachments: message.attachments,
@@ -74,7 +66,7 @@ export function formatDiscordMessageHistoryText(message: Message, text: string):
   return [text, mediaText].filter(Boolean).join("\n");
 }
 
-export function resolveDiscordMessageCommandSource(message: Message): ChannelCommandSource {
+function resolveDiscordMessageCommandSource(message: Message): ChannelCommandSource {
   const text = resolveDiscordMessageMentionDocuments(message)
     .map((part) => part.trim())
     .join("\n");
@@ -113,7 +105,10 @@ function resolveDiscordForwardedMessagesText(message: Message): string {
     return "";
   }
   return formatDiscordForwardedMessageBlock(
-    resolveDiscordMessageHistoryText(referencedForward),
+    formatDiscordMessageHistoryText(
+      referencedForward,
+      resolveDiscordMessageText(referencedForward),
+    ),
     referencedForward.author,
   );
 }
@@ -176,7 +171,6 @@ function formatDiscordForwardedMessageBlock(
   return `${heading}\n${text}`;
 }
 
-/** Single owner for raw Discord message payloads (REST fetches and forwarded snapshots). */
 export function resolveDiscordRawMessageText(
   message: DiscordSnapshotMessage & { message_snapshots?: unknown },
 ): string {

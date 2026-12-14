@@ -34,6 +34,7 @@ suite.define(() => {
           const composer = page.locator(".new-session-page__composer");
           const trigger = composer.locator("[data-chat-model-select]");
           const label = trigger.locator(".chat-controls__inline-select-label");
+          const effort = composer.locator(".chat-controls__effort-trigger");
           const chevrons = composer.locator(
             ".chat-controls__model-settings .chat-controls__inline-select-chevron:visible",
           );
@@ -42,7 +43,7 @@ suite.define(() => {
           await page.evaluate(() => document.fonts.ready);
           await captureUiProof(suite, page, `model-defaults-${width}-pending.png`);
           const pendingLabel = await label.textContent();
-          expect(await label.boundingBox()).not.toBeNull();
+          const pendingEffort = await effort.boundingBox();
           const pendingChevrons = await chevrons.count();
           const actionsBefore = await actions.boundingBox();
           await gateway.resolveDeferred("agents.list");
@@ -56,14 +57,15 @@ suite.define(() => {
           const catalogPendingChevrons = await chevrons.count();
           await gateway.resolveDeferred("models.list");
           await pollText(trigger).toContain("gpt-5.5");
+          await effort.waitFor();
           await captureUiProof(suite, page, `model-defaults-${width}-ready.png`);
           expect(await actions.boundingBox()).toEqual(actionsBefore);
           expect(pendingLabel).not.toContain("Default model");
           expect(catalogPendingLabel).toBe("");
+          expect(pendingEffort).not.toBeNull();
           expect(pendingChevrons).toBe(0);
           expect(catalogPendingChevrons).toBe(0);
-          await trigger.click();
-          await composer.getByRole("option").first().waitFor();
+          await pollCount(chevrons).toBe(2);
         },
       );
     },
@@ -104,8 +106,6 @@ suite.define(() => {
           expect(await controls.boundingBox()).toEqual(before);
           expect(await chevron.boundingBox()).toEqual(chevronBefore);
           const result = await shifts.evaluate((probe) => probe.read());
-          // The chip now hugs its name instead of reserving an empty label track.
-          // Only its leading edge may resize; the chevron, row and other UI stay put.
           for (const entry of result.entries.filter((shift) => !shift.hadRecentInput)) {
             expect(entry.sources.length).toBeGreaterThan(0);
             for (const source of entry.sources) {
@@ -141,15 +141,11 @@ suite.define(() => {
 
         await modelSelect.click();
         await pollAttribute(picker, "open").toBe("");
-        // Opening the picker moves focus to its filter so typing filters models.
         await pollFocused(search).toBe(true);
         await picker.locator('[data-chat-model-provider-toggle="anthropic"]').click();
         await modelSelect.focus();
-        // Numeric shortcuts index the visible provider, not the whole catalog.
         await pollAttribute(providerModel, "aria-keyshortcuts").toBe("1");
         await pollCount(picker.locator("kbd")).toBe(0);
-        // Finish the picker's opening scale before recording its baseline. The top
-        // transform origin keeps the anchor gap stable while box geometry still grows.
         await picker.locator(":scope > [data-anchored-overlay]").evaluate(finishElementAnimations);
         const menuGeometry = () =>
           page.evaluate(() => {

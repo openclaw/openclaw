@@ -21,7 +21,6 @@ import {
 } from "./tool-repeat-guard.js";
 import type { AgentToolCall } from "./types.js";
 
-/** Block every copy of a capped call before effects start, not its independent siblings. */
 export async function guardToolRepeatBatch(
   batch: ToolBatchContext,
   calls: AgentToolCall[],
@@ -85,12 +84,10 @@ export async function guardToolRepeatBatch(
   return undefined;
 }
 
-/** A wholly blocked batch ends the turn without consuming queued steering. */
 async function completeToolRepeatStopBatch(
   batch: ToolBatchContext,
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
 ): Promise<ExecutedToolCallBatch> {
-  // Stop sampling now; results still publish after earlier streamed work.
   batch.onTerminalLoop?.();
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];

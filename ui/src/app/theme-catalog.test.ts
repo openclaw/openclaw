@@ -16,6 +16,7 @@ import {
   createThemeDefinitionFixture,
   createThemePaletteFixture,
 } from "../../../test/helpers/theme-fixture.js";
+import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
 import { initializeControlUiDocumentHead } from "./control-ui-document-head.ts";
 import {
@@ -79,6 +80,7 @@ function builtinCatalog(themes: readonly ThemeDescriptor[] = [descriptor]): Them
 }
 
 beforeEach((testContext) => {
+  stubImageDecodeFailure();
   const existingFontLinks = new Set(document.querySelectorAll('link[id^="openclaw-typeface-"]'));
   testContext.onTestFinished(() => {
     for (const link of document.querySelectorAll('link[id^="openclaw-typeface-"]')) {

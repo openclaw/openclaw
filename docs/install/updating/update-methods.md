@@ -19,13 +19,14 @@ An update request alone does not authorize switching installation methods.
 
 Installer-driven switches verify the replacement before the working owner is retired. Source wrappers are published atomically; same-path npm shim transitions use an identity-checked backup that is restored on failure, so a failed candidate leaves the previous command runnable. Before retiring an old source wrapper, the updater rechecks its identity and contents and confirms that it still owns the update. The `openclaw update` command prints its final success result only after post-core convergence and requested restart health checks succeed.
 
-On Linux and macOS, when `openclaw update --channel stable` or
-`openclaw update --channel beta` switches a Git release installation back to npm,
-the update also moves its managed Gateway to the npm package if the update can
-verify and rewrite the service definition. A switch with `--no-restart` leaves
-the service definition alone. Git-to-Git release updates keep the Git launcher.
+An explicit `openclaw update --channel stable` or `--channel beta` on a Git install
+prepares a package release separately while the old Gateway serves. The existing
+launcher trials the package and keeps the Git release for rollback; the source
+checkout's code is not replaced. A switch with `--no-restart` leaves the release
+pending until the next Gateway start. Switching install type is CLI-only:
+a saved channel or Gateway `update.run` still selects a Git version on a Git install.
 
-Candidate validation failures leave the old Gateway serving. After activation,
+For installer-driven switches and already-running older updaters, candidate validation failures leave the old Gateway serving. After activation,
 package recovery can restore the retained previous package only when the shared
 and affected pre-existing per-agent database schema versions are unchanged and
 configuration has not changed since the candidate’s activation Doctor pass. A database first created by the candidate is neutral only
@@ -303,6 +304,39 @@ OPENCLAW_UPDATE_RESTART_CMD='' scripts/update-gateway.sh
 
 For a plain single-user source install, prefer `openclaw update --channel dev`
 instead — it manages the checkout, build, and gateway restart for you.
+
+### Git update fails at git-update-history
+
+Git installs on stable releases before **2026.12.1** can fail to update to dev
+when the Git object list exceeds 16 MiB. Look for `fetch-failed` with
+`outputLimitExceeded: true` at `git-update-history` ([#214174](https://github.com/openclaw/openclaw/issues/214174)).
+The Git-to-Git updater stopped using this step in **2026.12.1-beta.1**.
+
+Use this one-time recovery from a clean checkout at a release tag. Fetch the
+commit rather than pulling: a release tag need not be an ancestor of main.
+Check that `origin` is the official OpenClaw repository and `git status --short`
+is empty. Keep the same service account and profile, and stop any sibling
+Gateways sharing the checkout before rebuilding.
+
+```bash
+mkdir -p "$HOME/openclaw-backups" &&
+openclaw backup create --output "$HOME/openclaw-backups" --verify &&
+git fetch --no-tags origin refs/heads/main &&
+target=$(git rev-parse 'FETCH_HEAD^{commit}') &&
+openclaw gateway stop --force &&
+git switch --detach "$target" &&
+pnpm install --frozen-lockfile &&
+pnpm build &&
+openclaw doctor --fix --non-interactive &&
+openclaw gateway start &&
+openclaw gateway health &&
+openclaw update --channel dev &&
+openclaw gateway status --deep
+```
+
+Switching to the fetched commit leaves local branches alone. If a step fails,
+stop there and keep the [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup);
+switching Git back does not undo a database migration.
 
 ## Alternative: re-run the installer
 

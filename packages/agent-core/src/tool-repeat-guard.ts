@@ -1,11 +1,3 @@
-/**
- * Arguments-only repeat guard. It compares each model tool call with the call
- * before it: name plus canonical arguments, never the outcome. The third
- * identical call gets one redirect note; the twentieth is blocked. A wholly
- * blocked batch ends the turn with `tool_repeat_limit`. Polling tools declare `repeatable` and
- * skip the check; a dispatcher declares its targets' declarations, so a poll
- * through it is exempt exactly as a direct one. Committed user input resets the streak.
- */
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
 import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
@@ -50,10 +42,6 @@ function isRepeatable(repeatable: ToolRepeatable | undefined, args: unknown): bo
     return true;
   }
   if (repeatable && "dispatch" in repeatable) {
-    // Classify with the dispatcher's own argument reader, so every call form it executes
-    // resolves to the same target and input here. The declaration lists only exempt targets,
-    // so a selector naming anything else counts as a distinct target: a call whose selectors
-    // disagree stays counted, as the dispatcher refuses it as ambiguous.
     const { targets, aliases } = repeatable.dispatch;
     const targetId = (value: string) =>
       Object.hasOwn(targets, value)
@@ -74,7 +62,6 @@ function isRepeatable(repeatable: ToolRepeatable | undefined, args: unknown): bo
   return typeof action === "string" && repeatable?.actions.includes(action) === true;
 }
 
-/** Record one call in assistant order; returns the note or stop it earns, if any. */
 export function observeToolRepeat(
   state: ToolRepeatState,
   toolCall: AgentToolCall,
@@ -85,7 +72,6 @@ export function observeToolRepeat(
     resetToolRepeatState(state);
     return undefined;
   }
-  // An unknown tool has no argument contract, so churned arguments still repeat the name.
   const key = tool
     ? `${toolCall.name}\0${stableStringify(toolCall.arguments ?? {})}`
     : `${toolCall.name}\0unknown`;
@@ -113,7 +99,6 @@ function toolLabel(toolName: string): string {
   return /^[A-Za-z0-9_.-]{1,64}$/.test(toolName) ? toolName : "a tool";
 }
 
-/** Model-facing redirect appended to the third identical call's result. */
 export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   result: T,
   verdict: ToolRepeatVerdict,
@@ -125,12 +110,10 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
     `OpenClaw blocks the ${TOOL_REPEAT_STOP_AT}th identical call.]`;
   return copyInternalToolResultState(result, {
     ...result,
-    // Match transcript normalization for tools that omit display content.
     content: [...(result.content ?? []), { type: "text", text }],
   });
 }
 
-/** The capped call did not execute; unrelated results can still continue the turn. */
 export function createToolRepeatStopResult(verdict: ToolRepeatVerdict): AgentToolResult<unknown> {
   return {
     content: [
@@ -144,7 +127,6 @@ export function createToolRepeatStopResult(verdict: ToolRepeatVerdict): AgentToo
   };
 }
 
-/** User-visible reason for the terminal assistant message. */
 export function formatToolRepeatStopMessage(verdict: ToolRepeatVerdict): string {
   return `OpenClaw stopped this turn: the model called ${toolLabel(verdict.toolName)} with the same arguments ${verdict.count} times in a row. Send a new message to continue.`;
 }

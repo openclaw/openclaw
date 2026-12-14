@@ -22,25 +22,16 @@ export function resolveCodexCyberFailoverConfig(pluginConfig: unknown): CodexCyb
   };
 }
 
-/** Identifies the authenticated workspace an authorization result belongs to. */
 export type CodexCyberWorkspace = {
   agentId?: string | undefined;
   authProfileId?: string | undefined;
 };
 
-// Authorization belongs to the workspace rather than any one conversation, and
-// one process can host several agent-scoped Codex homes, so an unentitled
-// workspace must not disable escalation for one that is entitled. Writes sweep
-// expired keys, so live entries are bounded by the workspaces that actually
-// failed inside one window; the cap is an unreachable backstop.
 const unavailableTargets = new Map<string, number>();
 const MAX_UNAVAILABLE_TARGETS = 256;
-// One probe per workspace and target at a time, so siblings refused at the same
-// moment do not each pay the reconnect ladder before the first result lands.
 const inFlightProbes = new Set<string>();
 
 function targetKey(model: string, workspace: CodexCyberWorkspace | undefined): string {
-  // Host refs may be provider-qualified (`openai/gpt-...`); key on the model id.
   const normalized = model.trim().toLowerCase();
   const slashIndex = normalized.lastIndexOf("/");
   return [
@@ -50,7 +41,6 @@ function targetKey(model: string, workspace: CodexCyberWorkspace | undefined): s
   ].join("\u0000");
 }
 
-/** Marks a workspace/target probe in flight; the returned handle releases it. */
 export function reserveCodexCyberProbe(params: {
   model: string;
   workspace?: CodexCyberWorkspace;
@@ -110,7 +100,6 @@ export function planCodexCyberEscalation(params: {
   if (config.mode !== "auto") {
     return { kind: "skip", reason: "disabled" };
   }
-  // Retrying a turn that already acted would repeat those actions.
   if (!params.replaySafe) {
     return { kind: "skip", reason: "not_replay_safe" };
   }
@@ -147,13 +136,9 @@ export type CodexCyberAttemptOutcome = Pick<
 >;
 
 export type CodexCyberAttemptVerdict = {
-  /** OpenAI refused this attempt under its cyber policy. */
   cyberRefused: boolean;
-  /** Nothing was committed that a retry would repeat. */
   replaySafe: boolean;
-  /** The attempt produced an actual reply. */
   answered: boolean;
-  /** The workspace cannot use the model this attempt ran on. */
   unavailable: boolean;
 };
 
@@ -162,13 +147,8 @@ const AUTHORIZATION_FAILURE_RE = /\b(401|403)\b|unauthorized|not authorized|forb
 export function readCodexCyberAttemptVerdict(
   result: CodexCyberAttemptOutcome | undefined,
 ): CodexCyberAttemptVerdict {
-  // `lastAssistant` may carry an older turn's row, so only this attempt's own
-  // row speaks for it. A refusal always populates that row, so requiring it
-  // costs nothing and stops an earlier refusal from rerouting a later turn.
   const message = result?.currentAttemptAssistant;
   const refusals = message?.role === "assistant" ? (message.diagnostics ?? []) : [];
-  // Finalization can supersede a refusal with an interruption or failure while
-  // retaining its diagnostic; only an otherwise completed refusal may escalate.
   const cyberRefused =
     result?.terminal.kind === "ok" &&
     refusals.some(
@@ -179,8 +159,6 @@ export function readCodexCyberAttemptVerdict(
     );
   const promptError = result ? attemptTerminal.project(result.terminal).promptError : undefined;
   const failed = promptError !== undefined && promptError !== null;
-  // Any refusal category is a refusal, not an answer, so bio and misalignment
-  // never look like a successful escalation either.
   const answered =
     !failed &&
     message?.role === "assistant" &&
@@ -195,7 +173,6 @@ export function readCodexCyberAttemptVerdict(
   ];
   return {
     cyberRefused,
-    // Absence of an explicit safe verdict counts as unsafe.
     replaySafe:
       result?.replayMetadata?.replaySafe === true && result.runtimeContinuationStarted !== true,
     answered,

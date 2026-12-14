@@ -71,7 +71,10 @@ it("denies private polling without needing a proxy override", async () => {
   await expectBlocked(privateNetworkConfig(false, "http://127.0.0.1:9"));
 });
 
-it("uploads the local clip with proxy TLS before submitting its Runway URI", async () => {
+it.each([
+  ["aleph2", "inputVideos", "video/webm", "input.webm", "video_to_video", "videoUri"],
+  ["gen4.5", "inputImages", "image/png", "input.png", "image_to_video", "promptImage"],
+] as const)("uploads large %s inputs", async (model, input, mimeType, filename, path, field) => {
   const buffer = Buffer.alloc(4 * 1024 * 1024, 0x75);
   const uploadUrl = "https://storage.example.com/upload";
   const runwayUri = "runway://test-upload";
@@ -88,7 +91,7 @@ it("uploads the local clip with proxy TLS before submitting its Runway URI", asy
   await expect(
     provider.generateVideo({
       provider: "runway",
-      model: "aleph2",
+      model,
       prompt: "lobster",
       cfg: {
         models: {
@@ -104,12 +107,12 @@ it("uploads the local clip with proxy TLS before submitting its Runway URI", asy
           },
         },
       },
-      inputVideos: [{ buffer, mimeType: "video/webm" }],
+      [input]: [{ buffer, mimeType }],
     }),
   ).rejects.toBe(submitted);
   expect(api.mock.calls[0]?.[0]).toMatchObject({
     url: "https://api.dev.runwayml.com/v1/uploads",
-    body: { filename: "input.webm", type: "ephemeral" },
+    body: { filename, type: "ephemeral" },
   });
   const request = storage.mock.calls[0]?.[0];
   expect(request).toMatchObject({ url: uploadUrl, init: { method: "POST" } });
@@ -124,11 +127,11 @@ it("uploads the local clip with proxy TLS before submitting its Runway URI", asy
   expect(form.get("policy")).toBe("signed-policy");
   const file = form.get("file");
   assert(file instanceof File);
-  expect(file.type).toBe("video/webm");
+  expect(file.type).toBe(mimeType);
   expect(Buffer.from(await file.arrayBuffer()).equals(buffer)).toBe(true);
   expect(api.mock.calls[1]?.[0]).toMatchObject({
-    url: "https://api.dev.runwayml.com/v1/video_to_video",
-    body: { videoUri: runwayUri },
+    url: `https://api.dev.runwayml.com/v1/${path}`,
+    body: { [field]: runwayUri },
   });
 });
 

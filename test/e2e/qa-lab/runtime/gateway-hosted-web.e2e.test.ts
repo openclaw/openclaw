@@ -85,8 +85,6 @@ it(
             sidecarStartup: "defer",
           }),
         );
-        // Deferred startup replaces the bootstrap registry; register routes only after the
-        // server publishes the settled runtime so requests do not target a retired registry.
         await server.startupSettled;
         const registry = getActivePluginRegistry();
         if (!registry) {

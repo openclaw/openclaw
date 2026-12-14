@@ -233,7 +233,6 @@ it.for([
         event.type === "turn_end" &&
         event.toolResults.some((result) => readToolResultDetails(result)?.status === "waiting")
       ) {
-        // Only the post-completion checkpoint adopts this input; cancellation retains A's authority.
         agent.steer(nextInput);
         queuedLateInput = true;
         if (lateInput === "cancelled") {
@@ -264,7 +263,6 @@ it.for([
         await beforeSettlement(
           Promise.all([delivered.promise, inner.started.promise, outer.started.promise]),
         );
-        // Guest yield parks a live sibling; delivery alone does not arm a host wait timer.
         await beforeSettlement(parked.promise);
         expect(controls).toEqual([
           { name: "exec", status: "waiting", runId: expect.any(String), terminate: undefined },

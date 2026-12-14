@@ -148,7 +148,7 @@ A plugin selected through `plugins.load.paths` is operator-managed. Named update
   <Accordion title="Beta channel updates">
     Targeted `openclaw plugins update <id-or-npm-spec>` uses the configured update channel when present. Otherwise, recognized official plugins inherit OpenClaw's registry channel. Bulk `openclaw plugins update --all` uses the same registry-channel resolver for official plugins. Moving selectors remain moving even when the downloaded artifact has an exact version; recovered OpenClaw release pins follow that same policy.
 
-    `openclaw update` resolves plugin targets from the newly installed core. npm and ClawHub default-line updates on the beta channel select the newer of the package's `beta` and `latest` releases. A ClawHub `@beta` choice can fall back to the recorded default/latest selector when that release is unavailable. Integrity, compatibility, trust, install-policy, and capability-consent failures do not trigger source fallback. An unavailable plugin update leaves a notice without failing an otherwise successful core update. Explicit selectors retain their meaning, with the managed OpenClaw release-pin recovery described above.
+    `openclaw update` resolves plugin targets from the newly installed core. npm and ClawHub default-line updates on the beta channel select the newer of the package's `beta` and `latest` releases; for unversioned or `@latest` npm selectors, when that release needs a newer plugin API than the core exposes, the newest compatible older beta or stable release is used instead. A ClawHub `@beta` choice can fall back to the recorded default/latest selector when that release is unavailable. Integrity, compatibility, trust, install-policy, and capability-consent failures do not trigger source fallback. An unavailable plugin update leaves a notice without failing an otherwise successful core update. Explicit selectors retain their meaning, with the managed OpenClaw release-pin recovery described above.
 
   </Accordion>
   <Accordion title="Existing plugin source choices">
@@ -205,7 +205,9 @@ registrations and returns `restartRequired: true`, even if their files have not
 changed. Restart the Gateway to load updated bundled code; rebuild first for
 compiled installations. Updating code embedded in an executable requires a new
 executable. External plugins loaded from disk pick up their captured source changes
-without restarting the Gateway.
+without restarting the Gateway. SQLite worker backends inside a captured plugin
+package use that same captured source, including when the plugin supplies a
+canonical file URL. Other databases sharing the worker remain open.
 
 AOT hosts admit embedded plugins only. See
 [Runtime execution profiles](/concepts/runtime-profiles#plugins-fetched-after-the-build).

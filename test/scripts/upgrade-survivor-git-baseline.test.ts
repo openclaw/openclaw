@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
@@ -7,9 +7,16 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it.skipIf(process.platform === "win32").each(["commit", "tag"])(
-  "fetches a missing Git survivor baseline by %s from a depth-one checkout",
-  (kind) => {
+const checkouts = [
+  { kind: "commit", shallow: true, partial: true },
+  { kind: "tag", shallow: true, partial: true },
+  { kind: "commit", shallow: false, partial: true },
+  { kind: "tag", shallow: false, partial: false },
+];
+
+it.skipIf(process.platform === "win32").each(checkouts)(
+  "prepares the Git survivor $kind baseline (shallow=$shallow, partial=$partial)",
+  ({ kind, shallow, partial }) => {
     const root = tempDirs.make("upgrade-survivor-git-baseline-");
     const remote = path.join(root, "remote.git");
     const checkout = path.join(root, "checkout");
@@ -55,17 +62,27 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
     git(
       root,
       "clone",
-      "--depth=1",
-      "--filter=blob:none",
+      ...(shallow ? ["--depth=1"] : []),
+      ...(partial ? ["--filter=blob:none"] : []),
       "--no-tags",
       pathToFileURL(remote).href,
       checkout,
     );
-    expect(
-      spawnSync("git", ["-C", checkout, "cat-file", "-e", baseline], {
+    const hasObject = (oid: string) =>
+      spawnSync("git", ["-C", checkout, "cat-file", "-e", oid], {
         env: { ...env, GIT_NO_LAZY_FETCH: "1" },
-      }).status,
-    ).not.toBe(0);
+      }).status === 0;
+    const ancestorBlob = git(remote, "rev-parse", `${ancestor}:package.json`);
+    const baselineBlob = git(remote, "rev-parse", `${baseline}:package.json`);
+    expect(hasObject(baseline)).toBe(!shallow);
+    expect(hasObject(ancestorBlob)).toBe(!partial);
+    expect(hasObject(baselineBlob)).toBe(!partial);
+    const originalConfig = git(checkout, "config", "--local", "--list");
+    const packCount = () =>
+      readdirSync(path.join(checkout, ".git", "objects", "pack")).filter((name) =>
+        name.endsWith(".promisor"),
+      ).length;
+    const before = packCount();
     const candidate = git(
       checkout,
       "commit-tree",
@@ -95,11 +112,21 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
     const containerCheckout = containerSource
       .slice(containerStart, containerEnd)
       .replaceAll("/tmp/openclaw-source.git", path.join(checkout, ".git"));
+    const prepare = source.slice(start, end);
+    const host = {
+      ...env,
+      ROOT_DIR: checkout,
+      source_git: path.join(checkout, ".git"),
+      CANDIDATE_SPEC: candidate,
+      OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA: kind === "tag" ? "v2026.11.5" : baseline,
+    };
     const result = spawnSync(
       "/bin/bash",
       [
-        "-euc",
-        `${source.slice(start, end)}
+        "-euo",
+        "pipefail",
+        "-c",
+        `${prepare}
 ${containerCheckout}
 OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA="$baseline_sha"
 git_release_checkout "$baseline_sha"
@@ -107,15 +134,11 @@ git -C "$git_upstream" update-ref refs/heads/main "$CANDIDATE_SPEC"`,
       ],
       {
         env: {
-          ...env,
-          ROOT_DIR: checkout,
-          source_git: path.join(checkout, ".git"),
-          CANDIDATE_SPEC: candidate,
+          ...host,
           baseline_version: "2026.11.5",
           git_upstream: path.join(root, "upstream.git"),
           git_checkout: path.join(root, "consumer"),
           ARTIFACT_ROOT: root,
-          OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA: kind === "tag" ? "v2026.11.5" : baseline,
         },
         encoding: "utf8",
         timeout: 5_000,
@@ -130,12 +153,17 @@ git -C "$git_upstream" update-ref refs/heads/main "$CANDIDATE_SPEC"`,
     expect(
       git(checkout, "ls-remote", path.join(root, "upstream.git"), "refs/tags/v2026.11.5"),
     ).toBe(`${baseline}\trefs/tags/v2026.11.5`);
-    const ancestorBlob = git(remote, "rev-parse", `${ancestor}:package.json`);
-    expect(
-      spawnSync("git", ["-C", checkout, "cat-file", "-e", ancestorBlob], {
-        env: { ...env, GIT_NO_LAZY_FETCH: "1" },
-      }).status,
-    ).toBe(0);
+    expect(hasObject(ancestorBlob)).toBe(true);
+    expect(hasObject(baselineBlob)).toBe(true);
+    if (!shallow) {
+      expect(git(checkout, "config", "--local", "--list")).toBe(originalConfig);
+      expect(packCount() - before).toBe(partial ? 1 : 0);
+    }
+    if (kind === "commit") {
+      execFileSync("/bin/bash", ["-euo", "pipefail", "-c", prepare], {
+        env: { ...host, GIT_ALLOW_PROTOCOL: "" },
+      });
+    }
   },
 );
 

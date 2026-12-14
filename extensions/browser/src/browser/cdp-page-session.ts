@@ -4,7 +4,6 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import type { CdpProtocolSend } from "./cdp-ax.js";
 import { assertCdpEndpointAllowed, type CdpSendFn, withCdpSocket } from "./cdp.helpers.js";
 
-/** HTTP and WebSocket timeout options for CDP actions that need discovery. */
 export type CdpActionTimeouts = {
   httpTimeoutMs?: number;
   handshakeTimeoutMs?: number;
@@ -34,7 +33,62 @@ type CdpFrameTreeResult = {
 export type CdpDocumentIdentities = {
   mainFrame?: string;
   frameTree?: string;
+  url?: string;
 };
+
+export type CurrentDocumentPolicy = {
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
+};
+
+export async function readCdpCurrentHistoryUrl(
+  send: (method: "Page.getNavigationHistory") => Promise<unknown>,
+): Promise<string> {
+  // SAFETY: CDP defines currentIndex and entries; the selected URL is validated below.
+  const history = (await send("Page.getNavigationHistory")) as {
+    currentIndex?: number;
+    entries?: Array<{ url?: string }>;
+  };
+  const url = history.entries?.[history.currentIndex ?? -1]?.url;
+  if (typeof url !== "string" || !url.trim()) {
+    throw new Error("Could not identify the current browser document; retry.");
+  }
+  return url;
+}
+
+export async function assertCdpDocumentAllowed(
+  identities: CdpDocumentIdentities,
+  policy: CurrentDocumentPolicy,
+): Promise<void> {
+  policy.signal?.throwIfAborted();
+  if (!policy.assertCurrentUrlAllowed) {
+    return;
+  }
+  if (!identities.mainFrame || !identities.url) {
+    throw new Error("Could not identify the current browser document; retry.");
+  }
+  await policy.assertCurrentUrlAllowed(identities.url, policy.signal);
+  policy.signal?.throwIfAborted();
+}
+
+export async function withCdpDocumentRead<T>(
+  send: CdpGetFrameTreeSend,
+  policy: CurrentDocumentPolicy,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!policy.assertCurrentUrlAllowed) {
+    return await run();
+  }
+  const initial = await readCdpDocumentIdentities(send);
+  await assertCdpDocumentAllowed(initial, policy);
+  const result = await run();
+  policy.signal?.throwIfAborted();
+  const final = await readCdpDocumentIdentities(send);
+  if (final.mainFrame !== initial.mainFrame || final.url !== initial.url) {
+    throw new Error("Page changed while it was being read; retry.");
+  }
+  return result;
+}
 
 function readCommittedFrameUrl(
   frame: NonNullable<CdpFrameTreeResult["frameTree"]>["frame"],
@@ -45,7 +99,6 @@ function readCommittedFrameUrl(
     return unreachableUrl;
   }
   const url = typeof frame?.url === "string" ? frame.url.trim() : "";
-  // Chrome reports ":" for the initial empty document before navigation commits.
   if (url === ":") {
     return undefined;
   }
@@ -53,7 +106,6 @@ function readCommittedFrameUrl(
   return url ? `${url}${fragment}` : undefined;
 }
 
-/** Read committed document identities together so snapshot facts share one browser observation. */
 export async function readCdpDocumentIdentities(
   send: CdpGetFrameTreeSend,
 ): Promise<CdpDocumentIdentities> {
@@ -61,6 +113,7 @@ export async function readCdpDocumentIdentities(
   const root = result?.frameTree;
   const loaderId = root?.frame?.loaderId;
   const identities: CdpDocumentIdentities = {
+    url: readCommittedFrameUrl(root?.frame),
     mainFrame:
       typeof loaderId === "string" && loaderId.trim() ? `cdp:${loaderId.trim()}` : undefined,
   };
@@ -104,10 +157,6 @@ async function waitForCdpNavigationResult(
       return finalUrl;
     }
     const loaderId = typeof frame?.loaderId === "string" ? frame.loaderId.trim() : "";
-    // Page.getFrameTree is browser-owned: its main frame URL and loader id
-    // describe the currently committed document, not a provisional request or
-    // page-overridable JavaScript value. A short stable window catches immediate
-    // client redirects without waiting for slow subresources to finish loading.
     if (finalUrl && finalUrl !== "about:blank" && loaderId) {
       const key = `${loaderId}\n${finalUrl}`;
       const now = performance.now();
@@ -126,7 +175,6 @@ async function waitForCdpNavigationResult(
   return undefined;
 }
 
-/** Enable the page domains shared by target preparation and page operations. */
 export async function prepareCdpPageSession(
   send: CdpProtocolSend,
   sessionId?: string,
@@ -141,7 +189,6 @@ export async function prepareCdpPageSession(
   await send("Runtime.runIfWaitingForDebugger", undefined, sessionId).catch(() => {});
 }
 
-/** Prepare a created target and optionally observe its committed document URL. */
 export async function prepareCdpTargetSession(
   send: CdpSendFn,
   targetId: string,
@@ -166,7 +213,6 @@ export async function prepareCdpTargetSession(
   }
 }
 
-/** Read the committed document URL from a page-level CDP WebSocket. */
 export async function waitForCdpCommittedNavigationUrl(opts: {
   wsUrl: string;
   configuredCdpUrl: string;

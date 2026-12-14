@@ -2,9 +2,7 @@
 
 ## Step 5: Reuse Or Create One prtags Group
 
-Before creating a group, search `prtags` for an existing one.
-
-Start with text search over groups:
+Search before creating:
 
 ```bash
 prtags search text -R openclaw/openclaw "<problem phrase>" --types group --limit 10
@@ -19,18 +17,7 @@ prtags group get <group-id>
 prtags group get <group-id> --include-metadata
 ```
 
-Reuse an existing group when:
-
-- it represents the same problem
-- it already contains clearly related members
-- adding the target would keep the group coherent
-
-Do not widen an existing group just because `gitcrawl` placed several PRs or issues near each other.
-Confirm that the actual implementation path and maintainer intent still match before adding the new member.
-
-Create a new group only when no existing group clearly fits.
-
-Create the group with a problem-based title and an intent-based description:
+Reuse only a coherent group with related members, matching problem, implementation path and maintainer intent. Never widen based on archive proximity. If none fits and membership is clear, create one:
 
 ```bash
 prtags group create -R openclaw/openclaw \
@@ -40,15 +27,12 @@ prtags group create -R openclaw/openclaw \
   --status open
 ```
 
-Then attach the target and any known duplicate members:
+Check [exclusive membership](../SKILL.md#one-group-rule) before attaching the target and known duplicates:
 
 ```bash
 prtags group add-pr <group-id> <pr-number>
 prtags group add-issue <group-id> <issue-number>
 ```
-
-If a target appears to already belong to another duplicate group and you cannot safely reuse that group, stop.
-Do not create a second group.
 
 ## Step 6: Ensure The Annotation Fields Exist
 
@@ -104,18 +88,11 @@ prtags annotation group set <group-id> \
 
 When the evidence is incomplete, set `duplicate_status=candidate` and lower the confidence.
 
-If a per-PR or per-issue annotation write fails because `prtags` cannot resolve the target, do not force a fallback write path.
-Keep the group state you were able to write, report that the curation backend is still missing the target object, and defer the target-level annotation until `prtags` catches up.
+If the mirror cannot resolve a target, stop. Keep saved group state, report the missing object and defer its annotation until the mirror catches up. Never force another write path.
 
 ## Step 8: Let prtags Sync The Group Comment
 
-Do not tell the agent to create a GitHub comment directly.
-`prtags` owns the outbound GitHub comment as a derived projection of group state.
-
-In the normal case, do not manually trigger comment sync.
-When comment sync is configured, group writes already enqueue the derived comment projection automatically.
-
-Use manual sync only as a repair or retry path:
+Configured group writes enqueue GitHub comments automatically. Never post directly. Use manual sync only for repair or retry:
 
 ```bash
 prtags group sync-comments <group-id>
@@ -126,7 +103,3 @@ If the maintainer needs to see which groups still need attention, use:
 ```bash
 prtags group list-comment-sync-targets -R openclaw/openclaw
 ```
-
-The skill should treat the GitHub comment as a consequence of correct `prtags` group state.
-It should not treat manual comment authoring as part of the normal duplicate workflow.
-It should also not treat `sync-comments` as a required step for every duplicate decision.

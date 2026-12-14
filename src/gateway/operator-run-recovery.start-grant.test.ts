@@ -1,5 +1,3 @@
-// Every saved-requester start needs its creation grant now: chat needs write, Talk consults need
-// talk, and scheduled automations need cron or write. In-run continuations and channels need none.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
@@ -33,6 +31,7 @@ const roles = {
   default: "reader",
   definitions: {
     writer: scope(["operator.read", "operator.write"]),
+    sandboxWriter: { ...scope(["operator.read", "operator.write"]), sandbox: "required" },
     reader: scope(["operator.read"]),
     scheduler: scope(["operator.cron"]),
     talker: scope(["operator.read", "operator.talk"]),
@@ -53,7 +52,6 @@ const queued = (fixture: RecoveryFixture) =>
 const chatStart: Start = (fixture) => restoreGatewayQueuedOperatorRecovery(queued(fixture));
 const automationStart: Start = (fixture) => restoreScheduledAutomationOperator(queued(fixture));
 
-// Each kind uses the entry its producer uses, with the saved-source shape it stores.
 const chatKinds: Array<[string, Start]> = [
   [
     "queued chat, /followup, collected batch and Goal successor",
@@ -138,14 +136,30 @@ describe("saved requester start grant", () => {
       const allocation = () =>
         restoreWorkerProvisionOperator({ ...queued(fixture), committed: false });
       const command = () =>
-        restoreScheduledAutomationOperator({ ...queued(fixture), hostCommand: true });
+        restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
       (await allocation()).release();
       (await command()).release();
       setRole("scheduler");
       await expect(allocation()).rejects.toThrow(OperatorRefusalError);
       await expect(command()).rejects.toThrow(OperatorRefusalError);
-      // An uncertain provider response is reconciled under its original operation identity.
       (await restoreWorkerProvisionOperator({ ...queued(fixture), committed: true })).release();
+    }));
+
+  it("refuses host commands when the requester now requires a sandbox", () =>
+    withRequester("host-sandbox@example.test", "writer", async (fixture, setRole) => {
+      const command = () =>
+        restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
+      (await command()).release();
+      setRole("sandboxWriter");
+      await expect(command()).rejects.toMatchObject({
+        refusal: "automation-host-sandbox-required",
+      });
+      const scheduled = await automationStart(fixture);
+      try {
+        expect(scheduled.authority.scopes).toEqual(["operator.read", "operator.write"]);
+      } finally {
+        scheduled.release();
+      }
     }));
 
   it("refuses cron agent turn, command and script after its creator becomes read-only", () =>

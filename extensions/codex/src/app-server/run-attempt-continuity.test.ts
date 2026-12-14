@@ -99,7 +99,6 @@ it("retains a protected parent through private completion and owner reentry", as
       );
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
       const result = await run;
-      // Reports count the OpenClaw base pinned at creation ahead of the developer carrier.
       expect(creationBase).toContain("## Codex Runtime");
       const expected = `${creationBase}\n\n${instructions.replace("Native model-owned policy", creationPolicy)}`;
       expect(recorded).toHaveProperty("systemPrompt", expected);
@@ -195,12 +194,19 @@ it.each(["absent at admission", "lost before dispatch"] as const)(
       const accepted = continuation.waitForTurnAccepted();
       const settled = Promise.allSettled([continuation, accepted]);
       await expect(accepted).rejects.toThrow("requires a current parent-local inference relay");
-      expect((await settled)[0]).toMatchObject({
+      const [result] = await settled;
+      expect(result).toMatchObject({
         status: "rejected",
         reason: {
           userMessage: "Codex preserved your active work. Wait for it to finish, then try again.",
         },
       });
+      const retryable = { reason: { code: "NATIVE_THREAD_BUSY" } };
+      if (managed) {
+        expect(result).not.toMatchObject(retryable);
+      } else {
+        expect(result).toMatchObject(retryable);
+      }
       expect(withdrewRelay).toBe(managed);
       const protectedMethods = new Set([
         "thread/start",

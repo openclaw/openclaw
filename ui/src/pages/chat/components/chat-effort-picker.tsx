@@ -38,9 +38,9 @@ export function formatEffortLabel(label: string): string {
   return label.replace(/^Inherited:\s*/u, "");
 }
 
-export function createChatEffortPickerView(readProps: () => ChatEffortPickerParams) {
-  return createMemo(() => {
-    const props = readProps();
+export function ChatEffortPicker(props: ChatEffortPickerParams) {
+  const gradientId = `chat-effort-gradient-${createUniqueId()}`;
+  const view = createMemo(() => {
     const sliderStops = props.thinking.options;
     const showReasoning = sliderStops.length > 0;
     const selection = props.thinking.selection;
@@ -71,43 +71,18 @@ export function createChatEffortPickerView(readProps: () => ChatEffortPickerPara
         showReasoning
           ? props.fastMode.active
             ? `${label} · ${speedLabel}`
-            : label
+            : props.fastMode.selectionUnavailable
+              ? `${label} · ${props.fastMode.label}`
+              : label
           : `${label}: ${props.fastMode.label}`,
         props.fastMode.hint,
       ]
         .filter(Boolean)
         .join(" · ");
     const triggerTitle = describeTrigger(triggerLabel);
-    // The trigger shows the effective level; its accessible name keeps "Default (...)".
     const triggerAriaLabel = showReasoning
       ? `${t("chat.selectors.thinkingLevel")}: ${describeTrigger(reasoningValueLabel)}`
       : triggerTitle;
-    const speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[] = [
-      {
-        value: props.fastMode.nextValue === "" ? "" : "off",
-        label: t("chat.modelControls.standard"),
-      },
-      ...(props.fastMode.nextValue === ""
-        ? []
-        : [{ value: "on" as const, label: t("chat.modelControls.fast") }]),
-      ...(props.fastMode.ultrafastSupported === true || ultrafast
-        ? [
-            {
-              value: "ultrafast" as const,
-              label: t("chat.modelControls.ultrafast"),
-              disabled: !props.fastMode.ultrafastSupported,
-            },
-          ]
-        : []),
-    ];
-    const selectedSpeed =
-      props.fastMode.currentOverride === "auto"
-        ? "auto"
-        : ultrafast
-          ? "ultrafast"
-          : props.fastMode.active
-            ? "on"
-            : "off";
     return {
       sliderStops,
       showReasoning,
@@ -125,17 +100,10 @@ export function createChatEffortPickerView(readProps: () => ChatEffortPickerPara
       triggerLabel,
       triggerTitle,
       triggerAriaLabel,
-      speedOptions,
-      selectedSpeed,
       onlyStop: sliderStops.length === 1 ? sliderStops[0] : undefined,
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
     };
   });
-}
-
-export function ChatEffortPicker(props: ChatEffortPickerParams) {
-  const gradientId = `chat-effort-gradient-${createUniqueId()}`;
-  const view = createChatEffortPickerView(() => props);
   const visible = () =>
     props.reserved ||
     view().showReasoning ||

@@ -307,7 +307,6 @@ describe("openclaw.setup provider resolution", () => {
       await installStarted.promise;
       const progress = await callWizardNext(context, { sessionId });
       expect(progress.step?.type).toBe("progress");
-      // A legacy client's progress acknowledgement cannot release the artifact fence.
       await session.answer(expectDefined(progress.step, "install progress").id, undefined);
       expect(await cancel()).toMatchObject({ status: "running" });
       expect(session.signal.aborted).toBe(false);
@@ -331,8 +330,6 @@ describe("openclaw.setup provider resolution", () => {
     } finally {
       cleaningUp = true;
       finishInstall.resolve();
-      // The pre-fix implementation refuses cancellation even at the credential prompt.
-      // Answer it only to retire the fixture; record the tested outcome before cleanup.
       const pending = session?.getCurrentStep();
       if (pending?.type === "text" || pending?.type === "note") {
         await session?.answer(pending.id, "fixture-cleanup");
@@ -402,24 +399,6 @@ describe("openclaw.setup provider resolution", () => {
     expect(wizardSessions.has(sessionId)).toBe(false);
   });
 
-  it("returns actionable doctor guidance when provider setup is retryable", async () => {
-    const result = { config, retrySelection: true, authProfiles: [], persistAuthProfiles: vi.fn() };
-    mocks.prepareProvider.mockImplementationOnce(async (_params, consume) => consume(result));
-    await invoke("openclaw.setup.prepare.start", context, {
-      sessionId,
-      authChoice: "ollama",
-    });
-
-    const session = expectDefined(wizardSessions.get(sessionId), "prepare wizard session");
-    await expect(session.next()).resolves.toMatchObject({
-      done: true,
-      status: "error",
-      error:
-        'Provider setup resolution failed for "ollama". Run `openclaw doctor --fix`, restart the Gateway, and try again.',
-    });
-    await whenAdmittedWizardSessionSettled(session);
-    expect(mocks.writeConfig).not.toHaveBeenCalled();
-  });
   it("returns verified utility provider auth and restart through wizard transport", async () => {
     activate.mockImplementationOnce(async (params) => {
       await params.prompter.note("Open the browser and enter ABCD", "Pair GitHub");

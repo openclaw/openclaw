@@ -30,7 +30,6 @@ import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
 setupRunAttemptTestHooks();
 
 it("reads the running V2 child through the attempt's physical binding without native dispatch", async () => {
-  // Native recovery timers cannot add unrelated RPCs during the read assertion.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const lifetime = new AbortController();
   const params = createTestParams();
@@ -117,7 +116,6 @@ it("reads the running V2 child through the attempt's physical binding without na
       truncated: false,
     });
     expect(harness.requests).toHaveLength(requestsBeforeRead);
-    // Cleanup uses the real interruption owner; its exact-turn terminal is emitted by the harness.
     expect(
       await interruptCodexTurnAndWaitBestEffort(harness.client, {
         threadId: "observation-child",

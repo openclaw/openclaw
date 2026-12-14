@@ -1,4 +1,3 @@
-// Plugin list format tests cover verbose installed plugin details.
 import { describe, expect, it } from "vitest";
 import { createPluginRecord } from "../plugins/status.test-fixtures.js";
 import { formatPluginLine } from "./plugins-list-format.js";

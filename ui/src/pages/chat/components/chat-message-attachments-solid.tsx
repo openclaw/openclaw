@@ -76,6 +76,7 @@ type AttachmentProps = {
 export type MessageAttachmentProps = AttachmentProps & {
   item: AssistantAttachmentItem;
   presentation?: "inline" | "card" | "preview";
+  gallery?: boolean;
   onPlay?: () => void;
 };
 
@@ -127,7 +128,6 @@ export function AssistantAttachments(
     () => new Map(comments().map((item) => [item, resolveComment(item)])),
     { lazy: true },
   );
-  // Comment resolution can acquire resources during rendering, before settled setup runs.
   onCleanup(() => releaseChatMediaResourceOwner(refreshComments));
   return (
     <Show when={props.attachments.length}>
@@ -219,6 +219,7 @@ export function MessageAttachment(props: MessageAttachmentProps): SolidJSX.Eleme
             onOpenSidebar={props.onOpenSidebar}
             onAssistantAttachmentLoaded={props.onAssistantAttachmentLoaded}
             presentation={props.presentation}
+            gallery={props.gallery}
             onPlay={props.onPlay}
             admission={admission}
           />
@@ -370,6 +371,7 @@ function AttachmentContent(
   props: AttachmentProps & {
     item: AttachmentItem;
     presentation?: "inline" | "card" | "preview";
+    gallery?: boolean;
     onPlay?: () => void;
     admission?: AttachmentAdmission;
   },
@@ -424,6 +426,7 @@ function AttachmentContent(
           }
           reason={model().resolved?.reason}
           onRetry={model().resolved?.onRetry}
+          retryTarget={model().imageAttachment ? attachment().label.trim() : undefined}
           onAllow={model().imageAttachment ? model().resolved?.onAllow : undefined}
           path={isLocalAssistantAttachmentSource(attachment().url) ? attachment().url : undefined}
         />
@@ -517,7 +520,7 @@ function AttachmentContent(
           ready() &&
           props.presentation === "preview" &&
           attachment().kind === "video" &&
-          model().media?.playback === "native" &&
+          (props.gallery || model().media?.playback === "native") &&
           model().safeAttachmentUrl &&
           model().openAttachmentSidebar
         }
@@ -537,6 +540,7 @@ function AttachmentContent(
             225,
           ])}
           src={model().safeAttachmentUrl!}
+          native={model().media?.playback === "native"}
           label={attachment().label}
           onOpen={() => (props.onPlay ?? model().openAttachmentSidebar)?.()}
         />
@@ -545,7 +549,6 @@ function AttachmentContent(
   );
 }
 
-/** Catalog rows retain the native admission, source, retry and sidebar policies. */
 export function MessageAttachmentAction(
   props: AttachmentProps & {
     item: AssistantAttachmentItem;
