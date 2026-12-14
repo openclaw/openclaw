@@ -334,72 +334,90 @@ describe("session event privacy retained boundaries", () => {
     });
   });
 
+  async function createSharedParent(viewerCount: number) {
+    const owner = ensureProfileForEmail("parent@fanout.test");
+    const clients = Array.from({ length: viewerCount }, (_, index) => {
+      const viewer = ensureProfileForEmail(`viewer-${index}@fanout.test`);
+      const client = sharingPolicyClient({ user: viewer.id });
+      prepareGatewayRecipientProfile(client);
+      return client;
+    });
+    const parent = "agent:main:fanout";
+    const keys = Array.from({ length: 255 }, (_, index) => `agent:main:subagent:fanout-${index}`);
+    const entry = {
+      updatedAt: Date.now(),
+      visibility: "shared" as const,
+      createdActor: { type: "human" as const, source: "profile" as const, id: owner.id },
+    };
+    seedRow(parent, { ...entry, sessionId: parent });
+    for (const key of keys) {
+      seedRow(key, { ...entry, sessionId: key, parentSessionKey: parent });
+    }
+    const projection = await createTestProjection({ cfg: rolePolicyConfig(), modelCatalog: [] });
+    const readVisibility = projection.readChildVisibility;
+    let checks = 0;
+    let interruptAt: number | undefined;
+    projection.readChildVisibility = (record, audience, canRead, ...rest) =>
+      readVisibility(
+        record,
+        audience,
+        (...args) => {
+          checks++;
+          if (checks === interruptAt) {
+            throw new Error("interrupted visibility check");
+          }
+          return canRead(...args);
+        },
+        ...rest,
+      );
+    const publish = async (
+      viewers: typeof clients,
+      options?: { hidden?: string; interruptAt?: number },
+    ) => {
+      const hidden = options?.hidden;
+      interruptAt = options?.interruptAt;
+      checks = 0;
+      await withPreparedEventRow(
+        projection,
+        { agentId: "main", key: keys[0]! },
+        (read, ancestors) => {
+          expect(ancestors?.map((row) => row.key)).toEqual([parent]);
+          for (const client of viewers) {
+            const row = prepareProjectedSessionPresentation(read!, client).present(ancestors![0]!);
+            expect(row?.key).toBe(parent);
+            expect(row?.childSessions).toHaveLength(keys.length - (hidden ? 1 : 0));
+            if (hidden) {
+              expect(row?.childSessions).not.toContain(hidden);
+            }
+          }
+        },
+      );
+      return checks;
+    };
+    return { clients, keys, entry, parent, projection, publish };
+  }
+
   it("keeps warm child visibility across repeated event audiences just over capacity", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-      const owner = ensureProfileForEmail("parent@fanout.test");
-      const clients = Array.from({ length: 65 }, (_, index) => {
-        const viewer = ensureProfileForEmail(`viewer-${index}@fanout.test`);
-        const client = sharingPolicyClient({ user: viewer.id });
-        prepareGatewayRecipientProfile(client);
-        return client;
-      });
-      const parent = "agent:main:fanout";
-      const keys = Array.from({ length: 255 }, (_, index) => `agent:main:subagent:fanout-${index}`);
-      const entry = {
-        updatedAt: Date.now(),
-        visibility: "shared" as const,
-        createdActor: { type: "human" as const, source: "profile" as const, id: owner.id },
-      };
-      seedRow(parent, { ...entry, sessionId: parent });
-      for (const key of keys) {
-        seedRow(key, { ...entry, sessionId: key, parentSessionKey: parent });
-      }
-      using projection = await createTestProjection({ cfg: rolePolicyConfig(), modelCatalog: [] });
+      const {
+        clients,
+        keys,
+        entry,
+        parent,
+        projection: rows,
+        publish,
+      } = await createSharedParent(65);
+      using projection = rows;
       await projection.ensureMaterialized();
-      const readVisibility = projection.readChildVisibility;
-      let checks = 0;
-      let failOnce = true;
-      projection.readChildVisibility = (record, audience, canRead, ...rest) =>
-        readVisibility(
-          record,
-          audience,
-          (...args) => {
-            checks++;
-            if (failOnce && checks === 3) {
-              failOnce = false;
-              throw new Error("interrupted visibility check");
-            }
-            return canRead(...args);
-          },
-          ...rest,
-        );
-      const publish = async (size: number, hidden?: string) => {
-        checks = 0;
-        await withPreparedEventRow(
-          projection,
-          { agentId: "main", key: keys[0]! },
-          (read, ancestors) => {
-            expect(ancestors?.map((row) => row.key)).toEqual([parent]);
-            for (const client of clients.slice(0, size)) {
-              const row = prepareProjectedSessionPresentation(read!, client).present(
-                ancestors![0]!,
-              );
-              expect(row?.key).toBe(parent);
-              expect(row?.childSessions).toHaveLength(keys.length - (hidden ? 1 : 0));
-              if (hidden) {
-                expect(row?.childSessions).not.toContain(hidden);
-              }
-            }
-          },
-        );
-        return checks;
-      };
-      await expect(publish(64)).rejects.toThrow("interrupted visibility check");
-      expect(await publish(64)).toBe(64 * keys.length);
-      expect(await publish(64)).toBe(0);
-      expect(await publish(65)).toBe(keys.length);
+      const resident = clients.slice(0, 64);
+      await expect(publish(resident, { interruptAt: 3 })).rejects.toThrow(
+        "interrupted visibility check",
+      );
+      expect(await publish(resident)).toBe(64 * keys.length);
+      expect(await publish(resident)).toBe(0);
+      expect(await publish(clients)).toBe(keys.length);
       for (let pass = 0; pass < 4; pass++) {
-        const repeated = await publish(65);
+        const repeated = await publish(clients);
         expect(repeated).toBeGreaterThanOrEqual(keys.length);
         expect(repeated).toBeLessThanOrEqual(2 * keys.length);
       }
@@ -411,7 +429,22 @@ describe("session event privacy retained boundaries", () => {
         visibility: "draft",
       });
       await projection.ensureMaterialized();
-      await publish(65, hidden);
+      await publish(clients, { hidden });
+    });
+  });
+
+  it("keeps both returning viewers warm after a large audience shrinks", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const { clients, keys, projection: rows, publish } = await createSharedParent(128);
+      using projection = rows;
+      await projection.ensureMaterialized();
+      expect(await publish(clients)).toBe(clients.length * keys.length);
+      const returning = [clients[0]!, clients[127]!];
+      let checks = 0;
+      for (let pass = 0; pass < 32; pass++) {
+        checks += await publish(returning);
+      }
+      expect(checks).toBeLessThanOrEqual(returning.length * keys.length);
     });
   });
 

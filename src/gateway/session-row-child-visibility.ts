@@ -28,18 +28,13 @@ type Parent = {
   audiences: Map<string, Audience>;
   newest?: string;
   scan?: { evicted: string; misses: number };
-  replaceNewest: number;
 };
 
 const EMPTY_VISIBILITY: Visibility = Object.freeze({ revision: {} });
 
 function evictAudience(parent: Parent, variant: string) {
   if (parent.scan?.evicted === variant) {
-    parent.replaceNewest = parent.scan.misses;
     parent.scan = undefined;
-  }
-  if (parent.replaceNewest > 0) {
-    parent.replaceNewest--;
     parent.audiences.delete(parent.newest!);
     return;
   }
@@ -234,7 +229,6 @@ export function createSessionRowChildVisibility() {
           swarmKeys: new Set(),
           dependencies: new Set(),
           audiences: new Map(),
-          replaceNewest: 0,
         };
         parents.set(id, parent);
       }
