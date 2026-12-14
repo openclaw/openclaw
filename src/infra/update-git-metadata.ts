@@ -41,7 +41,7 @@ export async function assertSettledGitResult(
   const cleanup = await readCommandProcessCleanup(result)?.catch((cause: unknown) => {
     throw new CommandProcessCleanupError({ cause });
   });
-  if (cleanup === "uncertain" || result.cleanup === "uncertain") {
+  if ((cleanup ?? result.cleanup) === "uncertain") {
     throw new CommandProcessCleanupError();
   }
   signal?.throwIfAborted();

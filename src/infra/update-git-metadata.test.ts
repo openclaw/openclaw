@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -116,25 +117,28 @@ it.each([
 });
 
 it.each([
-  result({ stdout: "valid tail", stdoutTruncatedBytes: 1 }),
-  result({ stderrTruncatedBytes: 1 }),
-  result({ outputLimitExceeded: true }),
-  result({ code: 1, signal: "SIGTERM", termination: "signal" }),
-])("rejects incomplete observations and reports one failed completion %#", async (raw) => {
-  const completed = vi.fn();
-  const steps: UpdateStepResult[] = [];
-  await expect(
-    runGitMetadataStep({
-      ...options(async () => raw),
-      results: steps,
-      progress: { onStepComplete: completed },
-    }),
-  ).rejects.toThrow("did not complete");
-  expect(completed).toHaveBeenCalledTimes(1);
-  expect(steps).toHaveLength(1);
-  expect(steps[0]?.exitCode).toBe(raw.code);
-  expect(steps[0]?.failureFacts).toHaveLength(1);
-});
+  { raw: result({ stdout: "valid tail", stdoutTruncatedBytes: 1 }), facts: 1 },
+  { raw: result({ stderrTruncatedBytes: 1 }), facts: 1 },
+  { raw: result({ outputLimitExceeded: true }), facts: 2 },
+  { raw: result({ code: 1, signal: "SIGTERM", termination: "signal" }), facts: 2 },
+])(
+  "rejects incomplete observations and reports one failed completion %#",
+  async ({ raw, facts }) => {
+    const completed = vi.fn();
+    const steps: UpdateStepResult[] = [];
+    await expect(
+      runGitMetadataStep({
+        ...options(async () => raw),
+        results: steps,
+        progress: { onStepComplete: completed },
+      }),
+    ).rejects.toThrow("did not complete");
+    expect(completed).toHaveBeenCalledTimes(1);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.exitCode).toBe(raw.code);
+    expect(steps[0]?.failureFacts).toHaveLength(facts);
+  },
+);
 
 it("reports a classifier failure once with its original cause", async () => {
   const failure = new Error("classification failed");
@@ -224,19 +228,45 @@ it("preserves partial ordinary status observations while native signals remain f
   ).rejects.toBe(signal);
 });
 
-it("joins deferred process cleanup before accepting output", async () => {
-  const cleanup = createDeferredCore<"normal">();
-  let settled = false;
-  const pending = assertCompleteGitResult(
-    recordCommandProcessCleanup(result(), cleanup.promise),
-  ).then(() => {
-    settled = true;
-  });
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  cleanup.resolve("normal");
-  await pending;
-  expect(settled).toBe(true);
+it.each(["normal", "cooperative", "forced"] as const)(
+  "joins confirmed %s cleanup before retaining an ordinary timeout",
+  async (finalCleanup) => {
+    const cleanup = createDeferredCore<typeof finalCleanup>();
+    let settled = false;
+    const raw = recordCommandProcessCleanup(
+      result({ code: 124, killed: true, termination: "timeout", cleanup: "uncertain" }),
+      cleanup.promise,
+    );
+    const pending = runGitMetadataStep(options(async () => raw)).then((step) => {
+      settled = true;
+      return step;
+    });
+    await setImmediate();
+    expect(settled).toBe(false);
+    cleanup.resolve(finalCleanup);
+    await expect(pending).resolves.toMatchObject({
+      exitCode: 124,
+      termination: "timeout",
+      stdout: "",
+    });
+    expect(settled).toBe(true);
+  },
+);
+
+it.each(["uncertain", "rejected"] as const)("refuses %s deferred cleanup", async (outcome) => {
+  const cleanup = createDeferredCore<"uncertain">();
+  const raw = recordCommandProcessCleanup(
+    result({ code: 124, killed: true, termination: "timeout", cleanup: "uncertain" }),
+    cleanup.promise,
+  );
+  const pending = runGitMetadataStep(options(async () => raw));
+  const checked = expect(pending).rejects.toBeInstanceOf(CommandProcessCleanupError);
+  if (outcome === "rejected") {
+    cleanup.reject(new Error("cleanup failed"));
+  } else {
+    cleanup.resolve("uncertain");
+  }
+  await checked;
 });
 
 it.each(["timeout", "no-output-timeout"] as const)(
