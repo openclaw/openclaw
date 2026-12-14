@@ -38,6 +38,7 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 
 ## Cross-directory rules
 
+- Agent runtimes: When changing shared behavior, update and test every applicable runtime. Explain intentional differences in the PR.
 - CLI: `pnpm openclaw ...` or `pnpm dev`. Use latest stable Bun or the pinned fork. [Tooling and scripts](scripts/AGENTS.md).
 - Keep optional capabilities in plugins. Use the [SDK ladder](src/plugin-sdk/AGENTS.md#choose-the-capability-surface), [plugin boundaries](extensions/AGENTS.md) and [loader](src/plugins/AGENTS.md). Before provider, picker, model or pricing edits read [listing](src/plugins/AGENTS.md#model-listing), [catalogs](docs/plugins/sdk-provider-plugins/model-catalogs.md) and [usage](src/gateway/AGENTS.md#usage-and-cost).
 - Dispatch: [channels](src/channels/AGENTS.md), [plugin responsibilities](docs/plugins/sdk-channel-plugins.md). Tools, prompts and lifecycle: [agents](src/agents/AGENTS.md), [Gateway](src/gateway/AGENTS.md). Keep the [prompt prefix](docs/reference/prompt-caching.md#stable-tools-between-turns) stable and `src/agents/agent-tools.prefix-stability.test.ts` green. Defer stable prompt changes to the next session unless explicitly invalidated. Side requests sharing history reuse turn preparation or carry no cache identity. Only compaction rewrites history.
