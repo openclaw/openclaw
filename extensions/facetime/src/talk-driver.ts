@@ -33,9 +33,7 @@ import {
 const FACETIME_INITIAL_GREETING =
   "Greet the caller briefly, introduce yourself using your configured identity, and ask how you can help.";
 const FACETIME_GREETING_MEDIA_SETTLE_MS = 100;
-// The companion starts its initial OpenClaw-Mic route check right after it
-// reports the process tap started, and gives that check 10 seconds
-// (waitForOpenClawRoutes in openclaw-facetime FaceTimeAudioCapture.swift).
+// Mirrors waitForOpenClawRoutes in the openclaw-facetime companion, which starts after the tap.
 const NATIVE_INITIAL_ROUTE_DEADLINE_MS = 10_000;
 
 export async function startFaceTimeTalkDriver(params: {

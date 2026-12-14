@@ -31,10 +31,6 @@ import {
 } from "./runtime-state.js";
 
 const PROVIDER_PICKUP_GRACE_MS = 4_000;
-// Time left before the native route deadline for muted pickup and route
-// verification. Reported real calls needed 2.0-3.5 s from pickup to a
-// verified route; an answer requested 2.1 s before the native route failure
-// never completed (#205992).
 const NATIVE_ROUTE_PICKUP_RESERVE_MS = 6_000;
 
 export function createFaceTimeCallEventHandler(params: {

@@ -201,8 +201,6 @@ describe("FaceTime runtime call sequencing", () => {
       }
     };
 
-    // Remaining time to the native deadline when the grace starts; the expected
-    // grace is min(4 s, remaining - 6 s) with a few real milliseconds of slack.
     it.each([
       ["ample time", 20_000, 4_000],
       ["less than the full grace", 8_000, 2_000],
