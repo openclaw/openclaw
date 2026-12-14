@@ -413,10 +413,10 @@ describe("secrets apply", () => {
           },
         },
       };
-      const included = (apiKey: string) =>
+      const included = (historicalKey: string) =>
         boundary === "env"
-          ? { GEMINI_API_KEY: apiKey }
-          : { env: { GEMINI_API_KEY: apiKey } };
+          ? { GEMINI_API_KEY: historicalKey }
+          : { env: { GEMINI_API_KEY: historicalKey } };
       await writeJsonFile(include, {});
       await writeConfig({
         ...root,
@@ -465,9 +465,9 @@ describe("secrets apply", () => {
         boundary === "env" ? "synthetic-old-google" : ref,
       );
       if (boundary === "skill") {
-        await expect(resolveSecretRefValue(ref, { config: restored, env: fixture.env })).resolves.toBe(
-          fixture.env.OPENAI_API_KEY,
-        );
+        await expect(
+          resolveSecretRefValue(ref, { config: restored, env: fixture.env }),
+        ).resolves.toBe(fixture.env.OPENAI_API_KEY);
       }
     },
   );
