@@ -231,21 +231,12 @@ function ensureAgentSchema(
       const requiresStorageMigration = crossesVersion(AGENT_STORAGE_SCHEMA_VERSION);
       const requiresSnapshotMigration = crossesVersion(SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION);
       const requiresTrajectoryMigration = crossesVersion(AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION);
-      const requiresJsonPredicateMigration = crossesVersion(AGENT_JSON_PREDICATE_SCHEMA_VERSION);
       const trajectorySchemaSql = requiresTrajectoryMigration
         ? withoutTrajectoryPayloadColumns(schemaSql)
         : schemaSql;
-      const optionalReferencesIndexMatch = requiresJsonPredicateMigration
-        ? /\nCREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references\b[^;]*;\n/u.exec(
-            trajectorySchemaSql,
-          )
-        : null;
-      const predicateSafeSchemaSql = optionalReferencesIndexMatch
-        ? trajectorySchemaSql.replace(optionalReferencesIndexMatch[0], "")
-        : trajectorySchemaSql;
       const storageSchemaSql = requiresSnapshotMigration
-        ? withoutSessionEntrySnapshotsSchema(predicateSafeSchemaSql)
-        : predicateSafeSchemaSql;
+        ? withoutSessionEntrySnapshotsSchema(trajectorySchemaSql)
+        : trajectorySchemaSql;
       const migrationSchemaSql = requiresStorageMigration
         ? withLegacyAgentStorageSchema(storageSchemaSql, previousVersion)
         : storageSchemaSql;
@@ -261,9 +252,6 @@ function ensureAgentSchema(
         }
         if (crossesVersion(AGENT_JSON_PREDICATE_SCHEMA_VERSION)) {
           migrateAgentJsonPredicatesInTransaction(db);
-          if (optionalReferencesIndexMatch) {
-            db.exec(optionalReferencesIndexMatch[0]);
-          }
         }
         if (
           previousVersion < AGENT_OUTBOX_SEQUENCE_SCHEMA_VERSION &&
