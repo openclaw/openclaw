@@ -548,6 +548,11 @@ your profile name. Skip `default`, `gateway`, `node` and names starting with
 If the checks stop before printing the backup path, leave the service running
 and check the unit location, profile and service name.
 
+If the move fails after the service stops, confirm the original file is
+unchanged and still in place, the backup directory is empty and no replacement
+exists. Run `systemctl --user enable --now openclaw-work.service` with your
+profile's original service name, then use the RPC check below.
+
 #### Restore the service after a failed reinstall
 
 Use these steps only if `gateway install` failed or was interrupted before
