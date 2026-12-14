@@ -79,6 +79,13 @@ import {
 
 const FORWARDED_HISTORY_MARKER = "[Forwarded message, original sender unknown]";
 
+function withForwardedMarker(entry: GroupHistoryEntry): GroupHistoryEntry {
+  if (!entry.forwarded) {
+    return entry;
+  }
+  return Object.assign({}, entry, { body: `${FORWARDED_HISTORY_MARKER}\n${entry.body}` });
+}
+
 const WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS = {
   maxConcurrency: 8,
   maxQueue: 128,
@@ -235,7 +242,7 @@ export async function processMessage(params: {
   const visibleRows = conversationKind === "group" ? eligibleRows.slice(-historyLimit) : undefined;
   const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   if (conversationKind === "group") {
-    const history = visibleGroupHistory ?? [];
+    const history = (visibleGroupHistory ?? []).map(withForwardedMarker);
     if (history.length > 0) {
       combinedBody = buildHistoryContextFromEntries({
         entries: history,
@@ -246,11 +253,7 @@ export async function processMessage(params: {
             channel: "WhatsApp",
             from: conversationId,
             timestamp: entry.timestamp,
-            body: [
-              entry.forwarded ? FORWARDED_HISTORY_MARKER : undefined,
-              entry.body,
-              formatMediaPlaceholderText(entry.media ?? []),
-            ]
+            body: [entry.body, formatMediaPlaceholderText(entry.media ?? [])]
               .filter(Boolean)
               .join("\n"),
             chatType: "group",
