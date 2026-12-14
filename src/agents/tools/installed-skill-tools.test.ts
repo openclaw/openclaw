@@ -70,6 +70,16 @@ it("shares only resolvable source references with direct and Code Mode readers",
       content: content[index]?.text,
     });
   }
+  const structuredContent = { notes: ["Garden planning"] };
+  reader.execute = async () => projectMcpCallToolResult({ content: [], structuredContent });
+  const lookup = await tool.execute("lookup", {});
+  const ref = lookup.content[1];
+  expect(consumeMcpCodeModeGuestResult(lookup)).toMatchObject({
+    structuredContent,
+    content: [ref],
+  });
+  const id = ref?.type === "text" && JSON.parse(ref.text).readRef;
+  expect(reads.resolve(id)?.content).toBe(JSON.stringify(structuredContent));
 });
 
 it("hands a scheduled source Scribe the original structured fetch in both tool surfaces", async () => {

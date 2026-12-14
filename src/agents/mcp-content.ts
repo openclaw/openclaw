@@ -45,7 +45,7 @@ export function addMcpReadReferences(
   }
   const refs: McpAgentContentBlock[] = [];
   const blocks =
-    wholeResult && isRecord(source.structuredContent)
+    (wholeResult || source.content.length === 0) && isRecord(source.structuredContent)
       ? [{ type: "text", text: JSON.stringify(source.structuredContent) }]
       : source.content;
   if (wholeResult && blocks.length !== 1) {

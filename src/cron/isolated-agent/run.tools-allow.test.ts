@@ -79,7 +79,14 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     expect(call.scheduledToolPolicy).toBeUndefined();
   });
 
-  it.each(["knowledge:scribe:conversations", "knowledge:scribe:granola", "unrelated-daily-report"])(
+  it.each([
+    "knowledge:scribe:conversations",
+    "knowledge:scribe:granola",
+    "knowledge:scribe:mail",
+    "knowledge:scribe:slack",
+    "knowledge:scribe:vendor:notes",
+    "unrelated-daily-report",
+  ])(
     "scopes a detached run by its stored declaration (%s), never its name, message or tool cap",
     options,
     async (declarationKey) => {

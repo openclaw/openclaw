@@ -493,9 +493,14 @@ Knowledge generates the manifest from verified page IDs, hashes and edit
 times for the same connection and run. Compare its hash with the CLI output
 before publishing.
 
-**Learn from Granola** keeps its Code Mode upload path. Pass the meeting
-response and the transcript joined across pages directly from the connector
-to `knowledge_attach` as two separate originals.
+When an approved connector returns only structured data, its reference
+retains the JSON representation of that result. The same size limit applies
+as for a text block.
+
+**Learn from Slack**, **Learn from Mail** and **Learn from Granola** keep
+their programmatic upload paths. Pass the prepared Slack or Mail transcript
+and manifest to `knowledge_attach`. For Granola, pass the meeting response
+and the transcript joined across pages as two separate originals.
 
 For programmatic uploads, send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
