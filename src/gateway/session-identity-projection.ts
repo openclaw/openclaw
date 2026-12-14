@@ -398,19 +398,23 @@ export function projectSessionPeople(
   return [...people.values()];
 }
 
+export function sessionProfileReferencePrefix(reference: string): RegExp | undefined {
+  return /^[0-9a-f]{8,32}$/.test(reference)
+    ? new RegExp(`^-*${reference.split("").join("-*")}`, "i")
+    : undefined;
+}
+
 export function resolveSessionListProfileReference(
   reference: string,
-  entries: readonly SessionEntryPair[],
+  entries: Iterable<SessionEntryPair>,
   identities: Map<string, SessionActorProfileIdentity | undefined>,
-  allowedProfileIds: ReadonlySet<string> | undefined,
+  allowedProfileIds: Pick<ReadonlySet<string>, "has"> | undefined,
 ): Result<string | undefined, "ambiguous"> {
   const exact = resolveSessionProfileId(reference, identities);
   if (identities.get(reference) && (!allowedProfileIds || allowedProfileIds.has(exact))) {
     return ok(exact);
   }
-  const prefix = /^[0-9a-f]{8,32}$/.test(reference)
-    ? new RegExp(`^-*${reference.split("").join("-*")}`, "i")
-    : undefined;
+  const prefix = sessionProfileReferencePrefix(reference);
   const matches = new Set<string>();
   const matchesReference = (id: string | undefined) => {
     if (id && prefix?.test(id)) {

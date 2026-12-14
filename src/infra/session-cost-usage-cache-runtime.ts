@@ -66,6 +66,7 @@ type UsageCostRefreshState = {
   fullRefreshRequested: boolean;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
+  pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;
   readingSessionFiles: Map<string, Deferred>;
@@ -783,6 +784,10 @@ async function runQueuedUsageCostRefresh(
               }
             },
             rebuildRows,
+            ...(state.pendingForkRecount ? { forkRecount: state.pendingForkRecount } : {}),
+            onForkRecount: (forks) => {
+              state.pendingForkRecount = forks;
+            },
             env: state.env,
             sessionActor: state.sessionActor,
           });
