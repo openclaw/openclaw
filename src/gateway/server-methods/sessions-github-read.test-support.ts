@@ -210,7 +210,6 @@ function createFixture(
     return personalGitHubStatus(action);
   });
   const pullRequests = { subscribe: vi.fn(), unsubscribe: vi.fn(), read: vi.fn(), stop: vi.fn() };
-  // Only these services belong to the read handler; the authorization helpers stay real.
   const context = {
     getRuntimeConfig,
     controlUiSessionPullRequests: pullRequests,

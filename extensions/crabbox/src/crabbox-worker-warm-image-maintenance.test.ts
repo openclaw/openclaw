@@ -264,7 +264,6 @@ it.each(["dispose", "authority", "operator delete"] as const)(
     let stopped = false;
     try {
       const signal = await started.promise;
-      // Allocation has its own queue and must not wait on the pending deletion.
       await expect(s.provision("during-maintenance")).resolves.toMatchObject({
         node: { deviceId: "device-1" },
       });

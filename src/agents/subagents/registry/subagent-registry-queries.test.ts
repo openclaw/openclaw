@@ -1,5 +1,3 @@
-// Subagent registry query tests cover liveness, descendant counting, requester
-// lookup, and stale-row handling for in-memory run snapshots.
 import { describe, expect, it, vi } from "vitest";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import {
@@ -19,10 +17,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const STALE_UNENDED_SUBAGENT_RUN_MS = 2 * 60 * 60 * 1_000;
 
-function makeRun(
-  runId: string,
-  overrides: Partial<SubagentRunRecordOverrides> = {},
-): SubagentRunRecord {
+function makeRun(runId: string, overrides: Partial<SubagentRunRecordOverrides>): SubagentRunRecord {
   const childSessionKey = overrides.childSessionKey ?? `agent:main:subagent:${runId}`;
   const requesterSessionKey = overrides.requesterSessionKey ?? "agent:main:main";
   return createSubagentRunRecord({
@@ -80,7 +75,6 @@ describe("subagent registry query regressions", () => {
     const expired = index.atTime(now + STALE_UNENDED_SUBAGENT_RUN_MS + 100);
     expect(expired.countActiveDescendantRuns(root)).toBe(0);
     expect(expired.nextChangeAt(root)).toBe(Infinity);
-    // A batch advances the root minimum once, rather than once per expired child.
     expect(scans.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
@@ -116,7 +110,6 @@ describe("subagent registry query regressions", () => {
     let index = buildSubagentRunReadIndexFromRuns({ runs: toRunMap(originals), now });
     let seed = 203;
     for (let step = 0; step < 100; step++) {
-      // Prime both groups before every mutation, including an empty parent.
       for (const root of roots) {
         index.listDescendantRunsForRequester(root);
       }
@@ -160,8 +153,8 @@ describe("subagent registry query regressions", () => {
             if (row.requesterSessionKey !== parent) {
               continue;
             }
-            rows.push(row);
             if (!visited.has(row.childSessionKey)) {
+              rows.push(row);
               visited.add(row.childSessionKey);
               pending.push(row.childSessionKey);
             }
@@ -422,8 +415,9 @@ describe("subagent registry query regressions", () => {
     );
     let index = buildSubagentRunReadIndexFromRuns({ runs: toRunMap(rows) });
     for (const view of [index, index.atTime(100)]) {
-      expect(descendants(view, "parent")).toEqual(["child", "sibling", "parent"]);
-      expect(view.countPendingDescendantRuns("parent")).toBe(3);
+      expect(descendants(view, "parent")).toEqual(["child", "sibling"]);
+      expect(view.countPendingDescendantRuns("parent")).toBe(2);
+      expect(view.countActiveDescendantRuns("parent")).toBe(2);
     }
     const successor = makeRun("successor", {
       ...rows[0]!,

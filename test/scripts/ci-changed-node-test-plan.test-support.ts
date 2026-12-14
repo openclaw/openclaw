@@ -84,8 +84,6 @@ export const smokeTestFiles = new Set([
   "test/qa-channel-message-tool-delivery.test.ts",
 ]);
 
-// These cases isolate changed-owner projection through the workflow's target
-// handoff. The integration file proves the complete owner + fixed-smoke plan.
 export function createChangedNodeTestShards(
   changedPaths: string[],
   options: NonNullable<Parameters<typeof createChangedNodeTestShardsWithSmoke>[1]> = {},
@@ -122,7 +120,6 @@ export function expectProjectedNodeTestResources(
   owner: CompactNodeTestShard["groups"][number],
   scratchDir: string,
 ) {
-  // Repacking may serialize a parallel owner, but cannot add concurrency or workers.
   expect(job.planConcurrency ?? 1, `${group.shard_name} plan concurrency`).toBeLessThanOrEqual(
     ownerJob.planConcurrency ?? 1,
   );
@@ -130,7 +127,6 @@ export function expectProjectedNodeTestResources(
     buildChildEnv(
       { kind: "group", name: entry.shard_name, plan: entry },
       {
-        // A wide serial CI host can admit eight workers; parallel plans admit two.
         OPENCLAW_VITEST_MAX_WORKERS: row.planConcurrency === 1 ? "8" : "2",
         ...row.env,
       },
@@ -138,7 +134,6 @@ export function expectProjectedNodeTestResources(
       0,
     );
   const projected = childEnv(job, group);
-  // Callers assert selected files separately; the include-file handoff is not a resource limit.
   const { OPENCLAW_VITEST_INCLUDE_FILE: _projectedIncludes, ...projectedResources } = projected;
   const { OPENCLAW_VITEST_INCLUDE_FILE: _ownerIncludes, ...ownerResources } = childEnv(
     ownerJob,
@@ -166,7 +161,6 @@ export function expectCanonicalGroupedConcurrency(shards: Shards, runnerBackend?
   );
   for (const { shard, group } of groups) {
     if (!group.includePatterns) {
-      // Paired isolated tooling configs retain whole processes and serial admission.
       expect(shard.planConcurrency).toBe(1);
       continue;
     }

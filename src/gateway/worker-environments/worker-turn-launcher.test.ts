@@ -436,7 +436,6 @@ describe("worker turn launcher local placement", () => {
       }
       expect(runLocal).not.toHaveBeenCalled();
 
-      // Publication can retain the old repository row after an explicit move.
       await patchSessionEntryCore(
         fx.sessionTarget,
         (entry) => ({ ...entry, repositoryWorkspaceId: undefined }),
@@ -667,7 +666,6 @@ describe("worker turn launcher local placement", () => {
         }),
     );
 
-    // The raw turn selects OpenClaw; admission must use the prepared owner's policy.
     await expect(executeTurn(provider, runId, runLocal)).rejects.toThrow(
       `Cloud worker turns require the OpenClaw runtime, not ${runtimeId}`,
     );

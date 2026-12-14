@@ -28,8 +28,6 @@ describe("session personal bootstrap in collected turns", () => {
           originatingChannel: "slack",
           originatingTo: "channel:A",
         });
-        // Pending turns may predate reassignment. Collection carries the selected
-        // source's session profile; execution refreshes it from persisted ownership.
         run.personalBootstrapEligible = true;
         run.run.bootstrapUserProfileId = index === 0 ? "previous-session-owner" : selectedProfile;
         run.run.senderId = "shared-transport";
@@ -53,7 +51,7 @@ describe("session personal bootstrap in collected turns", () => {
         traceAuthorized: false,
       });
     } finally {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       audit.close();
     }
   });

@@ -104,7 +104,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
         : null;
     }
     const nativeCommand = (child: ManagedHandoffLease, db: HandoffDatabase) => {
-      // Pending spawns still need their live root generation to publish a late PID binding.
       if (
         managedCommandCustody(child) !== "bound" ||
         !/\/\.openclaw-update-child-[a-f0-9-]{36}-command$/.test(child.key)
@@ -136,8 +135,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
           return null;
         }
         const originalChildren = descendants(db, lease);
-        // Raw commands do not poll cancellation. Their native claims survive the
-        // root fence until physical joins and complete alias retirement finish.
         if (
           originalChildren.some((entry) => {
             const child = handle(entry.install_root, entry);
@@ -188,8 +185,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
             updated_at: updatedAt,
           });
         };
-        // Change both CAS generations atomically. Even a previously admitted
-        // strict service writer can no longer commit against its old payload.
         return { lease: transition(lease), retained: retained ? transition(retained) : undefined };
       }),
     );
@@ -200,8 +195,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
       transitioned.lease,
       ...(transitioned.retained ? [transitioned.retained] : []),
     ];
-    // Never exposed by the public request. The owner invokes final release only
-    // after callback, child and command joins; both generations settle together.
     const successor = {
       ...transitioned,
       retainedOriginal: retained ? structuredClone(retained) : undefined,
@@ -238,7 +231,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
             }
             for (const generation of [...generations, ...paired]) {
               if (!deleteRow(db, generation.key, managedHandoffLeaseRow(generation))) {
-                // Roll back the paired release rather than commit half a settlement.
                 throw new Error("Original cancellation settlement changed");
               }
             }
@@ -252,9 +244,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
   return cancelUpdate;
 }
 
-/** A dead original can no longer join and release its cancellation. Explicit
- * repair settles exactly what that original fenced: the generations its process
- * transitioned, rows bound to those generations, and their descendants. */
 export function readCancelledUpdateFamily(
   db: HandoffDatabase,
   origin: ManagedHandoffLease,
@@ -271,8 +260,6 @@ export function readCancelledUpdateFamily(
     const payload = parseManagedHandoffLeasePayload(row.payload_json);
     return payload ? [{ row, payload }] : [];
   });
-  // One live process transitions the original and its retained service root
-  // together; their shared process identity is the only link between them.
   const generations = rows.flatMap(({ row, payload }) =>
     payload.version === 4 &&
     isDeepStrictEqual(payload.helper, origin.helper) &&
@@ -297,8 +284,6 @@ export function readCancelledUpdateFamily(
     }
   }
   for (const lease of family.values()) {
-    // Only update custody has process identities this repair can prove settled;
-    // an alias outside these roots belongs to custody it cannot see.
     if (
       lease.version === 3 ||
       lease.action.kind !== "update" ||
@@ -309,7 +294,6 @@ export function readCancelledUpdateFamily(
       );
     }
   }
-  // Key order matches SQLite's binary ordering, independent of the host locale.
   return [...family.values()].toSorted((left, right) =>
     left.key < right.key ? -1 : left.key > right.key ? 1 : 0,
   );

@@ -251,12 +251,16 @@ it.each([
   const onQueueSettled = vi.fn();
   const result = await inboundOutcome(operation, {
     toolAuthorityFingerprint: testCase.fingerprint,
+    currentInboundContext: { text: "draft", consumeForSubmission: () => ({ text: "edited" }) },
     onQueueSettled,
   });
   const authorized = testCase.fingerprint === "same-owner";
   expect(result.status).toBe(authorized && testCase.claimed ? "accepted" : "rejected");
   expect(onQueueSettled).toHaveBeenCalledTimes(authorized && testCase.claimed ? 1 : 0);
   expect(claim).toHaveBeenCalledTimes(authorized ? 1 : 0);
+  if (authorized) {
+    expect(claim.mock.calls[0]?.[1]?.currentInboundContext).toEqual({ text: "edited" });
+  }
   expect(queue).not.toHaveBeenCalled();
 });
 
@@ -292,7 +296,11 @@ it.each(["source", "backend"] as const)(
         operation.attachBackend({ kind: "embedded", cancel: vi.fn() });
       }
       release.resolve();
-      await expect(attempt.outcome).resolves.toMatchObject({ status: "failed" });
+      await expect(attempt.outcome).resolves.toMatchObject(
+        revoked === "source"
+          ? { status: "failed" }
+          : { status: "rejected", reason: "injection_unavailable" },
+      );
       await expect(attempt.acceptance).resolves.toBe(false);
       expect(dispatch).not.toHaveBeenCalled();
       expect(queue).not.toHaveBeenCalled();

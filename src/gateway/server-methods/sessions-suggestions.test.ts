@@ -369,7 +369,6 @@ it("keeps an uncertain dispatch claimed until retry reconciliation", () =>
     const alternate = await resolveSuggestion(id, "dismiss");
     expectFailure(alternate, /already in progress/);
 
-    // All requests have settled; expire this durable claim in its owning store.
     const expired = runOpenClawAgentWriteTransaction(
       ({ db }) =>
         executeSqliteQuerySync(
@@ -394,7 +393,6 @@ it("keeps an uncertain dispatch claimed until retry reconciliation", () =>
       },
     };
     expect(mocks.handleChatSend.mock.calls).toMatchObject([[dispatchedInput], [dispatchedInput]]);
-    // The approver sends the turn as their own; the author is display credit only.
     for (const [{ client: dispatchedClient }] of mocks.handleChatSend.mock.calls) {
       expect(dispatchedClient.internal).not.toHaveProperty("senderAttribution");
       expect(dispatchedClient.internal).not.toHaveProperty("syntheticClient");

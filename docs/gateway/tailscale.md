@@ -39,6 +39,25 @@ Status and audit output use **Tailscale exposure** for this OpenClaw Serve/Funne
 
 Open: `https://<magicdns>/` (or your configured `gateway.controlUi.basePath`)
 
+Managed Serve also claims a separate tailnet-only HTTPS port for isolated
+widgets, such as Canvas documents and MCP Apps. The port matches
+`mcp.apps.sandboxPort` (by default, the Gateway port plus one). Tailnet grants or
+ACLs must allow that HTTPS port as well as the main UI port. The sandbox route
+serves only the isolated sandbox, not the Gateway UI or API. OpenClaw releases
+the claim when the Gateway stops.
+
+If the sandbox HTTPS port is already in use, OpenClaw leaves the existing route
+alone. The main UI remains available, but widgets that need the isolated host
+show an error with a Retry button instead of loading over managed Serve. Choose
+a free sandbox port or configure a dedicated sandbox origin manually, then
+restart. If you added a manual Serve route for the sandbox port before this
+feature, remove it or keep your explicit `mcp.apps.sandboxOrigin`.
+
+An explicit `mcp.apps.sandboxOrigin` takes precedence over the automatic
+sandbox route. Setting or removing it while the Gateway runs releases or claims
+the automatic route without a restart. Local access, externally managed proxies,
+and Funnel retain their existing behavior.
+
 ### Tailnet-only (bind to Tailnet IP)
 
 Use this to have the gateway listen directly on the Tailnet IP, with no Serve/Funnel:
@@ -117,6 +136,7 @@ Scope of the bypass:
 
 - Applies to the Control UI WebSocket auth surface and read-only `GET`/`HEAD` requests for Control UI profile avatars. Other HTTP API endpoints (`/v1/*`, `/tools/invoke`, `/api/channels/*`, etc.) never use Tailscale identity-header auth. They always follow the gateway's normal HTTP auth mode.
 - For Control UI operator sessions that already carry browser device identity, a verified Tailscale identity skips the bootstrap-token/QR pairing round trip.
+- A native app that reconnects through Serve with its paired device token keeps the verified Tailscale identity, so [named operator roles](/gateway/operator-scopes) apply to that person.
 - It does not bypass device identity itself: device-less clients are still rejected, and node-role connections still go through normal pairing and auth checks.
 
 ### Externally managed Serve and Funnel

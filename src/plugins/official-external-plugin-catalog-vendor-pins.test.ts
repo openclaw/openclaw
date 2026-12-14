@@ -5,8 +5,6 @@ import {
   resolveOfficialExternalPluginInstall,
 } from "./official-external-plugin-catalog.js";
 
-// Vendor-maintained entries pin an exact published version plus its registry
-// integrity, unlike the floating @openclaw/* entries covered by the main suite.
 function expectCatalogEntry(id: string): OfficialExternalPluginCatalogEntry {
   const entry = getOfficialExternalPluginCatalogEntry(id);
   if (entry === undefined) {

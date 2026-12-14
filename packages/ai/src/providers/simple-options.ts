@@ -1,15 +1,15 @@
-import { reasoningTagTextPolicy } from "../provider-options.js";
+import { providerToolResultObserver, reasoningTagTextPolicy } from "../provider-options.js";
 import {
   PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_DEFERRED_TOOL_NAMES,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
   type ProviderStreamOptions,
 } from "../provider-types.js";
 import { modelRequestBodyState } from "../transports/model-request-body.js";
 import { responsesServiceTierObserver } from "../transports/openai-responses-contracts.js";
 import { copyProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
-// Simple provider option helpers normalize lightweight provider configuration.
 import type { Model, SimpleStreamOptions, ThinkingBudgets, ThinkingLevel } from "../types.js";
 
 type FirstEventStreamOptions = {
@@ -29,6 +29,7 @@ export function buildBaseOptions(
     [PROVIDER_MODEL_INPUT]: options?.[PROVIDER_MODEL_INPUT],
     [PROVIDER_DEFERRED_TOOL_NAMES]: options?.[PROVIDER_DEFERRED_TOOL_NAMES],
     [PROVIDER_STATE_SCOPE]: options?.[PROVIDER_STATE_SCOPE],
+    [PROVIDER_STATE_SOURCE]: options?.[PROVIDER_STATE_SOURCE],
     temperature: options?.temperature,
     ...(options?.serviceTier ? { serviceTier: options.serviceTier } : {}),
     maxTokens: options?.maxTokens,
@@ -52,6 +53,7 @@ export function buildBaseOptions(
     maxRetryDelayMs: options?.maxRetryDelayMs,
     metadata: options?.metadata,
   };
+  providerToolResultObserver.copy(options, baseOptions);
   reasoningTagTextPolicy.copy(options, baseOptions);
   responsesServiceTierObserver.copy(options, baseOptions);
   modelRequestBodyState(baseOptions, options);
@@ -83,7 +85,6 @@ export function clampReasoning(
 }
 
 export function adjustMaxTokensForThinking(
-  // Undefined means no explicit caller cap. Use the model cap and fit thinking inside it.
   baseMaxTokens: number | undefined,
   modelMaxTokens: number,
   reasoningLevel: ThinkingLevel,

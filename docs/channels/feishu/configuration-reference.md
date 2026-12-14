@@ -35,6 +35,7 @@ Full configuration: [Gateway configuration](/gateway/configuration)
 | `channels.feishu.dms`                                         | Static directory user entries keyed by user open_id                                                                                     | -                                    |
 | `channels.feishu.contextVisibility`                           | Supplemental context visibility (`all`, `allowlist`, `allowlist_quote`)                                                                 | `all`                                |
 | `channels.feishu.groupPolicy`                                 | Group policy (`open`, `allowlist`, `disabled`)                                                                                          | `allowlist`                          |
+| `channels.feishu.historyLimit`                                | Automatic [group-history context](/channels/feishu/access-control#group-history-context); account overrides supported                   | global setting, then `50`            |
 | `channels.feishu.groupAllowFrom`                              | Group allowlist                                                                                                                         | -                                    |
 | `channels.feishu.groupSenderAllowFrom`                        | Sender allowlist applied to all groups                                                                                                  | -                                    |
 | `channels.feishu.requireMention`                              | Require @mention in groups                                                                                                              | `true` (`false` when policy `open`)  |
@@ -125,7 +126,7 @@ The one-shot pin preserves an existing install that omitted both old settings;
 it requires evidence of prior operation and is not applied to a fresh install.
 
 When updating from a 2026.9.6 host with these old keys, first update OpenClaw core
-to 2026.9.8 or newer, which includes the [plugin-update migration repair](https://github.com/openclaw/openclaw/pull/160682).
+to 2026.9.8 or newer, which includes the plugin-update migration repair.
 Then explicitly update any pinned Feishu package to your chosen release. The core
 updater preserves explicit plugin version pins. The updated installer applies
 Feishu's migration before activating the replacement package; the published

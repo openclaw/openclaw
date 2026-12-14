@@ -45,6 +45,7 @@ import {
   resolveGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import {
+  assertOperatorCloudProfileDispatchAllowed,
   authorizeGatewaySessionCreation,
   authorizeCurrentOperatorRoleScopes,
   invalidateOperatorRolePolicy,
@@ -57,9 +58,24 @@ import {
   resolveOperatorRoleSelection,
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { createContext as createGatewayTestContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
+
+it("tells a shared-token writer how to request cloud dispatch administrator scope", () => {
+  const dispatch = (scope: string) =>
+    assertOperatorCloudProfileDispatchAllowed({
+      config: {},
+      client: { connId: "shared-token", connect: gatewayConnect([scope]) },
+      target: { profileId: "aws" },
+      createdActor: undefined,
+      runSetupScript: false,
+    });
+
+  expect(() => dispatch("operator.write")).toThrow(/operator\.admin.*--admin/);
+  expect(() => dispatch("operator.admin")).not.toThrow();
+});
 
 function modelRef(model: string) {
   return { provider: "fixture", model };
@@ -410,6 +426,43 @@ describe("operator role policy", () => {
       }),
   );
 
+  it.each(["admission", "invocation"] as const)(
+    "retains started work on the %s owner's fence, never its start check",
+    (owner) =>
+      inState(async () => {
+        const { client, context } = roleFixture();
+        const facts = { startCheckPasses: true, fenceHolds: true };
+        const invocation = {
+          assertCurrent: () => {
+            if (!facts.startCheckPasses) {
+              throw new Error("role changed");
+            }
+          },
+          assertFenceCurrent: () => {
+            if (!facts.fenceHolds) {
+              throw new Error("session changed");
+            }
+          },
+        };
+        using captured = await captureSource({
+          client,
+          context,
+          ...(owner === "admission" ? { invocationAuthority: invocation } : {}),
+        });
+        const { authority } =
+          owner === "admission"
+            ? captured
+            : retainGatewayOperatorInvocation(
+                { authority: captured.authority, release() {} },
+                invocation,
+              );
+        facts.startCheckPasses = false;
+        authority.retain!()();
+        facts.fenceHolds = false;
+        expect(() => authority.retain!()).toThrow("session changed");
+      }),
+  );
+
   it("keeps admitted sources on a profile merge while new captures use the surviving profile", () =>
     inState(async () => {
       const source = ensureProfileForEmail("source-role@example.test");
@@ -588,7 +641,6 @@ describe("operator role policy", () => {
         ).toMatchObject({ code: "FORBIDDEN" });
         sql.expectIdle();
 
-        // Model a committed owner deletion, including the same publication used by profile writers.
         runOpenClawStateWriteTransaction(({ db }) => {
           db.prepare("DELETE FROM user_profiles WHERE id = ?").run(profile.id);
           publishUserProfileAuthorityChange(db, profile.id);

@@ -155,7 +155,6 @@ it.each(["owner", "involving-me", "refresh"])(
           ),
         );
         handoff!({ didTimeout: false, timeRemaining: () => 10 });
-        // A later shell update must not expose the stale managed window.
         sidebar.invalidate();
         await settle();
         expect(sidebar.querySelector('[data-session-key="agent:main:mine"]')).toBe(cachedRow);

@@ -47,7 +47,6 @@ type MoveSourceCompletion = {
   expectedGeneration: number;
 };
 
-// Placement reads feed the resident session projection; do not repeat DDL/PRAGMA per row.
 const ensuredMoveSchemaHandles = new WeakMap<EngineConnection, SqliteSchemaFacts>();
 const installWorkerPlacementMoveSchema = createSqliteSchemaEnsurer(
   () =>
@@ -67,8 +66,6 @@ function ensureWorkerPlacementMoveSchema(db: EngineConnection): void {
     return;
   }
   installWorkerPlacementMoveSchema(db);
-  // Databases that created this table before the column shipped upgrade in place;
-  // the column is bare and nullable, so old readers stay compatible.
   ensureColumn(db, "worker_session_placement_moves", "target_machine_class TEXT");
   ensureColumn(db, "worker_session_placement_moves", "target_os TEXT");
   ensureColumn(db, "worker_session_placement_moves", "abandon_source INTEGER");
@@ -83,7 +80,6 @@ function ensureExistingWorkerPlacementMoveSchema(db: EngineConnection): boolean 
   if (facts && ensuredMoveSchemaHandles.get(db) === facts) {
     return true;
   }
-  // Reads stay lazy: never create the optional table from a read path.
   if (!tableExists(db, "worker_session_placement_moves")) {
     return false;
   }
@@ -140,22 +136,20 @@ function requireExactMove(
   return workerPlacementMoveFromRow(row);
 }
 
-function exactMoveValues(intent: WorkerPlacementMoveIntent) {
-  return {
-    operation_id: intent.operationId,
-    session_id: intent.sessionId,
-    source_generation: intent.source.generation,
-    source_environment_id: intent.source.environmentId,
-    source_owner_epoch: intent.source.ownerEpoch,
-    ...targetValues(intent.target),
-    abandon_source: intent.abandonSource ? 1 : null,
-  };
-}
-
 function deleteExactMove(db: EngineConnection, intent: WorkerPlacementMoveIntent): void {
   const statement = moveQuery(db)
     .deleteFrom("worker_session_placement_moves")
-    .where((eb) => eb.and(exactMoveValues(intent)));
+    .where((eb) =>
+      eb.and({
+        operation_id: intent.operationId,
+        session_id: intent.sessionId,
+        source_generation: intent.source.generation,
+        source_environment_id: intent.source.environmentId,
+        source_owner_epoch: intent.source.ownerEpoch,
+        ...targetValues(intent.target),
+        abandon_source: intent.abandonSource ? 1 : null,
+      }),
+    );
   const result = executeSqliteQuerySync(db, statement);
   if (result.numAffectedRows !== 1n) {
     throw new Error(`Session ${intent.sessionId} placement move changed before completion`);

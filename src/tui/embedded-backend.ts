@@ -169,7 +169,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
   private unsubscribeConfigWrites?: () => void;
   private sessionProjection?: Promise<SessionRowProjection>;
   private unbindSessionProjection?: () => void;
-  // Store methods await migration and the shared resident session rows.
   private ready: Promise<void> = Promise.resolve();
   private readonly sessionReader = createEmbeddedSessionReader({
     ready: () => this.ready,
@@ -182,17 +181,13 @@ export class EmbeddedTuiBackend implements TuiBackend {
     }
     setEmbeddedMode(true);
     void ensureContextWindowCacheLoaded();
-    // Suppress console output from logError/logInfo that would pollute the TUI.
-    // File logger (getLogger()) still captures everything via logger.ts:35.
     this.previousRuntimeLog = defaultRuntime.log;
     this.previousRuntimeError = defaultRuntime.error;
     defaultRuntime.log = silentRuntime.log;
     defaultRuntime.error = silentRuntime.error;
-    // Keep this synchronous so the shared event bus can isolate listener failures.
     this.unsubscribe = onAgentEvent((evt) => this.handleAgentEvent(evt));
     setEmbeddedPluginApprovalBroker(this.pluginApprovalBroker);
     setEmbeddedQuestionBroker(this.questionBroker);
-    // Local mode shares the Gateway's session-store readiness checks.
     this.sessionProjection = (async () => {
       const config = await captureRuntimeConfigAsyncReader()();
       const { runSessionStartupMigration } =
@@ -202,7 +197,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         env: process.env,
         log: embeddedSessionStartupMigrationLog,
       });
-      // Maintenance can retire auth read owners; publish only after it finishes.
       this.unsubscribeConfigWrites = registerConfigWriteListener((event) => {
         this.preparedModelRuntime.publish(event.runtimeConfig);
       });
@@ -243,8 +237,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         }
       }
     }
-    // Abort is a cancellation request, not settlement. Keep the runtime and
-    // session projection alive until every owned run finishes its cleanup.
     await Promise.allSettled([...this.runs.values()].flatMap((run) => run.promise ?? []));
     this.unbindSessionProjection?.();
     this.unbindSessionProjection = undefined;
@@ -290,8 +282,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
       sessionKey: opts.sessionKey,
       agentId,
     };
-    // Readiness awaits follow synchronous run registration, so the same owned
-    // promise determines both stop admission and the next turn's queue predecessor.
     const sessionRun = findQueuedSessionRun(this.runs, runScope);
     const stopCommand =
       !explicitFollowup && sessionRun !== undefined && isAbortRequestText(opts.message);
@@ -352,7 +342,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
             abortSignal: this.scheduler.signal,
           });
           if (steer.status === "indeterminate") {
-            // Consumed without a confirmed commit: queuing it again could duplicate it.
             throw new Error(steer.errorMessage);
           }
           if (steer.status === "accepted") {
@@ -398,8 +387,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
     const runPromise = (run.promise = this.runTurn(runId, run, opts));
 
     if (isQueueCommand) {
-      // Queue directives are control-plane mutations. Complete them before
-      // admitting another local prompt so later sends cannot overtake the new mode.
       await runPromise;
     }
 
@@ -1048,7 +1035,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         (snapshot.appendedText !== undefined || run.lastBroadcastText === undefined) &&
         !assistantLiveChatInput.replace
       ) {
-        // Materialize snapshots at presentation cadence, before the TUI parses full messages.
         run.textUpdates ??= createDraftStreamLoop<boolean>({
           throttleMs: 75,
           coalesceInFlight: true,
@@ -1095,7 +1081,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
   }
 
   private async runTurn(runId: string, run: LocalRunState, opts: ChatSendOptions) {
-    // This turn owns its state until finally; stop waits for every owned promise.
     const { controller, queuedAfter } = run;
     try {
       if (queuedAfter) {
@@ -1128,8 +1113,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         delete run.pendingQueue;
       }
       if (queuedAfter) {
-        // A turn may have queued behind another local run while a config write published a new
-        // generation. Recheck at actual model admission so it cannot use stale facts.
         await this.preparedModelRuntime.waitUntilReady();
         if (controller.signal.aborted) {
           this.emitChatTerminal(runId, run, "aborted");
@@ -1169,10 +1152,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
       const result = await agentCommandFromIngress(
         {
-          // The per-message timestamp prefix is applied at the single LLM
-          // boundary (normalizeMessagesForLlmBoundary) from each message's own
-          // timestamp, so the current turn and historical turns carry identical
-          // bytes on the wire. See: https://github.com/openclaw/openclaw/issues/3658
           message,
           sessionKey: canonicalKey,
           agentId,
@@ -1203,7 +1182,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
       if (run.terminalState !== "final") {
         const finalText = payloadText(result?.payloads);
-        // A completed response is authoritative; keep the stream only when it has no final text.
         if (finalText) {
           run.buffer = finalText;
         }
@@ -1228,4 +1206,3 @@ export class EmbeddedTuiBackend implements TuiBackend {
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

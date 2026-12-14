@@ -15,8 +15,6 @@ import type {
 } from "./attempt-llm-boundary.types.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 
-// Mirrors LEADING_TIMESTAMP_PREFIX_RE in strip-inbound-meta.ts so sender
-// projection never displaces or duplicates a cache-stable timestamp envelope.
 const LEADING_TIMESTAMP_ENVELOPE_RE = /^\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\] */;
 const CONVERSATION_INFO_LABEL = markInboundContextLabel("Conversation info:");
 
@@ -54,19 +52,15 @@ export function resolveUserTranscriptMessages(
   messages: AgentMessage[],
   contexts: readonly UserTranscriptContext[] | undefined,
   override: CurrentUserTimestampMatch | undefined,
-): Array<AgentMessage | undefined> | undefined {
+): Map<number, AgentMessage> | undefined {
   if (!contexts?.length) {
     return undefined;
   }
-  const resolved = Array.from(
-    { length: messages.length },
-    (): AgentMessage | undefined => undefined,
-  );
+  const resolved = new Map<number, AgentMessage>();
   const unusedContexts = new Set(contexts);
   const byRuntimeMessage = groupRecords(unusedContexts, (context) => context.runtimeMessage);
-  // Reserve object-identity matches before structural fallback so duplicate
-  // timestamp/text turns cannot consume a later message's exact pairing.
-  for (const [index, message] of messages.entries()) {
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!;
     if (message.role !== "user" || message.operatorMessage) {
       continue;
     }
@@ -74,11 +68,11 @@ export function resolveUserTranscriptMessages(
     if (!context) {
       continue;
     }
-    resolved[index] = context.transcriptMessage;
+    resolved.set(index, context.transcriptMessage);
     unusedContexts.delete(context);
-  }
-  if (unusedContexts.size === 0) {
-    return resolved;
+    if (unusedContexts.size === 0) {
+      return resolved;
+    }
   }
   const byTimestamp = new Map<number, UserTranscriptContext[]>();
   for (const context of unusedContexts) {
@@ -90,9 +84,10 @@ export function resolveUserTranscriptMessages(
     bucket.push(context);
     byTimestamp.set(timestamp, bucket);
   }
-  const activeUserMessageIndex = findActiveUserMessageIndex(messages);
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== "user" || message.operatorMessage || resolved[index]) {
+  const activeUserMessageIndex = override ? findActiveUserMessageIndex(messages) : -1;
+  for (let index = 0; index < messages.length && unusedContexts.size > 0; index++) {
+    const message = messages[index]!;
+    if (message.role !== "user" || message.operatorMessage || resolved.has(index)) {
       continue;
     }
     const timestamp = message.timestamp;
@@ -113,7 +108,7 @@ export function resolveUserTranscriptMessages(
     if (!context) {
       continue;
     }
-    resolved[index] = context.transcriptMessage;
+    resolved.set(index, context.transcriptMessage);
     unusedContexts.delete(context);
   }
   return resolved;
@@ -244,44 +239,36 @@ function hasInterSessionPromptPrefix(message: AgentMessage): boolean {
   );
 }
 
-export function projectPersistedSenderContext(
-  messages: AgentMessage[],
-  transcriptMessages?: readonly (AgentMessage | undefined)[],
-): AgentMessage[] {
+export function projectPersistedSenderContext(messages: AgentMessage[]): AgentMessage[] {
   let changed = false;
-  const nextMessages = messages.map((message, index) => {
-    if (message.role !== "user" || message.operatorMessage) {
-      return message;
-    }
-    const transcriptMessage = transcriptMessages?.[index] ?? message;
-    // Inter-session provenance must remain the first model-facing safety text.
-    // Its own source envelope already identifies the routed origin.
-    if (
-      hasInterSessionUserProvenance(message) ||
-      hasInterSessionUserProvenance(transcriptMessage) ||
-      hasInterSessionPromptPrefix(message) ||
-      hasInterSessionPromptPrefix(transcriptMessage)
-    ) {
-      return message;
-    }
-    // Group/channel persistence is the product boundary that opts into these
-    // existing sender fields. Project every turn, including the active one, so
-    // provider bytes stay stable when that same turn becomes historical.
-    const sender = readPersistedSender(transcriptMessage);
-    if (!sender) {
-      return message;
-    }
-    const nextMessage = prependContextToUserMessage(message, sender);
+  const nextMessages = messages.map((message) => {
+    const nextMessage = projectPersistedSenderMessage(message);
     changed ||= nextMessage !== message;
     return nextMessage;
   });
   return changed ? nextMessages : messages;
 }
 
+export function projectPersistedSenderMessage(
+  message: AgentMessage,
+  transcriptMessage = message,
+): AgentMessage {
+  if (message.role !== "user" || message.operatorMessage) {
+    return message;
+  }
+  if (
+    hasInterSessionUserProvenance(message) ||
+    hasInterSessionUserProvenance(transcriptMessage) ||
+    hasInterSessionPromptPrefix(message) ||
+    hasInterSessionPromptPrefix(transcriptMessage)
+  ) {
+    return message;
+  }
+  const sender = readPersistedSender(transcriptMessage);
+  return sender ? prependContextToUserMessage(message, sender) : message;
+}
+
 export function findActiveUserMessageIndex(messages: AgentMessage[]): number {
-  // A prompt turn may be followed by assistant tool-call scaffolding during
-  // retry reconstruction. A normal assistant reply means the latest user turn is
-  // historical, not the active prompt boundary.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.role === "user" && !message.operatorMessage) {

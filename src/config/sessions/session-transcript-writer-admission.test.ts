@@ -1,4 +1,3 @@
-// Register shared worker mocks before modules that consume them.
 // oxfmt-ignore
 import { input, nativePosts, nativeWorkers, type NativeWorker } from "./session-transcript-worker-lanes.test-support.js";
 import { expect, it } from "vitest";
@@ -84,7 +83,6 @@ it("keeps usage refresh host writes out of writer-held reader compute capacity",
     expect(hostWrites).toBe(0);
     startRead.resolve();
     await readSubmitted.promise;
-    // The old refresh permit strands this dispatch behind its own queued host write.
     const [readerWorker, read] = postedTask("origin-rows");
     readerWorker.emit("message", { status: "ok", taskId: read.taskId, value: "origin-rows" });
     await expect(writing).resolves.toBe("origin-rows");

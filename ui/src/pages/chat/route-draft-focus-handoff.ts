@@ -75,8 +75,6 @@ export class RouteDraftComposerFocus {
     if (!data.focusComposer) {
       return;
     }
-    // Draft cleanup remounts the route page; carry the one-shot focus fact
-    // to that final owner so focus does not die with this page instance.
     pendingHandoff = {
       expiresAt: Date.now() + HANDOFF_TTL_MS,
       sessionKey: data.sessionKey,
@@ -104,8 +102,6 @@ export class RouteDraftComposerFocus {
         cancel();
       }
     };
-    // A brief menu interaction can return focus to body between maintenance ticks.
-    // Once the user takes focus, this handoff must not reclaim it.
     const stopEvents = [
       listen(doc, "pointerdown", cancel, true),
       listen(doc, "keydown", cancel, true),
@@ -118,7 +114,6 @@ export class RouteDraftComposerFocus {
         cancel();
         return;
       }
-      // Route replacement remounts pane bridges; resolve their current composer for this handoff.
       const pane = chatPanesWithin(this.host).find(
         (candidate) =>
           candidate.active &&

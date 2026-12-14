@@ -13,7 +13,6 @@ import {
   isGatewayServiceManagementAllowedForUpdate,
 } from "./update-command-service-plan.js";
 
-/** Refuse impossible task control before staging or opening writable update state. */
 export function preflightWindowsUpdateTask(tag?: string, timeoutMs?: number): void {
   if (process.platform !== "win32" || !isGatewayServiceManagementAllowedForUpdate(process.env)) {
     return;

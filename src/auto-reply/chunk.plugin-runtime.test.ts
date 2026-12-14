@@ -38,8 +38,6 @@ describe("plugin newline chunk delivery", () => {
       description: "Exercises the injected text helper from a plugin entry.",
       register(api) {
         for (const chunk of api.runtime.channel.text.chunkByNewline(text, limit, options)) {
-          // This transport is intentionally bounded independently of the chunker.
-          // The long-line opt-out and indivisible-code-point cases use wider transports.
           if (chunk.length > transportLimit) {
             throw new Error(
               `Transport rejected ${chunk.length} UTF-16 units; limit ${transportLimit}`,

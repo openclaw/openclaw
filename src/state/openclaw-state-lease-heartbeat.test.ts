@@ -33,7 +33,6 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { holdStateDatabaseWriteTransaction } from "../test-utils/state-database-contention.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -199,7 +198,6 @@ describe("maintenance lease heartbeat", () => {
         }),
       ).rejects.toThrow();
       expect(entered).toBe(false);
-      // Custody still blocks cleanup: no release or protected callback may bypass it.
       expect(
         database.db
           .prepare("SELECT owner FROM state_leases WHERE scope = ? AND lease_key = ?")
@@ -207,7 +205,6 @@ describe("maintenance lease heartbeat", () => {
       ).toBeDefined();
       fs.rmSync(ownerPath);
       heartbeatWorkers.beforeCreate = undefined;
-      // Retry must release the original row, not wait for its minute-long expiry.
       await expect(
         withOpenClawStateLease({ ...leaseOptions, waitMs: 2_000 }, async (lease) => {
           lease.assertOwned();
@@ -225,7 +222,6 @@ describe("maintenance lease heartbeat", () => {
 
   it("preserves native renewal errors through worker and lease rejection", async ({ state }) => {
     const { db } = openOpenClawStateDatabase({ env: state.env });
-    // Inject only after schema validation/acquisition, and remove before release.
     heartbeatWorkers.beforeCreate = () => {
       db.exec(`CREATE TRIGGER fail_renewal BEFORE UPDATE ON state_leases
       WHEN OLD.scope = 'core:test-maintenance'
@@ -292,19 +288,28 @@ describe("maintenance lease heartbeat", () => {
   });
 
   it("renews through transient contention before expiry", async ({ state }) => {
-    const database = openOpenClawStateDatabase({ env: state.env });
+    using writer = new DatabaseSync(openOpenClawStateDatabase({ env: state.env }).path);
+    let progress: BigInt64Array;
+    heartbeatWorkers.onCreate = (_worker, { workerData }) => {
+      progress = new BigInt64Array(workerData.renewalProgress);
+    };
     await withOpenClawStateLease({ ...options(state.env), leaseMs: 1_500 }, async (lease) => {
-      const holder = holdStateDatabaseWriteTransaction(database.path, 1_200);
+      let expiry: number;
+      writer.exec("BEGIN IMMEDIATE");
       try {
-        await holder.ready;
-        await holder.joined;
-        block(400);
-        expect(() => lease.assertOwned()).not.toThrow();
-        expect(lease.signal.aborted).toBe(false);
+        expiry = Number(readLease(state.env)?.expires_at);
+        let observed = Atomics.load(progress, 0);
+        const target = observed + 2n;
+        while (observed < target || observed % 2n !== 0n) {
+          expect(Atomics.wait(progress, 0, observed, expiry - Date.now())).not.toBe("timed-out");
+          observed = Atomics.load(progress, 0);
+        }
       } finally {
-        holder.release();
-        await holder.joined;
+        writer.exec("ROLLBACK");
       }
+      await expect.poll(() => Number(readLease(state.env)?.expires_at)).toBeGreaterThan(expiry);
+      expect(() => lease.assertOwned()).not.toThrow();
+      expect(lease.signal.aborted).toBe(false);
     });
   });
 
@@ -335,8 +340,6 @@ describe("maintenance lease heartbeat", () => {
     const worker = await spawned;
     try {
       expect(worker.listenerCount("message")).toBe(1);
-      // Withhold only the owner's notification; the real worker still renews
-      // and publishes ready before our observer sees its startup message.
       worker.removeAllListeners("message");
       await Promise.race([once(worker, "message"), operation]);
       await expect(operation).resolves.toBe("maintained");
@@ -350,7 +353,7 @@ describe("maintenance lease heartbeat", () => {
   it.for(["replacement", "expiry", "deletion"] as const)(
     "does not resurrect ownership after %s",
     async (failure, { state }) => {
-      let observation: BigInt64Array | undefined;
+      let observation: BigInt64Array;
       heartbeatWorkers.onCreate = (_worker, workerOptions) => {
         observation = new BigInt64Array(workerOptions.workerData.shared);
       };
@@ -378,13 +381,14 @@ describe("maintenance lease heartbeat", () => {
             { env: state.env },
           );
           changed = readLease(state.env);
-          block(450);
-          observedStatus = Atomics.load(observation!, leaseHeartbeatState.status);
+          const deadline = performance.now() + 5_000;
+          do {
+            Atomics.wait(observation, leaseHeartbeatState.status, leaseHeartbeatState.ready, 10);
+            observedStatus = Atomics.load(observation, leaseHeartbeatState.status);
+          } while (observedStatus === leaseHeartbeatState.ready && performance.now() < deadline);
           try {
             lease.assertOwned();
-          } catch {
-            /* The owner also rejects at scope exit. */
-          }
+          } catch {}
           fact = createUpdateErrorFact("doctor", lease.signal.reason, state.env);
           after = readLease(state.env);
         }),
@@ -458,7 +462,6 @@ it("defers SQLite activation until renewal commits without PostgreSQL runtime", 
     path.resolve("src/state/openclaw-state-lease-heartbeat.worker.ts"),
   ).href;
   const loadGate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-  // Observe completion of the real activation handler without adding a production test hook.
   const driver = await state.writeText(
     "activation-worker.mts",
     `
@@ -740,8 +743,6 @@ describe.skipIf(!connection)("PostgreSQL state lease heartbeat reconnect", () =>
         await client.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
         const before = (await client.query(`SELECT * FROM ${table} ORDER BY lease_key`)).rows;
         let backend: number | undefined;
-        // Wait for the real renewal UPDATE to block, so the socket dies in flight,
-        // rather than on idle checkout (which already reconnects).
         await expect
           .poll(async () => {
             const { rows: waiting } = await observer.query<{ pid: number }>(

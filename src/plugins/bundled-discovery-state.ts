@@ -1,4 +1,3 @@
-// Bundled-discovery compatibility is machine-owned upgrade state.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import {
@@ -54,11 +53,6 @@ export function readBundledDiscoveryMode(
   return parseBundledDiscoveryMode(value);
 }
 
-// Single-slot process memo keyed by the resolved state-database path: the mode
-// is machine-owned upgrade state that only changes through doctor/restart, and
-// per-plugin activation must not open SQLite once per decision. The key keeps
-// interleaved isolated scopes (agent execution, doctor lint) from inheriting
-// another root's cached mode; the reads honor the active install-root context.
 const discoveryState = resolveGlobalSingleton<{
   memoized?: { key: string; value: BundledDiscoveryMode };
   snapshotModes: WeakMap<object, { value: BundledDiscoveryMode }>;
@@ -77,11 +71,6 @@ function resolveBundledDiscoveryMemoKey(env: NodeJS.ProcessEnv): string {
   return resolveOpenClawStateSqlitePath(scopedEnv);
 }
 
-/**
- * Callers loading a registry with an explicit env pass it so the mode comes
- * from that env's state root; omitting it reads the process root. Pinned
- * install roots win over both, matching readBundledDiscoveryMode.
- */
 export function readBundledDiscoveryModeMemoized(
   env: NodeJS.ProcessEnv = process.env,
   behavior: { artifactPreservingReadOnly?: boolean } = {},
@@ -93,7 +82,6 @@ export function readBundledDiscoveryModeMemoized(
       ? getActiveOpenClawStateDatabaseReadSnapshot(resolveBundledDiscoveryOptions(options))
       : undefined;
   if (snapshot || behavior.artifactPreservingReadOnly) {
-    // Reuse policy only for these private bytes; it must never replace the live memo.
     const prepared = snapshot && discoveryState.snapshotModes.get(snapshot);
     if (prepared) {
       return prepared.value;
@@ -123,7 +111,6 @@ export function readBundledDiscoveryModeMemoized(
   return discoveryState.memoized.value;
 }
 
-/** Prepare the same machine-owned fact for synchronous metadata derivation. */
 export async function prepareBundledDiscoveryMode(
   env: NodeJS.ProcessEnv = process.env,
   readPreparedRow?: (databasePath: string) => Promise<{ value_json: string } | undefined>,
@@ -136,7 +123,6 @@ export async function prepareBundledDiscoveryMode(
     : undefined;
   if (snapshot) {
     const existing = discoveryState.snapshotModes.get(snapshot);
-    // The read worker retains these snapshot bytes; derivation consumes its result locally.
     let value = existing?.value;
     if (!existing) {
       const row = readPreparedRow
@@ -146,8 +132,6 @@ export async function prepareBundledDiscoveryMode(
     }
     const activate = () => {
       discoveryState.snapshotModes.set(snapshot, { value });
-      // Startup adopts this operation cache after releasing its private snapshot.
-      // Private inspection must not replace an already live process fact.
       if (owner.kind === "operation") {
         owner.preparedBundledDiscoveryModes.set(key, { value: { value, generation: owner } });
       }
@@ -169,24 +153,16 @@ export async function prepareBundledDiscoveryMode(
           );
       value = parseBundledDiscoveryMode(row ? JSON.parse(row.value_json) : undefined);
     }
-    // Keep the SDK-reachable fact shape without a separate invalidation generation.
     return { value, generation: owner };
   });
   const activate = () => {
     prepared.assertCurrent();
-    // Another root may use the single-slot memo while preparation awaits its row.
-    // Reuse this operation's captured fact for the following synchronous derivation.
     discoveryState.memoized = { key, value: prepared.value.value };
   };
   activate();
   return activate;
 }
 
-/**
- * Clears the memo after a machine-state write so same-process readers observe
- * the new mode. Without this, doctor's migration could cache the pre-migration
- * absent mode and rebuild plugin indexes against stale strict-gate decisions.
- */
 export function clearBundledDiscoveryModeMemo(): void {
   discoveryState.memoized = undefined;
   discoveryState.snapshotModes = new WeakMap();

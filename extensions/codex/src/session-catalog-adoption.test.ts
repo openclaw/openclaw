@@ -362,7 +362,6 @@ it("creates one pending locked branch and reuses its source mapping", async () =
     disposition: "forked",
   });
   expect(second).toEqual({ sessionKey: first.sessionKey, disposition: "existing" });
-  // Baselines include the active turn; history import stops at the last terminal turn.
   expect(onContinued.mock.calls).toEqual([[baseline("turn-active")], [baseline("turn-active")]]);
   expect(f.createSessionEntry).toHaveBeenCalledOnce();
   expect(f.entries[0]?.entry).toMatchObject({
@@ -471,6 +470,7 @@ it("does not archive a source with an interrupted initializing branch", async ()
   await expect(f.archive()).rejects.toThrow(
     "cannot be archived while its OpenClaw branch is initializing",
   );
+  expect(f.runtime.agent.session.listSessionEntriesAsync).not.toHaveBeenCalled();
   expect(f.control.archiveThread).not.toHaveBeenCalled();
 });
 

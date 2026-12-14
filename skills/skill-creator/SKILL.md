@@ -7,6 +7,8 @@ description: "Author or review AgentSkills: create, repair, validate, or restruc
 
 ## Workflow
 
+For review or validation only, inspect the existing contract and resources, run the applicable checks in step 5, and report findings without creating a proposal or editing files.
+
 1. Establish the contract.
    - Read the existing skill and its resources, or collect concrete requests for a new skill.
    - Separate actual workflow branches from synonyms for the same branch.

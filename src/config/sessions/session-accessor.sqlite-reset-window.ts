@@ -1,4 +1,3 @@
-// Reset boundaries project a logical message window without rewriting raw cursor positions.
 import type { SessionTreeEntry } from "@openclaw/agent-core";
 import { sql } from "kysely";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
@@ -32,6 +31,7 @@ import {
   selectMessageMetadata,
   type MessageRangeSelection,
   parseActiveTranscriptMessageRow,
+  selectBoundedMessagePayload,
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -78,11 +78,6 @@ type ResetMessageWindowCacheEntry = {
   | { controls: readonly UnindexedTranscriptNavigation[] }
 );
 
-// History readers span compactions (their window closes only at a reset). The preflight
-// fuse must measure the transcript the model will actually see, which a compaction rewrites
-// too; measuring it on the history scope keeps the fuse latched after the first compaction.
-// Reset-window cursors close only at a reset, like history, but keep every retained message
-// role, like context, so context engines receive retained tool calls with their results.
 type BoundaryWindowScope = "history" | "context" | "reset";
 
 function isWindowBoundary(eventType: unknown, scope: BoundaryWindowScope): boolean {
@@ -102,7 +97,6 @@ function cacheResetMessageWindow(key: string, entry: ResetMessageWindowCacheEntr
   const { database } = entry;
   if (!resetMessageWindowOwners.has(database)) {
     registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => {
-      // Path-keyed windows must not retain closed handles or replaced database contents.
       for (const [cachedKey, cached] of resetMessageWindowCache) {
         if (cached.database === database) {
           resetMessageWindowCache.delete(cachedKey);
@@ -116,7 +110,6 @@ function cacheResetMessageWindow(key: string, entry: ResetMessageWindowCacheEntr
   pruneMapToMaxSize(resetMessageWindowCache, MAX_RESET_MESSAGE_WINDOW_CACHE);
 }
 
-/** Imported controls keep raw identity; resolve their active positions in each read snapshot. */
 export function readUnindexedHistoryControls(
   projection: CurrentTranscriptProjection,
   beforeRawSeq?: number,
@@ -259,7 +252,6 @@ function readLatestActiveBoundaryMetadataByType(
     : indexed;
 }
 
-/** Reads the latest active-path reset row without resolving its retained tail. */
 export function readLatestActiveResetBoundary(
   projection: CurrentTranscriptProjection,
   beforeRawSeq?: number,
@@ -367,12 +359,9 @@ function findLatestResetMessageWindow(
         selectActiveTranscriptEventRows(projection.database)
           .select([
             "active.message_position",
-            // Compaction keeps the entire tail and needs no tool-pairing metadata.
             (includesBoundary
               ? transcriptEventResetNavigationSql(projection.database.db, "event")
-              : // Preserve JS-readable overdepth rows for reset tool-pairing validation.
-                /* kysely-allow-raw: guarded model-navigation projection. */
-                sql<string>`CASE WHEN ${jsonValid(projection.database.db, transcriptEventNavigationSql(projection.database.db, "event"))}
+              : /* kysely-allow-raw: guarded model-navigation projection. */ sql<string>`CASE WHEN ${jsonValid(projection.database.db, transcriptEventNavigationSql(projection.database.db, "event"))}
                   THEN ${transcriptEventModelNavigationSql(projection.database.db, "event")}
                   ELSE ${transcriptEventNavigationSql(projection.database.db, "event")} END`
             ).as("event_json"),
@@ -400,7 +389,6 @@ function findLatestResetMessageWindow(
           continue;
         }
       }
-      // A compaction keeps its whole tail; a reset replays only the paired subset.
       let keptRows = candidates;
       if (latestBoundary.event_type === "reset") {
         const keptEntries = new Set(selectResetKeptEntries(candidates.map((row) => row.event)));
@@ -408,8 +396,6 @@ function findLatestResetMessageWindow(
       }
       contextPrefixEventCount += keptRows.length;
       contextPrefixSizeBytes += keptRows.reduce((total, row) => total + row.serialized_bytes, 0);
-      // History presentation exposes user/assistant rows, while fresh-thread context
-      // also retains paired tool results. The fuse stats above must cover that context.
       for (const row of keptRows) {
         if (row.message_position === null || row.event.type !== "message") {
           continue;
@@ -438,7 +424,6 @@ export function resolveTranscriptBoundaryWindow(
   scope: BoundaryWindowScope = "history",
   beforeRawSeq?: number,
 ): ResetMessageWindow | null {
-  // Current-turn bounds and uncommitted writes need their own window.
   if (beforeRawSeq !== undefined || hasUncommittedSqliteWrites(projection.database.db)) {
     return findLatestResetMessageWindow(projection, scope, beforeRawSeq);
   }
@@ -497,7 +482,6 @@ function selectVisibleMessageRanges(
   const boundedStart = Math.min(Math.max(0, start), visible.total);
   const boundedEnd = Math.min(Math.max(boundedStart, endExclusive), visible.total);
   const keptEnd = Math.min(boundedEnd, visible.kept.length);
-  // Byte-capped tails must reach their early exit without expanding every retained ID in SQLite.
   for (let offset = boundedStart; offset < keptEnd; offset += 500) {
     const positions = visible.kept.slice(offset, Math.min(offset + 500, keptEnd));
     const ordinals = new Map(positions.map((position, index) => [position, offset + index]));
@@ -522,29 +506,40 @@ export function readVisibleMessageRange(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  standInAboveBytes?: number,
 ): SessionTranscriptMessageEvent[] {
-  return Array.from(iterateVisibleMessageRange(projection, start, endExclusive));
+  return Array.from(iterateVisibleMessageRange(projection, start, endExclusive, standInAboveBytes));
 }
 
 export function* iterateVisibleMessageRange(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  standInAboveBytes?: number,
 ): IterableIterator<SessionTranscriptMessageEvent> {
   for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
     const rows =
-      "positions" in range
+      standInAboveBytes !== undefined
         ? iterateSqliteQuerySync(
             projection.database.db,
-            selectMessagePayload(
+            selectBoundedMessagePayload(
+              projection.database,
               selectMessageRows(projection.database, projection.resolved.sessionId, range),
+              standInAboveBytes,
             ),
           )
-        : getMessageRangeReaders(projection.database).messages({
-            sessionId: projection.resolved.sessionId,
-            start: range.start,
-            endExclusive: range.endExclusive,
-          });
+        : "positions" in range
+          ? iterateSqliteQuerySync(
+              projection.database.db,
+              selectMessagePayload(
+                selectMessageRows(projection.database, projection.resolved.sessionId, range),
+              ),
+            )
+          : getMessageRangeReaders(projection.database).messages({
+              sessionId: projection.resolved.sessionId,
+              start: range.start,
+              endExclusive: range.endExclusive,
+            });
     for (const row of rows) {
       yield parseActiveTranscriptMessageRow(row, projection);
     }
@@ -573,7 +568,6 @@ export function hasUnindexedVisibleMessages(
   );
 }
 
-/** Classify oversized messages from navigation metadata without decoding their payloads. */
 export function hasOversizedVisibleMessages(
   projection: CurrentTranscriptProjection,
   start: number,
@@ -597,7 +591,6 @@ export function hasOversizedVisibleMessages(
   });
 }
 
-/** Byte-bounded tails can stop sizing at their first excluded predecessor. */
 export function* iterateVisibleMessageMetadata(
   projection: CurrentTranscriptProjection,
   start: number,
@@ -633,14 +626,12 @@ export function* iterateVisibleMessageMetadata(
         event_seq: row.event_seq,
         message_position: row.message_position,
         serialized_bytes: row.serialized_bytes,
-        // Position-based mapping preserves logical holes if a joined row is absent.
         logicalPosition: range.logicalPosition(row.message_position),
       };
     }
   }
 }
 
-/** Reads logical transcript bytes, reusing cached retained-tail facts after resets. */
 export function readVisibleTranscriptStats(
   projection: CurrentTranscriptProjection,
 ): SessionTranscriptContextStats {
@@ -664,12 +655,10 @@ export function readVisibleTranscriptStats(
   ) {
     return stats.value;
   }
-  // Metadata-only rewrites retain generation and positions but can change retained-prefix bytes.
   const window = findLatestResetMessageWindow(projection, "context");
   const metadata = selectActiveTranscriptMetadataRows(projection.database)
     .where("active.session_id", "=", projection.resolved.sessionId)
     .where("active.context_eligible", "=", 1)
-    // Same charge as transcriptEventChargesContextBytes: custom state entries are not charged.
     .where((eb) =>
       eb.not(
         eb.exists(

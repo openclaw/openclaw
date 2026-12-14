@@ -20,8 +20,6 @@ import {
 } from "./managed-gateway-bindings.js";
 import { readGatewayServiceState, resolveGatewayService } from "./service.js";
 
-// Native command observations are controlled; discovery, plist decoding,
-// binding selection, physical layout and publication admission are real.
 afterEach(() => vi.restoreAllMocks());
 
 it.each([
@@ -313,10 +311,10 @@ it.each([
         await expect(admission).rejects.toMatchObject({ reason: "runtime-artifact-publication" });
         if (customLabel || scenario.loaded === "system" || sourceMismatch) {
           await expect(admission).rejects.toMatchObject({
-            message: expect.stringContaining(observedPlist),
-          });
-          await expect(admission).rejects.toMatchObject({
-            message: expect.stringContaining(`${domain}/${label}`),
+            message: expect.stringContaining(
+              `"${customLabel || wrapped ? label : "shared-proof"}"`,
+            ),
+            nextAction: expect.stringMatching(/Stop.*retry.*start/),
           });
         }
       } else {

@@ -37,13 +37,11 @@ type ProviderIdentitySource = {
   providerPlugins: ReadonlyMap<string, readonly string[]>;
 };
 
-/** Everything a provider's rows depend on that a user action can remove: config, auth, plugins. */
 function providerIdentity(source: ProviderIdentitySource, provider: string): unknown {
   const { config, authStore } = source;
   const pluginIds = source.providerPlugins.get(provider) ?? [];
   const forProvider = <T>(entries: Record<string, T> | undefined) =>
     Object.entries(entries ?? {}).filter(([id]) => normalizeProviderId(id) === provider);
-  // A ref without a provider prefix may resolve to any provider.
   const namesProvider = (ref: string) =>
     !ref.includes("/") || normalizeProviderId(ref.slice(0, ref.indexOf("/"))) === provider;
   const modelSettings = (models: Record<string, unknown> | undefined) =>
@@ -51,7 +49,6 @@ function providerIdentity(source: ProviderIdentitySource, provider: string): unk
   const { providers: _providers, ...models } = config.models ?? {};
   return {
     models,
-    // Config env may hold any provider's key; an edit hides every provider until republication.
     env: config.env,
     provider: forProvider(config.models?.providers),
     authProfiles: Object.entries(config.auth?.profiles ?? {}).filter(
@@ -62,7 +59,6 @@ function providerIdentity(source: ProviderIdentitySource, provider: string): unk
       ([, profile]) => normalizeProviderId(profile.provider) === provider,
     ),
     credentialOrder: forProvider(authStore.order),
-    // Primary, fallback, and utility references share the visibility owner.
     configuredRefs: resolveAdditionalConfiguredModelRefs({
       cfg: config,
       agentId: source.agentId,
@@ -71,7 +67,6 @@ function providerIdentity(source: ProviderIdentitySource, provider: string): unk
       modelSettings(config.agents?.defaults?.models),
       modelSettings(config.agents?.entries?.[source.agentId]?.models),
     ],
-    // Selection policy may name any provider's models, including by pattern.
     modelPolicy: [
       config.agents?.defaults?.modelPolicy,
       config.agents?.entries?.[source.agentId]?.modelPolicy,
@@ -87,11 +82,6 @@ function providerIdentity(source: ProviderIdentitySource, provider: string): unk
   };
 }
 
-/**
- * Serves a published list while its owner rebuilds. A provider whose config, credentials,
- * visibility or plugin changed since publication is removed now and returns with the new
- * catalog; unchanged providers keep their rows.
- */
 export function retainPublishedModelsList(
   published: ModelsListResult,
   previous: ProviderIdentitySource,
@@ -124,7 +114,6 @@ export function retainPublishedModelsList(
   };
 }
 
-/** Model-list variants are derived facts of the existing chat metadata generation. */
 export function createChatMetadataModelList(params: {
   facts: PreparedGenerationFacts;
   context: GatewayModelCatalogContext;
@@ -196,7 +185,6 @@ export function createChatMetadataModelList(params: {
         ) {
           return undefined;
         }
-        // Retain selection facts, never the saved row, request authority, or private account.
         return prepare(
           {
             ...shared,
@@ -225,12 +213,10 @@ export function createChatMetadataModelList(params: {
           captureOpenClawStateReadContext().admission,
           requesterProfileId,
         );
-        // Personal-account links are read under the requesting human's authority.
         const links = await listUserProfileAuthLinksAsync(requesterProfileId);
         if (!authority()) {
           return { isCurrent: () => false, read: () => ({ models: [] }) };
         }
-        // Private account credentials and discovery stay within the requesting human's authority.
         if (links.length > 0) {
           return undefined;
         }

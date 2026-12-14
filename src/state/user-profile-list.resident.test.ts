@@ -164,7 +164,6 @@ describe("resident profile display and reference catalog", () => {
         .db.prepare("SELECT display_name FROM user_profiles WHERE id = ?")
         .get(profile.id),
     ).toEqual({ display_name: null });
-    // Earlier versions saved the complete authentication subject as the default name.
     setDisplayName(profile.id, subject, options);
     const catalog = await prepareCatalog(options);
     const bindings = options.bindings(profile.id);
@@ -663,7 +662,6 @@ describe("resident profile display and reference catalog", () => {
     expect(fs.existsSync(other.path)).toBe(false);
     catalog.release();
     closeOpenClawStateDatabaseByPath(options.path);
-    // Fixture-only external change while closed; no external-process polling contract.
     openOpenClawStateDatabase(options)
       .db.prepare("DELETE FROM user_profiles WHERE id = ?")
       .run(source.id);

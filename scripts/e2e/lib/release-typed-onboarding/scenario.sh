@@ -93,8 +93,8 @@ drive_typed_onboarding() {
   send $'ollama\r' 0.4
 }
 
-# Packages with optional memory embedding setup (#163693) ask before the web
-# search picker; older packages go straight to the picker. Accept the default No.
+
+
 skip_optional_memory_setup() {
   local timeout_s="${1:-60}"
   local start_s
@@ -145,7 +145,7 @@ echo "Interactive typed onboarding completed."
 
 node scripts/e2e/lib/release-scenarios/assertions.mjs assert-session-memory-hook-enabled
 
-# Explicit older packages keep automatic setup; successful help establishes consent support.
+
 plugin_install_help="$(openclaw plugins install --help)"
 fixture_consent="$(printf '%s' "$plugin_install_help" | node scripts/e2e/lib/package-compat.mjs fixture-consent)"
 if [ -n "$fixture_consent" ]; then

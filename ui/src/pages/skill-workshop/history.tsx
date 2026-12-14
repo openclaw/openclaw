@@ -1,12 +1,11 @@
 import type { SkillWorkshopChange } from "@openclaw/gateway-protocol";
 import { createMemo, createSignal, createUniqueId, Errored, For, Loading, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
-import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
 import { SettingsEmpty } from "../../components/solid/settings-ui.tsx";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { undoMutationFor } from "./api.ts";
-import { Diff, LoadState, splitFrontmatter } from "./diff.tsx";
+import { LoadState, VersionContent } from "./diff.tsx";
 import {
   MutationButton,
   WorkshopChangeText,
@@ -36,7 +35,6 @@ export function VersionLink(props: {
   );
 }
 
-/** A history row opens the same comparison Compare loads, in place under the row. */
 function VersionToggle(props: {
   name: string;
   versionId: string;
@@ -74,24 +72,9 @@ function VersionPreview(props: { reads: WorkshopReads; versionId: string }) {
       <Errored fallback={(error) => <LoadState error={error()} />}>
         <Show when={props.reads.viewer()?.target.versionId === props.versionId}>
           <Show when={props.reads.viewer()}>
-            {(viewer) =>
-              viewer().current !== undefined ? (
-                <Diff
-                  before={viewer().result.content}
-                  after={viewer().current!}
-                  beforeLabel={t("skillWorkshop.viewer.diffVersion")}
-                  afterLabel={t("skillWorkshop.viewer.diffCurrent")}
-                />
-              ) : (
-                <div class="sw-well">
-                  <MarkdownHtml
-                    class="sw-markdown chat-text"
-                    markdown={splitFrontmatter(viewer().result.content).body}
-                    options={{ mode: "document" }}
-                  />
-                </div>
-              )
-            }
+            {(viewer) => (
+              <VersionContent content={viewer().result.content} current={viewer().current} />
+            )}
           </Show>
         </Show>
       </Errored>
@@ -118,7 +101,6 @@ export function History(props: { view: WorkshopView; reads: WorkshopReads }) {
     return versions().filter((version) => !listed.has(version.id));
   });
   const live = () => snapshot().list.skills.some((skill) => skill.name === name());
-  // One row at a time shows its comparison: the row the viewer holds a version for.
   const [openRow, setOpenRow] = createSignal<string | null>(null);
   const isOpen = (key: string, versionId: string) =>
     openRow() === `${name()}:${key}` && props.view().viewer?.target.versionId === versionId;

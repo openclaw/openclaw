@@ -14,7 +14,6 @@ export type TextIndexDefinition = {
   alias?: string;
   matchField?: string;
   hiddenRank?: boolean;
-  /** PostgreSQL indexes the owner's source/active projection, never immutable history. */
   postgres?: { identity: string; mode?: "trigram" };
 };
 /** @experimental Index identity bound to one admitted store. */
@@ -26,7 +25,6 @@ export interface FullTextCapability {
   rank(
     index: TextIndex,
     query?: TextQuery,
-    /** PostgreSQL defaults to cover density and document-length normalization (2). */
     options?: {
       postgres?: { normalization?: 0 | 2; rank?: "frequency" | "cover-density" };
     },
@@ -41,8 +39,13 @@ export interface FullTextCapability {
     maxTokens: number,
     query?: TextQuery,
     maxChars?: number,
-    /** Optional SQLite FTS5 markers for locating a match in the unmarked excerpt. */
-    sqliteMatchMarkers?: { start: string; end: string },
+    sqliteMatchMarkers?: { start: string; end: string; omission?: string },
+  ): RawBuilder<string>;
+  postgresLocatedSnippet?(
+    index: TextIndex,
+    excerpt: RawBuilder<string>,
+    lineQuery: TextQuery,
+    maxLines: number,
   ): RawBuilder<string>;
   identity(index: TextIndex): RawBuilder<number>;
   allocatedIdentity(index: TextIndex): RawBuilder<number>;

@@ -22,12 +22,19 @@ public enum GatewayNodeSessionRequestError: Error, Sendable {
     case routeChangedBeforeDispatch
 }
 
+/// A live socket was lost with an RPC pending. The server may have accepted it.
+public struct GatewayRequestSocketLost: LocalizedError, Sendable {
+    public let errorDescription: String? = "Gateway connection lost before the response arrived."
+}
+
 public enum GatewayConnectAuthDetailCode: String, Sendable {
     case authRequired = "AUTH_REQUIRED"
     case authUnauthorized = "AUTH_UNAUTHORIZED"
     case authTokenMismatch = "AUTH_TOKEN_MISMATCH"
     case authBootstrapTokenInvalid = "AUTH_BOOTSTRAP_TOKEN_INVALID"
     case authDeviceTokenMismatch = "AUTH_DEVICE_TOKEN_MISMATCH"
+    case authDeviceTokenStale = "AUTH_DEVICE_TOKEN_STALE"
+    case authDeviceTokenLegacy = "AUTH_DEVICE_TOKEN_LEGACY"
     case authScopeMismatch = "AUTH_SCOPE_MISMATCH"
     case authTokenMissing = "AUTH_TOKEN_MISSING"
     case authTokenNotConfigured = "AUTH_TOKEN_NOT_CONFIGURED"
@@ -163,6 +170,8 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
              .authPasswordNotConfigured,
              .authRateLimited,
              .authScopeMismatch,
+             .authDeviceTokenStale,
+             .authDeviceTokenLegacy,
              .authVerifiedUserRequired,
              .pairingRequired,
              .protocolMismatch,

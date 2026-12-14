@@ -1,12 +1,8 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 
-/**
- * Group access policy selected during channel setup.
- */
 export type ChannelAccessPolicy = "allowlist" | "open" | "disabled";
 
-/** Prompts for group access and, when needed, its allowlist entries. */
 export async function promptChannelAccessConfig(params: {
   prompter: WizardPrompter;
   label: string;
@@ -44,8 +40,6 @@ export async function promptChannelAccessConfig(params: {
     initialValue: params.currentPolicy ?? "allowlist",
   });
   if (policy !== "allowlist" || params.skipAllowlistEntries) {
-    // Open/disabled policies do not carry allowlist entries, so clear entries
-    // at the prompt boundary before callers write config.
     return { policy, entries: [] };
   }
   const initialValue =

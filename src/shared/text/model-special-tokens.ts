@@ -1,4 +1,3 @@
-// Model special token helpers strip model control tokens outside code regions.
 import { findCodeOwnership } from "./code-regions.js";
 import {
   projectModelSpecialTokens as projectTokens,
@@ -6,17 +5,12 @@ import {
 } from "./model-special-token-transform.js";
 import type { TextFilter, TextProjection } from "./text-projection.js";
 
-// Match both ASCII pipe <|...|> and full-width pipe <｜...｜> (U+FF5C) variants.
-// Control tokens never contain whitespace; prose operators like `<|` ... `|>` do.
-// A delta can split the two-character opener, so activation carries one trailing character.
 const TOKEN_START_RE = /<[|｜]/;
 
 function findLastPipe(text: string, fromIndex: number): number {
   return Math.max(text.lastIndexOf("|", fromIndex), text.lastIndexOf("｜", fromIndex));
 }
 
-// A trailing `<`, `<|body`, or `<|body|` can still become a token when the stream continues.
-// The body may itself contain `<`, so the opener is found from its pipes, not the last `<`.
 function endsWithIncompleteTokenPrefix(text: string): boolean {
   if (text.endsWith("<")) {
     return true;
@@ -54,7 +48,6 @@ function endsWithCompleteToken(text: string): boolean {
   );
 }
 
-// A token followed by half of a surrogate pair still has an undecided separator.
 function endsWithTokenBeforeIncompleteSurrogate(text: string): boolean {
   return /[\uD800-\uDBFF]$/u.test(text) && endsWithCompleteToken(text.slice(0, -1));
 }
@@ -63,24 +56,14 @@ function projectModelSpecialTokens(text: string) {
   return projectTokens(text, (source) => findCodeOwnership(source, { includeText: true }));
 }
 
-/**
- * Streams the same stripping without re-parsing the settled prefix after a leak. Once a
- * token has appeared, deltas that cannot start or complete one append directly; the
- * canonical transform only runs for an unstable tail, a token-ending separator, a backtick
- * delta, a fence-capable tilde run that can change whether an earlier token is code-owned,
- * or Markdown ownership is unsettled according to the canonical parser.
- */
 function createModelSpecialTokenProjector(): (input: TextProjection) => TextProjection {
   let inputLength = 0;
   let output = "";
   let active = false;
   let activationTail = "";
   let pendingPrefix = false;
-  // A removed token at the end decides its separator only once the next character is complete.
   let separatorPending = false;
-  // Only a 3+ tilde run can open or close a fence, so a split run carries two characters.
   let tildeCarry = "";
-  // The canonical parser owns all pending Markdown corrections.
   let codeOwnershipPending = false;
   let hasRetainedInlineCode = false;
 
@@ -110,7 +93,6 @@ function createModelSpecialTokenProjector(): (input: TextProjection) => TextProj
     }
     const appended = input.delta;
     if (input.text.length !== inputLength + appended.length) {
-      // A prepared snapshot replaced the source instead of extending it.
       return projectFull(input.text, appended);
     }
     if (!active) {
@@ -122,7 +104,6 @@ function createModelSpecialTokenProjector(): (input: TextProjection) => TextProj
         output = input.text;
         return input;
       }
-      // The opener can start in retained text, so the canonical transform owns this delta.
       return projectFull(input.text, appended);
     }
     const changesCodeOwnership =
@@ -145,7 +126,6 @@ function createModelSpecialTokenProjector(): (input: TextProjection) => TextProj
   };
 }
 
-/** Delivery filter: batch parity through `transform`, bounded work through `create`. */
 export const modelSpecialTokensTextFilter: TextFilter = {
   transform: stripModelSpecialTokens,
   create: createModelSpecialTokenProjector,

@@ -171,7 +171,6 @@ it.concurrent.for([
 it.for([
   { leak: false, exitCode: 0, status: 0, signal: null, terminated: false },
   { leak: true, exitCode: 0, status: null, signal: "SIGTERM", terminated: true },
-  // A non-zero status can be a supervisor's restart instruction, so it is only reported.
   { leak: true, exitCode: 7, status: 7, signal: null, terminated: false },
   { leak: true, exitCode: 7, status: null, signal: "SIGTERM", terminated: true, oneShot: true },
 ])(
@@ -231,7 +230,6 @@ it.for([
     expect(result.signal, diagnostics).toBe(signal);
     expect(result.status, diagnostics).toBe(status);
     if (leak) {
-      // Resource names are runtime diagnostics; Bun reports fewer handle types than Node.
       expect(result.stderr, diagnostics).toContain(
         "command settled but the process is still alive after 200ms; active resources:",
       );
