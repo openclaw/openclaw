@@ -157,12 +157,17 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot).catch(
-      (error: unknown) => {
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
+      .then((plan) => {
+        if (plan.job) {
+          opts?.validateJob?.(plan.job);
+        }
+        return plan;
+      })
+      .catch((error: unknown) => {
         opts?.onPlanRejected?.();
         throw error;
-      },
-    );
+      });
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }

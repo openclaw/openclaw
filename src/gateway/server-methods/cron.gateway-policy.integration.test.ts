@@ -40,6 +40,7 @@ import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -519,6 +520,80 @@ describe("Gateway automation policy", () => {
           bindCronManagementGrant(identity.operationalRunInstance.runId, config) !== undefined,
         ).toBe(managementAllowed);
       });
+    },
+  );
+});
+
+it("refuses enabled host command creation for a sandbox-required role without saving a job", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = rolePolicyConfig();
+      expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
+      setRuntimeConfigSnapshot(cfg);
+      const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
+      const { cron, context, readJobs } = fixture;
+      try {
+        for (const role of ["write", "view"] as const) {
+          const profileId = expectDefined(
+            roleClient(role, `command-create-${role}`).authenticatedUserProfile,
+            "command creator",
+          ).profileId;
+          const { client } = await recoveryFixture(state.stateDir, profileId, {
+            config: cfg,
+            context,
+            tokenlessDevice: true,
+            scopes: ["operator.read", "operator.write"],
+          });
+          using device = {
+            ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
+            [Symbol.dispose]() {
+              this.release();
+            },
+          };
+          for (const enabled of [true, undefined, false]) {
+            const before = await readJobs();
+            const input: Record<string, unknown> = {
+              ...commandJob,
+              enabled,
+              ...(enabled === false ? { declarationKey: `paused-command-${role}` } : {}),
+            };
+            if (enabled === undefined) {
+              delete input.enabled;
+            }
+            const creation = dispatchGatewayRequestInProcess("cron.add", input, {
+              client,
+              context,
+              hasCurrentClientAuthority: device.isCurrent,
+            });
+            if (role === "write" && enabled !== false) {
+              await expect(creation).rejects.toMatchObject({
+                code: "INVALID_REQUEST",
+                message: expect.stringContaining("your role requires a sandbox"),
+                details: { mutationAccepted: false },
+              });
+              expect(await readJobs()).toEqual(before);
+            } else {
+              await expect(creation).resolves.toMatchObject({ enabled: enabled !== false });
+              if (enabled === false) {
+                delete input.enabled;
+                await expect(
+                  dispatchGatewayRequestInProcess("cron.add", input, {
+                    client,
+                    context,
+                    hasCurrentClientAuthority: device.isCurrent,
+                  }),
+                ).resolves.toMatchObject({ enabled: false, created: false });
+              }
+              expect((await readJobs()).jobs).toHaveLength(before.jobs.length + 1);
+            }
+          }
+        }
+        expect(fixture.commandRunner).not.toHaveBeenCalled();
+      } finally {
+        cron.stop();
+        await fixture.scheduler.stop();
+      }
     },
   );
 });

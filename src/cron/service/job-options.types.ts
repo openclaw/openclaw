@@ -23,6 +23,7 @@ export type CronAddOptions = {
   matchesExisting?: (job: CronJob) => boolean;
   keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };
   enabledExplicit?: boolean;
+  validateJob?: (job: CronStoredJob) => void;
   onPlanRejected?: () => void;
   systemOwned?: boolean;
   createdActor?: SessionCreatedActor;
