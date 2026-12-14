@@ -75,21 +75,11 @@ export function canApplySessionListSnapshot(
     !parsed ||
     options.archivedFilter === "snoozed" ||
     !isPrimarySessionListQuery({
-      ...options,
-      archivedFilter: "active",
-      excludeSubagents: false,
-      excludeSubagentKeys: false,
-      includeDerivedTitles: true,
-      includeLastMessage: true,
-      includeGlobal: true,
-      includeUnknown: true,
-      hasBoard: undefined,
-      boardFace: undefined,
-      spawnedBy: undefined,
-      subagentView: undefined,
-      includeOwnerSessionCounts: false,
-      involvingMe: false,
-      ownerId: undefined,
+      backgroundOnly: options.backgroundOnly,
+      activeMinutes: options.activeMinutes,
+      group: options.group,
+      search: options.search,
+      excludeDock: options.excludeDock,
       excludeCron: countsOnly ? false : options.excludeCron,
       excludeSystem: countsOnly ? false : options.excludeSystem,
     })
