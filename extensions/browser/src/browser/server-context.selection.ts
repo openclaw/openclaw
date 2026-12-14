@@ -248,15 +248,28 @@ export function createProfileSelectionOps({
         claimInFlightTargetId(runtime, inFlightSelectionToken, opened.targetId, sessionKey);
         const trackImplicitOpenedTab = getBrowserRequestScope()?.trackImplicitOpenedTab;
         if (trackImplicitOpenedTab && sessionKey) {
-          await trackImplicitOpenedTab(
-            { ...opened, resolvedProfile: profile.name },
-            async (openedTargetId) => {
-              await closeTab(openedTargetId, {
-                timeoutMs: options?.timeoutMs,
-                exactTargetId: true,
-              });
-            },
-          );
+          let closeConfirmed = false;
+          try {
+            await trackImplicitOpenedTab(
+              { ...opened, resolvedProfile: profile.name },
+              async (openedTargetId) => {
+                await closeTab(openedTargetId, {
+                  timeoutMs: options?.timeoutMs,
+                  exactTargetId: true,
+                });
+                closeConfirmed = true;
+              },
+            );
+          } catch (registrationError) {
+            if (!closeConfirmed) {
+              claimInFlightTargetId(
+                runtime,
+                Symbol("unconfirmedFailedImplicitTarget"),
+                opened.targetId,
+              );
+            }
+            throw registrationError;
+          }
         }
         return opened;
       };

@@ -887,7 +887,7 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     return { tabOps, selectionOps };
   }
 
-  it("keeps a failed raw CDP target reserved when /json/close succeeds but the target stays listed", async () => {
+  it("settles a non-cancelled failed raw CDP target before /json/new fallback and keeps it reserved", async () => {
     const cdpTargets = [
       {
         id: "EXISTING_UNOWNED",
@@ -908,9 +908,18 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
         closeCalls += 1;
         return new Response("Target is closing", { status: 200 });
       }
+      if (url.includes("/json/new")) {
+        const fallback = {
+          id: "FALLBACK_HTTP_CDP",
+          title: "",
+          url: "http://127.0.0.2/allowed",
+          type: "page",
+        };
+        cdpTargets.unshift({ ...fallback, webSocketDebuggerUrl: "" });
+        return new Response(JSON.stringify(fallback), { status: 200 });
+      }
       return new Response("{}", { status: 404 });
     }) as typeof globalThis.fetch;
-    const controller = new AbortController();
     vi.spyOn(cdpModule, "createTargetViaCdp").mockImplementation(async (opts) => {
       cdpTargets.unshift({
         id: "FAILED_RAW_CDP",
@@ -920,23 +929,92 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
         webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/FAILED_RAW_CDP",
       });
       opts.onTargetCreated?.("FAILED_RAW_CDP");
-      controller.abort(new Error("raw CDP navigation aborted"));
-      throw controller.signal.reason;
+      throw new Error("raw CDP navigation failed");
     });
 
     try {
       const { tabOps, selectionOps } = createRawCdpOps();
-      await expect(
-        withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
-          tabOps.openTab("http://127.0.0.2/allowed", { signal: controller.signal }),
-        ),
-      ).rejects.toThrow("raw CDP navigation aborted");
-
+      const openedA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
+        tabOps.openTab("http://127.0.0.2/allowed"),
+      );
+      expect(openedA.targetId).toBe("FALLBACK_HTTP_CDP");
       expect(closeCalls).toBe(1);
+
       const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
         selectionOps.ensureTabAvailable(undefined),
       );
       expect(chosenB.targetId).toBe("EXISTING_UNOWNED");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("does not publish or reuse an implicit tab when registration and compensating close both fail", async () => {
+    const cdpTargets = [
+      {
+        id: "SIBLING_TAB",
+        title: "Sibling",
+        url: "http://127.0.0.2/sibling",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/SIBLING_TAB",
+      },
+    ];
+    let createdCount = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/json/list")) {
+        return new Response(JSON.stringify(cdpTargets), { status: 200 });
+      }
+      if (url.includes("/json/close/")) {
+        return new Response("close failed", { status: 500 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof globalThis.fetch;
+    vi.spyOn(cdpModule, "createTargetViaCdp").mockImplementation(async (opts) => {
+      createdCount += 1;
+      const id = `IMPLICIT_${createdCount}`;
+      cdpTargets.unshift({
+        id,
+        title: "",
+        url: "about:blank",
+        type: "page",
+        webSocketDebuggerUrl: `ws://127.0.0.1:18800/devtools/page/${id}`,
+      });
+      opts.onTargetCreated?.(id);
+      return { targetId: id, finalUrl: "about:blank" };
+    });
+
+    try {
+      const { selectionOps } = createRawCdpOps();
+      await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+        selectionOps.ensureTabAvailable(undefined),
+      );
+
+      let attempts = 0;
+      const trackImplicitOpenedTab = async (
+        tab: BrowserTab,
+        rollback: (targetId: string) => Promise<void>,
+      ) => {
+        attempts += 1;
+        if (attempts === 1) {
+          await rollback(tab.targetId).catch(() => {});
+          throw new Error("sqlite registration failed");
+        }
+      };
+
+      await expect(
+        withBrowserRequestScope({ sessionKey: SESSION_A, trackImplicitOpenedTab }, () =>
+          selectionOps.ensureTabAvailable(undefined),
+        ),
+      ).rejects.toThrow("sqlite registration failed");
+
+      const nextA = await withBrowserRequestScope(
+        { sessionKey: SESSION_A, trackImplicitOpenedTab },
+        () => selectionOps.ensureTabAvailable(undefined),
+      );
+      expect(nextA.targetId).toBe("IMPLICIT_2");
+      expect(nextA.targetId).not.toBe("IMPLICIT_1");
     } finally {
       globalThis.fetch = origFetch;
     }

@@ -325,14 +325,14 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
 
   const adoptValidatedTab = (
     tab: BrowserTab,
-    options?: BrowserOperationOptions & { label?: string },
+    options?: BrowserOperationOptions & { label?: string; inFlightSelectionToken?: symbol },
   ): BrowserTab => {
     options?.signal?.throwIfAborted();
     const operatorOnly = isOperatorOnlyBrowserPageUrl(tab.url);
     const adopted = operatorOnly
       ? tab
       : assignTabAlias({ profileState: runtime, tab, label: options?.label });
-    if (!operatorOnly) {
+    if (!operatorOnly && !options?.inFlightSelectionToken) {
       setStickyTargetId(runtime, tab.targetId, resolveSelectionSessionKey(options?.sessionKey));
     }
     void enforceManagedTabLimit(tab.targetId, options).catch(() => {});
@@ -413,6 +413,21 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       }
     }
 
+    const settleFailedRawCdpTarget = async (targetId: string) => {
+      await fetchOk(
+        appendCdpPath(cdpHttpBase, `/json/close/${encodeURIComponent(targetId)}`),
+        cleanupTimeoutMs,
+        undefined,
+        cdpPolicy,
+      ).catch(() => {});
+      try {
+        await assertTabClosed(readTabs, targetId, {
+          timeoutMs: cleanupTimeoutMs,
+        });
+      } catch {
+        claimInFlightTargetId(runtime, Symbol("unconfirmedFailedOpenTarget"), targetId);
+      }
+    };
     let createdTargetId: string | undefined;
     let closeCreatedPage: (() => Promise<void>) | undefined;
     try {
@@ -514,6 +529,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         finishCdpCreate();
       }
       opts?.signal?.throwIfAborted();
+      if (!createdViaCdp && createdTargetId) {
+        const failedCdpTargetId = createdTargetId;
+        createdTargetId = undefined;
+        await settleFailedRawCdpTarget(failedCdpTargetId);
+      }
 
       if (createdViaCdp) {
         if (createdViaCdp.finalUrl) {
@@ -633,19 +653,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         if (closeCreatedPage) {
           await closeCreatedPage().catch(() => {});
         } else if (createdTargetId) {
-          await fetchOk(
-            appendCdpPath(cdpHttpBase, `/json/close/${encodeURIComponent(createdTargetId)}`),
-            cleanupTimeoutMs,
-            undefined,
-            cdpPolicy,
-          ).catch(() => {});
-          try {
-            await assertTabClosed(readTabs, createdTargetId, {
-              timeoutMs: cleanupTimeoutMs,
-            });
-          } catch {
-            claimInFlightTargetId(runtime, Symbol("unconfirmedFailedOpenTarget"), createdTargetId);
-          }
+          await settleFailedRawCdpTarget(createdTargetId);
         }
       } finally {
         releaseInFlightTargetId(runtime, inFlightToken);
