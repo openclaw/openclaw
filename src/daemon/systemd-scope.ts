@@ -336,7 +336,7 @@ export async function assertNoSystemGatewayOwnershipForActivation(
 function unverifiedGatewayState(): ServiceOwnershipRefusalError {
   return new ServiceOwnershipRefusalError(
     "systemd-competing-managers",
-    "OpenClaw couldn’t verify that the Gateways use separate data folders. Check that both folders are readable and that each startup script uses the folder listed in its service. Then try again.",
+    "OpenClaw couldn’t verify that the two Gateways use separate data folders. Check that both folders are readable and each startup script uses its service’s folder, then retry.",
   );
 }
 
