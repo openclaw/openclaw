@@ -65,8 +65,6 @@ async function operation() {
     return prepare.call(this, sql);
   };
   const spawn = childProcess.spawnSync;
-  // The real owner and ledger run. Only shared process inspection/retirement is
-  // intercepted, so neither the regression nor its default control scans hosts.
   childProcess.spawnSync = (command, args, options) => {
     if (command === "python3") {
       assert.equal(args[2], "-c", "unexpected process adapter invocation");
@@ -177,8 +175,6 @@ await import(${JSON.stringify(pathToFileURL(materializer).href)});
       db.close();
     }
     collecting = true;
-    // Retained 701034/28b82 wrappers call this export after materialization,
-    // passing their selected installation. They do not call the current sweep.
     const retired = api.withDependencyCacheLock(cache, (lock) =>
       api.collectUnusedDependencyCaches(lock, entry),
     );

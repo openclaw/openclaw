@@ -520,11 +520,8 @@ it.each([
     writeFileSync(tarball, "sealed preflight bytes");
     const targetSha = "a".repeat(40);
     const toolingSha = "b".repeat(40);
-    // Qualification succeeded while main was August. Publication must reread
-    // main even when the qualified candidate and monthly branch remain unchanged.
     expect(() => validateActiveExtendedStableLine("2026.7.33", "2026.8.1")).not.toThrow();
     const candidateRef = "refs/heads/extended-stable/2026.7.33";
-    // The artifact was admitted at targetSha; the approval wait may advance the branch.
     const currentRef = {
       ref: candidateRef,
       object: { type: "commit", sha: candidateMoved ? "c".repeat(40) : targetSha },
@@ -603,7 +600,6 @@ fs.appendFileSync(process.env.EVENTS, JSON.stringify({ command: "npm", args, byt
           PUBLISH_TAG: publishTag,
           PACKAGE_VERSION: "2026.7.33",
           GITHUB_REPOSITORY: "openclaw/openclaw",
-          // No environment bypass may override the live pre-mutation guard.
           BYPASS_EXTENDED_STABLE_GUARD: "true",
           RELEASE_TARGET_SHA: targetSha,
           OPENCLAW_RELEASE_TOOLING_REPOSITORY: "openclaw/openclaw",

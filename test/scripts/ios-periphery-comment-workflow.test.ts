@@ -97,8 +97,6 @@ function producerRunMetadata(
           }
         : {},
   };
-  // These expressions use only typed booleans, strings, equality, and &&/||,
-  // whose semantics match JavaScript for the explicit event contexts below.
   const display_title = producerWorkflow["run-name"].replace(
     /\$\{\{([\s\S]*?)\}\}/gu,
     (_match, expression: string) =>

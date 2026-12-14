@@ -26,11 +26,9 @@ const temporary = useAutoCleanupTempDirTracker(afterEach);
 
 const configuredBun = process.env.OPENCLAW_BUN_PATH?.trim();
 const bunCommand = configuredBun || "bun";
-// Explicit compilers are exercised by the fixtures; probing cannot change admission.
 const hasBun =
   Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
-// Node-only test jobs do not provision Bun; an explicit compiler override must work.
 it.skipIf(!hasBun)("keeps retained loader bytes independent of the staging directory", async () => {
   const root = temporary.make("standalone-plugin-loader-bytes-");
   const outputs: Buffer[] = [];
@@ -227,7 +225,6 @@ it.each(["path", "resolution"])("loads shared image exports lazily (%s)", (first
     createRequire,
     path.join(root, "consumer.cjs"),
   );
-  // No corresponding files exist on disk: a new image edge must use the image intrinsic.
   expect(require(path.join(root, "new-sdk.mjs"))).toBe(sdk);
   expect(require(path.join(root, "new-legacy.cjs"))).toBe(legacy);
   expect(registrations).toBe(0);
@@ -343,7 +340,6 @@ assert.equal(globalThis.legacyLoads, 1);
 console.log("image and external exports preserved");`,
     );
     const executable = path.join(root, "program");
-    // Explicit qualification runs use an AOT-capable compiler; normal CI keeps pinned Bun.
     const aot = process.env.OPENCLAW_TEST_BUN_AOT === "1";
     const compiled = spawnSync(
       bunCommand,

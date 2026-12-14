@@ -111,8 +111,6 @@ function waitForReady<T>(
   );
 }
 
-// Keep the real CLI and owned entry intact; intercept only generator checkpoints
-// and the terminal compiler workload. Retry executes the real native compiler.
 function createPreparationCli(workload = "", preparationCheckpoint = "") {
   const root = fs.realpathSync.native(createTempDir("openclaw-preparation-cli-"));
   const write = (relative: string, content: string | object) =>
@@ -181,7 +179,6 @@ ${workload}
 await import("./compile-extension-boundary.actual.mts");
 `,
   );
-  // Model only the enclosing updater owner; the actual entry owns cancellation.
   write(
     "owner.mts",
     `
@@ -263,7 +260,6 @@ describe("prepare-extension-package-boundary-artifacts", () => {
       const signal = AbortSignal.any([contextSignal, controller.signal]);
       const observationFailure = new Error("drain observation failed");
       const originalNow = Date.now;
-      // Isolate the injected write failure; real cleanup claims stay with the outer fixture.
       const retainedOwner =
         mode === "cleanup write failure"
           ? createVitestResourceOwner(createTempDir("boundary-cleanup-owner-"))
@@ -330,7 +326,6 @@ describe("prepare-extension-package-boundary-artifacts", () => {
         try {
           await waitForReady(ready.promise, outcome, readyPath, signal);
           descendantPid = readPid(readyPath);
-          // Freeze the supervisor's grace clock, not the child's real cleanup timer.
           clock.mockReturnValue(Date.now());
           fs.writeFileSync(failPath, "fail");
           if (mode !== "normal") {
@@ -349,11 +344,9 @@ describe("prepare-extension-package-boundary-artifacts", () => {
             expect(fs.readFileSync(drainedPath, "utf8")).toBe("drained");
           }
         } finally {
-          // Unwind the grace clock even when observation or the cleanup write fails.
           clock.mockRestore();
           signal.removeEventListener("abort", abort);
           if (mode !== "normal") {
-            // Observe restoration before the next turn can rescue a still-frozen clock.
             rescue = new Promise<void>((resolve) => {
               setImmediate(() => {
                 requiredRescue = Date.now !== originalNow;
@@ -376,7 +369,6 @@ describe("prepare-extension-package-boundary-artifacts", () => {
         }
       });
       const error = await driver.catch((failure: unknown) => failure);
-      // Rescue observation cannot substitute for the actual group join.
       await rescue;
       await outcome;
       expect(isProcessAlive(descendantPid)).toBe(false);
@@ -390,7 +382,6 @@ describe("prepare-extension-package-boundary-artifacts", () => {
           expect(fs.existsSync(rootDir)).toBe(true);
           expect(() => retainedOwner!.assertReleased()).toThrow("Unreleased Vitest resource claim");
         } finally {
-          // Only the injected filesystem failure is disposable, after the real join.
           fs.rmSync(rootDir, { recursive: true, force: true });
         }
       } else if (mode === "normal") {
@@ -468,7 +459,6 @@ describe("prepare-extension-package-boundary-artifacts", () => {
       );
       const outcome = command.catch((error: unknown) => error);
       try {
-        // Readiness follows handler installation, including synchronous native-CLI fallback.
         await waitForReady(ready.promise, outcome, descendantPidPath, signal);
         descendantPid = readPid(descendantPidPath);
         if (reason === "sibling") {
@@ -643,7 +633,6 @@ child.once("message", () => process.exit(0));
             code: "EPROCESSGROUP_CLEANUP_FAILED",
             processTreeState: "terminated",
           });
-          // The leaf writes before IPC readiness; its parent exits only after that message.
           expect(isProcessAlive(Number(fs.readFileSync(pidFile, "utf8")))).toBe(false);
         } finally {
           await fixture.verifyCleanup(async () => {
@@ -836,7 +825,6 @@ child.once("message", () => process.exit(0));
       ...expected,
       GOMAXPROCS: "3",
     });
-    // Unknown cgroup ownership keeps the conservative constrained-runner limits.
     expect(
       resolveDeclarationCompilerEnv({ CI: "true" }, { ...host, memoryCapacityBytes: null }),
     ).toMatchObject({ GOMAXPROCS: "2", GOGC: "30", GOMEMLIMIT: "3GiB" });
