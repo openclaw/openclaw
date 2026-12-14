@@ -82,8 +82,7 @@ async function redactChromeMcpSensitiveFieldValues(
     for (const [index, { node }] of group.entries()) {
       const descriptor = parseFieldDescriptor(descriptors[index]);
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
-        sensitive.add(descriptor?.value);
-        redactSnapshotFieldValue(node, sensitive);
+        redactSnapshotFieldValue(node, sensitive, descriptor?.value);
       }
     }
   }

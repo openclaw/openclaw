@@ -17,7 +17,8 @@ Enabling browser control gives the model a real browser. If that profile already
 - The standalone loopback browser control API only honors shared-secret auth (gateway token bearer auth or gateway password) - it does not consume trusted-proxy or Tailscale Serve identity headers.
 - Treat browser downloads as untrusted input; prefer an isolated downloads directory.
 - Disable browser sync/password managers in the agent profile if possible.
-- Snapshots replace password, one-time-code, and card number/security code field values with `[redacted]` across managed and Chrome MCP existing-session profiles. They also mask matching labels and descriptions when the source field is in the capture. A scoped snapshot can still show a copy of a value from a field outside the selected area. Other field values stay readable.
+- Snapshots replace password, one-time-code, and card number/security code field values with `[redacted]` across managed and Chrome MCP existing-session profiles. They also mask labels and descriptions that repeat a captured value, including coincidental matches across frames. A scoped snapshot can still show a copy from a field outside the selection.
+- If Chromium reports only password bullets and the field cannot be inspected, the snapshot hides names and descriptions across the capture. Retry the snapshot to recover labels. You can still use element refs.
 - When a snapshot sees a filled password input, later snapshots keep masking that input if the page reveals it as text. A password revealed before capture or shown in a replacement text input can still be readable. Masking reduces accidental exposure. Keep using a dedicated profile.
 - For remote gateways, "browser control" is equivalent to "operator access" to whatever that profile can reach.
 - Keep Gateway and node hosts tailnet-only; avoid exposing browser control ports to LAN or public internet.

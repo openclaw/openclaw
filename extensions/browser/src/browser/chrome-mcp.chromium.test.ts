@@ -236,6 +236,16 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(value("Code")).toBe(REDACTED_FIELD_VALUE);
         expect(value("Card")).toBe(REDACTED_FIELD_VALUE);
         expect(value("Security code")).toBe(REDACTED_FIELD_VALUE);
+
+        await page.setContent(
+          '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN"></button>',
+        );
+        await page.locator("input").evaluate((element) => {
+          Object.defineProperty(element, "getAttribute", { value: null });
+        });
+        const failed = await capture();
+        expect(JSON.stringify(failed)).not.toContain("SECRET-PIN");
+        expect(snapshotRef(failed, "button", REDACTED_FIELD_VALUE)).toBeTruthy();
       });
     }, 120_000);
 

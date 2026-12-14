@@ -58,6 +58,16 @@ export function describeSnapshotField(element: Element): FieldDescriptor | null 
 
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
+  private missingPassword = false;
+
+  addField(rendered: SnapshotValueNode["value"], live?: string) {
+    // Chromium's bullets cannot identify plaintext copies in other labels.
+    if (!live && /^[•●]+$/u.test(String(rendered))) {
+      this.missingPassword = true;
+    }
+    this.add(live);
+    this.add(rendered);
+  }
 
   get size() {
     return this.values.size;
@@ -89,6 +99,12 @@ export class SensitiveSnapshotValues {
   }
 
   redact(text: string): string {
+    if (!text || !this.values.size) {
+      return text;
+    }
+    if (this.missingPassword) {
+      return REDACTED_FIELD_VALUE;
+    }
     const normalized = text.replace(/\s+/g, " ");
     for (const value of this.values) {
       if (!normalized.includes(value)) {
@@ -158,8 +174,9 @@ export function findValuedSnapshotFields<
 export function redactSnapshotFieldValue(
   field: SnapshotValueNode,
   sensitive: SensitiveSnapshotValues,
+  live?: string,
 ): void {
-  sensitive.add(field.value);
+  sensitive.addField(field.value, live);
   const pending = [field];
   const seen = new Set<SnapshotValueNode>();
   for (let node = pending.pop(); node; node = pending.pop()) {
@@ -233,11 +250,11 @@ async function describeFieldViaCdp(
   }
 }
 
-export async function redactSensitiveAXNodeValues(
+export async function collectSensitiveAXFields(
   send: CdpProtocolSend,
   nodes: RawAXNode[],
-): Promise<SensitiveSnapshotValues> {
-  const sensitive = new SensitiveSnapshotValues();
+  sensitive: SensitiveSnapshotValues,
+): Promise<void> {
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const redact = (node: RawAXNode) => {
     const pending = [node];
@@ -271,14 +288,21 @@ export async function redactSensitiveAXNodeValues(
           ? await describeFieldViaCdp(send, node.backendDOMNodeId)
           : null;
         if (!field || isSensitiveFieldDescriptor(field)) {
-          sensitive.add(field?.value);
-          sensitive.add(axValue(node.value));
+          sensitive.addField(axValue(node.value), field?.value);
           redact(node);
         }
       }),
   );
+}
+
+export async function redactSensitiveAXNodeValues(
+  send: CdpProtocolSend,
+  nodes: RawAXNode[],
+): Promise<void> {
+  const sensitive = new SensitiveSnapshotValues();
+  await collectSensitiveAXFields(send, nodes, sensitive);
   if (!sensitive.size) {
-    return sensitive;
+    return;
   }
   for (const node of nodes) {
     for (const property of [node.name, node.description]) {
@@ -287,5 +311,4 @@ export async function redactSensitiveAXNodeValues(
       }
     }
   }
-  return sensitive;
 }

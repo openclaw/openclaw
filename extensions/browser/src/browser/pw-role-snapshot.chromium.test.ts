@@ -443,6 +443,48 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       );
     }, 30_000);
 
+    it("masks copies across included frames before rendering role text and refs", async () => {
+      await withSnapshotPage(
+        `<input type=password value="SECRET-PARENT">
+        <button aria-label="Copy SECRET-CHILD"></button>
+        <iframe srcdoc="<input type=password value=SECRET-CHILD><button aria-label='Copy SECRET-PARENT'></button>"></iframe>
+        <button>Continue</button>`,
+        async ({ page }) => {
+          await page.frameLocator("iframe").locator("input").waitFor();
+          const session = await page.context().newCDPSession(page);
+          try {
+            const result = await snapshotRoleViaCdpSession({ send: session.send.bind(session) });
+            expect(JSON.stringify(result)).not.toContain("SECRET-");
+            expect(
+              Object.values(result.refs)
+                .filter((ref) => ref.role === "button")
+                .map((ref) => ref.name),
+            ).toEqual(["[redacted]", "Continue", "[redacted]"]);
+            expect(result.snapshot.match(/button "\[redacted\]"/g)).toHaveLength(2);
+          } finally {
+            await session.detach();
+          }
+        },
+      );
+    }, 30_000);
+
+    it("masks copied names when Chromium cannot inspect a masked password", async () => {
+      await withSnapshotPage(
+        '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN"></button>',
+        async ({ page, target }) => {
+          await page.locator("input").evaluate((element) => {
+            Object.defineProperty(element, "getAttribute", { value: null });
+          });
+          const opts = { ...target, cdpPolicy: {} };
+          const aria = await snapshotAriaViaPlaywright(opts);
+          const role = await snapshotRoleViaPlaywright(opts);
+          expect(JSON.stringify([aria, role])).not.toContain("SECRET-PIN");
+          expect(role.snapshot).toContain('button "[redacted]"');
+          expect(aria.nodes.find((node) => node.role === "button")?.name).toBe("[redacted]");
+        },
+      );
+    }, 30_000);
+
     it("refuses page-wide snapshots when a frame under an allowed tab is policy-denied", async () => {
       const served = (body: string) =>
         http.createServer((_request, response) => {

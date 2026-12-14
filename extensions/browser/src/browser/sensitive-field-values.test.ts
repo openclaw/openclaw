@@ -31,7 +31,11 @@ describe("redactSensitiveAXNodeValues", () => {
         return { object: { objectId: "input" } };
       }
       if (method === "Runtime.callFunctionOn") {
-        return { result: { value: { tagName: "INPUT", type: "text", autocomplete: null } } };
+        return {
+          result: {
+            value: { tagName: "INPUT", type: "text", autocomplete: null, value: "live-password" },
+          },
+        };
       }
       if (method === "Runtime.releaseObject") {
         return {};
