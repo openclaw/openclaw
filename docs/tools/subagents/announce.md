@@ -403,8 +403,10 @@ completion is built from the current process records without waiting for cleanup
 It does not mark a stop as confirmed until the process record shows it. If a
 binding check is still pending, the reply can be delivered without the command
 section. Visible spawned sessions keep their commands. A command started in a
-bound conversation stays with that conversation, even if it is later unbound.
-An active binding at follow-up completion also keeps the command running.
+persistently bound conversation stays with it, even if it is later unbound.
+An active persistent binding at follow-up completion also keeps the command
+running. A thread created for a one-shot run ends its binding with that run;
+it does not extend the command's lifetime.
 
 If the launch binding check is still pending, the command can start without a
 task link. OpenClaw records the link once the original check confirms there was
