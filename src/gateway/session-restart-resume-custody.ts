@@ -8,7 +8,6 @@ import {
   childStatusTarget,
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
-import { matchesSubagentChildSessionIdentity } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
   getCurrentSubagentRunOwner,
   getSubagentRunsForRequesterSession,
@@ -721,23 +720,27 @@ function latestRecordedTime(child: SubagentRunRecord): number {
 
 function matchesOriginalRequesterIncarnation(
   child: SubagentRunRecord,
-  entry: { sessionId: string; lifecycleRevision?: string },
+  entry: { sessionId: string; lifecycleRevision?: string; chainId?: string },
 ): boolean {
   if (
-    child.completionRequesterSessionId === undefined &&
-    child.completionRequesterLifecycleRevision === undefined
+    !child.completionRequesterSessionId ||
+    !child.completionRequesterLifecycleRevision ||
+    !entry.sessionId ||
+    !entry.lifecycleRevision
   ) {
-    return true;
+    return false;
   }
-  return matchesSubagentChildSessionIdentity(
-    {
-      childSessionIdentity: {
-        sessionId: child.completionRequesterSessionId ?? entry.sessionId,
-        lifecycleRevision: child.completionRequesterLifecycleRevision,
-      },
-    },
-    entry,
-  );
+  if (
+    child.completionRequesterSessionId !== entry.sessionId ||
+    child.completionRequesterLifecycleRevision !== entry.lifecycleRevision
+  ) {
+    return false;
+  }
+  const recordedChainId = child.childSessionIdentity?.continuationChainId;
+  if (recordedChainId !== undefined && recordedChainId !== entry.chainId) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -763,12 +766,17 @@ async function settleRefusedRestartCompletions(params: {
     const isOriginalOccupant = matchesOriginalRequesterIncarnation(child, expectedRequesterTarget);
     const childExpectedRequesterTarget = isOriginalOccupant
       ? expectedRequesterTarget
-      : {
-          sessionId: child.completionRequesterSessionId ?? expectedRequesterTarget.sessionId,
-          ...(child.completionRequesterLifecycleRevision
-            ? { lifecycleRevision: child.completionRequesterLifecycleRevision }
-            : {}),
-        };
+      : child.completionRequesterSessionId
+        ? {
+            sessionId: child.completionRequesterSessionId,
+            ...(child.childSessionIdentity?.continuationChainId
+              ? { chainId: child.childSessionIdentity.continuationChainId }
+              : {}),
+            ...(child.completionRequesterLifecycleRevision
+              ? { lifecycleRevision: child.completionRequesterLifecycleRevision }
+              : {}),
+          }
+        : undefined;
     try {
       const recordedUsage = child.completion?.usage ?? child.collectorCompletion?.usage;
       await prepareSubagentContinuationAccounting({
@@ -783,7 +791,10 @@ async function settleRefusedRestartCompletions(params: {
             : {}),
         requesterSessionKey: child.requesterSessionKey,
         ...(child.requesterAgentId ? { requesterAgentId: child.requesterAgentId } : {}),
-        expectedRequesterTarget: childExpectedRequesterTarget,
+        ...(childExpectedRequesterTarget
+          ? { expectedRequesterTarget: childExpectedRequesterTarget }
+          : {}),
+        ...(!isOriginalOccupant ? { requesterIdentityUnproven: true } : {}),
         task: child.task,
         queueCutoff: {},
         cfg,

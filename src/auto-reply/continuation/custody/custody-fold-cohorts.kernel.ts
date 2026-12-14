@@ -446,8 +446,12 @@ export function annotateFoldCohortInDatabase(
           ...(input.requesterCohort.targetAgentId !== undefined
             ? { targetAgentId: input.requesterCohort.targetAgentId }
             : {}),
-          ...(input.initialState !== undefined ? { initialState: input.initialState } : {}),
-          ...(input.initialPayer !== undefined ? { initialPayer: input.initialPayer } : {}),
+          ...((input.requesterCohort.initialState ?? input.initialState) !== undefined
+            ? { initialState: input.requesterCohort.initialState ?? input.initialState }
+            : {}),
+          ...((input.requesterCohort.initialPayer ?? input.initialPayer) !== undefined
+            ? { initialPayer: input.requesterCohort.initialPayer ?? input.initialPayer }
+            : {}),
         },
         input.now,
       );

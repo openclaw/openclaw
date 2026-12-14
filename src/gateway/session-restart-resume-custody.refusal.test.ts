@@ -536,7 +536,156 @@ it("credits an unchanged named-chain requester through restart discovery without
     expect(updatedRequester?.continuationChainFoldReceipts?.length).toBe(1);
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
     expect(await notices(chat)).toHaveLength(1);
+
+    // Repeat recovery must keep the intended incarnation at 1,500 with 1 receipt and 1 notice.
+    subagentRuns.clear();
+    clearSubagentRunsReadCacheForTest();
+    await initSubagentRegistry();
+    await restartRecovery();
+    const afterRepeat = loadSessionEntry({
+      sessionKey: chat.sessionKey,
+      storePath: target().storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    expect(afterRepeat?.continuationChainTokens).toBe(1_500);
+    expect(afterRepeat?.continuationChainFoldReceipts?.length).toBe(1);
+    expect(await notices(chat)).toHaveLength(1);
   }));
+
+it.for([
+  {
+    name: "same-key replacement",
+    recordedSessionId: "orig-sess",
+    recordedRevision: "orig-rev",
+    recordedChainId: "orig-chain",
+    liveSessionId: "repl-sess",
+    liveRevision: "repl-rev",
+    liveChainId: "repl-chain",
+  },
+  {
+    name: "missing recorded session id",
+    recordedSessionId: undefined,
+    recordedRevision: "orig-rev",
+    recordedChainId: "orig-chain",
+    liveSessionId: "live-sess",
+    liveRevision: "orig-rev",
+    liveChainId: "orig-chain",
+  },
+  {
+    name: "missing recorded revision",
+    recordedSessionId: "live-sess",
+    recordedRevision: undefined,
+    recordedChainId: "orig-chain",
+    liveSessionId: "live-sess",
+    liveRevision: "new-rev",
+    liveChainId: "orig-chain",
+  },
+  {
+    name: "mismatched revision on same session id",
+    recordedSessionId: "live-sess",
+    recordedRevision: "orig-rev",
+    recordedChainId: "orig-chain",
+    liveSessionId: "live-sess",
+    liveRevision: "new-rev",
+    liveChainId: "orig-chain",
+  },
+  {
+    name: "mismatched chain on same session id and revision",
+    recordedSessionId: "live-sess",
+    recordedRevision: "orig-rev",
+    recordedChainId: "orig-chain",
+    liveSessionId: "live-sess",
+    liveRevision: "orig-rev",
+    liveChainId: "different-chain",
+  },
+])(
+  "refuses/holds visibly without debiting or notifying on $name through complete recovery",
+  ({
+    name,
+    recordedSessionId,
+    recordedRevision,
+    recordedChainId,
+    liveSessionId,
+    liveRevision,
+    liveChainId,
+  }) =>
+    withState(async () => {
+      const slug = name.replaceAll(/[^a-z0-9]+/g, "-");
+      const chat = openChat(`strict-bind-${slug}`);
+      const liveChat = {
+        sessionKey: chat.sessionKey,
+        sessionId: liveSessionId,
+        lifecycleRevision: liveRevision,
+        updatedAt: 2,
+      };
+      replaceSessionEntrySync(
+        { ...target(), sessionKey: chat.sessionKey },
+        {
+          ...liveChat,
+          continuationChainId: liveChainId,
+          continuationChainCount: 1,
+          continuationChainTokens: 200,
+        },
+      );
+      const child = owedChild(chat, `strict-child-${slug}`, Date.now() - DAY_MS);
+      child.task = `[continuation:chain-hop:1] strict-bind-${slug}`;
+      child.completionRequesterSessionId = recordedSessionId;
+      child.completionRequesterLifecycleRevision = recordedRevision;
+      child.childSessionIdentity = {
+        sessionId: `child-sess-${slug}`,
+        lifecycleRevision: "child-rev",
+        continuationChainId: recordedChainId,
+      };
+      child.completion = {
+        ...child.completion,
+        required: true,
+        usage: { inputTokens: 400, outputTokens: 100 },
+      };
+      replaceSessionEntrySync(
+        { ...target(), sessionKey: child.childSessionKey },
+        {
+          sessionId: `child-sess-${slug}`,
+          lifecycleRevision: "child-rev",
+          updatedAt: 1,
+          continuationChainId: recordedChainId,
+          continuationChainCount: 1,
+          continuationChainTokens: 0,
+          inputTokens: 400,
+          outputTokens: 100,
+          totalTokens: 500,
+        },
+      );
+      saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+      restore.mockRejectedValue(refusal("grant-revoked"));
+
+      await restartRecovery();
+
+      const liveAfter = loadSessionEntry({
+        sessionKey: chat.sessionKey,
+        storePath: target().storePath,
+        readConsistency: "latest",
+        hydrateSkillPromptRefs: false,
+      });
+      expect(liveAfter?.continuationChainTokens).toBe(200);
+      expect(liveAfter?.continuationChainFoldReceipts ?? []).toEqual([]);
+      expect(await notices(liveChat)).toEqual([]);
+
+      const stateDbPath = join(process.env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite");
+      const db = new DatabaseSync(stateDbPath, { readOnly: true });
+      try {
+        const reqCohorts = db
+          .prepare(
+            "SELECT state, target_session_id FROM continuation_fold_cohorts WHERE owner_session_key = ?",
+          )
+          .all(chat.sessionKey) as Array<{ state: string; target_session_id: string | null }>;
+        expect(reqCohorts).toHaveLength(1);
+        expect(reqCohorts[0]?.state).toBe("held");
+      } finally {
+        db.close();
+      }
+    }),
+);
 
 it("never debits an unnamed root replacement or posts old refusal notices to a replacement across cold starts", () =>
   withState(async () => {

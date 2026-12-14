@@ -119,6 +119,8 @@ export async function prepareSubagentContinuationAccounting(params: {
     chainId?: string;
     lifecycleRevision?: string;
   };
+  /** When true, the requester incarnation could not be proven; commit the requester cohort visibly held and never debit. */
+  requesterIdentityUnproven?: boolean;
   task: string;
   queueCutoff: QueuedDelegateCutoff;
   cfg: { session?: { store?: unknown } };
@@ -233,47 +235,67 @@ export async function prepareSubagentContinuationAccounting(params: {
         sessionKey: params.requesterSessionKey,
         storePath: parentStorePath,
       };
-      const requesterEntry = params.expectedRequesterTarget
-        ? undefined
-        : await params.loadEntry(params.requesterSessionKey);
+      const requesterEntry =
+        params.requesterIdentityUnproven || params.expectedRequesterTarget
+          ? undefined
+          : await params.loadEntry(params.requesterSessionKey);
       const reqCohortId = continuationFoldRequesterCohortId(
         params.childSessionKey,
         params.childRunId,
       );
       // Both named requesters AND unnamed root requesters (sessionId present, no continuationChainId)
       // get a durable paired requester settlement record committed atomically with the child cohort.
-      const requesterTarget = params.expectedRequesterTarget
-        ? {
-            sessionId: params.expectedRequesterTarget.sessionId,
-            chainId: params.expectedRequesterTarget.chainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
-            ...(params.expectedRequesterTarget.lifecycleRevision
-              ? { lifecycleRevision: params.expectedRequesterTarget.lifecycleRevision }
-              : {}),
-          }
-        : requesterEntry?.sessionId
+      const requesterTarget = params.requesterIdentityUnproven
+        ? undefined
+        : params.expectedRequesterTarget
           ? {
-              sessionId: requesterEntry.sessionId,
-              chainId: requesterEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
-              ...(requesterEntry.lifecycleRevision
-                ? { lifecycleRevision: requesterEntry.lifecycleRevision }
+              sessionId: params.expectedRequesterTarget.sessionId,
+              chainId: params.expectedRequesterTarget.chainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+              ...(params.expectedRequesterTarget.lifecycleRevision
+                ? { lifecycleRevision: params.expectedRequesterTarget.lifecycleRevision }
                 : {}),
             }
-          : undefined;
-      const requesterCohort = requesterTarget
+          : requesterEntry?.sessionId
+            ? {
+                sessionId: requesterEntry.sessionId,
+                chainId: requesterEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+                ...(requesterEntry.lifecycleRevision
+                  ? { lifecycleRevision: requesterEntry.lifecycleRevision }
+                  : {}),
+              }
+            : undefined;
+      const requesterCohort = params.requesterIdentityUnproven
         ? {
             cohortId: reqCohortId,
             ownerSessionKey: params.requesterSessionKey,
-            targetSessionId: requesterTarget.sessionId,
-            targetChainId: requesterTarget.chainId,
-            ...(requesterTarget.lifecycleRevision
-              ? { targetLifecycleRevision: requesterTarget.lifecycleRevision }
+            ...(params.expectedRequesterTarget?.sessionId
+              ? { targetSessionId: params.expectedRequesterTarget.sessionId }
+              : {}),
+            ...(params.expectedRequesterTarget?.chainId
+              ? { targetChainId: params.expectedRequesterTarget.chainId }
+              : {}),
+            ...(params.expectedRequesterTarget?.lifecycleRevision
+              ? { targetLifecycleRevision: params.expectedRequesterTarget.lifecycleRevision }
               : {}),
             targetAgentId: parentAgentId,
+            initialState: "held" as const,
+            initialPayer: "requester-incarnation-unproven",
           }
-        : undefined;
+        : requesterTarget
+          ? {
+              cohortId: reqCohortId,
+              ownerSessionKey: params.requesterSessionKey,
+              targetSessionId: requesterTarget.sessionId,
+              targetChainId: requesterTarget.chainId,
+              ...(requesterTarget.lifecycleRevision
+                ? { targetLifecycleRevision: requesterTarget.lifecycleRevision }
+                : {}),
+              targetAgentId: parentAgentId,
+            }
+          : undefined;
 
       const payRequesterCohort = async () => {
-        if (!requesterTarget) {
+        if (params.requesterIdentityUnproven || !requesterTarget) {
           return;
         }
         try {

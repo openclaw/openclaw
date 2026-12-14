@@ -356,6 +356,8 @@ export type ContinuationFoldAnnotationInput = {
     targetChainId?: string;
     targetLifecycleRevision?: string;
     targetAgentId?: string;
+    initialState?: "unpaid" | "held";
+    initialPayer?: string;
   };
   now: number;
 };
