@@ -37,10 +37,11 @@ function targetFor(label: string, incarnation = `${label}-session`) {
 it("releases settled reply signal lookups without removing a successor's lookup", async () => {
   const upstream = new AbortController();
   const start = (label: string) => {
-    const target = targetFor(label);
+    const sessionId = `${label}-session`;
+    const target = targetFor(label, sessionId);
     return createReplyOperation({
       sessionKey: target.sessionKey,
-      sessionId: target.incarnation,
+      sessionId,
       target,
       resetTriggered: false,
       turnKind: "direct",

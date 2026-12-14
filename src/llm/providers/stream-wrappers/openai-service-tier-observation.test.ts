@@ -3,7 +3,10 @@ import { createAssistantMessageEventStream, type StreamFn } from "@openclaw/llm-
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { makeProviderModelFixture } from "../../../agents/test-helpers/provider-model-fixture.js";
-import { registerAgentRunContext, resetAgentRunRegistryForTest } from "../../../infra/agent-run-registry.js";
+import {
+  registerAgentRunContext,
+  resetAgentRunRegistryForTest,
+} from "../../../infra/agent-run-registry.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { createOpenAIServiceTierObservationWrapper } from "./openai-service-tier-observation.js";
@@ -134,7 +137,7 @@ it("attributes a successful slower retry to the original rejected tier without a
 });
 
 async function providerTurn(
-  runId = attribution.runId,
+  scope: Parameters<typeof createOpenAIServiceTierObservationWrapper>[2] = attribution,
   options: Parameters<StreamFn>[2] = {},
   record: Parameters<typeof createOpenAIServiceTierObservationWrapper>[1] = () => true,
 ) {
@@ -142,7 +145,7 @@ async function providerTurn(
   const stream = createOpenAIServiceTierObservationWrapper(
     createOpenAIFastModeWrapper(createOpenAIResponsesTransportStreamFn(), "ultrafast"),
     record,
-    { ...attribution, runId },
+    scope,
   );
   const result = await stream(model, { messages: [] }, { apiKey: "synthetic-key", ...options });
   expect((await result.result()).stopReason).toBe("stop");
@@ -154,7 +157,7 @@ it("bounds persistent rejections across 30 model calls and probes after 20 coold
     onPayload: async (payload: unknown) => ({ ...Object(payload), service_tier: "ultrafast" }),
   };
   for (let turn = 0; turn < 30; turn++) {
-    await providerTurn(attribution.runId, options, record);
+    await providerTurn(attribution, options, record);
   }
   expect(record).toHaveBeenLastCalledWith(model, observation("priority"));
   expect(provider.tiers).toEqual([
@@ -177,6 +180,14 @@ it("does not hide a withdrawn tier from the provider guard during an active cool
     tier = body.service_tier;
     return createAssistantMessageEventStream();
   };
+  await createOpenAIServiceTierObservationWrapper(
+    base,
+    () => true,
+    scope,
+  )(model, {
+    messages: [],
+  });
+  expect(tier).toBe("priority");
   await createOpenAIServiceTierObservationWrapper(base, () => true, scope, ["priority"])(model, {
     messages: [],
   });
@@ -270,6 +281,6 @@ it("probes after ten minutes, resets on success, and isolates a new run", async 
   await providerTurn();
   expect(provider.tiers.slice(-5)).toEqual([...retry, ...retry, "priority"]);
   registerAgentRunContext("fresh-run", {});
-  await providerTurn("fresh-run");
+  await providerTurn({ ...attribution, runId: "fresh-run" });
   expect(provider.tiers.slice(-2)).toEqual(retry);
 });

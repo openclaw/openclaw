@@ -383,26 +383,24 @@ describe("agent file requests", () => {
       .mockReturnValueOnce(reload.promise)
       .mockRejectedValueOnce(conflict());
     const { state, actions, editor } = createFixture(request);
-    const resolved = vi.fn();
     await actions.onSelectFile("AGENTS.md");
     actions.onFileDraftChange("AGENTS.md", operatorDraft);
     await actions.onFileSave("AGENTS.md");
 
-    const pending = actions.onFileReload("AGENTS.md", resolved);
+    const pending = actions.onFileReload("AGENTS.md");
     actions.onFileDraftChange("AGENTS.md", "Hello");
     if (outcome === "refusal") {
       reload.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Reload refused" }));
     } else {
       reload.resolve({ ...fileResult(appended, currentHash), workspace: "other" });
     }
-    await pending;
+    expect(await pending).toBe(false);
 
     if (outcome === "refusal") {
       expect(await state.agentFileOutcome).toEqual({ error: "Reload refused" });
     }
     expect(editor()?.draft).toBe("Hello");
     expect(state.agentFileConflict).toBe("AGENTS.md");
-    expect(resolved).not.toHaveBeenCalled();
     await actions.onFileSave("AGENTS.md");
     expect(request.mock.calls[3]).toEqual(setCall("Hello"));
   });

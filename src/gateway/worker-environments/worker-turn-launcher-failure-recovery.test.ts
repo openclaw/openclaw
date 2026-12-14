@@ -514,12 +514,12 @@ describe("worker turn launcher failure recovery", () => {
   });
 
   it.each([
-    [false, new WorkerRunnerUnavailableError(), "The device runner is offline"],
-    [true, new WorkerRunnerUnavailableError(), "The device runner is offline"],
+    [false, new WorkerRunnerUnavailableError(), "The device runner is offline", false],
+    [true, new WorkerRunnerUnavailableError(), "The device runner is offline", false],
     [true, new WorkerRunnerCapacityError(), "device worker capacity remained full", true],
   ] as const)(
     "preserves placement state after a runner rejection (dispatched: %s)",
-    async (dispatched, error, expectedMessage, nodeSupervisor = false) => {
+    async (dispatched, error, expectedMessage, nodeSupervisor) => {
       await fx.seedActivePlacement();
       const startReconcile = vi.spyOn(fx.placements, "startReconcile");
       const environments = workerEnvironment({
