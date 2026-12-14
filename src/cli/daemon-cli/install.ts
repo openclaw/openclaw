@@ -191,6 +191,8 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     throw new Error("Installer disabled-task refresh requires Windows.");
   }
   const npmRoot = await fs.realpath(previousRoot);
+  const { loadCliDotEnv } = await import("../dotenv.js");
+  loadCliDotEnv();
   const invokingEnv = { ...process.env };
   const taskName = resolveTaskName(invokingEnv);
   const launchers = new Map<string, string>();

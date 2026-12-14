@@ -501,6 +501,24 @@ it("restores Password-task launchers after failed activation without re-register
   expect(native.exec.mock.calls.some(([args]) => args[0] === "/Create")).toBe(false);
 });
 
+it("selects the Windows task from the state directory before inspecting it", async () => {
+  const restore = captureFullEnv();
+  const state = temporary.make("dotenv-task-");
+  try {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    process.env.OPENCLAW_STATE_DIR = state;
+    delete process.env.OPENCLAW_WINDOWS_TASK_NAME;
+    await fs.writeFile(path.join(state, ".env"), 'OPENCLAW_WINDOWS_TASK_NAME="Custom Gateway"\n');
+    native.probe.mockImplementationOnce(() => {
+      throw new Error("stop after task selection");
+    });
+    await expect(runInstallerDisabledGatewayRefresh(state)).rejects.toThrow();
+    expect(native.probe.mock.calls[0]?.[0]).toBe("Custom Gateway");
+  } finally {
+    restore.restore();
+  }
+});
+
 it("rebinds only the saved npm CLI entry before allowing npm retirement", async () => {
   const { args, registration, scriptPath, launcherPath } = await fixture();
   const host = process.platform;
