@@ -268,6 +268,18 @@ it.each`
 
 const command = "printf %s hello\\ ";
 
+it.each([
+  ["--script-timeout-seconds", "--system-event", "tick"],
+  ["--script-tool-budget", "--system-event", "tick"],
+  ["--script-timeout-seconds", "--message", "run"],
+  ["--script-tool-budget", "--command", "pwd"],
+] as const)("rejects %s with %s on add", async (flag, payload, value) => {
+  await reject(
+    [...addArgs, "--every", "1h", payload, value, flag, "30"],
+    `${flag} requires --script`,
+  );
+});
+
 const streamArgs = ["--stream-command", '["node","events.mjs"]', "--message", "run"];
 it.each([
   ["--command-cwd", ["--every", "1m", "--command", "pwd"], "payload", " /repo "],

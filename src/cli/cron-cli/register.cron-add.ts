@@ -187,6 +187,16 @@ export function registerCronAddCommand(cron: Command) {
                   "Choose exactly one payload: --system-event, --message, --command, or --script",
                 );
               }
+              if (!scriptPath) {
+                for (const [flag, value] of [
+                  ["--script-timeout-seconds", opts.scriptTimeoutSeconds],
+                  ["--script-tool-budget", opts.scriptToolBudget],
+                ] as const) {
+                  if (value !== undefined) {
+                    throw new CronCliError(`${flag} requires --script`);
+                  }
+                }
+              }
               if (typeof opts.skipIfScratchEmpty === "boolean" && !message) {
                 throw new CronCliError(
                   "--skip-if-scratch-empty/--no-skip-if-scratch-empty require --message",
