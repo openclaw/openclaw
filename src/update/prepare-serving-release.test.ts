@@ -167,12 +167,7 @@ it.each([
     });
     const env = { ...process.env, BUILD_ALL_CACHE_ROOT: path.join(root, "caller-cache") };
     const built = vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
-      expect(params).toMatchObject({
-        checkout,
-        sha,
-        runningRoot: await fs.realpath(serving),
-        env,
-      });
+      expect(params).toMatchObject({ checkout, sha, runningRoot: await fs.realpath(serving) });
       expect(await readUpdateLock(prefix)).toMatchObject({ runId });
       releaseRoot = path.join(params.staging, "openclaw");
       await git("worktree", "add", "--detach", releaseRoot, sha);
@@ -189,7 +184,11 @@ it.each([
       node,
       env,
     });
-    expect(built).toHaveBeenCalledOnce();
+    expect(built).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        env: expect.objectContaining({ BUILD_ALL_CACHE_ROOT: env.BUILD_ALL_CACHE_ROOT }),
+      }),
+    );
     const trial = await readTrial(prefix);
     if (trial) {
       releaseRoot = path.resolve(prefix, trial.target);

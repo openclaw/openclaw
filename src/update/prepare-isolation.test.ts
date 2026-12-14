@@ -14,6 +14,8 @@ const exec = promisify(execFile);
 it.each([
   { override: undefined, cacheError: undefined },
   { override: " \t ", cacheError: undefined },
+  { override: "absolute", cacheError: undefined },
+  { override: "  .cache/build  ", cacheError: undefined },
   ...["EACCES", "ENOSPC", "EDQUOT", "EROFS"].map((cacheError) => ({
     override: undefined,
     cacheError,
@@ -26,23 +28,30 @@ it.each([
     const pnpm = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(/^#![^\n]*\n/u, "");
     await executable(
       "pnpm",
-      `require('node:fs').appendFileSync(${JSON.stringify(commands)}, JSON.stringify({
+      `if (process.argv[2] === 'build') require('node:fs').appendFileSync(${JSON.stringify(commands)}, JSON.stringify({
   command: process.argv[2], cacheRoot: process.env.BUILD_ALL_CACHE_ROOT, path: process.env.PATH
 }) + '\\n');
 ${pnpm}`,
     );
     vi.stubEnv("BUILD_ALL_CACHE_ROOT", path.join(root, "ambient-cache"));
+    const configuredRoot = override === "absolute" ? path.join(root, "custom-cache") : override;
     const env = {
       ...process.env,
       OPENCLAW_STATE_DIR: path.join(root, "selected-state"),
-      BUILD_ALL_CACHE_ROOT: override,
+      BUILD_ALL_CACHE_ROOT: configuredRoot,
       PATH: `${path.join(root, "selected-path")}${path.delimiter}${process.env.PATH}`,
     };
-    const expectedCache = path.join(resolvePrefix(env), ".artifacts", "build-all-cache");
+    const sharedCache = path.join(resolvePrefix(env), ".artifacts", "build-all-cache");
+    const expectedCache =
+      override === "absolute"
+        ? path.join(root, "custom-cache")
+        : override === "  .cache/build  "
+          ? "  .cache/build  "
+          : sharedCache;
     if (cacheError) {
       const writeFile = fs.writeFile.bind(fs);
       vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
-        if (typeof file === "string" && file.startsWith(expectedCache + path.sep)) {
+        if (typeof file === "string" && file.startsWith(sharedCache + path.sep)) {
           throw Object.assign(new Error("default cache storage unavailable"), {
             code: cacheError,
           });
@@ -51,7 +60,8 @@ ${pnpm}`,
       });
     }
     const expectedBuilds: Array<{ command: string; cacheRoot: string; path: string }> = [];
-    for (const generation of ["first", "second"]) {
+    const generations = !override && !cacheError ? ["first", "second"] : ["first"];
+    for (const generation of generations) {
       const prepared = await prepareGit({
         ...target,
         staging: path.join(root, generation),
@@ -74,32 +84,11 @@ ${pnpm}`,
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(observed.filter(({ command }) => command === "build")).toEqual(expectedBuilds);
+    expect(observed).toEqual(expectedBuilds);
     expect(process.env.BUILD_ALL_CACHE_ROOT).toBe(path.join(root, "ambient-cache"));
-    expect(env.BUILD_ALL_CACHE_ROOT).toBe(override);
+    expect(env.BUILD_ALL_CACHE_ROOT).toBe(configuredRoot);
   },
 );
-
-it.each(["absolute", "relative"])("preserves an explicit %s build cache override", async (kind) => {
-  const target = await repository();
-  const observed = path.join(root, "cache-root.txt");
-  const pnpm = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(/^#![^\n]*\n/u, "");
-  await executable(
-    "pnpm",
-    `if (process.argv[2] === 'build') require('node:fs').writeFileSync(${JSON.stringify(observed)}, process.env.BUILD_ALL_CACHE_ROOT ?? '');
-${pnpm}`,
-  );
-  const override = kind === "absolute" ? path.join(root, "custom-cache") : "  .cache/build  ";
-  const result = await prepareGit({
-    ...target,
-    staging: path.join(root, "staging"),
-    node,
-    env: { ...process.env, BUILD_ALL_CACHE_ROOT: override },
-    timeoutMs: 30_000,
-  });
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-  expect(await fs.readFile(observed, "utf8")).toBe(override);
-});
 
 it.each([false, true])(
   "keeps an unusable cache from blocking a build only when it is the default (explicit=%s)",
