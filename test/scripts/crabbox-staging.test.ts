@@ -1712,6 +1712,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
         withFixture(async (f) => {
           const stage = await f.prepare();
           const ready = join(f.root, "witness-ready");
+          const draining = join(f.root, "witness-draining");
           const release = join(f.root, "witness-release");
           const git = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
           expect(git).not.toBe("");
@@ -1725,9 +1726,11 @@ ${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
 const args=process.argv.slice(2);
 const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit'});child.on('exit',(code)=>process.exit(code??1));};
 if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
-  fs.writeFileSync(${JSON.stringify(ready)},'ready');
+  let interrupted=false;
+  process.on('SIGTERM',()=>{interrupted=true;fs.writeFileSync(${JSON.stringify(draining)},'draining');sendReceipt(${JSON.stringify(draining)},'ready');});
+  fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));
   sendReceipt(${JSON.stringify(ready)},'ready');
-  const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);run();}},10);
+  const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);if(interrupted)process.exit(0);else run();}},10);
 }else run();
 `,
             { mode: 0o700 },
@@ -1736,9 +1739,22 @@ if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
           try {
             await f.waitForPhase(ready, recovering, signal, true);
             const lock = join(stage.root, "recovery.lock");
-            const owner = JSON.parse(readFileSync(join(lock, "owner.json"), "utf8"));
+            const ownerBytes = readFileSync(join(lock, "owner.json"), "utf8");
+            const owner = JSON.parse(ownerBytes);
+            const verifierPid = Number(readFileSync(ready, "utf8"));
             process.kill(-owner.pid, "SIGTERM");
+            await f.waitForPhase(draining, recovering, signal, true);
+            expect(() => process.kill(verifierPid, 0)).not.toThrow();
+            expect(existsSync(lock), "own recovery lock must remain while verifier drains").toBe(
+              true,
+            );
+            expect(readFileSync(join(lock, "owner.json"), "utf8")).toBe(ownerBytes);
+            expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe(
+              "retained source\n",
+            );
+            writeFileSync(release, "release");
             const result = await recovering;
+            expect(() => process.kill(verifierPid, 0)).toThrow();
             expect(result.status, result.stdout + result.stderr).toBe(143);
             expect(existsSync(lock), result.stderr).toBe(false);
             expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe(
