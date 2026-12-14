@@ -83,9 +83,30 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     let names: Set<string> | undefined;
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
+    let available: ReturnType<typeof indexSessionTools> | undefined;
+    const placeVerified = (name: string, identity: string) => {
+      available ??= indexSessionTools(tools);
+      const match = available.get(identity);
+      if (match?.name !== name) {
+        (aliases ??= new Set()).add(name);
+      }
+      if (!match) {
+        return;
+      }
+      if (
+        deferredBySelector &&
+        getPluginToolMeta(match)?.mcp &&
+        deferredBySelector({ source: "mcp", name })
+      ) {
+        if (!deferredBySelector({ source: "mcp", name: match.name })) {
+          (aliases ??= new Set()).add(match.name);
+        }
+        return;
+      }
+      (names ??= new Set()).add(match.name);
+    };
     if (definitions) {
       names = new Set();
-      let available: ReturnType<typeof indexSessionTools> | undefined;
       let mcpNames: Set<string> | undefined;
       for (const { name, mcpIdentity } of definitions) {
         if (mcpIdentity == null) {
@@ -96,30 +117,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           if (mcpNames.has(name)) {
             (aliases ??= new Set()).add(name);
           }
-          continue;
-        }
-        available ??= indexSessionTools(tools);
-        const currentName = available.get(mcpIdentity)?.name;
-        if (currentName) {
-          names.add(currentName);
-        }
-        if (currentName !== name) {
-          (aliases ??= new Set()).add(name);
+        } else {
+          placeVerified(name, mcpIdentity);
         }
       }
-    }
-    if (!definitions && catalogRef?.current && deferredBySelector) {
+    } else if (catalogRef?.current && deferredBySelector) {
       const saved = readBindings?.();
       if (saved?.bindings && !saved.requesterChanged) {
-        const available = indexSessionTools(tools);
+        names = new Set();
         for (const [name, identity] of saved.bindings) {
-          const match = identity ? available.get(identity) : undefined;
-          if (
-            match &&
-            getPluginToolMeta(match)?.mcp &&
-            !deferredBySelector({ source: "mcp", name })
-          ) {
-            (names ??= new Set()).add(match.name);
+          if (identity) {
+            placeVerified(name, identity);
           }
         }
       }

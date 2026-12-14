@@ -434,6 +434,21 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   toolPolicy =
     mode.endsWith("-policy") && mode !== "legacy-direct-policy" ? "changed-policy" : toolPolicy;
   requesterMcpListingKey = mode.endsWith("-requester") ? "another-requester" : undefined;
+  if (mode === "selectors-policy") {
+    await plan({
+      ...options,
+      toolSearch: { ...selectors, include: selectors.exclude, exclude: [] },
+      uncompactedTools: both,
+      exerciseLiveCatalog: async (catalog) => {
+        const list = await installPin(catalog, pinInput());
+        expect(catalog.effectiveTools.some((item) => item.name === alias + "-2")).toBe(false);
+        const dispatch = list().find((item) => item.name === "dispatch_action");
+        calls.length = 0;
+        await dispatch!.execute("deferred", { id: "mcp:weather:" + alias + "-2", args: {} });
+        expect(calls).toEqual(["weather.probe"]);
+      },
+    });
+  }
   if (mode === "verified-direct-requester" || mode === "legacy-direct") {
     const pin = pinInput();
     const tools = [tool(alias)];
