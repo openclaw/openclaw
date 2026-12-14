@@ -801,10 +801,13 @@ it("fits whole local notes for surviving steers after a final authority refusal"
   const note = "Local file: delivery.csv";
   params.hostCapabilities = {
     ...params.hostCapabilities,
-    prepareInputAttachments: async (request) => (request.turn ? note : undefined),
+    prepareInputAttachments: async ({ turn, maxChars }) =>
+      turn && note.length <= maxChars ? note : undefined,
   };
   const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
-  const first = "🦞".repeat(64) + "a".repeat(half - 64);
+  const updated = "🦞".repeat(64);
+  const question = "a".repeat(half - 64 - 2);
+  const first = `${updated}\n\n${question}`;
   const second = "b".repeat(half - note.length - 2);
   const gate = createAsyncGate();
   const run = runCodexAppServerAttempt(params);
@@ -827,7 +830,18 @@ it("fits whole local notes for surviving steers after a final authority refusal"
     );
     const rejection = expect(refused).rejects.toThrow("steer withdrawn");
     const delivered = Promise.all([
-      handle.queueMessage(first, options),
+      handle.messageInjectionV2!.queueMessage(
+        question,
+        {
+          ...options,
+          currentInboundContext: {
+            text: "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - question.length - 2),
+            consumeForSubmission: () => ({ text: updated }),
+          },
+        },
+        () => {},
+        "source-bound",
+      ),
       handle.queueMessage(second, options),
     ]);
     await gate.entered;
