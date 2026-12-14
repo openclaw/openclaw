@@ -76,6 +76,7 @@ export async function ensureSandboxWorkspaceLayout(
       cfg,
       config: params.config,
       rootDir: workspaceDir,
+      scopeKey,
       guard,
       assertCurrent: assertCurrent ?? (() => {}),
     });
@@ -85,6 +86,7 @@ export async function ensureSandboxWorkspaceLayout(
     config: params.config,
     rootDir: cfg.workspaceAccess === "rw" ? skillsWorkspaceRoot : workspaceRoot,
     workspaceDir: cfg.workspaceAccess === "rw" ? materializedSkillsRoot : sandboxWorkspaceDir,
+    scopeKey,
     guard,
     assertCurrent,
   });

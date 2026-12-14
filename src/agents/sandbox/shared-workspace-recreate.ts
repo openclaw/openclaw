@@ -6,12 +6,6 @@ import {
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
-import {
-  bindDockerPersistentTarget,
-  captureDockerPersistentTarget,
-  dockerPersistentTargetFromEngineTarget,
-  dockerPersistentTargetToEngineTarget,
-} from "./docker-persistent-target.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import {
   bindPodmanSandboxEngine,
@@ -19,10 +13,16 @@ import {
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
 import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
-import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
+import {
+  bindSharedWorkspaceDockerTarget,
+  captureSharedWorkspaceDockerTarget,
+  captureSharedWorkspaceEngineStore,
+  validateSharedWorkspaceEngineTarget,
+} from "./shared-workspace-engine.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import {
   createSharedWorkspaceMigration,
+  forgetAbsentLegacySharedWorkspaceRuntime,
   retireLegacySharedWorkspaceRuntime,
 } from "./shared-workspace-retirement.js";
 import { resolveSandboxAgentId } from "./shared.js";
@@ -32,26 +32,27 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   browser: boolean;
   assertCurrent: () => void;
 }) {
-  let runtime: SharedWorkspaceRuntime | undefined;
+  let registeredRuntime: SharedWorkspaceRuntime | undefined;
   if (params.browser) {
     const entry = (await readBrowserRegistry()).entries.find(
       (candidate) => candidate.containerName === params.containerName,
     );
     if (entry) {
-      runtime = { kind: "browser", entry };
+      registeredRuntime = { kind: "browser", entry };
     }
   } else {
     const entry = (await readRegistry()).entries.find(
       (candidate) => candidate.containerName === params.containerName,
     );
     if (entry) {
-      runtime = { kind: "container", entry };
+      registeredRuntime = { kind: "container", entry };
     }
   }
   params.assertCurrent();
-  if (!runtime || runtime.entry.workspaceLayoutVersion === 1) {
+  if (!registeredRuntime || registeredRuntime.entry.workspaceLayoutVersion === 1) {
     return null;
   }
+  const runtime = registeredRuntime;
   const { entry } = runtime;
   const backend = runtime.kind === "browser" ? "docker" : (runtime.entry.backendId ?? "docker");
   if (backend !== "docker" && backend !== "podman") {
@@ -74,17 +75,9 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
     engine = bindPodmanSandboxEngine(target);
     await validateSandboxContainerEngineTarget(engine, target);
   } else {
-    const current = recordedTarget
-      ? dockerPersistentTargetFromEngineTarget(recordedTarget)
-      : await captureDockerPersistentTarget();
-    if (!current) {
-      throw new Error(
-        "Legacy workspace recovery requires an identifiable local Docker daemon. Restore the original daemon before retrying.",
-      );
-    }
-    target = dockerPersistentTargetToEngineTarget(current);
-    engine = bindDockerPersistentTarget(current);
-    await validateSandboxContainerEngineTarget(engine, target);
+    target = recordedTarget ?? (await captureSharedWorkspaceDockerTarget());
+    engine = bindSharedWorkspaceDockerTarget(target);
+    await validateSharedWorkspaceEngineTarget(engine, target);
   }
   const engineStore = await captureSharedWorkspaceEngineStore(engine);
   if (pending && pending.engineStore !== engineStore) {
@@ -93,9 +86,23 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   const state = await containerState(engine, pending?.id ?? entry.containerName, { strict: true });
   params.assertCurrent();
   if (!state.exists && !pending) {
-    throw new Error(
-      "The selected legacy runtime is absent. Restore its original engine before confirming recovery; its registry remains intact.",
-    );
+    return {
+      containerName: entry.containerName,
+      engine: engine.displayName,
+      target: target.key,
+      endpoint: target.globalArgs.join(" ") || "native local store",
+      ...(engineStore ? { store: engineStore } : {}),
+      id: null,
+      recoveryDirectory: null,
+      run: () =>
+        forgetAbsentLegacySharedWorkspaceRuntime({
+          runtime,
+          engine,
+          target,
+          engineStore,
+          assertCurrent: params.assertCurrent,
+        }),
+    };
   }
   if (state.exists && !pending && state.sharedWorkspaceCutover) {
     return null;

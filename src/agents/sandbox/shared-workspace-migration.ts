@@ -22,19 +22,18 @@ import {
 import {
   bindDockerPersistentTarget,
   captureDockerPersistentTarget,
-  dockerPersistentTargetFromEngineTarget,
 } from "./docker-persistent-target.js";
 import {
   getSandboxHostPathPolicyKey,
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
-import {
-  bindPodmanSandboxEngine,
-  resolvePodmanSandboxRuntimeInfo,
-  validateSandboxContainerEngineTarget,
-} from "./podman-runtime.js";
+import { bindPodmanSandboxEngine, resolvePodmanSandboxRuntimeInfo } from "./podman-runtime.js";
 import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
-import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
+import {
+  bindSharedWorkspaceDockerTarget,
+  captureSharedWorkspaceEngineStore,
+  validateSharedWorkspaceEngineTarget,
+} from "./shared-workspace-engine.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
@@ -45,6 +44,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   config?: OpenClawConfig;
   rootDir: string;
   workspaceDir: string;
+  scopeKey: string;
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
 }): Promise<void> {
@@ -72,10 +72,15 @@ export async function assertLegacySharedWorkspaceRetired(params: {
   cfg: SandboxConfig;
   config?: OpenClawConfig;
   rootDir: string;
+  workspaceDir?: string;
+  scopeKey: string;
   assertCurrent: () => void;
   guard?: WorkspaceStateGuard;
 }): Promise<void> {
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
+  const requestedWorkspace = resolveSandboxHostPathViaExistingAncestor(
+    params.workspaceDir ?? params.rootDir,
+  );
   const pending = await readSharedWorkspaceMigrations();
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
   params.assertCurrent();
@@ -121,6 +126,19 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     );
     const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
     const target = receipt?.engineTarget ?? recordedTarget;
+    const recordedWorkspace =
+      receipt?.rootDir ??
+      (runtime.entry.workspaceDir
+        ? resolveSandboxHostPathViaExistingAncestor(runtime.entry.workspaceDir)
+        : undefined);
+    const relevant =
+      !recordedWorkspace ||
+      ((isPathInside(recordedWorkspace, requestedWorkspace) ||
+        isPathInside(requestedWorkspace, recordedWorkspace)) &&
+        (recordedWorkspace !== requestedWorkspace || runtime.entry.sessionKey !== params.scopeKey));
+    if (!receipt && !relevant && (!target || backend === "podman")) {
+      continue;
+    }
     let engine: SandboxContainerEngine;
     try {
       if (backend === "podman") {
@@ -135,18 +153,21 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         if (!target) {
           throw new Error("The original Docker daemon is not recorded.");
         }
-        engine = bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target));
+        engine = bindSharedWorkspaceDockerTarget(target);
       }
       if (engine.id === "docker") {
-        await validateSandboxContainerEngineTarget(engine, target);
+        await validateSharedWorkspaceEngineTarget(engine, target!);
       }
     } catch (cause) {
+      if (!relevant) {
+        continue;
+      }
       const command = formatCliCommand(
         `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
       );
       throw new Error(
         `Cannot establish the workspace mounts of shared sandbox ${runtime.entry.containerName} before preparing ${params.rootDir}. ` +
-          `Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation.`,
+          `Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation. ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause },
       );
     }
@@ -179,7 +200,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       ) {
         continue;
       }
-      if (!isPathInside(migration.rootDir, canonicalRoot)) {
+      if (!isPathInside(migration.rootDir, requestedWorkspace)) {
         const original = await containerState(engine, migration.id, { strict: true });
         params.assertCurrent();
         if (original.exists) {
@@ -199,14 +220,14 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     const namespace = await resolveDockerSourceNamespace(engine);
     const sources = namespace
       ? translateSandboxMountSources({
-          source: params.rootDir,
+          source: params.workspaceDir ?? params.rootDir,
           containerPath: "/workspace",
-          allowedRoots: [params.rootDir],
+          allowedRoots: [params.workspaceDir ?? params.rootDir],
           mounts: namespace,
           readOnly: false,
           shadowedTargets: [],
         }).map((mount) => mount.hostPath)
-      : [canonicalRoot];
+      : [requestedWorkspace];
     const listed = await execContainer(engine, [
       "ps",
       "--all",
@@ -233,15 +254,28 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         continue;
       }
       const runtime = name ? owners.get(name) : undefined;
-      const ownerAgentId = runtime
-        ? parseAgentSessionKey(runtime.entry.sessionKey)?.agentId
+      const layoutOwner =
+        runtime ??
+        registered.find(
+          (candidate) =>
+            candidate.entry.containerName === name &&
+            candidate.entry.sessionKey === params.scopeKey &&
+            state.sessionKey === params.scopeKey &&
+            (!candidate.entry.configHash || candidate.entry.configHash === state.configHash) &&
+            candidate.entry.workspaceDir &&
+            getSandboxHostPathPolicyKey(
+              resolveSandboxHostPathViaExistingAncestor(candidate.entry.workspaceDir),
+            ) === getSandboxHostPathPolicyKey(requestedWorkspace),
+        );
+      const ownerAgentId = layoutOwner
+        ? parseAgentSessionKey(layoutOwner.entry.sessionKey)?.agentId
         : undefined;
       const ownerConfig =
-        runtime && params.config
+        layoutOwner && params.config
           ? resolveSandboxConfigForAgent(params.config, ownerAgentId)
           : undefined;
       const dockerConfig =
-        ownerConfig && runtime?.kind === "browser"
+        ownerConfig && layoutOwner?.kind === "browser"
           ? resolveSandboxBrowserDockerCreateConfig(ownerConfig)
           : ownerConfig?.docker;
       const intentionalSources = (dockerConfig?.binds ?? []).flatMap((spec) => {
@@ -260,14 +294,14 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       if (
         ownerConfig?.workspaceAccess === "rw" &&
         params.config &&
-        runtime?.entry.workspaceDir &&
+        layoutOwner?.entry.workspaceDir &&
         dockerConfig
       ) {
         for (const agentId of ownerAgentId ? [ownerAgentId] : listAgentIds(params.config)) {
           const configuredWorkspace = resolveAgentWorkspaceDir(params.config, agentId);
           if (
             resolveSandboxHostPathViaExistingAncestor(configuredWorkspace) ===
-            resolveSandboxHostPathViaExistingAncestor(runtime.entry.workspaceDir)
+            resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir)
           ) {
             intentionalSources.push({
               source: resolveSandboxHostPathViaExistingAncestor(configuredWorkspace),
@@ -283,6 +317,15 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         !state.mounts.some(
           (mount) =>
             mount.type === "bind" &&
+            !(
+              layoutOwner?.entry.sessionKey === params.scopeKey &&
+              layoutOwner.entry.workspaceDir &&
+              getSandboxHostPathPolicyKey(
+                resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
+              ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
+              getSandboxHostPathPolicyKey(mount.source) ===
+                getSandboxHostPathPolicyKey(requestedWorkspace)
+            ) &&
             !intentionalSources.some(
               (intentional) =>
                 getSandboxHostPathPolicyKey(intentional.source) ===
@@ -290,11 +333,16 @@ export async function assertLegacySharedWorkspaceRetired(params: {
                 intentional.destination === path.posix.normalize(mount.destination) &&
                 (!intentional.readOnly || !mount.writable),
             ) &&
-            sources.some((source) =>
-              isPathInside(
-                getSandboxHostPathPolicyKey(mount.source),
-                getSandboxHostPathPolicyKey(source),
-              ),
+            sources.some(
+              (source) =>
+                isPathInside(
+                  getSandboxHostPathPolicyKey(mount.source),
+                  getSandboxHostPathPolicyKey(source),
+                ) ||
+                isPathInside(
+                  getSandboxHostPathPolicyKey(source),
+                  getSandboxHostPathPolicyKey(mount.source),
+                ),
             ),
         )
       ) {
@@ -313,6 +361,21 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           `Legacy sandbox ${id} no longer matches its recorded owner; recovery retained`,
         );
       }
+      const migration = pending.find(
+        (candidate) =>
+          candidate.kind === runtime.kind &&
+          candidate.containerName === runtime.entry.containerName &&
+          candidate.createdAtMs === runtime.entry.createdAtMs &&
+          candidate.id === id,
+      );
+      if (!migration) {
+        const command = formatCliCommand(
+          `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
+        );
+        throw new Error(
+          `Legacy sandbox ${id} exposes ${requestedWorkspace}, but its physical generation is not recorded. Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation.`,
+        );
+      }
       try {
         await retireLegacySharedWorkspaceRuntime({
           runtime,
@@ -321,6 +384,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           rootDir: canonicalRoot,
           guard: params.guard,
           assertCurrent: params.assertCurrent,
+          pending: migration,
         });
       } catch (cause) {
         throw new Error(

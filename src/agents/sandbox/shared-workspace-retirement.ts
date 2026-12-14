@@ -12,15 +12,18 @@ import {
 import { containerState } from "./container-inspect.js";
 import { waitForSandboxContainerUsage } from "./container-usage.js";
 import { removeSandboxRuntimeGeneration } from "./manage.js";
-import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
+  removeSandboxRegistryGeneration,
   removeSandboxRegistryRuntime,
   withSandboxRegistryEntryLock,
   writeSharedWorkspaceMigration,
 } from "./registry.js";
-import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
+import {
+  captureSharedWorkspaceEngineStore,
+  validateSharedWorkspaceEngineTarget,
+} from "./shared-workspace-engine.js";
 import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
@@ -28,6 +31,56 @@ import type {
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
 const log = createSubsystemLogger("sandbox");
+
+export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
+  runtime: SharedWorkspaceRuntime;
+  engine: SandboxContainerEngine;
+  target: SandboxContainerEngineTarget;
+  engineStore?: string;
+  assertCurrent: () => void;
+}): Promise<void> {
+  const context = captureOpenClawStateWorkerContext();
+  const { runtime, engine, target } = params;
+  await withSandboxRuntimePrune(
+    runtime.entry,
+    async (assertPruneCurrent) => {
+      const assertCurrent = () => {
+        params.assertCurrent();
+        context.admission.assertCurrent();
+        assertPruneCurrent();
+      };
+      await waitForSandboxContainerUsage(runtime.entry);
+      const assertAbsent = async () => {
+        assertCurrent();
+        await validateSharedWorkspaceEngineTarget(engine, target);
+        if (
+          (await captureSharedWorkspaceEngineStore(engine)) !== params.engineStore ||
+          (await containerState(engine, runtime.entry.containerName, { strict: true })).exists
+        ) {
+          throw new Error("Legacy sandbox identity changed after confirmation; registry retained");
+        }
+        assertCurrent();
+      };
+      if (runtime.kind === "container") {
+        await removeSandboxRegistryRuntime(runtime.entry, assertAbsent, {
+          reserveRuntime: true,
+          preservePersistentExecs: true,
+        });
+      } else {
+        await withSandboxRegistryEntryLock(
+          runtime.entry,
+          async () => {
+            await assertAbsent();
+            await removeSandboxRegistryGeneration("browser", runtime.entry, assertCurrent);
+          },
+          context.admission.databasePath,
+        );
+      }
+    },
+    context,
+    true,
+  );
+}
 
 export function createSharedWorkspaceMigration(params: {
   runtime: SharedWorkspaceRuntime;
@@ -109,7 +162,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       "Legacy sandbox has no supported immutable engine identity; restore its original engine",
     );
   }
-  await validateSandboxContainerEngineTarget(engine, target);
+  await validateSharedWorkspaceEngineTarget(engine, target);
   const engineStore = await captureSharedWorkspaceEngineStore(engine);
   if (params.pending && params.pending.engineStore !== engineStore) {
     throw new Error("Original sandbox container store changed; recovery retained");
@@ -164,6 +217,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
         assertCurrent();
         migration = await writeSharedWorkspaceMigration(runtime, migration, guard, true);
         const remove = async (selected: SharedWorkspaceRuntime) => {
+          await validateSharedWorkspaceEngineTarget(engine, target);
           if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
             throw new Error("Original sandbox container store changed; recovery retained");
           }
@@ -200,6 +254,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 assertCurrent,
                 recovered: record,
                 remove: async () => {
+                  await validateSharedWorkspaceEngineTarget(engine, target);
                   if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
                     throw new Error("Original sandbox container store changed; recovery retained");
                   }
