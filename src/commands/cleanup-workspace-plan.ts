@@ -46,6 +46,7 @@ import {
 } from "./cleanup-path-dependencies.js";
 
 export type RetainedWorkspaceState = {
+  env?: NodeJS.ProcessEnv;
   stateDir: string;
   configPath: string;
   includedPaths?: readonly string[];
@@ -175,7 +176,7 @@ async function retainedPaths(
   workspaceDirs: readonly string[],
 ) {
   const env = {
-    ...process.env,
+    ...(state.env ?? process.env),
     OPENCLAW_STATE_DIR: state.stateDir,
     OPENCLAW_CONFIG_PATH: state.configPath,
   };
@@ -441,7 +442,7 @@ export async function prepareWorkspaceRemoval(
   });
   const registeredAliases = await listWorkspaceStateAliases({
     env: {
-      ...process.env,
+      ...(retainedState.env ?? process.env),
       OPENCLAW_STATE_DIR: retainedState.stateDir,
       OPENCLAW_CONFIG_PATH: retainedState.configPath,
     },
