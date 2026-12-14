@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced";
+import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeProfileName } from "../cli/profile-utils.js";
 import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -48,20 +48,13 @@ fi
   };
 }
 
-export function servingMacosAppCliEntry(root: string, launcher: string, env: NodeJS.ProcessEnv) {
+export function servingMacosAppCli(root: string, launcher: string, env: NodeJS.ProcessEnv) {
   const state = resolveGatewayStateDir(env);
   if (launcher !== path.join(state, "bin/openclaw")) {
     return undefined;
   }
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
-  try {
-    const file = readRegularFileSync({ filePath: launcher, maxBytes: 16_384 });
-    return file.buffer.toString("utf8") === cli.script
-      ? fs.realpathSync.native(path.join(root, "openclaw.mjs"))
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return { entry: fs.realpathSync.native(path.join(root, "openclaw.mjs")), script: cli.script };
 }
 
 export async function resolveMacosAppCliBinDir(params: {
@@ -146,5 +139,5 @@ export async function resolveMacosAppServicePath(
     cwd: params.command.workingDirectory ?? "/",
     useCache: false,
   });
-  return existing ? servicePath : [bin, ...dirs].join(":");
+  return existing ? servicePath : [...dirs, bin].join(":");
 }
