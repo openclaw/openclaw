@@ -84,8 +84,8 @@ batched text. Actual `system_*` posts are ignored.
 
 ## Editing a waiting DM
 
-For a single-post DM waiting in the follow-up queue or accepted as steering,
-OpenClaw reads the original post again before consuming it. An edit made before
+For a single-post DM waiting in the follow-up queue or accepted as steering by
+the built-in runtime, OpenClaw reads the original post again before consuming it. An edit made before
 that read reaches both the model and saved conversation. The lookup waits up to
 three seconds; a failed read keeps the accepted text. The post must still belong
 to the same sender, conversation and thread, with the same attachments.

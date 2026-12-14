@@ -340,7 +340,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
       const queuedSource: InternalFollowupRun | undefined =
         sources.length === 1 ? sources[0] : undefined;
-      if (kind === "queued_followup" && queuedSource) {
+      if (kind === "queued_followup" && queuedSource?.turnAdoptionLifecycle?.queuedMessage) {
         const edited = await refreshQueuedFollowupMessage(
           queuedSource,
           operation.abortSignal,
