@@ -166,7 +166,7 @@ it("delivers a running reply when another Buzz room is archived", async () => {
 });
 
 it.each(["cancelled", "committed"] as const)(
-  "recovers a message once when the previous admission is %s during replay",
+  "recovers once after a %s admission and tolerates a late Bot grant",
   async (outcome) => {
     const { roomId } = fixture;
     const started = createDeferred();
@@ -199,6 +199,8 @@ it.each(["cancelled", "committed"] as const)(
       release.resolve();
     }
     await vi.waitFor(() => expect(messages).toEqual(["question"]));
+    notifyBotMembership(roomId, 44100, skipped.createdAt + 3);
+    await bus.refreshDirectory();
     expect(fatal).toEqual([]);
   },
 );

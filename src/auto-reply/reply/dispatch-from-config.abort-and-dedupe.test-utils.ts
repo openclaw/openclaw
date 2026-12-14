@@ -1186,12 +1186,17 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["none", "observed", "operation", "tool"])(
-    "retries a source-canceled request only before delivery or tool execution (%s)",
+  it.each(["none", "observed", "operation", "tool", "silent-tool"])(
+    "retries only a canceled request without delivery or tool execution (%s)",
     async (delivery) => {
       setNoAbort();
+      const silent = delivery === "silent-tool";
+      const cfg: OpenClawConfig = silent
+        ? { agents: { defaults: { silentReply: { group: "allow" } } } }
+        : emptyConfig;
       const ctx = buildTestCtx({
-        SessionKey: "agent:main:whatsapp:direct:1",
+        SessionKey: silent ? "agent:main:whatsapp:group:1" : "agent:main:whatsapp:direct:1",
+        ChatType: silent ? "group" : "direct",
         MessageSid: `source-retry-${delivery}`,
         InboundEventKind: "user_request",
         BodyForAgent: "retry me",
@@ -1199,7 +1204,7 @@ describe("dispatchReplyFromConfig", () => {
       const source = new AbortController();
       const result = await dispatchReplyFromConfig({
         ctx,
-        cfg: emptyConfig,
+        cfg,
         dispatcher: createDispatcher(),
         replyOptions: { abortSignal: source.signal },
         replyResolver: async (_ctx, options) => {
@@ -1207,20 +1212,22 @@ describe("dispatchReplyFromConfig", () => {
             await options?.onObservedReplyDelivery?.();
           } else if (delivery === "operation") {
             readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
-          } else if (delivery === "tool") {
+          } else if (delivery === "tool" || silent) {
             options?.onToolExecutionStarted?.();
           }
-          source.abort();
+          if (!silent) {
+            source.abort();
+          }
           return undefined;
         },
       });
       expect(result.queuedFinal).toBe(false);
-      expect(result.inboundReplayUnsafe === true).toBe(delivery === "tool");
+      expect(result.inboundReplayUnsafe === true).toBe(delivery === "tool" || silent);
       expect(result.observedReplyDelivery === true).toBe(
         delivery === "observed" || delivery === "operation",
       );
       const replyResolver = vi.fn(async () => ({ text: "retried" }));
-      await dispatchTwiceWithFreshDispatchers({ ctx, cfg: emptyConfig, replyResolver });
+      await dispatchTwiceWithFreshDispatchers({ ctx, cfg, replyResolver });
       expect(replyResolver).toHaveBeenCalledTimes(delivery === "none" ? 1 : 0);
     },
   );

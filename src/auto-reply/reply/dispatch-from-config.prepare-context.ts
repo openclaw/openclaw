@@ -270,11 +270,20 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   Object.assign(sourceReplyPolicy, sourceReplyDeliveryRuntimeOptions);
   const reasoningPayloadsEnabled = params.replyOptions?.reasoningPayloadsEnabled === true;
   const commentaryPayloadsEnabled = params.replyOptions?.commentaryPayloadsEnabled === true;
+  let toolExecutionStarted = false;
+  const markToolExecutionStarted = () => {
+    toolExecutionStarted = true;
+    state.markInboundDedupeReplayUnsafe();
+  };
   const attachSourceReplyDeliveryMode = (
     result: DispatchFromConfigResult,
-  ): DispatchFromConfigResult =>
-    sourceReplyPolicy.sourceReplyDeliveryMode === "message_tool_only" ||
-    sourceReplyPolicy.sendPolicyDenied
+  ): DispatchFromConfigResult => {
+    // A broadcast participant can finish silently before the parent is canceled.
+    if (toolExecutionStarted && !result.observedReplyDelivery) {
+      result.inboundReplayUnsafe = true;
+    }
+    return sourceReplyPolicy.sourceReplyDeliveryMode === "message_tool_only" ||
+      sourceReplyPolicy.sendPolicyDenied
       ? {
           ...result,
           ...(sourceReplyPolicy.sourceReplyDeliveryMode === "message_tool_only"
@@ -283,6 +292,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
           ...(sourceReplyPolicy.sendPolicyDenied ? { sendPolicyDenied: true } : {}),
         }
       : result;
+  };
   const baseDispatchResult = (queuedFinal = false) => ({
     queuedFinal,
     counts: dispatcher.getQueuedCounts(),
@@ -443,8 +453,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
         !queuedFinal &&
         !observedReplyDelivery &&
         state.turnLedger.canAttemptFallback();
-    const replayUnsafe = state.inboundDedupeReplayUnsafe;
-    if (canRetry && !replayUnsafe) {
+    if (canRetry && !state.inboundDedupeReplayUnsafe) {
       releaseInboundDedupeIfClaimed();
     } else {
       commitInboundDedupeIfClaimed();
@@ -455,7 +464,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
-      ...(replayUnsafe ? { inboundReplayUnsafe: true } : {}),
       ...(observedReplyDelivery ? { observedReplyDelivery: true } : {}),
     });
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
@@ -517,6 +525,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled,
     attachSourceReplyDeliveryMode,
+    markToolExecutionStarted,
     explicitCommandTurnCtx,
     activeRunSafeCommandTurn,
     shouldDeliverPluginBindingReply,

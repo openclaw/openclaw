@@ -308,6 +308,9 @@ export async function dispatchGroupThread(
       }),
       { tool: 0, block: 0, final: 0 },
     ),
+    ...(run.results.some((value) => value.inboundReplayUnsafe)
+      ? { inboundReplayUnsafe: true }
+      : {}),
     ...(run.results.some((value) => value.observedReplyDelivery)
       ? { observedReplyDelivery: true }
       : {}),
