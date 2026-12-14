@@ -973,6 +973,8 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     ).toEqual([{ sessionKey: "global", agentId: "ops" }]);
     expect(liveReceipts("agent:ops:global", run)).toHaveLength(1);
     expect(liveReceipts("agent:research:global", run)).toEqual([]);
+    expect((await loadSessionEntryByKey("global", "ops"))?.sessionId).toBe("sess-ops-global");
+    expect(await loadSessionEntryByKey("global", "main")).toBeUndefined();
   });
 
   it.for<{ fault: string; arm: (run: Run) => void }>([

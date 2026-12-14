@@ -286,8 +286,17 @@ vi.mock("../config/sessions/targets.js", () => ({
   ],
 }));
 
+vi.mock("../config/sessions/session-history.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-history.js")>()),
+  findSessionTranscriptArchiveEventReadOnly: async () => undefined,
+}));
+
 vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  findTranscriptEvent: (
+    scope: unknown,
+    match: Parameters<typeof findSeededContinuationTranscriptEvent>[1],
+  ) => findSeededContinuationTranscriptEvent(scope, match),
   loadSessionEntry: (scope: { sessionKey: string; storePath?: string }) =>
     (loadSessionStoreMock(scope.storePath ?? "") as Record<string, unknown>)[scope.sessionKey],
   listSessionEntriesCore: (scope: { agentId?: string; storePath?: string }) =>
@@ -304,7 +313,15 @@ import {
   continuationFoldEventCohortId,
   continuationFoldReceiptId,
 } from "../auto-reply/continuation/delegate-fold-payment.js";
-import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
+import {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} from "./subagent-announce.continuation-transcript.test-support.js";
+import { runSubagentAnnounceFlow as runSubagentAnnounceFlowRaw } from "./subagents/announce/subagent-announce.js";
+import type { SubagentAnnounceFlowParams } from "./subagents/announce/subagent-announce.types.js";
+
+const runSubagentAnnounceFlow = (params: SubagentAnnounceFlowParams) =>
+  runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowRaw, params);
 
 const splitLintUse = [expectDefined];
 void splitLintUse;

@@ -89,8 +89,9 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
     updateSessionEntry: async (...args: Parameters<typeof actual.updateSessionEntry>) => {
       const [scope, update] = args;
       if (scope.sessionKey === followUp.chainCostWriteFailsFor) {
+        const probeEntry = actual.loadSessionEntry(scope) ?? {};
         const patch = await update(
-          {} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {},
+          structuredClone(probeEntry) as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {},
         );
         if (patch && "continuationChainTokens" in patch && !("continuationChainCount" in patch)) {
           throw new Error("child chain cost write failed");
@@ -136,11 +137,13 @@ import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawAgentDatabasesForTestAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
 import { listSubagentRunsForRequester } from "./subagents/registry/subagent-registry-read.js";
 import { getSubagentRunByRunId } from "./subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
 import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
 const rootSessionKey = "agent:main:root";
 const childSessionKeys: string[] = [];
@@ -231,13 +234,40 @@ async function queueDelegate(
   return (await delegateRow(childSessionKey, task)).record;
 }
 
-function endRun(params: {
+async function endRun(params: {
   runId: string;
   sessionKey: string;
   startedAt: number;
   endedAt: number;
   text: string;
 }) {
+  const entry = getSubagentRunByRunId(params.runId);
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  let sessionId =
+    entry?.execution.transcriptTarget?.sessionId ??
+    entry?.childSessionIdentity?.sessionId ??
+    (await loadSessionEntryByKey(params.sessionKey))?.sessionId;
+  if (!sessionId) {
+    sessionId = `session-${params.runId}`;
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: params.sessionKey, storePath },
+      { sessionId, updatedAt: params.endedAt },
+    );
+  }
+  const manager = await SessionManager.openAsync({
+    agentId: "main",
+    sessionKey: params.sessionKey,
+    sessionId,
+    storePath,
+  });
+  await manager.appendMessageAsync({
+    ...makeAgentAssistantMessage({
+      content: [{ type: "text", text: params.text }],
+      stopReason: "stop",
+      timestamp: params.endedAt,
+    }),
+    __openclaw: { runId: params.runId, runTerminal: true },
+  } as never);
   gatewayState.waitResults.set(params.runId, {
     status: "ok",
     startedAt: params.startedAt,
@@ -388,7 +418,7 @@ describe("continuation coordination while a follow-up runs on the child", () => 
       }
       followUp.childSessionId = (await loadSessionEntryByKey(childSessionKey))?.sessionId;
       expect(followUp.childSessionId).toBeTruthy();
-      endRun({
+      await endRun({
         runId: runA,
         sessionKey: childSessionKey,
         startedAt: runAStartedAt,
@@ -438,7 +468,7 @@ describe("continuation coordination while a follow-up runs on the child", () => 
           task: "follow-up B",
         }),
       ).resolves.toBe(true);
-      endRun({
+      await endRun({
         runId: runB,
         sessionKey: childSessionKey,
         startedAt: getSubagentRunByRunId(runB)?.execution.startedAt ?? Date.now(),

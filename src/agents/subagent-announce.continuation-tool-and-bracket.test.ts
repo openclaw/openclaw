@@ -756,4 +756,93 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
     expect(row?.state.chainTokensFold).toBe(123);
     expect((await loadSessionEntryByKey(run.childSessionKey))?.continuationChainTokens).toBe(1_000);
   });
+
+  it("folds B chain-cost through C's real election path with authoritative transcript, and refuses with election_unresolved when transcript is missing", async () => {
+    // (a) Positive production-shaped control: real SQLite state + agent stores + real SessionManager
+    // transcript + recorded child usage (1_000 tokens) folds chain cost and dispatches once.
+    const okRun = await spawnRunA(true);
+    await upsertSessionEntryCore(
+      {
+        sessionKey: okRun.childSessionKey,
+        agentId: "main",
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+      { inputTokens: 600, outputTokens: 400 },
+    );
+    await endRun({
+      runId: okRun.runA,
+      sessionKey: okRun.childSessionKey,
+      startedAt: okRun.startedAt,
+      endedAt: Date.now(),
+      text: "A done [[CONTINUE_DELEGATE: TB-PROD-CHAIN-COST]]",
+    });
+    await waitFor(() => dispatchesOf("TB-PROD-CHAIN-COST") > 0, 15_000);
+    await waitFor(
+      async () =>
+        ((await loadSessionEntryByKey(okRun.childSessionKey))?.continuationChainTokens ?? 0) >=
+        1_000,
+      15_000,
+    );
+    await settle(200);
+    expect(dispatchesOf("TB-PROD-CHAIN-COST")).toBe(1);
+    expect((await loadSessionEntryByKey(okRun.childSessionKey))?.continuationChainTokens).toBe(
+      1_000,
+    );
+
+    // (b) Negative missing-transcript control: real SQLite store with a terminal run and NO
+    // transcript row must fail closed with "election_unresolved" without dispatching or folding.
+    const missRun = await spawnRunA(true);
+    await upsertSessionEntryCore(
+      {
+        sessionKey: missRun.childSessionKey,
+        agentId: "main",
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+      { inputTokens: 600, outputTokens: 400 },
+    );
+    const { subagentRuns } = await import("./subagents/registry/subagent-registry-memory.js");
+    const missEntry = subagentRuns.get(missRun.runA)!;
+    const missEndedAt = Date.now();
+    subagentRuns.set(missRun.runA, {
+      ...missEntry,
+      execution: {
+        ...missEntry.execution,
+        status: "terminal",
+        endedAt: missEndedAt,
+        outcome: { status: "ok" },
+      },
+      completion: {
+        required: true,
+        resultText: "A done [[CONTINUE_DELEGATE: TB-MISSING-TRANSCRIPT]]",
+        terminalReply: {
+          disposition: "visible",
+          text: "A done [[CONTINUE_DELEGATE: TB-MISSING-TRANSCRIPT]]",
+        },
+      },
+    });
+    const { runSubagentAnnounceFlow } = await import("./subagents/announce/subagent-announce.js");
+    const missOutcome = await runSubagentAnnounceFlow({
+      childSessionKey: missRun.childSessionKey,
+      childRunId: missRun.runA,
+      requesterSessionKey: rootSessionKey,
+      requesterAgentId: "main",
+      childAgentId: "main",
+      task: missRun.task,
+      timeoutMs: 10_000,
+      cleanup: "keep",
+      startedAt: missRun.startedAt,
+      endedAt: missEndedAt,
+      outcome: { status: "ok" },
+      terminalReply: {
+        disposition: "visible",
+        text: "A done [[CONTINUE_DELEGATE: TB-MISSING-TRANSCRIPT]]",
+      },
+      childUsageTokens: 1_000,
+    });
+    expect(missOutcome).toBe("election_unresolved");
+    expect(dispatchesOf("TB-MISSING-TRANSCRIPT")).toBe(0);
+    expect(
+      (await loadSessionEntryByKey(missRun.childSessionKey))?.continuationChainTokens ?? 0,
+    ).toBe(0);
+  });
 });

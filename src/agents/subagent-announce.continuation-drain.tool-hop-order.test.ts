@@ -284,8 +284,17 @@ vi.mock("../config/sessions/targets.js", () => ({
   resolveAllAgentSessionStoreTargetsSync: () => [{ storePath: "/tmp/sessions.json" }],
 }));
 
+vi.mock("../config/sessions/session-history.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-history.js")>()),
+  findSessionTranscriptArchiveEventReadOnly: async () => undefined,
+}));
+
 vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  findTranscriptEvent: (
+    scope: unknown,
+    match: Parameters<typeof findSeededContinuationTranscriptEvent>[1],
+  ) => findSeededContinuationTranscriptEvent(scope, match),
   updateSessionEntry: (
     scope: { sessionKey: string; storePath?: string },
     update: (entry: Record<string, unknown>) => Partial<Record<string, unknown>> | null,
@@ -296,7 +305,15 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
 import { useContinuationCustodyTestState } from "../auto-reply/continuation/custody/custody.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
+import {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} from "./subagent-announce.continuation-transcript.test-support.js";
+import { runSubagentAnnounceFlow as runSubagentAnnounceFlowRaw } from "./subagents/announce/subagent-announce.js";
+import type { SubagentAnnounceFlowParams } from "./subagents/announce/subagent-announce.types.js";
+
+const runSubagentAnnounceFlow = (params: SubagentAnnounceFlowParams) =>
+  runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowRaw, params);
 
 const splitLintUse = [validTraceparent];
 void splitLintUse;

@@ -104,7 +104,30 @@ import { drainSystemEventEntries, peekSystemEventEntries } from "../infra/system
 import { defaultRuntime } from "../runtime.js";
 import { scheduleSpawnInitContinueWorkWake } from "./command/attempt-execution.continue-work.js";
 import { SessionManager } from "./sessions/session-manager.js";
-import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
+vi.mock("../config/sessions/session-history.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-history.js")>()),
+  findSessionTranscriptArchiveEventReadOnly: async () => undefined,
+}));
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../config/sessions/session-accessor.js")>();
+  return {
+    ...actual,
+    findTranscriptEvent: (...args: Parameters<typeof actual.findTranscriptEvent>) =>
+      findSeededContinuationTranscriptEvent(
+        args[0],
+        args[1] as Parameters<typeof findSeededContinuationTranscriptEvent>[1],
+      ) ?? actual.findTranscriptEvent(...args),
+  };
+});
+import {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} from "./subagent-announce.continuation-transcript.test-support.js";
+import { runSubagentAnnounceFlow as runSubagentAnnounceFlowRaw } from "./subagents/announce/subagent-announce.js";
+import type { SubagentAnnounceFlowParams } from "./subagents/announce/subagent-announce.types.js";
+
+const runSubagentAnnounceFlow = (params: SubagentAnnounceFlowParams) =>
+  runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowRaw, params);
 import { publishAnnounceRunFixture } from "./subagents/announce/subagent-announce.test-support.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import * as subagentSpawn from "./subagents/spawn/subagent-spawn.js";
