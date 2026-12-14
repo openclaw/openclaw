@@ -586,20 +586,20 @@ metadata:
   chat's name, group, and pin at the top level of the sidebar. OpenClaw snoozes
   the original chat for a week.
 
-  When a moved workflow finishes, its result appears in both chats.
-  If you return to the original chat after the workflow finishes, later replies
-  and their costs stay in that chat. The copy counts the original chat's usage
-  through the end of the workflow.
+When a moved workflow finishes, its result appears in both chats.
+If you return to the original chat after the workflow finishes, later replies
+and their costs stay in that chat. The copy counts the original chat's usage
+through the end of the workflow.
 
-  If you don't move the workflow, its result stays in the original chat.
-  **Run in background** is unavailable in Incognito, in the main chat, and
-  in chats connected to or started from a channel.
+If you don't move the workflow, its result stays in the original chat.
+**Run in background** is unavailable in Incognito, in the main chat, and
+in chats connected to or started from a channel.
 
-  A Gateway restart can interrupt a moved workflow before the copy receives
-  a result. After a restart, check the original chat for the last saved state.
+A Gateway restart can interrupt a moved workflow before the copy receives
+a result. After a restart, check the original chat for the last saved state.
 
-  Omit `kind` for skills that only change how the agent behaves or replies.
-  Without `kind`, a skill doesn't qualify as a workflow.
+Omit `kind` for skills that only change how the agent behaves or replies.
+Without `kind`, a skill doesn't qualify as a workflow.
 </ParamField>
 
 <ParamField path="homepage" type="string">
