@@ -4,9 +4,9 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-// This state is transport-fed but can be constructed without HTTP or WebSocket servers.
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { createIosCompletionDestination } from "./ios-completion-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
@@ -33,7 +33,6 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import { canReceiveSessionEvent } from "./session-sharing.js";
 import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 
-/** Creates transport-independent connection, subscription, and run state. */
 export function createGatewayConnectionState(params: {
   scheduler: GatewayScheduler;
   bootId: string;
@@ -73,8 +72,6 @@ export function createGatewayConnectionState(params: {
       connectionRows.get(client)?.forget(key, histories);
     }
   };
-  // RPCs survive ordinary disconnects, so connection-owned projections still
-  // validate the live transport before publishing into a retired connection.
   const isConnectionActive = (connId: string, expectedClient?: GatewayClient) => {
     const client = clients.getByConnectionId(connId);
     return Boolean(
@@ -109,7 +106,6 @@ export function createGatewayConnectionState(params: {
       }
     }
   });
-  // Lifecycle owns viewer declarations; agent-finished pushes fail open until it attaches them.
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
   const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
     sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
@@ -120,6 +116,10 @@ export function createGatewayConnectionState(params: {
         isViewedByProfile: isSessionViewedByProfile,
         getSessionRowProjection: () => sessionRowProjection,
       }),
+      createIosCompletionDestination(
+        loadRuntimeConfig,
+        (deviceId, sessionKey) => sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
+      ),
       createWebPushNotificationDestination(
         loadRuntimeConfig,
         {
@@ -232,7 +232,6 @@ export function createGatewayConnectionState(params: {
     gatewayInstanceId: params.bootId,
     getRuntimeConfig: loadRuntimeConfig,
     *getClients() {
-      // Draining connections remain registered, but no longer count as online recipients.
       for (const client of clients) {
         if (
           !client.invalidated &&
@@ -244,7 +243,6 @@ export function createGatewayConnectionState(params: {
       }
     },
     broadcastToConnIds: gatewayBroadcaster.broadcastToConnIds,
-    // Targeted websocket invalidations do not enter the global Web Push event hook.
     onMentionCreated: notifications.deliverMention,
   });
   const agentRunSeq = new Map<string, number>();
@@ -293,7 +291,6 @@ export function createGatewayConnectionState(params: {
       sessionViewers = declarations;
     },
     clients,
-    // Legacy node chat transports borrow a real operator connection, never its stored token.
     captureNodeSessionRead: (
       nodeId: string,
       sessionKey: string,
@@ -323,7 +320,6 @@ export function createGatewayConnectionState(params: {
       }
       return undefined;
     },
-    /** Hands an intent produced outside the broadcast path to every notification destination. */
     deliverNotification: notifications.deliver,
     isSessionViewedByProfile,
     forgetConnectionAncestors,

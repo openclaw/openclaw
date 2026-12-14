@@ -151,26 +151,13 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         nodeSession !== undefined &&
         nodeSession.connId === client?.connId &&
         nodeSession.permissions?.accessibility === true;
-      const isCurrentSubscription = async (
-        subscriptionNodeId: string,
-        subscriptionConnId?: string,
-      ) =>
-        subscriptionNodeId === nodeId &&
-        Boolean(subscriptionConnId) &&
-        subscriptionConnId === client?.connId &&
-        (await isEventConnectionCurrent());
       const nodeContext: NodeEventContext = {
         deps: context.deps,
+        agentFinishedPushVersions: context.nodeRegistry.agentFinishedPushVersions,
         broadcast: context.broadcast,
         nodeSendToSession: context.nodeSendToSession,
-        nodeSubscribe: async (subscriptionNodeId, sessionKey, subscriptionConnId) =>
-          (await isCurrentSubscription(subscriptionNodeId, subscriptionConnId)) &&
-          context.nodeSubscribe(subscriptionNodeId, sessionKey, subscriptionConnId),
-        nodeUnsubscribe: async (subscriptionNodeId, sessionKey, subscriptionConnId) => {
-          if (await isCurrentSubscription(subscriptionNodeId, subscriptionConnId)) {
-            context.nodeUnsubscribe(subscriptionNodeId, sessionKey, subscriptionConnId);
-          }
-        },
+        nodeSubscribe: context.nodeSubscribe,
+        nodeUnsubscribe: context.nodeUnsubscribe,
         broadcastVoiceWakeChanged: context.broadcastVoiceWakeChanged,
         addChatRun: context.addChatRun,
         removeChatRun: context.removeChatRun,

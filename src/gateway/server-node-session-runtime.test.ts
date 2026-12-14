@@ -578,7 +578,6 @@ test.each([
     sessionKey,
     state,
   });
-  // Normal terminal cleanup releases the producer while authenticated writes wait.
   current = false;
   chatRunState.clearRun("run-a");
   if (boundary === "unsubscribe" || boundary === "resubscribe") {

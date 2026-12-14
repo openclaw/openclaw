@@ -1,6 +1,3 @@
-// Synthetic Slack/Discord text at the escape owner; no channel transport or model I/O.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/runtime-context-escape-measure.ts
-// Add --allocation to sample allocations separately from uninstrumented CPU/wall time.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -12,7 +9,6 @@ import {
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../src/agents/internal-runtime-context.js";
 
-// Frozen pre-change owner, for A/A controls and interleaved A/B measurement.
 function baseline(value: string): string {
   return value
     .replaceAll(INTERNAL_RUNTIME_CONTEXT_BEGIN, "[[OPENCLAW_INTERNAL_CONTEXT_BEGIN]]")
@@ -76,7 +72,6 @@ for (const [workload, texts] of Object.entries(workloads)) {
   run(baseline, texts, 20_000);
   run(escapeInternalRuntimeContextDelimiters, texts, 20_000);
   for (let sample = 0; sample < samples; sample++) {
-    // A/A measures host drift; alternate the candidate's order across samples.
     const variants: [string, (text: string) => string][] = [
       ["A", baseline],
       ["A-control", baseline],

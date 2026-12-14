@@ -347,7 +347,6 @@ describe("convertMessages relocatable region", () => {
     ({ reasoning, supportsDeveloperRole, noticeRole }) => {
       const noticeModel = { ...model, reasoning };
       const noticeCompat = { ...compat(), supportsDeveloperRole };
-      // Moving Runtime to the last user turn used to rewrite the earlier cached prefix.
       const toolResult = "X".repeat(30000);
       const turn1 = runtimeContext([user("user1")], {
         tools: tools("read"),

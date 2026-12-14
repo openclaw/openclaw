@@ -23,7 +23,6 @@ import {
 
 type ReplayIdentity = NonNullable<Parameters<typeof buildProviderReplayContext>[1]>;
 
-/** Save only admitted settings and hashes, never another copy of the conversation. */
 export function recordResponsesReasoningState(
   message: AssistantMessage,
   model: Model,
@@ -69,7 +68,6 @@ export function recordResponsesReasoningState(
   });
 }
 
-/** A cold transport can replay controls, but cannot resurrect a server response handle. */
 export function restoreResponsesReasoningState(
   context: Context,
   model: Model,

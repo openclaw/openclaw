@@ -42,8 +42,6 @@ export async function searchTemplates(
   return result.entries.filter(isPublicEntry);
 }
 
-// Inline icons and hover cards ask the same public catalog question. Scope both pending
-// and recent reads to the accepted hello (reconnects replace it), not to message rows.
 type ReferenceRead = { freshUntil: number; request: Promise<TemplateCatalogEntry | null> };
 const referenceEntries = new WeakMap<
   NonNullable<ApplicationGatewaySnapshot["hello"]>,
@@ -138,12 +136,6 @@ export async function readTemplatePreview(
   return result.preview;
 }
 
-/**
- * Chat-based Add: the Gateway creates the agent without a reviewed plan and the
- * agent's own conversation continues setup. `agentId` is the id this client
- * wants; the result names the unused id the Gateway chose. An error response
- * means no agent or chat was kept.
- */
 export async function applyTemplateAdd(
   client: GatewayBrowserClient,
   source: TemplateCatalogSource,
@@ -183,7 +175,6 @@ export async function readTemplateAddReviewPlan(
   return { ...plan, reviewFiles: plan.reviewFiles };
 }
 
-/** Local archives always apply the exact reviewed plan, never chat-based Add. */
 export async function applyTemplateUpload(
   client: GatewayBrowserClient,
   source: TemplateUploadSource,

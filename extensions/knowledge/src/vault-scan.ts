@@ -17,7 +17,6 @@ import {
 } from "./evidence-files.js";
 import { readText, parseYaml, safeRoot } from "./files.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
-import { carryLinkExtraction } from "./markdown-links.js";
 import { linkTargets, mergeProblem } from "./merge.js";
 import {
   approvedRecall,
@@ -71,7 +70,6 @@ function sameScope(a: unknown, b: Scope): boolean {
 }
 
 export type { ScanResult };
-/** A null stamp retains link ownership but never admits a cached record read. */
 type ParsedFile = {
   validated?: boolean;
   stamp: string | null;
@@ -79,19 +77,33 @@ type ParsedFile = {
   record?: LoadedRecord;
   issue?: string;
 };
-type ScanTree = { stamp: string; rootStamp: string; directories: ScanDirectories };
+type ScanTree = {
+  stamp: string;
+  identity: string;
+  rootStamp: string;
+  directories: ScanDirectories;
+};
+type ScanEntryCache = {
+  tree: string;
+  evidence: Map<string, string>;
+  data: ScanResult;
+  installed?: { record: LoadedRecord; stamp: string };
+};
+type PublicationPreview = {
+  tree: ScanTree;
+  evidence: EvidenceInspector;
+  data: ScanResult;
+  record: LoadedRecord;
+};
 type ScanEntry = Omit<StampedScanEntry, "stamp" | "hardlinked"> & { stamp?: string };
 class ChangedScanFile extends Error {}
-/** Holds one scope's scan state. The owner (RealVault) keeps it across operations.
- * `entry` is the whole last scan, reused only while every file the scan read
- * still has its stamp. `files` and `evidence` are per-file results, so a change
- * reparses and re-verifies only what changed. */
 export type ScanCache = {
-  entry?: { tree: string; evidence: Map<string, string>; data: ScanResult };
+  entry?: ScanEntryCache;
+  preview?: PublicationPreview;
+  published?: PublicationPreview & { stamp: string };
   files?: Map<string, ParsedFile>;
   evidence?: VerifiedEvidence;
 };
-/** Seed only the record parses whose installed document and descriptor bytes the journal verified. */
 export function cachePublishedRecords(
   cache: ScanCache,
   records: LoadedRecord[],
@@ -115,20 +127,124 @@ export function cachePublishedRecords(
     if (descriptors.size === Object.keys(sources).length) {
       files.set(record.path, {
         validated: record.valid,
-        stamp,
+        stamp: settledStamp(stamp) ? stamp : null,
         descriptors,
         record: { ...record, metadata: freeze(record.metadata) },
       });
     }
   }
 }
+export function settleCatalogPublication(
+  cache: ScanCache,
+  records: LoadedRecord[],
+  installed: Map<string, string>,
+  changedPaths: readonly string[],
+) {
+  const preview = cache.preview;
+  cache.preview = undefined;
+  if (!preview || records.length !== 1) {
+    return;
+  }
+  const [record] = records;
+  if (
+    record?.path !== preview.record.path ||
+    record.hash !== preview.record.hash ||
+    changedPaths.some((file) => file !== record.path)
+  ) {
+    return;
+  }
+  const stamp = installed.get(record.path);
+  if (stamp) {
+    cache.published = { ...preview, stamp };
+  }
+}
+
+function verifiesPublication(
+  current: ScanTree,
+  published: NonNullable<ScanCache["published"]>,
+): boolean {
+  const { tree, record, stamp } = published;
+  if (current.identity !== tree.identity || current.directories.size !== tree.directories.size) {
+    return false;
+  }
+  const parent = path.posix.dirname(record.path);
+  const parentDir = parent === "." ? "" : parent + "/";
+  let sawRecord = false;
+  for (const [dir, before] of tree.directories) {
+    const after = current.directories.get(dir);
+    if (!after) {
+      return false;
+    }
+    let oldIndex = 0;
+    for (const entry of after) {
+      const file = dir + entry.name;
+      const old = before[oldIndex];
+      if (file === record.path) {
+        if (!entry.isFile || entry.hardlinked || entry.stamp !== stamp) {
+          return false;
+        }
+        sawRecord = true;
+        if (old?.name === entry.name) {
+          ++oldIndex;
+        }
+        continue;
+      }
+      if (file === ".knowledge-history" && entry.isDirectory && old?.name !== entry.name) {
+        continue;
+      }
+      if (old?.name !== entry.name) {
+        return false;
+      }
+      ++oldIndex;
+      if (
+        entry.stamp !== old.stamp &&
+        !(
+          entry.isDirectory &&
+          old.isDirectory &&
+          (file + "/" === parentDir || file === "artifacts" || file === ".knowledge-history")
+        )
+      ) {
+        return false;
+      }
+    }
+    if (oldIndex !== before.length) {
+      return false;
+    }
+  }
+  return sawRecord;
+}
+
+function catalogWithLinks(data: ScanResult, published: boolean): ScanResult {
+  const navigable = eligible(data, undefined, false);
+  const readLinks = documentLinkReader(
+    linkTargets(data.records, navigable),
+    published ? data : undefined,
+  );
+  const issues = [...data.issues];
+  for (const record of navigable) {
+    for (const link of readLinks(record)) {
+      if (link.status !== "resolved") {
+        issues.push({
+          path: record.path,
+          code: `${link.status}-link`,
+          message: `Document link is ${link.status}: ${link.href}`.slice(0, 1000),
+        });
+      }
+    }
+  }
+  return {
+    ...data,
+    issues,
+    records: data.records.toSorted((a, b) => a.path.localeCompare(b.path)),
+  };
+}
+
 export type Overlay = {
   record?: LoadedRecord;
   records?: LoadedRecord[];
   artifacts: Record<string, string>;
 };
 
-/** Scans one vault root into a validated catalog, reusing the owner's scan cache while files are unchanged. */
 export class VaultScanner {
   constructor(
     protected readonly root = sampleVaultRoot(),
@@ -142,6 +258,7 @@ export class VaultScanner {
       directories: ScanDirectories | undefined,
     ) => void,
     private readonly cache?: ScanCache,
+    private readonly assertCurrent?: () => void,
   ) {}
   private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>, stamp?: string) {
     const maxBytes = relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES;
@@ -200,34 +317,112 @@ export class VaultScanner {
       }
     }
   }
-  /** Current catalog. Reuses the cached scan when no record, ontology or cited
-   * file changed; otherwise scans, observes and caches a frozen result. Overlay
-   * scans validate unpublished writes and are never cached. */
-  async scan(overlay?: Overlay): Promise<ScanResult> {
-    if (overlay || !this.cache || this.empty) {
-      return (await this.load(overlay)).data;
+  private async verifiesInstalledRecord({
+    record,
+    stamp,
+  }: NonNullable<ScanEntryCache["installed"]>) {
+    try {
+      const directory = await safeRoot(this.root);
+      return (await this.read(record.path, directory, stamp)) === record.raw;
+    } catch {
+      return false;
     }
-    // Stamp before reading so a change during the scan forces the next rescan.
+  }
+  async scan(overlay?: Overlay): Promise<ScanResult> {
+    if (!this.cache || this.empty) {
+      return catalogWithLinks((await this.load(overlay)).data, !overlay);
+    }
+    if (overlay) {
+      this.cache.preview = undefined;
+      const record = overlay.record;
+      const hit = this.cache.entry;
+      const tree = this.treeStamp();
+      const verified = tree && this.verifyDirectories(tree) ? tree : undefined;
+      const { data, evidence } = await this.load(overlay, verified);
+      if (
+        record &&
+        !overlay.records?.length &&
+        !Object.keys(overlay.artifacts).length &&
+        hit &&
+        !hit.installed &&
+        verified &&
+        verified.stamp === hit.tree &&
+        evidence.stamps.size === hit.evidence.size &&
+        [...evidence.stamps].every(([file, stamp]) => hit.evidence.get(file) === stamp)
+      ) {
+        this.cache.preview = { record, tree: verified, data, evidence };
+      }
+      return catalogWithLinks(data, false);
+    }
     const tree = this.treeStamp(),
       hit = this.cache.entry,
+      published = this.cache.published,
       descriptorStamp = sourceDescriptorStamper(this.root);
-    if (
-      tree &&
-      hit?.tree === tree.stamp &&
-      [...hit.evidence].every(
-        ([file, stamp]) =>
+    const matchesEvidence = (evidence: Map<string, string>) =>
+      [...evidence].every(([file, stamp], index) => {
+        if (index % 256 === 0) {
+          this.assertCurrent?.();
+        }
+        return (
           settledStamp(stamp) &&
           (file.startsWith("artifacts/sources/")
             ? descriptorStamp(file)
-            : fileStamp(this.root, file)) === stamp,
-      )
-    ) {
-      return hit.data;
+            : fileStamp(this.root, file)) === stamp
+        );
+      });
+    if (tree && hit?.tree === tree.stamp && matchesEvidence(hit.evidence)) {
+      if (!hit.installed) {
+        return hit.data;
+      }
+      const settled = settledStamp(hit.installed.stamp);
+      if (await this.verifiesInstalledRecord(hit.installed)) {
+        if (settled) {
+          hit.installed = undefined;
+        }
+        return hit.data;
+      }
     }
     const verified = tree && this.verifyDirectories(tree) ? tree : undefined;
-    const { data, evidence } = await this.load(undefined, verified);
+    if (
+      verified &&
+      published &&
+      verifiesPublication(verified, published) &&
+      matchesEvidence(published.evidence.stamps)
+    ) {
+      const settled = settledStamp(published.stamp);
+      if (await this.verifiesInstalledRecord(published)) {
+        this.cache.published = undefined;
+        const files = this.cache.files;
+        const parsed = files?.get(published.record.path);
+        if (parsed && parsed.record?.hash !== published.record.hash) {
+          files?.delete(published.record.path);
+        }
+        this.observe?.(
+          published.data.records,
+          this.scope,
+          published.evidence,
+          files,
+          verified.directories,
+        );
+        const data = freeze(catalogWithLinks(published.data, true));
+        this.cache.entry = {
+          tree: verified.stamp,
+          evidence: published.evidence.stamps,
+          data,
+          installed: settled ? undefined : { record: published.record, stamp: published.stamp },
+        };
+        return data;
+      }
+    }
+    this.cache.published = undefined;
+    const loaded = await this.load(undefined, verified);
+    const data = catalogWithLinks(loaded.data, true);
     if (verified) {
-      this.cache.entry = { tree: verified.stamp, evidence: evidence.stamps, data: freeze(data) };
+      this.cache.entry = {
+        tree: verified.stamp,
+        evidence: loaded.evidence.stamps,
+        data: freeze(data),
+      };
     } else {
       this.cache.entry = undefined;
     }
@@ -252,8 +447,6 @@ export class VaultScanner {
       return false;
     }
   }
-  // Stamp every entry the scan walk visits. Null when the tree exceeds scan
-  // limits; the scan itself then reports the failure and nothing is cached.
   private treeStamp(): ScanTree | null {
     const entries: string[] = [];
     const directories = new Map<string, StampedScanEntry[]>();
@@ -271,6 +464,9 @@ export class VaultScanner {
       const children: StampedScanEntry[] = [];
       directories.set(dir, children);
       for (const name of names) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         if (++visited > MAX_ENTRIES) {
           return false;
         }
@@ -280,9 +476,6 @@ export class VaultScanner {
           fs.lstatSync(path.join(this.root, file), { bigint: true }),
         );
         children.push(entry);
-        // Retained originals and publication staging change on every upload
-        // and save without changing the catalog; cited files carry their own
-        // evidence stamps. Only their kind (a real directory or not) matters here.
         if (!dir && (name === "artifacts" || name === ".knowledge-history")) {
           entries.push(`${file}|${entry.isDirectory ? "directory" : entry.stamp}`);
           continue;
@@ -300,12 +493,15 @@ export class VaultScanner {
         return null;
       }
       const rootStamp = fileStatStamp(root);
+      const identity = `${root.dev}:${root.ino}`;
       return {
-        stamp: digest(`${root.dev}:${root.ino}\n${entries.join("\n")}`),
+        stamp: digest(`${identity}\n${entries.join("\n")}`),
+        identity,
         rootStamp,
         directories,
       };
     } catch {
+      this.assertCurrent?.();
       return null;
     }
   }
@@ -314,14 +510,10 @@ export class VaultScanner {
     tree?: ScanTree,
   ): Promise<{ data: ScanResult; evidence: EvidenceInspector }> {
     const issues: Issue[] = [];
-    // One read per retained file for this scan; observation reuses the same checks.
     if (this.cache) {
       this.cache.files ??= new Map();
       this.cache.evidence ??= new Map();
     }
-    // Overlay scans share per-file parses and evidence outcomes, which are
-    // keyed by on-disk stamps. A parse that hydrated from an overlay artifact
-    // carries the disk stamp but not the disk bytes, so it is never cached.
     const evidence = new EvidenceInspector(this.root, this.cache?.evidence);
     const descriptorStamp = sourceDescriptorStamper(this.root);
     const parsed = this.cache?.files,
@@ -338,7 +530,6 @@ export class VaultScanner {
     };
     const add = (file: string, code: string, message: string) =>
       issues.push({ path: file, code, message: message.slice(0, 1000) });
-    // Record and auxiliary sizes are independently bounded by the guarded reader.
     const read = async (file: string, stamp?: string) =>
       overlay?.artifacts[file] ?? (await this.read(file, directory!, stamp));
 
@@ -354,6 +545,9 @@ export class VaultScanner {
           symlinks: "reject",
         });
       for await (const entry of entries) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         visit();
         const file = dir + entry.name;
         if (entry.isSymbolicLink) {
@@ -400,14 +594,29 @@ export class VaultScanner {
             "Independent schemas are no longer activated. Move definitions into ontology.yaml.",
           );
         } else if (file.endsWith(".md") && !["README.md", "RESOLVER.md"].includes(entry.name)) {
-          // Reuse this file's parse while its stamp is unchanged. The stamp is
-          // taken before reading, so a change during the read forces a reparse.
           seen.add(file);
           const stamp = entry.stamp ?? fileStamp(this.root, file),
             known = parsed?.get(file);
           const knownSourcesCurrent =
             known &&
-            [...known.descriptors].every(([p, s]) => settledStamp(s) && descriptorStamp(p) === s);
+            [...known.descriptors].every(([p, s]) => {
+              if (overlay?.artifacts[p] !== undefined || descriptorStamp(p) !== s) {
+                return false;
+              }
+              if (settledStamp(s)) {
+                return true;
+              }
+              if (!known.record) {
+                return false;
+              }
+              try {
+                return (
+                  digest(readSourceDescriptor(this.root, p)) === path.posix.basename(p, ".json")
+                );
+              } catch {
+                return false;
+              }
+            });
           if (known && known.stamp === stamp && settledStamp(stamp) && knownSourcesCurrent) {
             for (const [p, s] of known.descriptors) {
               evidence.stamps.set(p, s);
@@ -419,7 +628,6 @@ export class VaultScanner {
             }
             continue;
           }
-          // Cache only deterministic outcomes of settled files; a failed read is retried.
           const descriptors = new Map<string, string>();
           const remember = (value: Omit<ParsedFile, "stamp" | "descriptors">) => {
             if (
@@ -428,8 +636,6 @@ export class VaultScanner {
             ) {
               return;
             }
-            // Unsettled files are still reread and validated; retain their parse
-            // identity only to reuse links when those freshly read bytes match.
             const reusable =
               settledStamp(stamp) && [...descriptors.values()].every((s) => settledStamp(s));
             if (reusable || value.record) {
@@ -456,12 +662,20 @@ export class VaultScanner {
             continue;
           }
           try {
+            if (known?.record?.raw === raw && knownSourcesCurrent) {
+              for (const [p, s] of known.descriptors) {
+                descriptors.set(p, s);
+                evidence.stamps.set(p, s);
+              }
+              remember({ record: known.record });
+              records.push({ ...known.record });
+              continue;
+            }
             const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
             if (!match) {
               throw new Error("Expected a closed YAML frontmatter block");
             }
             const authored = parseYaml(match[1]!);
-            // A moved/mislabeled record cannot acquire the containing partition's authority.
             const candidate =
               authored && typeof authored === "object"
                 ? "scope" in authored
@@ -482,7 +696,6 @@ export class VaultScanner {
               try {
                 return overlay?.artifacts[p] ?? readSourceDescriptor(this.root, p);
               } catch (error) {
-                // An I/O failure is not a permanent malformed-record verdict.
                 descriptors.set(p, "error:descriptor-read");
                 evidence.stamps.set(p, "error:descriptor-read");
                 throw error;
@@ -502,11 +715,6 @@ export class VaultScanner {
               raw,
               hash: digest(raw),
             };
-            if (known?.record?.raw === raw && knownSourcesCurrent) {
-              carryLinkExtraction(known.record, record);
-            }
-            // Cache a pristine copy (metadata frozen, shared by later scans):
-            // validation and observation adjust only the scan's own copy.
             if (!overlay?.artifacts[file]) {
               remember({ record: { ...record } });
             }
@@ -527,9 +735,9 @@ export class VaultScanner {
         await walk();
       }
     } catch {
+      this.assertCurrent?.();
       throw new Error("Vault unavailable or scan limit exceeded; no partial catalog returned.");
     }
-    // Forget files and citations that no longer exist, so state tracks the tree.
     if (parsed && !overlay) {
       for (const file of parsed.keys()) {
         if (!seen.has(file)) {
@@ -538,8 +746,6 @@ export class VaultScanner {
       }
     }
     if (overlay) {
-      // The next scan also sees the new records, their directories and the
-      // journal directory. Refuse a publication that would make its scope unreadable.
       const countPath = (file: string) => {
         for (
           let entry = file;
@@ -574,7 +780,6 @@ export class VaultScanner {
     const active = new Map(
       ontology?.definitions.map((d) => [d.definition.name, d.definition]) ?? [],
     );
-    // Infer only absent page types; never rewrite authored metadata or override an explicit type.
     for (const r of records) {
       if (r.kind === "page" && !r.metadata.type) {
         r.type = inferType(ontology, r.path) ?? "";
@@ -589,7 +794,10 @@ export class VaultScanner {
     for (const r of records) {
       byId.set(r.id, [...(byId.get(r.id) ?? []), r]);
     }
-    for (const r of records) {
+    for (const [index, r] of records.entries()) {
+      if (index % 256 === 0) {
+        this.assertCurrent?.();
+      }
       const m = r.metadata;
       const previouslyValidated = validatedMetadata.has(m);
       const installed = parsed?.get(r.path);
@@ -803,19 +1011,6 @@ export class VaultScanner {
       verifiedOccurrenceExcerpts,
       checkedAt: "",
     };
-    const navigable = eligible(data, undefined, false);
-    const readLinks = documentLinkReader(
-      linkTargets(records, navigable),
-      overlay ? undefined : data,
-    );
-    for (const r of navigable) {
-      for (const link of readLinks(r)) {
-        if (link.status !== "resolved") {
-          add(r.path, `${link.status}-link`, `Document link is ${link.status}: ${link.href}`);
-        }
-      }
-    }
-    records.sort((a, b) => a.path.localeCompare(b.path));
     if (this.cache?.evidence && !overlay) {
       for (const key of this.cache.evidence.keys()) {
         if (!evidence.used.has(key)) {
@@ -830,8 +1025,6 @@ export class VaultScanner {
   }
 }
 
-// Cached scans are shared by later operations; freezing makes any accidental
-// mutation by a reader fail loudly instead of leaking into the next request.
 function freeze<T>(value: T): T {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
     Object.freeze(value);

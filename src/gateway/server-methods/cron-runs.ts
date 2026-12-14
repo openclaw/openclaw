@@ -63,8 +63,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         ? await context.cron.list({ includeDisabled: true })
         : [await context.cron.readJob(jobId!)].filter((job) => job !== undefined);
     const storeKey = context.cron.getStoreKey?.() ?? cronStoreKey(context.cronStorePath);
-    // The admitted job reads its own recorded outcomes, not the conversations
-    // attached to those runs. Other callers still need session visibility.
     const initialCallerScope = readCronCallerScope(client);
     if (!jobId || initialCallerScope?.currentJobId !== jobId) {
       await visibilityRead.prepare();
@@ -108,7 +106,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         cronJobIsVisible(job, visibility, defaultAgentId)
           ? job
           : undefined;
-      // Operator history survives deletion; scoped reads need a live matching owner.
       if ((callerScope || p.agentId || visibility) && !matchedJob) {
         respondCronJobNotFound(respond, jobId!);
         return undefined;
@@ -155,7 +152,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       initial.records.map((row) => row.id),
       p.view,
     );
-    // Hydration awaits storage; visibility and caller authority belong at disclosure.
     assertCurrent(storeKey);
     const pageOptions = resolvePageOptions();
     if (!pageOptions) {
@@ -176,7 +172,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         runId: undefined,
       },
     ).entries;
-    // The comparison reads the job's newest runs whatever the page filters show.
     const job = scope === "all" ? undefined : context.cron.getJob(jobId!);
     let scriptOffer: CronScriptOffer | undefined;
     if (job?.payload.kind === "agentTurn") {
@@ -185,7 +180,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         storeKey,
         jobId,
         limit: MAX_COMPARED_RUNS,
-        // A run whose session can no longer be resolved stays out of the comparison.
         entryFilter: visible
           ? (entry) => {
               try {
@@ -221,7 +215,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       scriptOffer =
         offer && context.cron.acceptsScriptPayload(job, offer.script) ? offer : undefined;
     }
-    // A concurrently removed run or revoked session can shorten this page; refresh fills it.
     respond(
       true,
       { ...selection.page, entries, ...(scriptOffer ? { scriptOffer } : {}) },

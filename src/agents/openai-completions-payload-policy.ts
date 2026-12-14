@@ -47,7 +47,6 @@ function resolveExtraBodyRecord(
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
-/** Apply configured payload fields before removing store from non-native completion routes. */
 export function createOpenAICompletionsPayloadPolicyWrapper(
   streamFn: StreamFn,
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
@@ -86,7 +85,6 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           );
         }
         Object.assign(payload, extraBody);
-        // Model-wide tool choices cannot select a tool on tool-free requests.
         if (
           Object.hasOwn(extraBody, "tool_choice") &&
           (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))

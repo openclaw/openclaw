@@ -1,4 +1,3 @@
-/** One local family name, not a CSS list or a downloadable font URL. */
 export function normalizeTerminalFontFamily(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;

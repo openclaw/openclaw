@@ -24,10 +24,7 @@ const primitives = new Map([
 ]);
 const excluded =
   /(?:^|\/)(?:__tests__|__fixtures__|test|tests|test-utils|test-helpers|test-support|test-fixtures|test-harness|fixtures|e2e)(?:\/|$)|(?:^|[/.-])(?:test|spec|e2e|test-support|test-helpers|test-fixtures|test-harness|test-runtime)(?:[.-])/;
-const testSuites = new Set([
-  // Imports Vitest; only server.auth.default-token.test.ts imports this suite.
-  "src/gateway/server.auth.default-token.suite.ts",
-]);
+const testSuites = new Set(["src/gateway/server.auth.default-token.suite.ts"]);
 const reviewed = new Map([
   [
     "src/config/sessions/session-creation-receipts.ts",
@@ -440,7 +437,6 @@ const reviewed = new Map([
   ],
 ]);
 
-// Match lexical operation paths, not moving line numbers or whole mixed modules.
 const reviewedOperations = new Map([
   [
     "src/cron/store/save.kernel.ts",
@@ -3639,193 +3635,193 @@ const reviewedOperations = new Map([
   ],
 ]);
 const workerModules = new Set([
-  "src/state/user-profile-invite-placeholder.ts", // Runs only inside write transactions of user-profile-writes.worker.ts, worker-only user-profiles-merge.ts:mergeUserProfiles, and user-channel-identities.ts:linkUserChannelIdentity, which only user-channel-identities.worker.ts executes.
-  "src/config/sessions/session-message-cut-in-place.kernel.ts", // session-message-cut.worker.ts owns both callers: commitSessionMessageCut installs the cut inside its write transaction, and preflightSessionMessageCut reads through session.messageCut.preflight. The remaining native caller in session-accessor.sqlite-message-cut.ts runs only when agent-database execution is unavailable (worker thread or unserved store) and passes its own handle.
-  "src/config/sessions/session-transcript-active-path-repoint.ts", // Only session-message-cut-in-place.kernel.ts plans and applies the repoint, inside the message-cut write transaction; the full-rebuild owner shares its projection fact columns by type.
-  "src/config/sessions/session-transcript-replay.kernel.ts", // Only session-history-read-operation.worker.ts and openclaw-agent-execution-transcript.worker.ts import and call this reader.
-  "src/plugins/installed-plugin-snapshot-candidates.kernel.ts", // Only plugins/state.worker.ts mutates the journal; installed-index commits transfer ownership inside that worker's transaction.
-  "src/config/sessions/session-accessor.sqlite-compaction.ts", // Only session-manager-metadata.worker.ts calls the required-worker entry point; the async facade imports its type only.
-  "src/agents/sandbox/persistent-exec-store.kernel.ts", // Mutations and registry removal checks run in persistent-exec-store.worker.ts and registry-write.worker.ts; reads dispatch through openclaw-state-read-operation-registry.ts in the read worker.
-  "src/state/openclaw-agent-execution-maintenance.ts", // Only openclaw-agent-execution.worker.ts constructs this owner; admission invokes its startup repair callback solely inside that worker.
-  "src/config/sessions/session-accessor.sqlite-entry-identity.ts", // Only reaction (agent execution worker), suggestion (sharing/transcript workers), and sharing native (sharing worker; host imports are types) kernels call this reader.
-  "extensions/memory-core/src/memory/manager-publication-postgres.ts", // Only manager-publication.worker.ts binds this adapter to the admitted agent execution worker connection.
-  "src/infra/database-engine/postgres-vector.ts", // Accepts only an admitted PostgresSqlConnection; the shared executor dispatches through PostgresSyncConnection to postgres-sync/bridge.worker.ts, never native SQLite.
-  "src/infra/database-engine/port-descriptor.ts", // SQL entry points run only in port-command.entry.worker.ts, port.worker.ts, and database-backup.operations.ts in its dedicated worker.
-  "src/plugin-state/plugin-state.worker.ts", // Only openclaw-state.worker.ts imports and calls this command dispatcher; its nested callbacks share that worker ownership.
-  "src/config/sessions/session-suggestion-store.kernel.ts", // session-sharing-store.worker.ts owns add/claim/release/finalize; session-transcript.worker.ts owns list. The host read facade imports only its type.
-  "src/config/sessions/session-cold-storage-inventory.ts", // Only session-cold-storage-worker.ts calls readSessionColdStorageInventory, dispatched by session-transcript.worker.ts.
-  "src/config/sessions/session-cold-storage-payload-read.ts", // Its sole factory is constructed inside session-history-readonly-reader.ts's admitted snapshot, whose sole production constructor is session-history-worker-reader.ts under session-transcript.worker.ts. The other caller is the explicit synthetic cold-navigation benchmark; shared native projection readers never construct it.
-  "src/boards/sqlite-board-store.kernel.ts", // Only sqlite-board-store.worker.ts executes boards.applyOps/putWidget/grant; session-history-read-operation.worker.ts owns board-snapshot/board-widget-document reads. Host imports are type-only.
-  "src/infra/session-cost-usage-cache.kernel.ts", // Only session-cost-usage-worker.ts reads rollups; openclaw-agent-execution-operations.ts dispatches usageCache.writeRollup/prune in the agent execution worker. The host cache writer imports only types.
-  "src/trajectory/runtime-retention.sqlite.ts", // SQL runs only through agent execution, session-history read, and entry-patch workers; runtime-retention.ts uses only the pure due/state helpers.
-  "src/config/sessions/session-reaction-store.read.ts", // Only the history worker reader calls reaction SQL; synchronous test inspection lives in test support.
-  "src/config/sessions/session-sharing-store.native.ts", // Membership mutations run only in session-sharing-store.worker.ts; host imports are type-only.
-  "src/config/sessions/session-participation-queue.kernel.ts", // Only session-sharing-store.native.ts revokes queued input inside the sharing worker's membership transaction; the host facade imports its mutation signatures by type.
-  "src/config/sessions/session-accessor.sqlite-participants.native.ts", // Participant mutation SQL runs only through the sharing worker; host imports are type-only.
-  "src/config/sessions/session-group-categories.read.ts", // Category enumeration runs only in session-sharing-store.worker.ts.
-  "src/config/sessions/session-pending-input-history.kernel.ts", // History-read worker owns all remaining callers.
-  "src/infra/session-cost-usage-cache-read.ts", // Usage-cache reads run only in session-transcript.worker.ts.
-  "src/templates/provenance-runtime-read.kernel.ts", // Only templateInstallSchemaOperations in provenance-runtime-read.worker.ts reads consent rows; host imports are types.
-  "src/templates/provenance-runtime-read.worker.ts", // Shared-state registry owns templates.install-schema-versions.
-  "src/state/user-profiles.worker.ts", // Registered profile operations; Gateway submits commands through user-profile-operations.ts.
-  "src/state/user-profile-writes.worker.ts", // Shared-state profile mutation implementation; loaded by the profile worker only.
-  "src/state/user-profile-read.worker.ts", // Shared-state read registry owns catalog identity and channel identity reads.
-  "src/state/user-profile-enterprise-github-identity.ts", // Profile read-worker dispatch and profile writer merge/commit projections own these SQL readers; host attribution uses the async read command.
-  "src/state/user-profile-catalog-identity.read.ts", // Only readUserProfileReadCommand in user-profile-read.worker.ts executes this reader.
-  "src/state/user-profile-openclaw-id.read.ts", // Only openclaw-state-read-operation-registry.ts imports this worker operation table.
-  "src/gateway/github-personal-publication-store.worker.ts", // Shared-state publication request, mutation, and read workers only.
-  "src/gateway/github-publication-store.worker.ts", // Shared-state publication request, mutation, and read workers only.
-  "src/state/user-github-connections.worker.ts", // openclaw-state-worker-registry installs its operation table; host imports are type-only.
-  "src/config/sessions/session-accessor.sqlite-worktree-owner.ts", // Only session-entry-read.worker.ts reads the worktree projection after owner-protection's worker cutover.
-  "src/config/sessions/session-accessor.sqlite-model-context-navigation.ts", // The sole value caller, withTranscriptContextSnapshot in session-accessor.sqlite-model-context.ts, passes readCompactedModelContextNavigation only under !isMainThread; main-thread reads keep the canonical navigation.
-  "src/gateway/worker-environments/placement-move-intent.ts", // Move reads and mutations run only in placement lifecycle, turn-claim, and projection workers.
-  "src/gateway/worker-environments/placement-move-row-codec.ts", // SQL read callers are placement lifecycle/transitions/turn-claim workers, recordStagedWorkerWorkspaceResult in the turn-claim worker, and retireSessionRepositoryWorkspaceDiskInDatabase in session-repository-workspaces.worker.ts; other imports use pure codecs.
-  "src/state/user-background.store.ts", // Background read/write workers; preference validation and profile merge/link/GitHub-sync also run in shared-state workers.
-  "src/gateway/worker-environments/local-workspace-store.kernel.ts", // Projection read/write workers and worktree retirement worker only.
-  "src/gateway/worker-environments/local-workspace-manifest-scan.ts", // State-read workers capture rows; Git workspace workers compute manifests from detached snapshots. Host imports are types.
-  "src/gateway/worker-environments/local-workspace-cas.kernel.ts", // Shared-state read/manifest workers traverse immutable content; local-workspace-store.worker.ts alone prepares, prunes, and sweeps it.
-  "src/skills/library/import.kernel.ts", // Upload commands execute only in the shared-state writer.
-  "src/skills/library/read.kernel.ts", // Only openclaw-state-read-operation-registry.ts imports this worker operation table.
-  "src/skills/library/service.kernel.ts", // Library catalog and revision reads use the shared-state read registry.
-  "src/sessions/session-inbox.kernel.ts", // Producer write transactions and drain reads run inside shared-state workers only.
-  "src/skills/workshop-changes/changes.kernel.ts", // changes.worker.ts owns append/list SQL through the shared-state registry.
-  "src/skills/runtime/skill-usage.kernel.ts", // skill-usage.worker.ts owns read/record SQL; host imports are type-only.
-  "src/config/sessions/tool-usage-read.worker.ts", // Only session-history-read-operation.worker.ts imports this module, for agent-tool-usage and agent-tool-usage-import reads.
-  "src/config/sessions/conversation-delivery-store.kernel.ts", // Agent execution registry writes and session transcript worker reads only.
-  "extensions/memory-core/src/memory-entry-origin-reads.ts", // Memory search worker origin-read commands only.
-  "extensions/memory-core/src/memory-entry-origins-delete.ts", // Memory origin worker delete command only.
-  "extensions/memory-core/src/memory-forget-index-read.ts", // Memory search worker forget-index-plan command only.
-  "extensions/memory-core/src/memory-forget-kernel.ts", // Memory origin worker forget mark and purge commands only.
-  "extensions/memory-core/src/standing-intents-kernel.ts", // Standing-intent worker command dispatcher only.
+  "src/state/user-profile-invite-placeholder.ts",
+  "src/config/sessions/session-message-cut-in-place.kernel.ts",
+  "src/config/sessions/session-transcript-active-path-repoint.ts",
+  "src/config/sessions/session-transcript-replay.kernel.ts",
+  "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
+  "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/agents/sandbox/persistent-exec-store.kernel.ts",
+  "src/state/openclaw-agent-execution-maintenance.ts",
+  "src/config/sessions/session-accessor.sqlite-entry-identity.ts",
+  "extensions/memory-core/src/memory/manager-publication-postgres.ts",
+  "src/infra/database-engine/postgres-vector.ts",
+  "src/infra/database-engine/port-descriptor.ts",
+  "src/plugin-state/plugin-state.worker.ts",
+  "src/config/sessions/session-suggestion-store.kernel.ts",
+  "src/config/sessions/session-cold-storage-inventory.ts",
+  "src/config/sessions/session-cold-storage-payload-read.ts",
+  "src/boards/sqlite-board-store.kernel.ts",
+  "src/infra/session-cost-usage-cache.kernel.ts",
+  "src/trajectory/runtime-retention.sqlite.ts",
+  "src/config/sessions/session-reaction-store.read.ts",
+  "src/config/sessions/session-sharing-store.native.ts",
+  "src/config/sessions/session-participation-queue.kernel.ts",
+  "src/config/sessions/session-accessor.sqlite-participants.native.ts",
+  "src/config/sessions/session-group-categories.read.ts",
+  "src/config/sessions/session-pending-input-history.kernel.ts",
+  "src/infra/session-cost-usage-cache-read.ts",
+  "src/templates/provenance-runtime-read.kernel.ts",
+  "src/templates/provenance-runtime-read.worker.ts",
+  "src/state/user-profiles.worker.ts",
+  "src/state/user-profile-writes.worker.ts",
+  "src/state/user-profile-read.worker.ts",
+  "src/state/user-profile-enterprise-github-identity.ts",
+  "src/state/user-profile-catalog-identity.read.ts",
+  "src/state/user-profile-openclaw-id.read.ts",
+  "src/gateway/github-personal-publication-store.worker.ts",
+  "src/gateway/github-publication-store.worker.ts",
+  "src/state/user-github-connections.worker.ts",
+  "src/config/sessions/session-accessor.sqlite-worktree-owner.ts",
+  "src/config/sessions/session-accessor.sqlite-model-context-navigation.ts",
+  "src/gateway/worker-environments/placement-move-intent.ts",
+  "src/gateway/worker-environments/placement-move-row-codec.ts",
+  "src/state/user-background.store.ts",
+  "src/gateway/worker-environments/local-workspace-store.kernel.ts",
+  "src/gateway/worker-environments/local-workspace-manifest-scan.ts",
+  "src/gateway/worker-environments/local-workspace-cas.kernel.ts",
+  "src/skills/library/import.kernel.ts",
+  "src/skills/library/read.kernel.ts",
+  "src/skills/library/service.kernel.ts",
+  "src/sessions/session-inbox.kernel.ts",
+  "src/skills/workshop-changes/changes.kernel.ts",
+  "src/skills/runtime/skill-usage.kernel.ts",
+  "src/config/sessions/tool-usage-read.worker.ts",
+  "src/config/sessions/conversation-delivery-store.kernel.ts",
+  "extensions/memory-core/src/memory-entry-origin-reads.ts",
+  "extensions/memory-core/src/memory-entry-origins-delete.ts",
+  "extensions/memory-core/src/memory-forget-index-read.ts",
+  "extensions/memory-core/src/memory-forget-kernel.ts",
+  "extensions/memory-core/src/standing-intents-kernel.ts",
 
-  "extensions/memory-core/src/memory/manager-index-metadata.ts", // Only the SQLite/PostgreSQL publication worker adapters write metadata and promote legacy cache identities.
-  "extensions/memory-core/src/memory/manager-embedding-cache.ts", // Cache SQL, including iterator reads, is called only by manager-publication.worker.ts.
-  "extensions/memory-core/src/memory/manager-embedding-cache-retire.ts", // cache.retire only: called by manager-publication.worker.ts and its worker-bound manager-publication-postgres.ts adapter.
-  "extensions/memory-core/src/memory/manager-rebuild-embeddings.ts", // Only manager-index-read.ts calls this lookup, from manager-search.worker.ts, manager-publication.worker.ts, or its worker-bound manager-publication-postgres.ts adapter.
-  "extensions/memory-core/src/memory/manager-chunk-writer.ts", // Only manager-source-index-kernel.ts calls this writer, from manager-publication.worker.ts.
-  "extensions/memory-core/src/memory/manager-source-index-kernel.ts", // Hash reads and source mutations are called only by manager-publication.worker.ts.
-  "extensions/memory-core/src/memory/manager-retrieval-read.ts", // Search and publication workers own all SQL; host imports are types or the metadata key.
-  "extensions/memory-core/src/memory/manager-search.ts", // Only manager-search.worker.ts executes keyword SQL; host imports are the pure prepareExactPathMatcher helper or types.
-  "extensions/memory-core/src/memory/manager-search-postgres.ts", // Only manager-search.worker.ts calls this PostgreSQL query adapter with its admitted worker connection; conformance calls the same internal entry.
-  "extensions/memory-core/src/memory/manager-vector-rebuild-state.ts", // Retrieval, source-index and database-publication kernels run in the search/publication workers; the host consumes published vector facts.
+  "extensions/memory-core/src/memory/manager-index-metadata.ts",
+  "extensions/memory-core/src/memory/manager-embedding-cache.ts",
+  "extensions/memory-core/src/memory/manager-embedding-cache-retire.ts",
+  "extensions/memory-core/src/memory/manager-rebuild-embeddings.ts",
+  "extensions/memory-core/src/memory/manager-chunk-writer.ts",
+  "extensions/memory-core/src/memory/manager-source-index-kernel.ts",
+  "extensions/memory-core/src/memory/manager-retrieval-read.ts",
+  "extensions/memory-core/src/memory/manager-search.ts",
+  "extensions/memory-core/src/memory/manager-search-postgres.ts",
+  "extensions/memory-core/src/memory/manager-vector-rebuild-state.ts",
 
-  "extensions/knowledge/src/identity-store.ts", // Only StorageBase (storage-worker.ts via storage-host.ts) and StoreRegistry (registry-worker.ts via registry-host.ts) open this store.
-  "extensions/knowledge/src/recent-activity.ts", // recentActivity runs only in KnowledgeStorage inside storage-worker.ts.
-  "extensions/knowledge/src/registry-schema.ts", // Only StoreRegistry, constructed by registry-host.ts in registry-worker.ts, admits this schema.
-  "extensions/knowledge/src/retrieval.ts", // Index SQL runs only in KnowledgeStorage inside storage-worker.ts; other imports use the pure eligible/exactLookup helpers.
-  "extensions/knowledge/src/storage-base.ts", // Base of KnowledgeStorage, constructed only by storage-host.ts in storage-worker.ts.
-  "extensions/knowledge/src/storage-ingestion.ts", // Ingestion runs on the KnowledgeStorage instance created by storage-host.ts in storage-worker.ts.
-  "extensions/knowledge/src/storage-journal.ts", // Layer of KnowledgeStorage, constructed only by storage-host.ts in storage-worker.ts.
-  "extensions/knowledge/src/storage-publication.ts", // Production writes run on the KnowledgeStorage instance created by storage-host.ts inside storage-worker.ts.
-  "extensions/knowledge/src/storage-schema.ts", // Called only by identity-store.ts and store-registry.ts schema admission inside the storage and registry workers.
-  "extensions/knowledge/src/store-registry.ts", // StoreRegistry is constructed only by registry-host.ts in registry-worker.ts; main-thread imports are types and bindingState.
-  "extensions/team-reports/src/store-database.ts", // Only store.worker.ts and offline port workers admit this schema.
-  "extensions/workboard/src/sqlite-store-kernel.ts", // Workboard SQLite worker backend factory only.
-  "extensions/workboard/src/sqlite-store-sessions-board.ts", // Workboard worker kernel sessions-board store only.
-  "extensions/workboard/src/sqlite-store-write.ts", // Workboard worker kernel card writes only.
+  "extensions/knowledge/src/identity-store.ts",
+  "extensions/knowledge/src/recent-activity.ts",
+  "extensions/knowledge/src/registry-schema.ts",
+  "extensions/knowledge/src/retrieval.ts",
+  "extensions/knowledge/src/storage-base.ts",
+  "extensions/knowledge/src/storage-ingestion.ts",
+  "extensions/knowledge/src/storage-journal.ts",
+  "extensions/knowledge/src/storage-publication.ts",
+  "extensions/knowledge/src/storage-schema.ts",
+  "extensions/knowledge/src/store-registry.ts",
+  "extensions/team-reports/src/store-database.ts",
+  "extensions/workboard/src/sqlite-store-kernel.ts",
+  "extensions/workboard/src/sqlite-store-sessions-board.ts",
+  "extensions/workboard/src/sqlite-store-write.ts",
 
-  "packages/memory-host-sdk/src/memory-entry-origins.ts", // Private memory SDK origin queries serve search and origin workers only.
+  "packages/memory-host-sdk/src/memory-entry-origins.ts",
 
-  "src/agents/mcp-oauth-store.kernel.ts", // MCP OAuth write dispatcher and shared-state read worker only.
-  "src/agents/harness/native-hook-relay-store.kernel.ts", // native-hook-relay-store.worker.ts owns all runtime SQL.
+  "src/agents/mcp-oauth-store.kernel.ts",
+  "src/agents/harness/native-hook-relay-store.kernel.ts",
 
-  "src/audit/audit-event-read.kernel.ts", // Audit event list SQL runs only in the shared-state worker dispatcher.
-  "src/audit/audit-event-store.ts", // Audit writer worker owns inserts/pruning; host listing delegates to the worker.
-  "src/audit/audit-identity.ts", // Audit writer worker alone reaches identity key reads and writes.
-  "src/audit/execution-decision-facts.ts", // Audit writer and audit read workers alone execute decision-fact SQL.
-  "src/audit/execution-identity-context.ts", // Audit writer persists contexts; audit read worker owns inspection SQL.
-  "src/audit/execution-owner-lifecycle-binding-store.ts", // Cron worker receipt binding and terminal pruning own lifecycle metadata SQL.
-  "src/audit/execution-owner-lifecycle-receipts.ts", // Audit read worker alone projects Cron lifecycle receipts.
-  "src/audit/message-delivery-audit-store.ts", // Audit read worker alone pages and counts delivery audit events.
-  "src/audit/message-delivery-progress-store.ts", // Audit writer owns progress writes; audit read worker owns progress queries.
-  "src/audit/message-execution-binding.ts", // Audit writer alone ensures and confirms outbound execution bindings.
+  "src/audit/audit-event-read.kernel.ts",
+  "src/audit/audit-event-store.ts",
+  "src/audit/audit-identity.ts",
+  "src/audit/execution-decision-facts.ts",
+  "src/audit/execution-identity-context.ts",
+  "src/audit/execution-owner-lifecycle-binding-store.ts",
+  "src/audit/execution-owner-lifecycle-receipts.ts",
+  "src/audit/message-delivery-audit-store.ts",
+  "src/audit/message-delivery-progress-store.ts",
+  "src/audit/message-execution-binding.ts",
 
   "src/channels/message/ingress-queue-health.kernel.ts",
-  "src/channels/message/ingress-queue-prune.kernel.ts", // Only channelIngress.prune in ingress-queue.worker.ts executes runtime retention writes.
+  "src/channels/message/ingress-queue-prune.kernel.ts",
   "src/channels/message/ingress-queue.kernel.ts",
 
-  "src/config/sessions/session-accessor.sqlite-archive.worker.ts", // The archive owner starts this native worker; cold-prepare callbacks stay inside its read-only scope and private-port dispatcher.
-  "src/config/sessions/session-accessor.sqlite-archive-selection.ts", // Archive worker read-page selection only.
+  "src/config/sessions/session-accessor.sqlite-archive.worker.ts",
+  "src/config/sessions/session-accessor.sqlite-archive-selection.ts",
   "src/config/sessions/session-accessor.sqlite-mutation-worker.runtime.ts",
-  "src/config/sessions/session-accessor.sqlite-summary.ts", // Only session-transcript.worker.ts dispatches the summary kernel at runtime.
-  "src/config/sessions/session-accessor.sqlite-transcript-binding.ts", // History worker transcript-binding reader only.
-  "src/config/sessions/session-cold-storage-detach-prepare.worker.ts", // The archive writer and transcript read snapshot share eligibility and chunk metadata reads.
-  "src/config/sessions/session-cold-storage-detach.worker.ts", // Only the archive worker commits detachment and verifies the cold payloads.
-  "src/config/sessions/session-cold-storage-selection.ts", // Archive worker selects cold work; transcript worker selects detachment preview candidates.
-  "src/config/sessions/session-cold-storage-worker.ts", // Archive-worker cold-mutate dispatcher only.
-  "src/config/sessions/session-cold-storage-read.worker.ts", // Transcript/history workers dispatch cold probes; verified-chunk reads stay in their read snapshots.
-  "src/config/sessions/session-transcript-hydration.worker.ts", // Only session-transcript-hydration-read.worker.ts dispatches hydration; cold records stream inside that worker.
-  "src/config/sessions/session-membership-facts.ts", // Transcript worker session-membership-facts dispatcher only.
+  "src/config/sessions/session-accessor.sqlite-summary.ts",
+  "src/config/sessions/session-accessor.sqlite-transcript-binding.ts",
+  "src/config/sessions/session-cold-storage-detach-prepare.worker.ts",
+  "src/config/sessions/session-cold-storage-detach.worker.ts",
+  "src/config/sessions/session-cold-storage-selection.ts",
+  "src/config/sessions/session-cold-storage-worker.ts",
+  "src/config/sessions/session-cold-storage-read.worker.ts",
+  "src/config/sessions/session-transcript-hydration.worker.ts",
+  "src/config/sessions/session-membership-facts.ts",
 
-  "src/cron/store/run-history.kernel.ts", // Cron read worker and shared-state Cron dispatch own history SQL.
-  "src/cron/store/job-name.kernel.ts", // Shared-state/history workers and Doctor transaction hooks only.
-  "src/cron/store/run-receipt-delivery.ts", // Cron admission and recovery workers own delivery-attempt SQL.
-  "src/cron/store/run-receipt-trigger-state.ts", // Cron mutation, admission and recovery workers own trigger retirement SQL.
+  "src/cron/store/run-history.kernel.ts",
+  "src/cron/store/job-name.kernel.ts",
+  "src/cron/store/run-receipt-delivery.ts",
+  "src/cron/store/run-receipt-trigger-state.ts",
 
-  "src/gateway/github-publication-shared-read.kernel.ts", // Shared publication queries are called only by the state read worker.
-  "src/gateway/managed-image-record-store.kernel.ts", // Shared-state worker dispatch only; host exports are row codecs.
-  "src/gateway/operator-approval-store.receipts.ts", // Audit read worker alone reaches receipt readers through the approval-store barrel.
-  "src/gateway/cli-session-history-index.coverage.ts", // Read only by the worker-owned CLI history index.
-  "src/gateway/session-history-worker-reader.ts", // Only session-transcript.worker.ts dispatches history metadata reads.
+  "src/gateway/github-publication-shared-read.kernel.ts",
+  "src/gateway/managed-image-record-store.kernel.ts",
+  "src/gateway/operator-approval-store.receipts.ts",
+  "src/gateway/cli-session-history-index.coverage.ts",
+  "src/gateway/session-history-worker-reader.ts",
 
-  "src/gateway/worker-environments/inference-store.kernel.ts", // Inference worker dispatcher creates this kernel only.
-  "src/gateway/worker-environments/placement-read-projection.ts", // Worker projection; the retained final move guard has an explicit T1 override.
-  "src/gateway/worker-environments/session-attachment-store.ts", // Environment worker kernel and read-worker attachment facts only.
-  "src/gateway/worker-environments/store-mutations.ts", // Environment worker kernel, transitions, and initialization only.
-  "src/gateway/worker-environments/store-row-codec.ts", // Environment and placement workers plus shared-state read-worker facts only.
-  "src/gateway/worker-environments/store-transitions.ts", // Environment worker kernel owns transition operations only.
-  "src/gateway/worker-environments/store-write.ts", // Environment worker mutation receipt change counts only.
-  "src/gateway/worker-environments/store.kernel.ts", // Environment worker dispatcher creates this kernel only.
-  "src/gateway/worker-environments/terminal-environment-retention.ts", // Read-worker prune pages and environment worker pruning only.
+  "src/gateway/worker-environments/inference-store.kernel.ts",
+  "src/gateway/worker-environments/placement-read-projection.ts",
+  "src/gateway/worker-environments/session-attachment-store.ts",
+  "src/gateway/worker-environments/store-mutations.ts",
+  "src/gateway/worker-environments/store-row-codec.ts",
+  "src/gateway/worker-environments/store-transitions.ts",
+  "src/gateway/worker-environments/store-write.ts",
+  "src/gateway/worker-environments/store.kernel.ts",
+  "src/gateway/worker-environments/terminal-environment-retention.ts",
 
-  "src/infra/device-auth-store.kernel.ts", // Shared-state worker SQL; pairing token retirement is supplied only by its worker rotation kernel.
-  "src/infra/device-pairing-cloud-worker.ts", // Bootstrap worker dispatcher owns binding checks and completion writes.
-  "src/infra/push-apns-store-transaction.ts", // APNs worker cleanup and pairing worker clearApnsNodeIds only.
-  "src/infra/push-apns-store.ts", // SQL read kernels are called only by the APNs worker dispatcher.
+  "src/infra/device-auth-store.kernel.ts",
+  "src/infra/device-pairing-cloud-worker.ts",
+  "src/infra/push-apns-store-transaction.ts",
+  "src/infra/push-apns-store.ts",
   "src/infra/session-cost-usage-worker.ts",
-  "src/infra/session-cost-usage-worker-refresh.ts", // Usage worker and worker-report callers run only under session-transcript.worker.ts.
-  "src/infra/update-candidate-exec-approvals.ts", // Approval projections run in the update-candidate-state worker.
-  "src/infra/update-candidate-plugins.ts", // Plugin inventory and copying run in the update-candidate-state worker.
-  "src/infra/update-database-restore-source.ts", // Sole caller: update-candidate-state.worker database-restore-preparation; private output, parent retains native exclusions.
-  "src/infra/update-run-interruption-store.ts", // Interruption writes use the shared-state worker; host imports are pure.
-  "src/infra/update-run-dispatch.worker.ts", // Shared-state backend owns update-run dispatch and retains its writer lifecycle.
-  "src/infra/update-run-reconciliation.read.ts", // Reconciliation reads use state-read and reconciliation workers.
+  "src/infra/session-cost-usage-worker-refresh.ts",
+  "src/infra/update-candidate-exec-approvals.ts",
+  "src/infra/update-candidate-plugins.ts",
+  "src/infra/update-database-restore-source.ts",
+  "src/infra/update-run-interruption-store.ts",
+  "src/infra/update-run-dispatch.worker.ts",
+  "src/infra/update-run-reconciliation.read.ts",
 
-  "src/infra/outbound/delivery-queue-media-staging.kernel.ts", // Media retention SQL executes through delivery-queue.worker.
-  "src/infra/outbound/delivery-queue-storage.kernel.ts", // Outbound reads use state-read; mutations use delivery storage workers.
+  "src/infra/outbound/delivery-queue-media-staging.kernel.ts",
+  "src/infra/outbound/delivery-queue-storage.kernel.ts",
 
-  "src/node-host/node-worker-launch-store.kernel.ts", // node-worker-journal.worker.ts and the spawned service-child-group anchor own launch SQL.
-  "src/node-host/node-worker-turn-store.kernel.ts", // Turn kernels are instantiated only by node-worker-journal.worker.
+  "src/node-host/node-worker-launch-store.kernel.ts",
+  "src/node-host/node-worker-turn-store.kernel.ts",
 
-  "src/plugin-state/plugin-blob-store.sqlite.ts", // Plugin-blob writes and shared-state read worker only.
+  "src/plugin-state/plugin-blob-store.sqlite.ts",
 
-  "src/plugins/conversation-binding-state.kernel.ts", // Shared-state worker binding-approval commands only.
-  "src/plugins/official-external-plugin-catalog-snapshot-store.kernel.ts", // Shared-state worker catalog-snapshot commands only.
+  "src/plugins/conversation-binding-state.kernel.ts",
+  "src/plugins/official-external-plugin-catalog-snapshot-store.kernel.ts",
 
-  "src/projects/project-registry.kernel.ts", // Project registry handler table is the only runtime caller of its SQL kernels.
+  "src/projects/project-registry.kernel.ts",
 
-  "src/secrets/store/secret-store-config-ref.kernel.ts", // Only secretStoreOperations in secret-store.worker.ts calls config-ref writes.
-  "src/secrets/store/secret-store-expiry.kernel.ts", // Expiry SQL uses shared-state worker dispatch; host captures cutoffs only.
-  "src/secrets/store/secret-store-metadata.kernel.ts", // Metadata, exec environment, and exact values only run through stateReadRegistry in the shared-state reader.
-  "src/secrets/store/secret-store.worker.ts", // Shared-state registry owns the secretStoreOperations map.
+  "src/secrets/store/secret-store-config-ref.kernel.ts",
+  "src/secrets/store/secret-store-expiry.kernel.ts",
+  "src/secrets/store/secret-store-metadata.kernel.ts",
+  "src/secrets/store/secret-store.worker.ts",
 
-  "src/skills/lifecycle/upload-store-commit.ts", // Skill-upload worker commit command only.
-  "src/skills/lifecycle/upload-store.kernel.ts", // Skill-upload worker dispatcher only.
-  "src/skills/lifecycle/upload-store.sqlite.ts", // Skill-upload worker kernels; host imports pure options only.
+  "src/skills/lifecycle/upload-store-commit.ts",
+  "src/skills/lifecycle/upload-store.kernel.ts",
+  "src/skills/lifecycle/upload-store.sqlite.ts",
 
-  "src/state/agent-provenance.worker.ts", // Shared-state registry owns agentProvenanceOperations.
-  "src/state/backup-run-records.kernel.ts", // Only backupRunOperations in backup-run-records.worker.ts calls backup record writes.
-  "src/state/backup-run-records.worker.ts", // Shared-state registry owns backup.recordOutcome.
-  "src/state/github-personal-publication-lifecycle.ts", // Receipt SQL runs in shared-state worker dispatch; host helper enqueues commands.
-  "src/state/github-publication-source.kernel.ts", // Only github-publication-source.worker.ts:63,80; its reader is instantiated by openclaw-state.worker.ts:234.
-  "src/state/openclaw-state-lease-worker.ts", // Lease transaction dispatch is called only by the shared-state worker backend.
-  "src/state/session-repository-workspaces.kernel.ts", // SQL callers are shared-state workspace dispatch and the state read worker.
+  "src/state/agent-provenance.worker.ts",
+  "src/state/backup-run-records.kernel.ts",
+  "src/state/backup-run-records.worker.ts",
+  "src/state/github-personal-publication-lifecycle.ts",
+  "src/state/github-publication-source.kernel.ts",
+  "src/state/openclaw-state-lease-worker.ts",
+  "src/state/session-repository-workspaces.kernel.ts",
 
-  "src/transcripts/store-sqlite-read.ts", // SQL callers are transcript worker read/write dispatchers only.
-  "src/transcripts/store-sqlite-write.ts", // SQL writes are called only by the transcript worker dispatcher.
-  "src/transcripts/store-sqlite.ts", // SQL callers are transcript worker kernels; host imports are pure helpers.
-  "src/transcripts/store-worker-read.ts", // Shared-state registry owns transcriptReadOperations and its snapshot reads.
-  "src/transcripts/store-worker-write.ts", // Shared-state registry owns transcriptWriteOperations.
+  "src/transcripts/store-sqlite-read.ts",
+  "src/transcripts/store-sqlite-write.ts",
+  "src/transcripts/store-sqlite.ts",
+  "src/transcripts/store-worker-read.ts",
+  "src/transcripts/store-worker-write.ts",
 ]);
 const exceptionModules = new Set([
   "src/state/openclaw-state-db-transaction.ts",
@@ -3834,7 +3830,7 @@ const exceptionModules = new Set([
   "src/state/openclaw-agent-db-lease-rows.ts",
   "src/state/openclaw-agent-db-lease.ts",
   "src/infra/gateway-boot-lifecycle.ts",
-  "src/infra/sqlite-staging-token.ts", // acquireSqliteStagingToken holds the private snapshot admission/retirement lock through native transactions.
+  "src/infra/sqlite-staging-token.ts",
 ]);
 const cliModules = new Map([
   [
@@ -3934,7 +3930,6 @@ function classify(file, operation, binding, guards) {
   };
 }
 
-/** Only reviewed entries are proof roots; filename-based CLI/migration leads are not. */
 function classifyKnownEntry(file, operation) {
   const reviewedOperation = reviewedOperations
     .get(file)
@@ -4019,7 +4014,6 @@ function findCalls(source) {
     let binding = parentBinding;
     let guards = parentGuards ?? [];
     let owner = parentOwner;
-    // Callback SQL needs its own proof; neither an initializer nor a caller's guard covers it.
     if (ts.isFunctionLikeDeclaration(node)) {
       owner = node;
       binding = undefined;
@@ -4123,8 +4117,6 @@ export function loadInventorySources(root = defaultRoot, ref = "", staged = fals
       : [
           "--files",
           "--null",
-          // Match Git membership: type filters keep ignore rules (a positive -g glob would list
-          // ignored build outputs), and tracked hidden stubs stay in the source set.
           "--hidden",
           "--type-add",
           "inventory:*.{ts,tsx,js,mjs,mts,cts,cjs}",
@@ -4170,7 +4162,6 @@ export function inventory(
     texts,
     (file, operation) => classify(file, operation).tier !== "T1",
     classifyKnownEntry,
-    // Historical snapshots supply counts; only current-source diagnostics are consumed below.
     !ref,
     observer && ((phase, facts) => observer(`semantic.${phase}`, facts)),
   );

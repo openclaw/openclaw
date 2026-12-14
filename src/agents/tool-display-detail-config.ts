@@ -191,7 +191,6 @@ const actionSpecs = {
   >
 >;
 
-// Only the detail renderers and client catalog generation need per-action metadata.
 const tools: ToolDisplayConfig["tools"] = { ...TOOL_DISPLAY_BASE.tools };
 for (const [name, actions] of Object.entries(actionSpecs)) {
   tools[name] = { ...tools[name]!, actions };

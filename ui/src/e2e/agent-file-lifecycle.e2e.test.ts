@@ -540,7 +540,6 @@ suite.define(() => {
       const reader = modal.locator(".md-preview-dialog__reader");
       const expand = modal.locator(".md-preview-expand-btn");
       const tooltipHost = modal.locator("openclaw-tooltip:has(.md-preview-expand-btn)");
-      // Hover-intent timing is covered by the tooltip owner's fake-clock tests.
       await tooltipHost.evaluate((element) => element.setAttribute("delay", "0"));
       const tooltip = tooltipHost.locator(".tooltip-surface[popover]");
       const hint = tooltip.locator(".tooltip-content");

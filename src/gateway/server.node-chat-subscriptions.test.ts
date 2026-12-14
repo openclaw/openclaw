@@ -142,7 +142,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
       clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
       clientMode: GATEWAY_CLIENT_MODES.NODE,
     });
-    // A stored read grant and another device's administrator do not admit this stream.
     await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
     const reader = await connectReader(getStarted().port, identity);
     cleanup.defer(() => reader.stopAndWait());
@@ -199,7 +198,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     emitCompletedSessionRun("canonical-node-reconnect", "agent:main:main");
     await expectNodeChatEvent(reconnectEvents, "canonical-node-reconnect");
 
-    // Completing the old connection's history must not retire its replacement's observer.
     disconnectHistoryPending.resolve();
     await disconnectHistory.mock.results[0]?.value;
     emitCompletedSessionRun("canonical-node-after-disconnect-history", "agent:main:main");
@@ -208,8 +206,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     await subscribe(reconnected, "other");
     await subscribe(reconnected, "  Main  ", "chat.unsubscribe");
 
-    // The other subscribed session is an ordered live-transport barrier:
-    // receiving its event proves the unsubscribed main event was not queued.
     emitCompletedSessionRun("canonical-node-unsubscribed", "agent:main:main");
     emitCompletedSessionRun("canonical-node-other", "agent:main:other");
     await expectNodeChatEvent(reconnectEvents, "canonical-node-other", "agent:main:other");
@@ -273,7 +269,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
           idempotencyKey: runId,
         }),
       ).toMatchObject({ runId, status: "started" });
-      // Admission precedes detached dispatch and terminal effects.
       await requestExecution.waitForCompletion(runId);
       const payload = await withTestTimeout(
         terminal.promise,

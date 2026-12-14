@@ -27,7 +27,15 @@ it("builds raw inventories and refreshes cached identity without changing compre
   await mkdir(path.join(output, "assets"));
   const assetName = "assets/app-content-hash.js";
   const source = `${"// unchanged asset content\n".repeat(200)}export const answer = 42;`;
-  const compressed = await createControlUiPrecompressedAssetVariants(assetName, source);
+  const compressed = await createControlUiPrecompressedAssetVariants(
+    assetName,
+    source,
+    new Set([assetName]),
+  );
+  expect(compressed.map(({ fileName }) => fileName)).toEqual([
+    `${assetName}.br`,
+    `${assetName}.gz`,
+  ]);
   const deferredFiles = [
     "assets/__vite-browser-external-2447137e-CWgf1vdC.js",
     "assets/session-actions-AbCd1234.js",
@@ -49,7 +57,11 @@ it("builds raw inventories and refreshes cached identity without changing compre
     await mkdir(path.dirname(path.join(output, fileName)), { recursive: true });
     await writeFile(path.join(output, fileName), source);
   }
-  await writeFile(path.join(output, "index.html"), "<html><head></head></html>");
+  const offlineContent = "<p>Saved conversation available offline.</p>".repeat(750);
+  await writeFile(
+    path.join(output, "index.html"),
+    `<html><head></head><body>${offlineContent}</body></html>`,
+  );
   const first = normalizeControlUiBuildInfo({ version: "1.0.0", dirty: false, buildId: "first" });
   const second = {
     ...first,

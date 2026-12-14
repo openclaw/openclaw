@@ -89,7 +89,6 @@ function isTransientTransportError(error: unknown): boolean {
 
 function deviceCodeFailure(result: DeviceCodeHttpResult, rejected?: "device_code_denied") {
   const body = parseJsonObject(result.bodyText);
-  // Same error shape as the token endpoint: `error` may be a string or `{ code, message }`.
   const error = asNullableObjectRecord(body?.error);
   return createOpenAISignInFailure(
     {
@@ -167,7 +166,6 @@ export async function loginOpenAICodexDeviceCode(params: {
     });
   } catch (error) {
     rethrowIfDeviceCodeCallerAborted(signal, error);
-    // The first request to auth.openai.com is also the host TLS check for both sign-in paths.
     if (inspectTlsCertificateError(error)) {
       throw new ProviderAuthFailure("host_network_blocked", {
         providerDetail:
@@ -180,7 +178,6 @@ export async function loginOpenAICodexDeviceCode(params: {
     }
     throw error;
   }
-  // Codex: 404 here means device code login is not enabled for this server.
   if (userCodeResult.status === 404) {
     return null;
   }
@@ -207,8 +204,6 @@ export async function loginOpenAICodexDeviceCode(params: {
 
   params.onProgress?.("Waiting for device authorization…");
   const pollOpenAICodexDeviceCode = async () => {
-    // Keep the polling budget independent of wall-clock corrections. Whether
-    // suspended time counts toward performance.now() depends on the host runtime.
     const deadline = performance.now() + OPENAI_CODEX_DEVICE_CODE_TIMEOUT_MS;
 
     while (performance.now() < deadline) {
@@ -257,7 +252,6 @@ export async function loginOpenAICodexDeviceCode(params: {
         };
       }
 
-      // Codex contract: only 403/404 mean pending; any other answer ends this code.
       if (result && result.status !== 403 && result.status !== 404) {
         throw deviceCodeFailure(result, "device_code_denied");
       }
@@ -277,7 +271,6 @@ export async function loginOpenAICodexDeviceCode(params: {
     { signal, assertCurrent },
   );
   if (result.type !== "success") {
-    // A retired owner's refused request reports the retirement, not a network failure.
     assertCurrent?.();
   }
   return resolveOpenAICredentials(result);

@@ -1,4 +1,3 @@
-// Covers the standalone Vitest E2E config shape.
 import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {

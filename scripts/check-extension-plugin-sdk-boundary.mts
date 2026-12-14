@@ -160,7 +160,6 @@ const formatInventoryHuman = (mode: BoundaryMode, inventory: BoundaryEntry[]): s
 
 function createExtensionPluginSdkBoundaryChecker() {
   const repoRoot = path.resolve(DEFAULT_REPO_ROOT);
-  // Generated bundles are validated at their build owner; they are not bounded authored source.
   const generatedExtensionAssetSources = new Set(
     listGeneratedExtensionAssetSources({ rootDir: repoRoot }),
   );
@@ -269,7 +268,6 @@ function createExtensionPluginSdkBoundaryChecker() {
         throw new Error("--all cannot be combined with --json or --mode");
       }
       let exitCode: 0 | 1 = 0;
-      // Each mode reports independently; all consume this checker's complete inventory.
       for (const mode of MODES) {
         try {
           if ((await run([`--mode=${mode}`], streams)) !== 0) {

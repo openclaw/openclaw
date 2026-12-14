@@ -134,7 +134,6 @@ export function createWikiPromptSectionPreparer(params: {
   resolveConfig: MemoryWikiConfigResolver;
 }) {
   return async ({ agentId }: Parameters<MemoryPromptSectionBuilder>[0]) => {
-    // Context-free preparation must not choose or disclose another agent's vault.
     if (params.config.vault.scope === "agent" && !agentId) {
       return [];
     }

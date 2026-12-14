@@ -9,6 +9,15 @@ import {
 } from "./google-live.test-support.ts";
 
 const SETUP_TIMEOUT_MS = 30_000;
+
+async function setup(onTalkEvent?: () => void) {
+  const onStatus = vi.fn();
+  const transport = await createTransport({ onStatus, onTalkEvent });
+  const pending = await beginTransport(transport);
+  onStatus.mockClear();
+  return { ...pending, transport, onStatus };
+}
+
 describe("Google Live setup timeout", () => {
   installGoogleLiveTestFixture();
   beforeEach(() => vi.useFakeTimers());
@@ -16,11 +25,7 @@ describe("Google Live setup timeout", () => {
   afterEach(() => vi.useRealTimers());
 
   it("times out an open socket that never completes Google setup", async () => {
-    const onStatus = vi.fn();
-    const transport = await createTransport({ onStatus });
-
-    const { start, ws: socket } = await beginTransport(transport);
-    onStatus.mockClear();
+    const { onStatus, start, ws: socket } = await setup();
     socket.emitOpen();
     const rejected = expect(start).rejects.toThrow("Realtime connection timed out after 30000ms");
     await vi.advanceTimersByTimeAsync(SETUP_TIMEOUT_MS);
@@ -32,14 +37,10 @@ describe("Google Live setup timeout", () => {
   });
 
   it("does not publish provisional terminal callbacks when setup times out", async () => {
-    const onStatus = vi.fn();
     const onTalkEvent = vi.fn(() => {
       throw new Error("talk callback must remain provisional");
     });
-    const transport = await createTransport({ onStatus, onTalkEvent });
-
-    const { start, ws: socket } = await beginTransport(transport);
-    onStatus.mockClear();
+    const { onStatus, start, ws: socket } = await setup(onTalkEvent);
     onStatus.mockImplementation(() => {
       throw new Error("status callback must remain provisional");
     });
@@ -60,10 +61,7 @@ describe("Google Live setup timeout", () => {
     ["close", "Realtime connection closed"],
     ["error", "Realtime connection failed"],
   ] as const)("rejects startup when the WebSocket emits %s", async (event, detail) => {
-    const onStatus = vi.fn();
-    const transport = await createTransport({ onStatus });
-    const { start, ws: socket } = await beginTransport(transport);
-    onStatus.mockClear();
+    const { onStatus, start, ws: socket } = await setup();
     const rejected = expect(start).rejects.toThrow(detail);
 
     if (event === "close") {
@@ -80,10 +78,7 @@ describe("Google Live setup timeout", () => {
   });
 
   it("releases resources when a readiness callback throws during activation", async () => {
-    const onStatus = vi.fn();
-    const transport = await createTransport({ onStatus });
-    const { start, ws: socket } = await beginTransport(transport);
-    onStatus.mockClear();
+    const { onStatus, transport, start, ws: socket } = await setup();
     onStatus.mockImplementation(() => {
       throw new Error("consumer failed");
     });
@@ -98,11 +93,7 @@ describe("Google Live setup timeout", () => {
   });
 
   it("clears the deadline after Google setup completes", async () => {
-    const onStatus = vi.fn();
-    const transport = await createTransport({ onStatus });
-
-    const { start, ws: socket } = await beginTransport(transport);
-    onStatus.mockClear();
+    const { onStatus, transport, start, ws: socket } = await setup();
     socket.emitOpen();
     socket.emitJson({ setupComplete: {} });
     await expect(start).resolves.toBe("ready");
@@ -115,11 +106,7 @@ describe("Google Live setup timeout", () => {
   });
 
   it("clears the deadline when the transport stops", async () => {
-    const onStatus = vi.fn();
-    const transport = await createTransport({ onStatus });
-
-    const { start } = await beginTransport(transport);
-    onStatus.mockClear();
+    const { onStatus, transport, start } = await setup();
     transport.stop();
     await expect(start).resolves.toBe("cancelled");
     await vi.advanceTimersByTimeAsync(SETUP_TIMEOUT_MS);

@@ -1,11 +1,6 @@
 import { commitComposerDraft, queueComposerSubmit } from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
-/**
- * Enter while the session is still loading keeps the exact draft queued; the
- * composer submits it through the same admission once loading ends. Any edit
- * withdraws it, and a hold that is not loading leaves the draft unsent.
- */
 export function createQueuedSubmit(
   props: ChatComposerProps,
   state: ChatComposerState,

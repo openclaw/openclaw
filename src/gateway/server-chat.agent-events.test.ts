@@ -1,6 +1,3 @@
-// Server chat agent-event tests protect event fanout, visibility,
-// session lifecycle persistence, and subscriber registry behavior.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { Value } from "typebox/value";
@@ -37,6 +34,7 @@ import {
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { subscribePluginSessionsChanged } from "../plugins/services.test-support.js";
+import { internalTurnRunProjection } from "../sessions/input-provenance.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
 
 const persistGatewaySessionLifecycleEventMock = vi.fn();
@@ -168,7 +166,6 @@ describe("agent event handler", () => {
     });
     await h.emitMany("run-widgets", [
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
-      // Claude CLI reports the raw MCP content-block array.
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("beta").content }],
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
       ["assistant", { text: "" }],
@@ -581,7 +578,6 @@ describe("agent event handler", () => {
       await emitStep(0);
       now += 1;
       await emitStep(1);
-      // Advance wall time without servicing timers, as when ingress occupies the event loop.
       now += 100;
       await emitStep(2);
       for (const run of runs) {
@@ -596,7 +592,6 @@ describe("agent event handler", () => {
         );
       }
 
-      // A fresh post-idle batch must also wait for a wake, even with no previous tail queued.
       now += 200;
       await emitStep(3);
       now += 100;
@@ -1088,7 +1083,6 @@ describe("agent event handler", () => {
 
     await h.emit("run-tool-flush", "assistant", { text: "Before tool" });
 
-    // Keep the second update inside the live-text pacing window.
     now = 12_050;
     await h.emit("run-tool-flush", "assistant", { text: "Before tool expanded" }, { seq: 2 });
 
@@ -1230,7 +1224,6 @@ describe("agent event handler", () => {
       stream: "tool",
       data: { phase: "start", args: { command: "echo hi" } },
     });
-    // Roster publications own metadata; live tool mirrors carry only tool activity.
     expect(mirror).not.toHaveProperty("session");
     expect(mirror).not.toHaveProperty("label");
     expect(mirror).not.toHaveProperty("lastAssistantMessage");
@@ -1285,7 +1278,6 @@ describe("agent event handler", () => {
               : result.details,
         });
       }
-      // Internal consumers and transcript publication retain the original envelope.
       expect(result.details.result).toBe(rawResult);
       expect(result.details.tool.id).toBe("mcp_report");
     },
@@ -1990,6 +1982,43 @@ describe("agent event handler", () => {
     }
   });
 
+  it("publishes the settled rewrite without the original error preview", async () => {
+    const runId = "plugin-rewrite";
+    const sessionKey = "agent:main:rewrite";
+    const notice = createDeferred<string>();
+    const h = createHarness({
+      lifecycleErrorRetryGraceMs: 0,
+      delegateChatError: () => notice.promise,
+    });
+    onTestFinished(() => h.handler.dispose());
+    h.register(runId, sessionKey, runId);
+    await h.emit(runId, "lifecycle", {
+      phase: "error",
+      error: "Fixture private error",
+      errorObservation: {
+        provider: "openai",
+        failoverReason: "server_error",
+        providerErrorMessagePreview: "Fixture private error",
+      },
+    });
+    const errors = () => h.chat().filter(([, payload]) => payload.state === "error");
+    expect(errors()).toHaveLength(0);
+    const title = "Please try this request again later.";
+    notice.resolve(title);
+    await expect.poll(errors).toEqual([
+      expect.arrayContaining([
+        "chat",
+        expect.objectContaining({
+          runId,
+          state: "error",
+          errorMessage: title,
+          errorDetail: { provider: "openai", failoverReason: "server_error" },
+        }),
+      ]),
+    ]);
+    expect(JSON.stringify(errors())).not.toContain("Fixture private error");
+  });
+
   it.each([false, true])(
     "projects active chat.send errors only with a chat link (linked=%s)",
     async (linked) => {
@@ -2416,7 +2445,6 @@ describe("agent event handler", () => {
         expect(call[2]).toEqual(new Set(["conn-selected"]));
       }
       const completedCalls = h.broadcastToConnIds.mock.calls.length;
-      // Terminal plugin hooks clear their safety deadline after their promises settle.
       await vi.advanceTimersByTimeAsync(1_000);
       expect(h.broadcastToConnIds).toHaveBeenCalledTimes(completedCalls);
       expect(vi.getTimerCount()).toBe(0);
@@ -2498,6 +2526,38 @@ describe("agent event handler", () => {
       }
     },
   );
+
+  it("shows only the permission notice from an internal plugin turn in chat", async () => {
+    const h = createHarness();
+    const sessionKey = "agent:main:shipping";
+    const runId = "plugin-check";
+    registerAgentRunContext(runId, {
+      sessionKey,
+      ...internalTurnRunProjection({
+        kind: "internal_system",
+        sourceTool: "plugin",
+        internalPluginId: "fixture",
+      }),
+    });
+    h.sessionMessageSubscribers.subscribe("conn-selected", sessionKey);
+    const permissionMissing = {
+      nodeId: "paired-node",
+      command: "screen.capture",
+      capabilities: ["screenRecording"],
+      state: "denied",
+    };
+    await h.emitMany(runId, [
+      ["notice", { phase: "warning", message: "Background check" }],
+      ["notice", { phase: "warning", kind: "permission_missing", permissionMissing }],
+      ["assistant", { text: "Checked." }],
+    ]);
+    await h.handler.dispose();
+    expect(h.agent().map(([, event]) => event)).toMatchObject([
+      { sessionKey, stream: "notice", data: { permissionMissing } },
+    ]);
+    expect(h.chat()).toHaveLength(0);
+    expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+  });
 
   it("does not project maintenance child events onto its selected parent session", async () => {
     const runId = "run-maintenance-child";

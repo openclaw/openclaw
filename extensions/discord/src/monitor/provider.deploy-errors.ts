@@ -163,9 +163,6 @@ function formatDiscordRejectedDeployEntries(params: {
   });
 }
 
-// Discord error envelopes are usually plain {message, code}; both already
-// appear via the error message and the code= detail, so repeating the JSON
-// body would only double the line length without adding information.
 function isRedundantDiscordDeployBody(rawBody: unknown): boolean {
   if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
     return false;

@@ -156,7 +156,6 @@ function formatDreamingRepairSummary(repair: RepairDreamingArtifactsResult): str
   }
   return actions.length > 0 ? actions.join(" · ") : "no changes";
 }
-// Another plugin owns the memory slot: report that provider, never the sidecar's own index.
 async function runSelectedMemoryProviderStatus(
   opts: MemoryCommandOptions,
   cfg: OpenClawConfig,
@@ -315,7 +314,6 @@ export async function runMemoryStatus(
       throw error;
     }
   });
-  // Ctrl+C owns the exit; an interrupted check prints no partial status.
   if (!cfg || signal?.aborted) {
     return;
   }

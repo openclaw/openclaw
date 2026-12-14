@@ -1,8 +1,6 @@
 import { vi } from "vitest";
 import type { createTalkClientGatewayControlOwner } from "../client-gateway-control.js";
 
-// Handler-only fixtures record provider adoption and run the adopted cleanup.
-// Real owner teardown/revocation is exercised by client.test and the registered suite.
 export function createBrowserConsultOwnerFixture(
   params: Parameters<typeof createTalkClientGatewayControlOwner>[0],
   observe: Pick<

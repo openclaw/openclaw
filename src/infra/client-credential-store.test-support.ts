@@ -29,7 +29,6 @@ export function createLegacyNodeAuthFixture(deviceId: string) {
   };
 }
 
-/** Raw fixture setup and inspection close their admitted owner before returning. */
 export function withClientCredentialStore<T>(
   env: NodeJS.ProcessEnv,
   createIfMissing: boolean,

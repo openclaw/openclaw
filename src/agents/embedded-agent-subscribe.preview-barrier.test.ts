@@ -115,7 +115,6 @@ it.each([
     using h = previewHarness();
     for (const delta of chunks) {
       await h.append(delta);
-      // The upstream stream can itself hold directive prefixes; previews add no delay here.
       expect(h.previews.at(-1)?.text ?? "").toBe(h.raw.at(-1) ?? "");
     }
     expect(h.previews.at(-1)?.text).toBe(source);

@@ -40,7 +40,6 @@ it("stops a canceled refresh between bounded transcript-statistics pages", async
           })),
           { scheduleProjectionReconcile: false },
         );
-        // Legacy inline rows have no recorded size; SQLite's native byte function observes each visit.
         owner.db
           .prepare("UPDATE transcript_events SET event_utf8_bytes = NULL WHERE session_id = ?")
           .run(scope.sessionId);

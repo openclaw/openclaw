@@ -56,12 +56,10 @@ export type {
   GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
 
-// 4008 = application-defined code (browser rejects 1008 "Policy Violation")
 const CONNECT_FAILED_CLOSE_CODE = 4008;
 const STARTUP_RETRY_CLOSE_CODE = 4013;
 const BROWSER_WEBSOCKET_CLOSE_CODE = 1006;
 const INBOUND_SILENCE_CHECK_INTERVAL_MS = 1_000;
-// Unanswered sends need a quicker liveness check even after their requests time out.
 const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
 const STALE_OPENING_MS = 8_000;
@@ -92,7 +90,6 @@ export class GatewayBrowserClient {
   private readonly remoteIngress = isRemoteControlUiIngress();
   private nativeAuthAbort: AbortController | null = null;
   private nativeAuthError: GatewayRequestError | null = null;
-  // Close/stop advances this generation before another socket can make stale hello work look active.
   private recovery = { value: "", resolved: false, generation: 0 };
   private scopeUpgradeBinding: ScopeUpgradeBinding | null = null;
   private reachabilityProbe: AbortController | null = null;
@@ -104,7 +101,6 @@ export class GatewayBrowserClient {
 
   constructor(private opts: GatewayBrowserClientOptions) {
     if (this.remoteIngress) {
-      // The ingress owns admission and supplies its scope ceiling for an empty request.
       Object.assign(this.opts, {
         token: undefined,
         password: undefined,
@@ -191,7 +187,6 @@ export class GatewayBrowserClient {
             error: error instanceof GatewayRequestError ? toGatewayErrorInfo(error) : undefined,
             willRetry: decision.retry,
           };
-          // Known failures must reach the UI before a retry can retire the liveness probe.
           if (
             decision.retry &&
             !context.socketOpened &&
@@ -205,7 +200,6 @@ export class GatewayBrowserClient {
             void probeGatewayReachability(this.opts.url, probe.signal)
               .then((reachability) => {
                 clearTimeout(timeout);
-                // A new socket or explicit stop retires this failed upgrade's evidence.
                 if (this.reachabilityProbe === probe) {
                   this.reachabilityProbe = null;
                   const result = probe.signal.aborted ? "unavailable" : reachability;
@@ -266,7 +260,6 @@ export class GatewayBrowserClient {
     });
   }
 
-  /** Warm the transport without authenticating before the application owns it. */
   static preconnect(url: string) {
     const client = new GatewayBrowserClient({ url });
     if (client.remoteIngress) {
@@ -335,12 +328,10 @@ export class GatewayBrowserClient {
     this.connectDispatch = Promise.withResolvers<boolean>();
   }
 
-  /** One connection's dispatch receipt; replacement retires pending read pipelines. */
   get connectSent(): Promise<boolean> {
     return this.connectDispatch.promise;
   }
 
-  /** Cached views can mount during the first handshake's network wait. */
   get initialConnectSent(): Promise<void> {
     return this.initialConnectDispatch;
   }
@@ -354,7 +345,6 @@ export class GatewayBrowserClient {
   }
 
   get needsWakeReconnect() {
-    // Replacing an in-flight upgrade drops it before a busy Gateway can answer.
     if (
       this.pendingPairing ||
       this.pairingFailure ||
@@ -371,7 +361,6 @@ export class GatewayBrowserClient {
     );
   }
 
-  /** Fresh HTTP evidence may retire a lost upgrade, never an opened or admitted socket. */
   get needsReachabilityReconnect(): boolean {
     if (this.pendingPairing || this.pairingFailure || this.startupRetryPending) {
       return false;
@@ -381,7 +370,6 @@ export class GatewayBrowserClient {
       : !this.client.connected;
   }
 
-  /** Changes before a stopped or replaced connection can deliver stale auth work. */
   get connectionGeneration(): number {
     return this.recovery.generation;
   }
@@ -423,7 +411,6 @@ export class GatewayBrowserClient {
     const pending = this.pendingOwner;
     if (pending) {
       await pending.promise;
-      // A timeout may have replaced this socket while its owner was loading.
       assertCurrent();
     }
     this.nativeAuthError = null;
@@ -453,10 +440,7 @@ export class GatewayBrowserClient {
 
   private handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
     this.connectionHello = hello;
-    // Publish this connection's identity before listeners can capture recovery intent.
-    // A legacy hello must not retain its predecessor while its digest is pending.
     this.recovery.value = hello.auth?.recoveryScope ?? "";
-    // Replace retained identity before consumers can act on a different account.
     this.opts.offlineRecoveryScope = hello.auth?.recoveryScope;
     this.offlineStorageRetired = false;
     this.initializeInboundActivity(hello.policy?.tickIntervalMs);
@@ -486,7 +470,6 @@ export class GatewayBrowserClient {
         scopes,
       });
       if (hello.auth.method === "bootstrap-token") {
-        // The handoff pairs the device; publish readiness only on its durable connection.
         this.opts.token = undefined;
         this.opts.password = undefined;
         this.stop();
@@ -539,14 +522,12 @@ export class GatewayBrowserClient {
     if (!this.connected || lastActivityAtMs === null || this.maxInboundSilenceMs === null) {
       return;
     }
-    // Hidden tabs rely on page activation recovery, not throttled probe deadlines.
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       this.clearInboundSilenceProbe();
       return;
     }
     const now = Date.now();
     if (this.pendingPairing) {
-      // Only a Gateway advertising ticks can distinguish waiting from a lost socket.
       if (now - lastActivityAtMs >= this.maxInboundSilenceMs) {
         this.clearInboundActivity();
         this.forceReconnect("pairing heartbeat timeout");
@@ -703,7 +684,6 @@ export class GatewayBrowserClient {
       return {
         closeCode: STARTUP_RETRY_CLOSE_CODE,
         closeReason: "gateway starting",
-        // Startup overrides bypass transport backoff; spread tabs without retrying before the hint.
         reconnectDelayMs: Math.ceil(startupRetryAfterMs * (1 + Math.random() * 0.2)),
       };
     }
@@ -810,7 +790,6 @@ export class GatewayBrowserClient {
     return this.client.addEventListener((event) => this.chatEvents.dispatch(event, listener));
   }
 
-  /** Drops a stale socket; the shared reconnect supervisor owns recovery. */
   forceReconnect(reason: string): void {
     this.client.closeSocket(4000, reason);
   }

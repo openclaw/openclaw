@@ -112,8 +112,6 @@ function searchEvents(
 
 afterEach(async () => {
   vi.unstubAllGlobals();
-  // Join worker cleanup before removing its databases. Agent lease release can reopen
-  // shared state, so drain agent resources first and shared state second.
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   await closeOpenClawStateDatabaseAsync();

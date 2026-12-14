@@ -80,10 +80,8 @@ async function stateStore(version: number, contentVersion = version) {
 const PROBE =
   "INSERT INTO config_machine_state VALUES ('probe', json_quote(hex(zeroblob(2097152))), 1);";
 const LIVE_WAL = `PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; ${PROBE}`;
-// Spill an uncommitted update into the database file so a killed writer leaves a hot journal.
 const HOT_JOURNAL = `PRAGMA journal_mode = DELETE; ${PROBE} PRAGMA cache_size = 2; BEGIN IMMEDIATE;
   UPDATE config_machine_state SET value_json = json_quote(hex(randomblob(2097152))) WHERE state_key = 'probe';`;
-// A separate process owns its SQLite locks, as the Gateway does.
 async function holdSqlite(databasePath: string, sql: string) {
   const child = spawn(
     process.execPath,
@@ -152,7 +150,6 @@ describe("physical store diagnostics", () => {
     ownLiveSource(input.path!);
     const before = sourceFamily(input.path!);
     const copies = recordSnapshotCopies();
-    // The same source through the private-copy path is the reference result.
     vi.spyOn(liveOwner, "hasVerifiedLiveSqliteOwner").mockReturnValueOnce(false);
     const copied = await inspectDatabaseStore(input);
     const inPlace = await inspectDatabaseStore(input);
@@ -171,7 +168,6 @@ describe("physical store diagnostics", () => {
     const tryInspect = inspection.tryInspectSqliteReadOnlyInProcess;
     vi.spyOn(inspection, "tryInspectSqliteReadOnlyInProcess").mockImplementation((source, read) =>
       tryInspect(source, (db) => {
-        // busy_timeout=0: any lock this open read held against the writer fails its commit.
         execFileSync(process.execPath, [
           "-e",
           `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
@@ -211,7 +207,6 @@ describe("physical store diagnostics", () => {
       ownLiveSource(input.path!);
     }
     const before = sourceFamily(input.path!);
-    // Each control keeps the live sidecar that makes an in-place read unsafe or unproven.
     expect(before.slice(1).some(Boolean)).toBe(true);
     const copies = recordSnapshotCopies();
     const result = await inspectDatabaseStore(input);
@@ -287,7 +282,6 @@ describe("physical store diagnostics", () => {
               processNamespace: null,
             }),
       );
-      // Redirect only this diagnostic input; parsing and store inspection remain real.
       vi.spyOn(stateOwner, "resolveGatewayStateOwnerPath").mockReturnValue(ownerPath);
 
       const result = await inspectUnchanged(input);
@@ -526,7 +520,6 @@ describe("physical store diagnostics", () => {
     const input = await stateStore(OPENCLAW_STATE_SCHEMA_VERSION);
     {
       using db = openNodeSqliteDatabase(input.path!);
-      // Published installs retain fleet rows after tenant-container retirement.
       db.exec(`CREATE TABLE fleet_cells (tenant_id TEXT PRIMARY KEY) STRICT;
         INSERT INTO fleet_cells VALUES ('retired');
         ALTER TABLE agent_deletion_journal DROP COLUMN phase;

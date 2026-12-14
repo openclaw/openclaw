@@ -122,9 +122,18 @@ describe("isSystemAgentSensitiveConfigPathEmbedding", () => {
     String.raw`hooks.entries.work.token\=prod`,
     'talk.providers.openai["token=prod"]',
     "hooks.mappings[0].agentId",
+    "env.vars.EXAMPLE_NAME",
+    "env.vars.EXAMPLE_API_KEY",
   ])("preserves schema-valid dynamic path %s", (path) => {
     expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(false);
   });
+
+  it.each(['env.vars["EXAMPLE_NAME=secret"]', "env.vars[EXAMPLE_NAME=ACTUAL_SECRET_VALUE]"])(
+    "rejects assignment embedded in an env record key %s",
+    (path) => {
+      expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(true);
+    },
+  );
 
   it.each([
     "channels.missing.opaque.abcDEF123",
@@ -147,6 +156,7 @@ describe("isSystemAgentSensitiveConfigPathEmbedding", () => {
     'session.identityLinks["token=prod"]',
     'channels.modelByChannel["token=prod"].chat',
     'channels.telegram.groups["prod.guild"].topics["token=prod"].groupPolicy',
+    "env.vars.EXAMPLE_NAME",
   ])("preserves schema-valid path %s", (path) => {
     expect(redactSystemAgentConfigPath(path)).toBe(path);
   });

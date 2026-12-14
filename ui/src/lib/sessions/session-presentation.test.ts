@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import { createSessionCapability } from "./index.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionGateway } from "./session-capability.ts";
@@ -19,15 +20,12 @@ function harness() {
   let result = sessionsResult([row], 1);
   let holding = false;
   const pending = createDeferred<SessionsListResult>();
-  const client = createTestGatewayClient((method) => {
-    if (method === "sessions.list") {
-      return holding ? pending.promise : result;
-    }
-    if (method === "sessions.subscribe") {
-      return { subscribed: true };
-    }
-    throw new Error(`Unexpected request: ${method}`);
-  });
+  const client = createTestGatewayClient(
+    sessionRequest({
+      "sessions.subscribe": () => ({ subscribed: true }),
+      "sessions.list": () => (holding ? pending.promise : result),
+    }),
+  );
   let snapshot: SessionGateway["snapshot"] = {
     client,
     phase: "connected",

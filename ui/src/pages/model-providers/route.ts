@@ -4,21 +4,14 @@ import type { ApplicationContext } from "../../app/context.ts";
 import type { ModelProvidersData, ModelProvidersCatalogData } from "./load.ts";
 
 export type ModelProvidersRouteData = {
-  /** Gateway source that owned the route preload. */
   gateway: ApplicationContext["gateway"];
-  /** Exact Gateway snapshot captured before the preload began. */
   gatewaySnapshot: ApplicationContext["gateway"]["snapshot"];
   data: ModelProvidersData;
-  /** Catalog discovery can settle after the authoritative credential rows. */
   catalog?: { promise: Promise<ModelProvidersCatalogData>; controller: AbortController };
-  /** Client the loader fetched from; null when it ran disconnected. */
   client: ApplicationContext["gateway"]["snapshot"]["client"];
-  /** Concrete agent whose credential store populated the auth snapshot. */
   agentId: string | null;
   selectionIntentRevision: number;
-  /** An explicit connection entry from a saved setup link. */
   connect?: boolean;
-  /** First-run setup scopes credentials to the application's agent, not Settings'. */
   firstRun?: boolean;
   provider?: string;
   pluginId?: string;
@@ -41,8 +34,6 @@ async function loadModelProvidersRouteData(
   const pluginId = connect ? search.get("plugin")?.trim() || undefined : undefined;
   const firstRun = modelProvidersFirstRun(options.location.search);
   if (firstRun) {
-    // First-run setup shows detected models beside the catalog; fetch its module with the data.
-    // The page's lazy import owns load failures.
     void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
   }
   const gateway = context.gateway;
@@ -61,8 +52,6 @@ async function loadModelProvidersRouteData(
   let agentId = selection.state.selectedId;
   const { EMPTY_MODEL_PROVIDERS_DATA, startModelProvidersData } = await import("./load.ts");
   const client = gatewaySnapshot.phase === "connected" ? gatewaySnapshot.client : null;
-  // Both awaits can outlive the route or its Gateway/agent owner. Metadata-only
-  // snapshot publications preserve the client and hello, so remain valid.
   const isCurrent = () => {
     const current = gateway.snapshot;
     return (
@@ -77,7 +66,6 @@ async function loadModelProvidersRouteData(
   if (client && isCurrent()) {
     if (!agentId) {
       await context.agents.ensureList();
-      // The selection owner validates pending cold-link intent against the roster.
       agentId = selection.state.selectedId;
     }
     if (agentId && isCurrent()) {

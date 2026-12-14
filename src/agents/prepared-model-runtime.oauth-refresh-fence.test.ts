@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   getPreparedModelRuntimeMocks,
@@ -55,11 +54,9 @@ function signedIn(generation: string, email = "user@example.test"): OAuthCredent
   };
 }
 
-/** Publish the auth facts a real build reads: the store and the usable credential map. */
 function useAuth(credential: OAuthCredential) {
   const store: AuthProfileStore = { version: 1, profiles: { [profileId]: credential } };
   mocks.preparedAuthStore = store;
-  // Refresh fences are inert markers, so the usable credential map omits them.
   const usable: AuthStorageData =
     credential.expires === 1
       ? {}
@@ -81,8 +78,6 @@ async function publishSignedInAccount(original: OAuthCredential) {
   const listings: string[] = [];
   mocks.runPreparedModelCatalogWorker.mockImplementation(async () => {
     const auth = useAuth(mocks.preparedAuthStore!.profiles[profileId] as OAuthCredential);
-    // Like a sign-in plugin, discovery lists this account's models only for a usable
-    // sign-in; without one it returns no live list (the provider ships no such row).
     const credential = auth.store.profiles[profileId] as OAuthCredential;
     const listing = Object.keys(auth.usable).length > 0 ? `listed:${credential.email}` : "none";
     listings.push(listing);
@@ -110,11 +105,9 @@ async function publishSignedInAccount(original: OAuthCredential) {
   return listings;
 }
 
-/** A rebuild that runs while the store holds the given credential. */
 async function rebuildWith(credential: OAuthCredential, trigger: "reload" | "auth" = "reload") {
   useAuth(credential);
   if (trigger === "auth") {
-    // The refresh owner's shared-store write: every inheriting owner rebuilds.
     const published = new Promise<void>((resolve, reject) => {
       const dispose = registerPreparedModelRuntimePublicationListener((event) => {
         if (event.phase === "published" || event.phase === "failed") {
@@ -130,11 +123,9 @@ async function rebuildWith(credential: OAuthCredential, trigger: "reload" | "aut
     mocks.mutationListener?.({ affectsInheritedStores: true, profileSetChanged: false });
     await published;
   } else {
-    // A config reload republishes every configured owner from the current auth store.
     await refreshPreparedModelRuntimeSnapshots(config, options);
   }
   const snapshot = await prepareModelRuntimeSnapshot(fixture.agentInput("pro", config));
-  // Publication starts its changed-provider reacquisition after commit; let it settle.
   await snapshot.loadFullModelCatalog!({ changedOnly: true, wait: true });
   return snapshot;
 }
@@ -152,20 +143,13 @@ describe("account catalog across an OAuth refresh", () => {
       const original = signedIn("first");
       const listings = await publishSignedInAccount(original);
 
-      // The refresh owner first replaces the credential with its pending claim, and that write
-      // publishes an auth mutation, so a rebuild can run inside the refresh window.
       const fenced = await rebuildWith(
         createOAuthRefreshFence({ profileId, credential: original }),
         trigger,
       );
-      // Turns resolve the session model against this catalog; a missing row is reported as
-      // "This model was not found". The settle-time rebuild can be superseded, so this
-      // generation can stay published until the Gateway restarts.
       expect(modelIds(fenced)).toEqual([model]);
-      // The account was never signed out, so discovery must not relist without it.
       expect(listings).toEqual([]);
 
-      // Settling the claim with rotated tokens for the same account keeps the rows.
       const settled = await rebuildWith(signedIn("second"), trigger);
       expect(modelIds(settled)).toEqual([model]);
       expect(listings).toEqual([]);
@@ -179,7 +163,6 @@ describe("account catalog across an OAuth refresh", () => {
       createOAuthRefreshFence({ profileId, credential: original }),
     );
     const ended = await rebuildWith(failed);
-    // An ended sign-in no longer proves the account, so discovery runs without it.
     expect(listings).toEqual(["none"]);
     expect(modelIds(ended)).toEqual([]);
   });
@@ -189,7 +172,6 @@ describe("account catalog across an OAuth refresh", () => {
     const listings = await publishSignedInAccount(original);
     await rebuildWith(createOAuthRefreshFence({ profileId, credential: original }));
     const other = await rebuildWith(signedIn("other", "other@example.test"));
-    // Retention follows the account identity, not just the profile id.
     expect(listings).toEqual(["listed:other@example.test"]);
     expect(modelIds(other)).toEqual([model]);
   });

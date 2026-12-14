@@ -2,7 +2,6 @@ import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { resolveSelfPresenceUser, type AuthenticatedUser } from "../../app/user-profile.ts";
 import { normalizeSenderIdentity, type SenderIdentity } from "./sender-label.ts";
 
-/** Uses shared identity when supplied; presence supports callers without Gateway identity state. */
 export function resolveCurrentUserIdentity(
   hello: Pick<GatewayHelloOk, "snapshot"> | null | undefined,
   instanceId: string | null | undefined,

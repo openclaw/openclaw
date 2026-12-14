@@ -64,7 +64,6 @@ export function buildSnapshotValidator(
   };
 }
 
-/** Produce the canonical sanitized, compact, verified copy used by every snapshot provider. */
 export async function createOpenClawSnapshotCopy(params: {
   database: SnapshotDatabaseRef;
   targetPath: string;

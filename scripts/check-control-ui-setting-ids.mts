@@ -1,7 +1,3 @@
-// Every row on a Settings page names the setting it edits, or says it is not a setting, and
-// every hand-built setting ID is listed once in src/shared/control-ui-settings and drawn once.
-// Bundled plugin Settings views follow the same rule; their IDs come from the plugin manifest's
-// controlUi.settingsViews[].settings.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,7 +15,6 @@ import {
 } from "./control-ui-solid-inventory.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 
-/** Sources that draw Settings pages. */
 const SETTINGS_SOURCES = [
   "ui/src/components/mcp-servers-card.tsx",
   "ui/src/components/solid/model-settings-rows.tsx",
@@ -45,7 +40,6 @@ const SETTINGS_SOURCES = [
   "ui/src/pages/secrets/",
   "ui/src/pages/skills/",
 ];
-/** Rows that name their setting through a required prop of their own. */
 const SELF_NAMED_ROWS: Readonly<Record<string, (value: string) => string>> = {
   LocalToggleRow: (preference) => `local.${preference}`,
 };
@@ -57,7 +51,6 @@ const ROW_COMPONENTS = new Set([
   "SettingsSelectRow",
   "SettingsToggleRow",
 ]);
-/** Classes that draw one row of a Settings page. */
 const ROW_CLASSES = new Set<string>(SETTINGS_ROW_CLASSES);
 const SNAPSHOT = "config/control-ui-setting-ids.txt";
 const guidance = (source: string) =>
@@ -94,7 +87,6 @@ function registryIds(pages: SettingsList["pages"]) {
 
 type PluginSettings = { manifest: string; roots: string[]; ids: Set<string> };
 
-/** Bundled plugins that draw Settings views, with the setting IDs their manifests declare. */
 function pluginSettings(root: string) {
   const plugins = new Map<string, PluginSettings>();
   for (const source of PLUGIN_UI_SOURCE_ROOTS) {
@@ -122,10 +114,6 @@ function pluginSettings(root: string) {
   return [...plugins.values()];
 }
 
-/**
- * Literal setting values: a string, both branches of a conditional, or a `prefix.${item}`
- * template naming one row per item. Other expressions forward an ID named elsewhere.
- */
 function settingLiterals(node: ts.Node | undefined): string[] {
   let value = node;
   while (value && (ts.isJsxExpression(value) || ts.isParenthesizedExpression(value))) {
@@ -204,7 +192,6 @@ export function checkSettingIds(
       places.push({ file, at: where(node), plugin });
       references.set(id, places);
     };
-    // A row component imported under another name is still that row.
     const imported = new Map<string, string>();
     for (const statement of tree.statements) {
       const bindings = ts.isImportDeclaration(statement)
@@ -274,7 +261,6 @@ export function checkSettingIds(
     }
   }
 
-  // A plugin draws only the IDs its manifest declares for its views, each exactly once.
   for (const plugin of plugins) {
     const key = `${plugin.manifest} controlUi.settingsViews[].settings`;
     for (const [id, all] of references) {
@@ -299,7 +285,6 @@ export function checkSettingIds(
     failures.push(...problems);
   }
 
-  // Published IDs stay valid: a listed ID may leave only by becoming an alias.
   const snapshotPath = path.join(root, SNAPSHOT);
   const published = fs.existsSync(snapshotPath)
     ? fs.readFileSync(snapshotPath, "utf8").split("\n").filter(Boolean)
