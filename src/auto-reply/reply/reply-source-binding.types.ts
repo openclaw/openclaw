@@ -7,8 +7,11 @@ export type ReplySourceBinding = { [replySource]?: SessionControllerInput };
 
 const inputLane = Symbol.for("openclaw.replyInputLane");
 
-export function bindReplyInputLane(release: (() => void) | undefined, isAdopted: () => boolean) {
-  const lane: ReplyInputLane | undefined = release && { release, isAdopted };
+export function bindReplyInputLane(
+  release: (() => void) | undefined,
+  retainDelivery: ReplyInputLane["retainDelivery"],
+) {
+  const lane: ReplyInputLane | undefined = release && { release, retainDelivery };
   return { [inputLane]: lane };
 }
 

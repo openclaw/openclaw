@@ -388,10 +388,10 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
-  const retry = readReplyInputLane(turnAdoptionLifecycle)?.retry;
-  if (retry) {
-    finalizeStatusInBackground("cancelled", "input retry");
-    return { kind: "failed-retryable", error: retry.error };
+  const adoptionFailure = readReplyInputLane(turnAdoptionLifecycle)?.adoptionFailure;
+  if (adoptionFailure) {
+    finalizeStatusInBackground("cancelled", "input adoption");
+    return { kind: "failed-retryable", error: adoptionFailure.error };
   }
   const deliveryError = turn.dispatchError ?? turn.finalDeliveryError;
   if (

@@ -13,7 +13,6 @@ import {
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { throwIfAborted } from "./abort.js";
 import {
   resolveOutboundChannelMessageAdapter,
@@ -594,16 +593,15 @@ async function runOutboundDeliveryWithQueue(
           try {
             await input.adopt();
           } catch (error) {
-            if (hasSqliteWorkerOutcomeUnknown(error)) {
-              input.lane.retry = { error };
-            } else if (!input.lane.isAdopted()) {
+            if (!input.lane.retainDelivery(error)) {
               const release = await queueOwner?.retireUnsent();
-              if (release) {
-                input.lane.releaseDedupe?.();
-                input.lane.retry = { error };
-                await release();
+              if (!release) {
+                throw error;
               }
+              input.lane.releaseDedupe?.();
+              await release();
             }
+            input.lane.adoptionFailure = { error };
             throw error;
           }
         }

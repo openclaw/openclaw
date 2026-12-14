@@ -234,9 +234,9 @@ export type SessionWriterDeliveryAuthority = {
 
 export type ReplyInputLane = {
   release: () => void;
-  isAdopted: () => boolean;
+  retainDelivery: (error: unknown) => boolean;
   releaseDedupe?: () => void;
-  retry?: { error: unknown };
+  adoptionFailure?: { error: unknown };
 };
 
 export type ReplyPayloadMetadata = {

@@ -32,6 +32,7 @@ import { buildTelegramThreadParams, resolveTelegramStreamMode } from "./bot/help
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
 import type { TelegramTransport } from "./fetch.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import { TelegramMessageDispatchReplayForgetError } from "./message-dispatch-dedupe.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
@@ -327,7 +328,10 @@ export const createTelegramMessageProcessor = (
         const result = await runTelegramDispatch({
           admission: "exclusive",
           abortSignal: turnAbortSignal,
-          ...bindReplyInputLane(turnContext.onTurnDeferred, () => adopted),
+          ...bindReplyInputLane(
+            turnContext.onTurnDeferred,
+            (error) => adopted || error instanceof TelegramMessageDispatchReplayForgetError,
+          ),
           onAdopted: async () => {
             if (adopted) {
               return;

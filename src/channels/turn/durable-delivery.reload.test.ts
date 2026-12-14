@@ -157,17 +157,17 @@ describe("final delivery after plugin replacement", () => {
     vi.unstubAllEnvs();
   });
 
-  it.each(["failed", "saved", "unknown"])(
-    "keeps one replay owner when input adoption fails (%s)",
-    async (stateOfInput) => {
-      const saved = stateOfInput === "saved";
+  it.each([false, true])(
+    "keeps one replay owner after an uncertain write (retain delivery=%s)",
+    async (retain) => {
       const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
       const releaseDedupe = vi.fn();
-      const lane: ReplyInputLane = { release: vi.fn(), isAdopted: () => saved, releaseDedupe };
-      const error =
-        stateOfInput === "unknown"
-          ? new SqliteWorkerError("input completion failed", "outcome-unknown")
-          : new Error("input completion failed");
+      const lane: ReplyInputLane = {
+        release: vi.fn(),
+        retainDelivery: () => retain,
+        releaseDedupe,
+      };
+      const error = new SqliteWorkerError("input completion failed", "outcome-unknown");
       setReplyPayloadMetadata(request.payload, {
         queuedInput: { lane, adopt: vi.fn().mockRejectedValue(error) },
       });
@@ -176,11 +176,9 @@ describe("final delivery after plugin replacement", () => {
         error: { message: expect.stringContaining("input completion failed") },
       });
       expect(sendText).not.toHaveBeenCalled();
-      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(
-        stateOfInput === "failed" ? 0 : 1,
-      );
-      expect(releaseDedupe).toHaveBeenCalledTimes(stateOfInput === "failed" ? 1 : 0);
-      expect(lane.retry).toEqual(saved ? undefined : { error });
+      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(retain ? 1 : 0);
+      expect(releaseDedupe).toHaveBeenCalledTimes(retain ? 0 : 1);
+      expect(lane.adoptionFailure).toEqual({ error });
     },
   );
 
@@ -191,7 +189,7 @@ describe("final delivery after plugin replacement", () => {
       expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(1);
     });
     setReplyPayloadMetadata(request.payload, {
-      queuedInput: { adopt: adopted, lane: { release: vi.fn(), isAdopted: () => true } },
+      queuedInput: { adopt: adopted, lane: { release: vi.fn(), retainDelivery: () => true } },
     });
     const retryStarted = createDeferred();
     const retryResult = createDeferred<{ messageId: string }>();
