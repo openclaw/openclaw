@@ -66,6 +66,25 @@ it("classifies build-artifact and QA smoke impact by changed surface", () => {
   expectImpact(affectsQa, false, ["extensions/discord/src/index.ts"]);
 });
 
+it("skips only extension test files for ordinary PR smoke selection", () => {
+  const extensionTests = [
+    "extensions/telegram/src/monitor.polling-stop.test.ts",
+    "extensions/matrix/src/matrix/monitor/auto-join.test.ts",
+    "extensions/qa-lab/src/ci-smoke-plan.test.ts",
+  ];
+  const select = (paths: string[]) => affectsQa(paths, { skipExtensionTests: true });
+  expectImpact(affectsQa, true, extensionTests);
+  expectImpact(select, false, extensionTests);
+  expect(select(extensionTests)).toBe(false);
+  expect(select([...extensionTests, "extensions/telegram/src/monitor.ts"])).toBe(true);
+  expectImpact(select, true, [
+    "extensions/qa-lab/src/ci-smoke-plan.test-support.ts",
+    "qa/example.test.ts",
+    ".github/actions/setup-node-env/action.yml",
+    "scripts/lib/ci-qa-smoke-scope.mts",
+  ]);
+});
+
 it("keeps the built native-host proof selected when its test changes", () => {
   const changedPath = "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts";
   expect(affectsBuild([changedPath])).toBe(true);
