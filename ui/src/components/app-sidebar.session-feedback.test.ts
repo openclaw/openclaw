@@ -589,7 +589,7 @@ describe("sidebar session feedback", () => {
       updatedAt: 500 - i,
     }));
     const job = { key: "agent:main:cron:weekly", kind: "direct" as const, updatedAt: 700 };
-    const older = chats[346]!;
+    const older = chats[399]!;
     const hold = createDeferred();
     list.mockImplementation(async (query) => {
       const rows = query?.excludeCron ? chats : [job, ...chats];
@@ -627,6 +627,36 @@ describe("sidebar session feedback", () => {
     expect(shown()).toBeDefined();
     expect(sidebar.findSidebarMenuSessionByKey(job.key)).toBeDefined();
   });
+
+  it("requests fresh membership when toggling back during a pending prefix read", async () => {
+    const { sidebar, list, first } = await mountPagedSidebar("agent:main:project");
+    const pending = createDeferred<typeof first>();
+    const terminal = { ...first, hasMore: false, nextOffset: null };
+    list
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(terminal);
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    const refresh = sidebar.sessionData.context.sessions.refreshList({
+      ...sidebar.sessionData.sidebarContinuation!.scope,
+      force: true,
+    });
+    try {
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      setSessionsShowCron(sidebar.sessionOrganizer, true);
+      await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false));
+      setSessionsShowCron(sidebar.sessionOrganizer, false);
+      await vi.waitFor(() =>
+        expect(sidebar.sessionData.sidebarContinuation?.scope.excludeCron).toBe(true),
+      );
+    } finally {
+      pending.resolve(first);
+      await refresh;
+    }
+    expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
+    expect(list.mock.calls.map(([q]) => q?.excludeCron)).toEqual([true, true, false, true]);
+  });
+
   it("paces a page of distinct missing worker parents", async () => {
     const hold = createDeferred();
     const second = createDeferred();

@@ -152,7 +152,9 @@ export function createSessionPrimaryWindows(
             [...entry.reads].some(
               (read) =>
                 read.managed &&
-                ((read.params.offset ?? 0) > 0 || (read.params.limit ?? 0) < options.minimumRows),
+                (read.generation !== entry.readGeneration ||
+                  (read.params.offset ?? 0) > 0 ||
+                  (read.params.limit ?? 0) < options.minimumRows),
             );
           if (options) {
             entry.retainedLimit = Math.max(entry.retainedLimit, options.minimumRows);

@@ -30,14 +30,9 @@ export type SidebarContinuation = {
   dispose(): void;
 };
 
-export const loadSidebarPagination = lazyModule(async () => {
-  const {
-    default: button,
-    loadMoreSidebarSessions,
-    pageSidebarSessions,
-  } = await import("./app-sidebar-session-paging.ts");
-  return { default: button, loadMoreSidebarSessions, pageSidebarSessions };
-});
+export const loadSidebarPagination = lazyModule(
+  async () => (await import("./app-sidebar-session-paging.ts")).sidebarPagination,
+);
 
 export function subscribeSessionCatalogBrowserEvents(
   onContinued: EventListener,

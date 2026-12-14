@@ -1,4 +1,5 @@
 import { sleepWithAbort } from "@openclaw/retry";
+import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
@@ -12,15 +13,20 @@ import { supportsWorkerKeyFilter } from "../lib/sessions/session-requests.ts";
 import type { SessionListSnapshot } from "../lib/sessions/session-types.ts";
 import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
+import { RosterLoadMore } from "./app-sidebar-session-pagination.tsx";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { publishSidebarSessionList, type SidebarContinuation } from "./session-data-events.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
-export { RosterLoadMore as default } from "./app-sidebar-session-pagination.tsx";
+export const sidebarPagination = {
+  default: RosterLoadMore,
+  loadMoreSidebarSessions,
+  pageSidebarSessions,
+};
 
-export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
+async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
   if (host.sessionData.sessionsLoading) {
     return;
   }
@@ -103,10 +109,7 @@ async function appendDisplayedRoster(owner: SessionDataOwner) {
   );
 }
 
-export function pageSidebarSessions(
-  owner: SessionDataOwner,
-  intent: "append" | "restore" = "append",
-) {
+function pageSidebarSessions(owner: SessionDataOwner, intent: "append" | "restore" = "append") {
   const { gateway } = owner.context;
   if (!supportsWorkerKeyFilter(gateway.snapshot)) {
     return intent === "append" ? appendDisplayedRoster(owner) : undefined;
@@ -127,6 +130,9 @@ function openSidebarContinuation(
   previousWindow?: SessionListSnapshot,
 ) {
   let retained = previousWindow;
+  const ordinaryCount = (window: SessionListSnapshot) =>
+    window.result?.sessions.filter((row) => !isCronSessionDisplayKey(row.key)).length ?? 0;
+  const keepCount = retained && owner.sessionsShowCron ? ordinaryCount(retained) : 0;
   const { sessions, gateway, connectionBootstrap } = owner.context;
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const canonical = isPrimarySessionListQuery(query);
@@ -334,8 +340,15 @@ function openSidebarContinuation(
     const previous = snapshot;
     snapshot = next;
     entry.error = next.error;
-    if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
+    if (retained && next.pagination && next.pagination !== previous.pagination) {
+      const { hasMore, nextOffset } = next.pagination;
+      if (hasMore && typeof nextOffset === "number" && ordinaryCount(next) < keepCount) {
+        void sessions.refreshList({ ...scope, append: true, offset: nextOffset });
+        return;
+      }
       retained = undefined;
+    }
+    if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
       for (const lookup of workers.values()) {
         lookup.refresh?.();
       }

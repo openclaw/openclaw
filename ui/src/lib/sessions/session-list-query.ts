@@ -80,7 +80,7 @@ export function canApplySessionListSnapshot(
       group: options.group,
       search: options.search,
       excludeDock: options.excludeDock,
-      excludeCron: countsOnly ? false : options.excludeCron,
+      excludeCron: countsOnly || options.excludeSubagentKeys ? false : options.excludeCron,
       excludeSystem: countsOnly ? false : options.excludeSystem,
     })
   ) {
@@ -167,10 +167,18 @@ export function canApplySessionListSnapshot(
       return false;
     }
     if (subagentExcluded && !countsOnly) {
+      if (
+        options.excludeSubagentKeys &&
+        result.sessions.some(
+          (row) => row.parentSessionKey === info.key || row.spawnedBy === info.key,
+        )
+      ) {
+        return false;
+      }
       covered = true;
       continue;
     }
-    if (countsOnly && !existing) {
+    if (countsOnly ? !existing : options.excludeCron) {
       return false;
     }
     const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;

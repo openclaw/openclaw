@@ -235,6 +235,27 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
+  it("avoids reloading the held window for a certified hidden worker event", async () => {
+    const { controller, list, publishSessionChanged } = await readyController(
+      "active",
+      pageSize + 1,
+      true,
+    );
+    await controller.loadMoreSidebarSessions();
+    expect(list.mock.lastCall?.[0]).toMatchObject({ excludeSubagentKeys: true, excludeCron: true });
+    list.mockClear();
+    vi.useFakeTimers();
+    const worker = "agent:main:subagent:elsewhere";
+    publishSessionChanged({
+      sessionKey: worker,
+      reason: "patch",
+      session: { key: worker, kind: "direct", updatedAt: 500, sessionId: "elsewhere" },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(list.mock.calls.filter(([q]) => q?.excludeSubagentKeys)).toHaveLength(0);
+  });
+
   it("keeps the next chat reachable after a worker archive on an unfiltered Gateway", async () => {
     vi.useFakeTimers();
     const { controller, rows, list, publishSessionChanged } = createFilteredSessionController(
