@@ -21,7 +21,6 @@ afterAll(async () => {
   await receipts.close();
 });
 
-// Ngrok stop can finish its bounded close wait before the OS has reaped the process.
 async function expectProcessExit(pidPath: string, signal: AbortSignal): Promise<void> {
   const pid = Number.parseInt(await fs.readFile(pidPath, "utf8"), 10);
   expect(Number.isInteger(pid) && pid > 0).toBe(true);
@@ -44,7 +43,6 @@ async function withNgrok(
     };
     await fs.writeFile(
       path.join(tempDir, "ngrok.mjs"),
-      // Publish the PID before stdout, and readiness after signal handlers are installed.
       `#!/usr/bin/env node
 import fs from "node:fs";
 ${fixtureReceiptClientSource(receipts.endpoint)}
@@ -123,7 +121,6 @@ ${announceTunnel}`,
       async ({ pidPath, signalPath }) => {
         const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
         const result = startNgrok();
-        // Observe setup failures while waiting for the child's readiness receipt.
         void result.catch(() => undefined);
         const [callback, delay] = timeoutSpy.mock.calls[0] ?? [];
         const timer = timeoutSpy.mock.results[0];
@@ -133,7 +130,6 @@ ${announceTunnel}`,
           throw new Error("Expected a native ngrok startup deadline");
         }
         await withinTest(
-          // This fixture emits no ready stdout; only the test triggers startup settlement.
           awaitGateBeforeSettlement(
             receipts.waitFor(pidPath, "ready"),
             result,
@@ -141,11 +137,9 @@ ${announceTunnel}`,
           ),
           signal,
         );
-        // Advance only startup readiness; real signal escalation and child closure stay timed.
         clearTimeout(timer.value);
         callback();
         await expect(result).rejects.toThrow("ngrok startup timed out (30s)");
-        // Timeout rejection follows the termination owner, including its SIGTERM handler.
         expect(await fs.readFile(signalPath, "utf8")).toBe("SIGTERM");
         await expectProcessExit(pidPath, signal);
       },

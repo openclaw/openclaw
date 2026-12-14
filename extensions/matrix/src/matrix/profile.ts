@@ -93,9 +93,7 @@ export async function syncMatrixOwnProfile(params: {
     const currentProfile = await params.client.getUserProfile(params.userId);
     currentDisplayName = normalizeOptionalString(currentProfile.displayname);
     currentAvatarUrl = normalizeOptionalString(currentProfile.avatar_url);
-  } catch {
-    // If profile fetch fails, attempt writes directly.
-  }
+  } catch {}
 
   let displayNameUpdated = false;
   let avatarUpdated = false;

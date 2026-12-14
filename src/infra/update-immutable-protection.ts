@@ -71,8 +71,6 @@ function policyFingerprint(config: ConfigFingerprint): string {
     const entry = object(value);
     return { tools: entry?.tools, sandbox: entry?.sandbox, permissions: entry?.permissions };
   };
-  // Channel settings are open-world plugin contracts. Freeze the whole subtree except
-  // the established additive webhook migration instead of guessing permission key names.
   return sha256Hex(
     stableStringify({
       ...Object.fromEntries(
@@ -201,7 +199,6 @@ export async function captureImmutableProtection(
   return snapshot;
 }
 
-/** Drain may yield for minutes; recheck the original capture immediately before cutover. */
 export function assertImmutableProtectionUnchanged(
   snapshot: ImmutableProtectionSnapshot,
   context: ProtectionContext,
@@ -220,7 +217,6 @@ export function assertImmutableProtectionUnchanged(
   context.assertCurrent();
 }
 
-/** Optional audit receipts do not gate an additive migration with unchanged policy and ownership. */
 export function verifyImmutableProtection(
   snapshot: ImmutableProtectionSnapshot,
   context: ProtectionContext,

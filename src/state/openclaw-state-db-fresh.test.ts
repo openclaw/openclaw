@@ -22,7 +22,6 @@ it("creates current state without historical DDL and preserves its first write o
   let database;
   try {
     database = openOpenClawStateDatabase(options);
-    // Empty stores have nothing to retire or rebuild, including disposable legacy indexes.
     expect(sql.queries.filter((query) => /\bDROP\s+(?:TABLE|INDEX)\b/iu.test(query))).toEqual([]);
   } finally {
     sql.restore();

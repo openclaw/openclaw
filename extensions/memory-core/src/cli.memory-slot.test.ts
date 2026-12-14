@@ -113,7 +113,6 @@ it.each(["text", "json", "unresolved"] as const)(
       getRuntimeConfig.mockReturnValue(
         providerConfig({ source: "exec", provider: "fixture", id: "token" }),
       );
-      // Unresolved host credentials must prevent provider acquisition.
       resolveCommandSecretRefsViaGateway.mockResolvedValue({
         resolvedConfig: providerConfig(available ? "fixture-resolved-token" : undefined),
         diagnostics: available ? [] : ["knowledge credential is unavailable"],
@@ -222,6 +221,13 @@ it("shows the excluded session source in human and JSON status", async () => {
   expect(text).toContain("memory.search.experimental.sessionMemory=true");
   const { json } = await runDiagnostic(["status", "--json"]);
   expect(json).toEqual([expect.objectContaining({ excludedConfiguredSources: ["sessions"] })]);
+});
+
+it("rejects a whitespace-only --query with a missing-query error", async () => {
+  getRuntimeConfig.mockReturnValue(diagnosticConfig);
+  await expect(
+    runDiagnostic(["search", "positional", "--query", " \t ", "--json"]),
+  ).rejects.toThrow("Missing search query");
 });
 
 it("reports recall recording failure without discarding search results", async () => {

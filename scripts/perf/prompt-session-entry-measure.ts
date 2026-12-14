@@ -1,16 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prompt-session-entry-measure.ts
- *   [--iterations 2000]
- * Five alternating pairs compare the prompt's admitted entry read before (full)
- * and after (list). A real worker prepares a 40-skill, ~30 KiB synthetic entry.
- * Each operation republishes captured metadata-only or full facts through the
- * replica owner before reading. That identical publication cost is INCLUDED.
- * Metadata-only facts expose unnecessary worker/snapshot hydration; full facts
- * expose the candidate's shallow-copy cost versus borrowing a frozen full entry.
- * Timing is untraced; allocation is a separate sampling pass, including collected
- * objects. CPU/allocation cover the main thread only, not the worker or Gateway.
- * This is an owner benchmark, not evidence of the frequency of either cache state.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

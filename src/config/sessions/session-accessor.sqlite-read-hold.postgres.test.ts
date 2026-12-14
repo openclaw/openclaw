@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   installDatabaseProcessRole,
   withEngineStoreAdmission,
@@ -10,6 +10,7 @@ import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
+import { PostgresSyncConnection } from "../../infra/postgres-sync/connection.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -36,13 +37,11 @@ afterEach(() => {
   observed = [];
 });
 
-// The Gateway runs these reads in its transcript worker; the tests admit them on the main thread.
 describe.skipIf(!mixedAgentConnection)(
   "PostgreSQL transcript exports above the slice budget",
   () => {
     useMixedAgentPair("postgres", "postgres");
     beforeAll(() => {
-      // Deferred slices are read after the batch's first await, as in the transcript worker.
       installDatabaseProcessRole("cli-oneshot");
     });
 
@@ -59,8 +58,6 @@ describe.skipIf(!mixedAgentConnection)(
       };
       const events = [
         { type: "session", version: 3, id: sessionId, timestamp: "2026-04-01T05:46:39.000Z" },
-        // By default two 2.5 MiB rows take the transcript past the 4 MiB retained-snapshot limit,
-        // and each fills a 2 MiB slice.
         ...Array.from({ length: rows?.count ?? 2 }, (_, index) => ({
           type: "message",
           id: `entry-${index}`,
@@ -87,7 +84,6 @@ describe.skipIf(!mixedAgentConnection)(
     }
 
     const begins = () => observed.filter((sql) => /^BEGIN\b/i.test(sql));
-    // Head reads project the decoded row as "event_json"; slice reads also select its size.
     const payloadQueries = () => observed.filter((sql) => sql.includes(' as "event_json"'));
     const sliceQueries = () => observed.filter((sql) => sql.includes('as "payload_bytes"'));
 
@@ -97,7 +93,6 @@ describe.skipIf(!mixedAgentConnection)(
         absPath: path.join(path.dirname(scope.storePath), `${scope.sessionId}.jsonl`),
         options: scope,
       };
-      // The batch head is read synchronously before the first await.
       let prepared: ReturnType<typeof collectSessionMemoryEntries> | undefined;
       withEngineStoreAdmission(() => {
         prepared = collectSessionMemoryEntries([entry]);
@@ -115,18 +110,19 @@ describe.skipIf(!mixedAgentConnection)(
 
     it("single export reads a large transcript one byte-budgeted row per slice", () => {
       const { events, scope } = seedLargeSession();
+      using queries = vi.spyOn(PostgresSyncConnection.prototype, "query");
       const snapshot = withEngineStoreAdmission(() =>
         readTranscriptExportSnapshotReadOnlySync(scope),
       );
       expect(snapshot?.events).toEqual(events);
       expect(payloadQueries()).toEqual([]);
-      // Each 2.5 MiB row ends a slice (the session row shares the first); a final empty
-      // slice confirms nothing follows the last row.
       expect(sliceQueries()).toHaveLength(3);
+      const fetched = queries.mock.results.flatMap((result) =>
+        result.type === "return" ? result.value.rows.filter((row) => "event_json" in row) : [],
+      );
+      expect(fetched.length).toBe(events.length);
     });
 
-    // Many small rows never reach the byte budget, so only a row bound keeps PostgreSQL
-    // from buffering the whole transcript in one result (#201571).
     it("pages a many-row transcript with row-bounded queries", () => {
       const { events, scope } = seedLargeSession({ count: 600, bytes: 8 * 1024 });
       const snapshot = withEngineStoreAdmission(() =>

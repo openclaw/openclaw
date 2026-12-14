@@ -39,7 +39,6 @@ import {
 } from "./provider-request-config.js";
 import { transformTransportMessages } from "./transport-message-transform.js";
 
-/** Installs the agent and plugin ports only on paths that execute provider runtime. */
 export function configureAiTransportRuntimeHost(): void {
   const installation = configureAiTransportBaseHost();
   if (installation.runtime) {

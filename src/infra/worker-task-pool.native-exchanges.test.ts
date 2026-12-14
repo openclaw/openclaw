@@ -74,7 +74,6 @@ async function runNativeSectionFixture(ending: NativeCancellation | "exit"): Pro
 
 describe("worker native-section cancellation", () => {
   it("joins native initialization before settling close and releasing capacity", async () => {
-    // Keep the Node 24 zlib destructor regression isolated from the Vitest worker.
     expect(await runNativeSectionFixture("close")).toMatchObject({
       ending: "close",
       cancelled: true,

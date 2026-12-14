@@ -100,11 +100,44 @@ keep the existing synchronous fallback.
     replaced silently with a new conversation.
 
     Event options require `agentId` and `sessionKey`; optional fields are
-    `contextKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
-    `createIfMissing: true`. Use `createIfMissing` only for authorized fresh
+    `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
+    `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
+
+    **Check host support before enqueueing.** Older hosts, including the
+    `2026.12.10` release, can accept the call while ignoring `presentation`
+    and `idempotencyKey`, making the event visible and allowing duplicate runs.
+    If your plugin requires internal events, set the enforced [package compatibility
+    floors](/plugins/manifest/package-json) `openclaw.compat.pluginApi` and
+    `openclaw.install.minHostVersion` to the first host release that ships internal
+    presentation or later. If you support older hosts, skip the event when support
+    is absent or uncertain. Do not probe by sending it or fall back to an ordinary
+    event. The presence of `enqueueSessionEvent` alone does not establish support.
+
+    To review a result in the original session without posting the event or the
+    agent's automatic response to chat, set `presentation: "internal"` with a
+    captured `expectedTarget` and a stable `idempotencyKey`. Omit `deliveryContext`
+    and `createIfMissing`. The turn retains its normal tool permissions. The input
+    and successful execution messages remain in the transcript for inspection.
+    This is a display policy, not a confidentiality boundary. Explicit sends and
+    approval requests are separate effects. Check `settled` for failure.
+
+    Use `createIfMissing` only for authorized fresh
     ingress, not a completion bound to an earlier target. The runtime fixes the
     source to the plugin; callers cannot supply internal automation or operator
     authority. `receipt.cancel()` requests cancellation through the same owner.
+
+    For a retryable notice, pass a stable `idempotencyKey` with an existing
+    captured target. The host namespaces the key by the active plugin identity
+    and looks for committed input only in the admitted session's current transcript.
+    Different plugins or keys remain distinct,
+    even when their text is identical. Reusing a pending key is refused; after
+    its input commits, a retry settles with `status: "completed"`,
+    `previouslyCommitted: true`, and `executionStarted: false` without starting
+    another turn. This acknowledges the input only, not model completion or
+    external delivery. The original turn or its recovery owner still owns those
+    outcomes. Target, cancellation, and requester checks still apply before the
+    receipt is exposed. After restart, capture the same stored session again;
+    an old process's opaque handle is not reusable.
 
     The `openclaw/plugin-sdk/system-event-runtime` helpers resolve legacy session
     aliases at the SDK boundary. Pass a resolved `agentId` alongside `sessionKey`
@@ -135,10 +168,42 @@ keep the existing synchronous fallback.
     api.runtime.events.onAgentEvent((event) => {
       /* ... */
     });
+    const stop = api.runtime.events.onApprovalDecision?.((event) => {
+      // Read event.runId, event.data.approvalId and event.data.decision.
+    });
+    if (stop) api.lifecycle.onDispose(stop);
     api.runtime.events.onSessionTranscriptUpdate((update) => {
       /* ... */
     });
     ```
+
+    On an exec-completion continuation, `onAgentEvent` receives an optional,
+    read-only `execSourceRunId` on the `lifecycle` event whose `data.phase` is
+    `"start"`. It identifies the run that launched the command; `runId` still
+    identifies the new continuation. The host preserves this fact across Gateway
+    restarts when the command or queued result recorded it. Older records without
+    the fact leave it absent. Ordinary turns and still-running notices leave it
+    absent too. It is correlation only, not an authorization grant. The property
+    is non-enumerable and is not included in serialized or wire events; existing
+    listener visibility and session binding are unchanged.
+
+    `onApprovalDecision` observes successful operator resolutions for active
+    exec and plugin requests with an admitted run. A recorded decision can
+    allow or deny an action. It does not prove execution. This subscription is
+    local to the Gateway process. It has no history or replay. Timeouts,
+    automatic reviews, and rejected resolution attempts emit no operator decision.
+
+    Each event includes the run ID, session key, approval ID, decision, and
+    decision time. The Gateway includes the session ID when the admitted run
+    supplies it. For node policy approvals, the host binds the tool call ID.
+    For exec and plugin approval RPCs, the requester supplies the tool call ID.
+    Use it for correlation only.
+
+    `reviewerId` is the authenticated profile ID or authenticated user ID.
+    The user ID can be an email address.
+    Channel relays, devices, and shared credentials do not identify a person.
+    The Gateway omits this field for them. Limit access to the subscriber
+    and its output. These events do not include tool arguments or prompt text.
 
   </Accordion>
   <Accordion title="api.runtime.logging">

@@ -4,7 +4,6 @@ import {
 } from "../config/sessions/session-entry-provenance.js";
 import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
 
-/** Namespace qualification precedes aliases; responsibility and participation never grant access. */
 export function isSessionCreatorProfile(
   actor: (SessionActor & { source?: unknown }) | undefined,
   profileId: string | undefined,
@@ -12,7 +11,6 @@ export function isSessionCreatorProfile(
   return prepareSessionCreatorProfile(profileId)(actor);
 }
 
-/** One read-only synchronous fan-out only; prepare again after awaits or profile/storage changes. */
 export function prepareSessionCreatorProfile(
   profileId: string | undefined,
   aliases?: ReadonlySet<string>,

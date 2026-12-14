@@ -3,6 +3,7 @@ import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
+  createPosixShellOptionNormalizer,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -45,8 +46,9 @@ export function resolvePosixShellScriptOperandIndex(
     return null;
   }
   let afterDoubleDash = false;
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim() ?? "";
+    const token = normalizeOption(argv[i]?.trim() ?? "", i);
     if (!token) {
       continue;
     }
@@ -78,8 +80,9 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     return false;
   }
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim() ?? "";
+    const token = normalizeOption(argv[i]?.trim() ?? "", i);
     if (!token) {
       continue;
     }

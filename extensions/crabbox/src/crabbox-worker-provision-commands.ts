@@ -21,8 +21,16 @@ import {
   createCrabboxWorkerDesktopSetup,
 } from "./crabbox-worker-desktop-setup.js";
 import { withCrabboxWorkerEnvProfile } from "./crabbox-worker-env-profile.js";
-import { parseInspectJson, type ParsedInspect } from "./crabbox-worker-inspect.js";
-import { buildCrabboxAllocationArgs, type parseCrabboxProfile } from "./crabbox-worker-profile.js";
+import {
+  parseInspectJson,
+  type CrabboxLeaseLifetime,
+  type ParsedInspect,
+} from "./crabbox-worker-inspect.js";
+import {
+  buildCrabboxAllocationArgs,
+  parseCrabboxDurationMs,
+  type parseCrabboxProfile,
+} from "./crabbox-worker-profile.js";
 import { assertCrabboxResourceReceipt } from "./crabbox-worker-resource-receipt.js";
 import { runCrabboxSetupEgress } from "./crabbox-worker-setup-egress.js";
 import {
@@ -35,7 +43,6 @@ import {
 
 const bootstrapLog = createSubsystemLogger("gateway/worker-environments");
 
-/** Allocation retains host and project authority independently of cancellation or cleanup. */
 export function createCrabboxProvisionAuthority(
   options: Parameters<WorkerProvider["provision"]>[2],
 ): { signal?: AbortSignal; assertCurrent: () => void } {
@@ -63,8 +70,6 @@ type ProvisionInspectContext = Omit<LeaseCommandContext, "id"> & {
   signal?: AbortSignal;
 };
 
-// Crabbox states describe lease usability, not proven cleanup: released leases can retain
-// resources, and Machine0 maps both DELETING and DELETED to `deleted`. Always stop explicitly.
 const NON_RUNNABLE_STATES = new Set([
   "archived",
   "cleanup",
@@ -85,7 +90,6 @@ export async function inspectWithContext(
     timeoutMs?: number;
     waitForReady?: boolean;
     requireConfirmedAbsence?: boolean;
-    /** Only receipt-bound stop may continue to its own independent deletion confirmation. */
     exactTeardown?: true;
     signal?: AbortSignal;
   },
@@ -111,8 +115,6 @@ export async function inspectWithContext(
     timeoutMs: params.timeoutMs ?? resolveCrabboxLifecycleTimeoutMs(params.provider),
   });
   if (result.termination === "exit" && result.code === 0) {
-    // A successful but malformed response cannot attest the fixed lease. Provision callers
-    // must preserve cleanup uncertainty so Gateway replay can inspect the lease later.
     let inspect: ParsedInspect;
     try {
       inspect = parseInspectJson(result.stdout, params.retention, params.resourceReceipt);
@@ -139,8 +141,6 @@ export async function inspectWithContext(
     }
     return inspect;
   }
-  // Ordinary callers accept lost-custody diagnostics; reconciliation requires
-  // provider-absence proof. Gateway teardown still verifies cleanup through stop.
   const unavailableResource =
     result.termination === "exit" &&
     result.stdout.trim() === "" &&
@@ -162,8 +162,6 @@ export async function inspectWithContext(
     }
     return undefined;
   }
-  // An inspect response may contain connection material, even on a failed
-  // command. Diagnostics must never echo that JSON back to the caller.
   throw crabboxCommandError(action, {
     ...result,
     stdout: /^\s*[[{]/u.test(result.stdout) ? "" : result.stdout,
@@ -180,6 +178,39 @@ export function remainingProvisionTimeout(deadline: number, maximum: number): nu
 
 export const isNonRunnableState = (state: string) => NON_RUNNABLE_STATES.has(state.toLowerCase());
 
+const WARMUP_CLAMP =
+  /^Lease policy clamped lifetime to [1-9]\d{0,4}s and idle timeout to [1-9]\d{0,4}s \(maximum [1-9]\d{0,4}s; extension (?:allow|deny)\)\.$/u;
+
+export function confirmedWarmupLifetime(
+  lifetime: CrabboxLeaseLifetime | undefined,
+  profile: ReturnType<typeof parseCrabboxProfile>,
+  notice?: string,
+): CrabboxLeaseLifetime | undefined {
+  if (!notice || !lifetime || lifetime.policyNotice) {
+    return lifetime;
+  }
+  const { idleTimeoutMs, maxLifetimeMs, defaultLifetimeMs, extension } = lifetime;
+  const ceiling =
+    extension === "allow" ? maxLifetimeMs : extension === "deny" ? defaultLifetimeMs : undefined;
+  const ttl = parseCrabboxDurationMs(profile.ttl);
+  if (!ttl || !ceiling || !maxLifetimeMs || !idleTimeoutMs) {
+    return lifetime;
+  }
+  const requestedTtl = Math.floor(ttl / 1000);
+  const requestedIdle = Math.floor(profile.idleTimeoutMs / 1000);
+  const grantedTtl = Math.min(requestedTtl, ceiling / 1000);
+  const grantedIdle = Math.min(requestedIdle, grantedTtl);
+  if (
+    (requestedTtl === grantedTtl && requestedIdle === grantedIdle) ||
+    idleTimeoutMs !== grantedIdle * 1000 ||
+    (lifetime.ttlMs !== undefined && lifetime.ttlMs !== grantedTtl * 1000)
+  ) {
+    return lifetime;
+  }
+  const expected = `Lease policy clamped lifetime to ${grantedTtl}s and idle timeout to ${grantedIdle}s (maximum ${maxLifetimeMs / 1000}s; extension ${extension}).`;
+  return notice === expected ? { ...lifetime, policyNotice: expected } : lifetime;
+}
+
 export async function runProvisionWarmup(
   params: LeaseCommandContext & {
     profile: ReturnType<typeof parseCrabboxProfile>;
@@ -187,7 +218,7 @@ export async function runProvisionWarmup(
     timeoutMs: () => number;
     signal?: AbortSignal;
   },
-): Promise<void> {
+): Promise<string | undefined> {
   const result = await runCrabboxCommand({
     ...params,
     action: "warmup",
@@ -198,9 +229,19 @@ export async function runProvisionWarmup(
     timeoutMs: params.timeoutMs(),
   });
   if (result.termination === "exit" && result.code === 0) {
-    return;
+    if (result.stdoutTruncatedBytes || result.stderrTruncatedBytes) {
+      return undefined;
+    }
+    const leases = result.stdout.split(/\r?\n/u).filter((line) => line.startsWith("leased "));
+    if (
+      leases.length === 1 &&
+      leases[0]?.startsWith(`leased ${params.id} slug=${params.slug} provider=${params.provider} `)
+    ) {
+      const notices = result.stderr.split(/\r?\n/u).filter((line) => WARMUP_CLAMP.test(line));
+      return notices.length === 1 ? notices[0] : undefined;
+    }
+    return undefined;
   }
-  // Crabbox internal/cli/run.go rejects this capability before Warmup/Acquire.
   if (isFixedLeaseIdUnsupported(result, params.provider)) {
     throw new WorkerProviderError(
       `Crabbox backend ${params.provider} does not support fixed lease IDs that are safe to reuse. OpenClaw cloud workers need a Crabbox backend with fixed lease ID support.`,
@@ -217,7 +258,6 @@ export async function runProvisionWarmup(
         error.message += `; lease failure: ${observed.failureError}`;
       }
     } catch {
-      // Inspection only enriches the failure; it cannot change cleanup or replay authority.
       params.signal?.throwIfAborted();
     }
   }
@@ -263,11 +303,8 @@ export async function waitForProvisionReady(
   try {
     inspect = params.refresh ? await inspectAgain() : params.inspect;
     params.signal?.throwIfAborted();
-    // Reject forbidden state immediately; omitted AWS metadata is pending only until ready.
     assertProvisionSecurityPolicy({ inspect, provider: params.provider });
     while (inspect.ready !== true && !isNonRunnableState(inspect.state)) {
-      // A readiness probe may lag valid allocation. Poll without changing compute;
-      // a closed window still needs an explicitly authorized lifecycle operation.
       if (
         params.retention &&
         (inspect.retention?.state === "expired" || inspect.retention?.state === "suspended")
@@ -305,9 +342,6 @@ export async function waitForProvisionReady(
   }
 }
 
-// Setup runs on every provision attempt (including replay adoption), so commands
-// must be idempotent. A failed setup stops the lease before surfacing the error;
-// otherwise the caller cannot release a box it never learned about.
 export async function runProvisionSetup(
   params: ProvisionInspectContext & {
     phase: string;
@@ -315,8 +349,9 @@ export async function runProvisionSetup(
     timeoutMs?: number;
     forwardedEnv?: Record<string, string>;
     assertCurrent?: () => void;
+    deferCleanup?: boolean;
   },
-): Promise<void> {
+): Promise<string> {
   try {
     const run =
       params.phase === "profile setup" ||
@@ -357,7 +392,7 @@ export async function runProvisionSetup(
               ),
             }),
           );
-    crabboxCommandOutput(params.phase, result);
+    const stdout = crabboxCommandOutput(params.phase, result);
     const output = `${result.stdout}\n${result.stderr}`;
     for (const match of output.matchAll(
       /^CRABBOX_TIMING:(openclaw-bootstrap-[a-z-]+):(\d+)\r?$/gmu,
@@ -371,11 +406,15 @@ export async function runProvisionSetup(
         `Cloud worker ${params.inspect.id}: using unlocked runtime install (${match[1]})`,
       );
     }
+    params.signal?.throwIfAborted();
+    return stdout;
   } catch (error) {
     params.signal?.throwIfAborted();
+    if (params.deferCleanup) {
+      throw error;
+    }
     return await failProvisionAfterCleanup({ ...params, id: params.inspect.id }, error);
   }
-  params.signal?.throwIfAborted();
 }
 
 export async function prepareProvisionDesktop(
@@ -404,7 +443,6 @@ export async function prepareProvisionDesktop(
     return await failProvisionAfterCleanup({ ...params, id: params.inspect.id }, error);
   }
   if (params.prepareBeforeEnrollment) {
-    // Project capture needs the desktop prepared; other leases batch it with enrollment.
     await runProvisionSetup({ ...params, phase: "desktop setup", setup: desktop.setup });
   }
   return desktop;

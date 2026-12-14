@@ -86,7 +86,6 @@ export function availableLinkPreviewReaders(
   );
 }
 
-/** Register before native routing so plugin-supported links have one destination on every host. */
 export function startLinkReaderRouting(
   snapshot: () => ApplicationGatewaySnapshot,
   options: { shouldOpenExternally?: () => boolean } = {},
@@ -116,14 +115,20 @@ export function startLinkReaderRouting(
     if (!target) {
       return;
     }
-    // Prevent navigation only after the shell accepts the request. Unmounted
-    // shells and unavailable surfaces must leave the ordinary link working.
+    const activation = event.isTrusted
+      ? event instanceof PointerEvent && event.pointerType === "touch"
+        ? "touch"
+        : event.detail === 0
+          ? "keyboard"
+          : undefined
+      : undefined;
     const request = new CustomEvent<LinkReaderPanelToggleDetail>(LINK_READER_PANEL_TOGGLE_EVENT, {
       cancelable: true,
       detail: {
         url: target.href,
         open: true,
         trigger: anchor,
+        ...(activation ? { activation } : {}),
       },
     });
     if (!window.dispatchEvent(request)) {

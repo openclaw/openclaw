@@ -265,7 +265,6 @@ export function registerCryptoPeriodicShutdownTest(context: CryptoPersistenceCon
         shutdownSettled = true;
       });
       await stopped.promise;
-      // Let shutdown continuations settle while the snapshot writer remains blocked.
       await setImmediate();
       expect(vi.mocked(context.getMatrixJsClient()).stopClient).toHaveBeenCalledTimes(1);
       expect(shutdownSettled).toBe(false);

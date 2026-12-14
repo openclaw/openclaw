@@ -170,7 +170,6 @@ it("settles accepted Memory sync before closing its existing executor", async ({
           return;
         }
         closeRequested = true;
-        // The first report precedes awaited source reads and the first publication.
         markGatewayRestartDraining();
         beginGatewayShutdownCleanup();
         closing = server.close({ reason: "accepted Memory sync close" });
@@ -195,7 +194,6 @@ it("settles accepted Memory sync before closing its existing executor", async ({
     expect(chunks.all("memory/shutdown.md")).toEqual([
       { text: expect.stringContaining("Keep the synthetic blue release preference.") },
     ]);
-    // Successful publication retires the redundant cache copy of the indexed vector.
     expect(cached.get()).toMatchObject({ count: 0 });
     expect(live.all(agentPath)).toEqual([]);
   } finally {
@@ -351,7 +349,6 @@ it("closes one managed memory runtime exactly once across repeated owner close c
     await Promise.allSettled([owner.close()]);
     await fixture.cleanup();
   }
-  // Vitest cleanup must not resurrect the inner fixture's disabled selector.
   vi.unstubAllEnvs();
   expect({
     disabled: process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS,

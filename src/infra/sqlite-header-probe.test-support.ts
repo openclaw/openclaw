@@ -2,8 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { vi } from "vitest";
 
-// Inject only the external descriptor read in the real probe child. Classification,
-// retry, diagnostic transport, and archive refusal all stay on the production path.
 export async function injectHeaderReadFailure(
   directory: string,
   pathname: string,

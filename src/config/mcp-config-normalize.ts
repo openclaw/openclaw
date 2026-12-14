@@ -1,4 +1,3 @@
-// Normalizes MCP config records into canonical runtime shape.
 import { isDeepStrictEqual } from "node:util";
 import {
   readNonBlankString,
@@ -22,7 +21,6 @@ export const MCP_SERVER_TIMEOUT_ALIASES = [
   ["timeout", "requestTimeoutMs"],
 ] as const;
 
-/** Strict writes reject ambiguity; runtime reads retain legacy behavior with a warning. */
 export function collectMcpTransportIssues(
   config: OpenClawConfig,
   baseline?: OpenClawConfig,
@@ -38,7 +36,6 @@ export function collectMcpTransportIssues(
       if (!readNonBlankString(server.command) || !readNonBlankString(server.url)) {
         return [];
       }
-      // A repair's prior snapshot can be invalid outside this server entry.
       if (
         isRecord(existing) &&
         isDeepStrictEqual(
@@ -59,12 +56,10 @@ export function collectMcpTransportIssues(
   );
 }
 
-/** Reads the canonical transport prepared by config migration or bundle ingestion. */
 export function resolveConfiguredMcpTransport(server: unknown): string | undefined {
   return isRecord(server) ? normalizeMcpString(server.transport) || undefined : undefined;
 }
 
-/** Maps CLI-native MCP type aliases to OpenClaw HTTP transport names. */
 export function resolveOpenClawMcpTransportAlias(
   value: unknown,
 ): OpenClawMcpHttpTransport | undefined {
@@ -72,23 +67,15 @@ export function resolveOpenClawMcpTransportAlias(
   return mapped === "sse" || mapped === "streamable-http" ? mapped : undefined;
 }
 
-/** Checks whether a raw MCP `type` value is a legacy CLI alias OpenClaw can rewrite. */
 export function isKnownCliMcpTypeAlias(value: unknown): boolean {
   return Object.hasOwn(CLI_MCP_TYPE_TO_OPENCLAW_TRANSPORT, normalizeMcpString(value));
 }
 
-/**
- * Converts operator-friendly MCP server aliases into canonical config keys.
- *
- * Existing canonical fields win over legacy snake_case or `type` aliases so
- * repeated configure commands cannot overwrite already-normalized choices.
- */
 export function canonicalizeConfiguredMcpServer(
   server: Record<string, unknown>,
 ): Record<string, unknown> {
   const next = { ...server };
   const transportAlias = resolveOpenClawMcpTransportAlias(next.type);
-  // `transport` is OpenClaw's canonical field; legacy `type` only fills a gap.
   if (typeof next.transport !== "string" && transportAlias) {
     next.transport = transportAlias;
   }
@@ -121,7 +108,6 @@ export function canonicalizeConfiguredMcpServer(
   return next;
 }
 
-/** Doctor and compatibility comparisons share the retired-key migration semantics. */
 export function migrateLegacyConfiguredMcpServer(
   server: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -137,7 +123,6 @@ export function migrateLegacyConfiguredMcpServer(
       continue;
     }
     const value = next[alias];
-    // Retired timeouts were seconds; preserve canonical values and discard invalid aliases.
     if (
       next[canonical] === undefined &&
       typeof value === "number" &&

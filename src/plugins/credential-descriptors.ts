@@ -65,7 +65,6 @@ function projectPluginCredentialDescriptors(
   return [...fields.values()];
 }
 
-/** Metadata inspection must never enable or activate a plugin to discover a key field. */
 export function resolvePluginCredentialDescriptors(
   manifest: PluginManifestRecord,
 ): PluginCredentialDescriptor[] {
@@ -77,7 +76,6 @@ export function resolvePluginCredentialDescriptors(
     .filter((entry) => entry.pluginId === manifest.id)
     .map((entry) => entry.provider);
   if (manifest.origin === "bundled") {
-    // Settings inspect installed metadata independently of runtime enablement/allowlists.
     const scope = { onlyPluginIds: [manifest.id] };
     if (manifest.contracts?.webSearchProviders?.length) {
       providers.push(...(resolveBundledExplicitWebSearchProvidersFromPublicArtifacts(scope) ?? []));

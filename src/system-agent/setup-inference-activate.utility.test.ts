@@ -6,6 +6,7 @@ import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-mig
 import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { fixture, modelRef } from "./setup-inference-activate.test-support.js";
 import { resetSetupInferenceState } from "./setup-inference-state.test-support.js";
 
@@ -52,6 +53,7 @@ describe("setup utility activation", () => {
         expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
         const migrated = migrateLegacyConfig(setup.config, {
           sourceConfigBeforeMigrations: setup.config,
+          pluginCompatibility: createPluginDoctorConfigContractsFixture(),
         });
         assert(migrated.config);
         expect(migrated.partiallyValid).toBeUndefined();

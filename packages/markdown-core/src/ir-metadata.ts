@@ -4,7 +4,6 @@ import type { MarkdownIR } from "./ir.js";
 export const RAW_HTML_TOKEN_TYPE = "markdown_core_html";
 
 export type MarkdownHtmlMetadata = {
-  /** Complete authored HTML tags in UTF-16 offsets; omitted from serialized IR. */
   htmlTags?: HtmlTagToken[];
 };
 
@@ -34,7 +33,6 @@ function htmlTags(source: object | undefined): HtmlTagToken[] | undefined {
   return (source as MarkdownHtmlMetadata | undefined)?.htmlTags;
 }
 
-/** A fragment cannot inherit a whole tag's meaning; spreads omit these parser-owned facts. */
 export function copyHtmlTags<T extends object>(
   source: object,
   target: T,
@@ -53,7 +51,6 @@ export function copyHtmlTags<T extends object>(
   return target;
 }
 
-/** Keep separate tag facts and fresh offsets so appending cannot mutate the source. */
 export function appendHtmlTags(target: object, source: object | undefined, offset: number): void {
   const incoming = htmlTags(source);
   if (!incoming?.length) {
@@ -71,7 +68,6 @@ export type MarkdownListItemMarker = {
   listMarker?: { start: number; end: number };
   task?: true;
   taskMarker?: { start: number; end: number };
-  /** Parser-owned identity and rendered span for block-native list emitters. */
   listId?: number;
   parentListId?: number;
   depth?: number;
@@ -80,12 +76,9 @@ export type MarkdownListItemMarker = {
 };
 
 type MarkdownListItemMetadata = {
-  /** Rendered content owned by this item after its native marker. */
   contentStart?: number;
   contentEnd?: number;
-  /** True when the source marker line itself contains no item content. */
   markerOnly?: true;
-  /** Original Markdown source ownership, attached without changing legacy serialization. */
   sourceMarker?: { start: number; end: number };
   sourceContent?: { start: number; end: number };
   sourceIndent?: number;
@@ -99,7 +92,6 @@ export type MarkdownBlockSpan = {
   kind: "blockquote" | "code_block" | "heading" | "thematic_break";
   start: number;
   end: number;
-  /** Parser-owned container nesting depth, starting at one. */
   depth: number;
   blockquoteDepth?: number;
   codeOrigin?: "fenced" | "indented";
@@ -112,12 +104,10 @@ export type MarkdownBlockSpan = {
 };
 
 export type MarkdownIRWithMetadata = Omit<MarkdownIR, "listItems"> & {
-  /** Parser-owned block metadata, attached without changing legacy serialization. */
   blocks?: MarkdownBlockSpan[];
   listItems?: MarkdownListItemWithMetadata[];
 };
 
-/** Preserve the serialized marker shape while projecting rendered coordinates. */
 export function copyMarkdownListItem(
   item: MarkdownListItemWithMetadata,
   projected: Pick<

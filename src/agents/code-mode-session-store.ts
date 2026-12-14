@@ -38,7 +38,6 @@ type SessionStore = {
   commitTail: Promise<void>;
 };
 
-// The catalog owns the projection, while the transcript alone owns durable state.
 const stores = new WeakMap<ToolSearchCatalogRef, SessionStore>();
 
 type ReplaySnapshot = {
@@ -148,8 +147,6 @@ export function disposeCodeModeSessionStore(owner: ToolSearchCatalogRef): void {
   const store = stores.get(owner);
   stores.delete(owner);
   store?.controller.abort();
-  // Restriction/replacement retires accesses, but the session binding belongs to
-  // the enclosing attempt. Actual teardown clears current before disposal.
   if (store && owner.current) {
     stores.set(owner, {
       manager: store.manager,
@@ -217,8 +214,6 @@ function replay(entries: readonly unknown[]): Projection {
 }
 
 function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): Projection {
-  // Commit admission checks historical budgets. Encode only surviving writes;
-  // applyWrites checks the final budget and leaves earlier readers' maps intact.
   return applyWrites(
     initial ?? new Map(),
     new Map(
@@ -232,7 +227,6 @@ function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): P
 
 export type CodeModeSessionStoreAccess = ReturnType<typeof createCodeModeSessionStoreAccess>;
 
-/** store/load reuse the results bridge methods with a "session" selector (see the controller shim). */
 export function isCodeModeSessionStoreRequest(request: PendingBridgeRequest): boolean {
   return (
     (request.method === "resultSave" ||
@@ -242,7 +236,6 @@ export function isCodeModeSessionStoreRequest(request: PendingBridgeRequest): bo
   );
 }
 
-/** Commits a completed cell's writes; returns a warning when persistence is unconfirmed. */
 export async function commitCodeModeSessionStore(
   access: CodeModeSessionStoreAccess | undefined,
 ): Promise<string | undefined> {
@@ -254,7 +247,6 @@ export async function commitCodeModeSessionStore(
   }
 }
 
-/** Each cell retains a private write buffer and the exact admitted run projection. */
 export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, signal: AbortSignal) {
   const owner = ctx.catalogRef;
   const store = owner ? stores.get(owner) : undefined;

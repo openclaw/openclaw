@@ -1,4 +1,3 @@
-// Network fixture for the updater's public-npm channel lookup. Only use in disposable machines.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { lookup } from "node:dns/promises";

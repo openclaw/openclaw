@@ -1,31 +1,30 @@
 import { createSignal, onSettled } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
+import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
-import {
-  hasCronFormErrors,
-  normalizeCronFormState,
-  validateCronForm,
-} from "../../lib/cron/form.ts";
+import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
 import { canManageCronJob } from "../../lib/cron/human-owner.ts";
 import {
+  acceptCronHandoff,
   addCronJob,
   cancelCronEdit,
   createInitialCronState,
   invalidateCronMutation,
   invalidateCronRefresh,
+  isCronMutationBlocked,
   loadCronJobsPage,
-  loadCronStatus,
   removeCronJob,
   runCronJob,
   startCronClone,
   startCronEdit,
+  switchCronJobToScript,
   toggleCronJob,
 } from "../../lib/cron/index.ts";
 import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
@@ -41,15 +40,13 @@ import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
-import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { rememberSectionLocation } from "../../lib/section-navigation.ts";
+import { showToast } from "../../lib/toast.ts";
 import { createCronPresentation, resolveCronModelAgentId } from "./cron-page-presentation.ts";
-import {
-  createDeliveryConversations,
-  invalidateStaleDeliveryRoute,
-  requiresDirectoryReload,
-} from "./delivery-conversations.ts";
+import { createDeliveryConversations, requiresDirectoryReload } from "./delivery-conversations.ts";
 import { createCronEventEditor } from "./event-editor.ts";
 import { resolveCronEventPatch, validateCronEventSelection } from "./event-source.ts";
 import * as cronRoute from "./route-model.ts";
@@ -58,14 +55,13 @@ registerEnglishCatalog(registerCronEnglish);
 
 type CronDetailTab = "settings" | "history";
 
-/** Owns page presentation; cron admission and mutation chains remain synchronous. */
 export function createCronPage(context: () => ApplicationContext, host: () => HTMLElement) {
   let routeSearch = "";
   let cron = createInitialCronState();
   let editorChannelState: CronState | undefined;
-  // `?activity` shows every automation's runs in place of the overview.
   const [activityOpen, setActivityOpen] = createSignal(false);
   const [detailTab, setDetailTab] = createSignal<CronDetailTab>("history");
+  const readingHistory = () => detailTab() === "history";
   let active = false;
   const cleanups: Array<() => void> = [];
   const gateway = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
@@ -78,6 +74,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     connection: gateway,
     context,
     active: () => active,
+    readingJob: readingHistory,
     modelAgentId: resolveModelAgentId,
     publish: publishCronState,
   });
@@ -95,6 +92,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   const canManageCron = (): boolean =>
     cron.cronEditingJob ? canManageJob(cron.cronEditingJob) : canCreateCron();
   const deliveryDirectory = createDeliveryConversations({
+    context,
+    resolveAgentId: (form) => resolveModelAgentId(cron, form),
     currentCronState: () => cron,
     canManage: canManageCron,
     captureConnection: () => gateway.capture(),
@@ -112,7 +111,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   const safetyRefresh = useVisiblePoll(600_000, () => ensureInitialData(true));
   const observeAgentScope = watchAgentScope((scopeId, intentChanged) => {
     if (!intentChanged) {
-      // Hydration refines scope without replacing operator intent or drafts.
       cron.cronAgentId = scopeId;
       void refreshCron();
       if ((cron.cronEditingJob || cron.cronCreateOpen) && !cron.cronForm.agentId.trim()) {
@@ -122,7 +120,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return;
     }
     routeSelection.target = null;
-    // Replacing the owner retires results from the previous agent scope.
     resetGatewayState(context().gateway.snapshot);
     cron.cronAgentId = scopeId;
     setDetailTab("history");
@@ -158,7 +155,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       const snapshot = currentContext.gateway.snapshot;
       const previousConnected = gateway.capture() !== null;
       const presentationChanged = routeSelection.bind(currentContext.gateway);
-      // Profile hydration retires shared inventory even while its page scope stays stable.
       const identityChanged = selfUserId !== snapshot.selfUser?.id;
       selfUserId = snapshot.selfUser?.id;
       const changed = gateway.transition(snapshot) || presentationChanged || identityChanged;
@@ -196,7 +192,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       gatewayAvailable = nextAvailable;
       publish();
     };
-    // Gateway receipts retire requests and privileged editor state before reconnecting or losing access.
     cleanups.push(currentContext.gateway.subscribe(applySnapshot));
     applySnapshot();
     cleanups.push(
@@ -221,7 +216,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   onSettled(() => {
     active = true;
     bindContext();
-    // Routed content can settle before its host is attached.
     queueMicrotask(() => {
       if (active && !cron.cronStatus && !cron.cronLoading) {
         ensureInitialData();
@@ -247,8 +241,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     preparePanel();
     eventSource.sync();
+    const opened = cron.cronEditingJob;
+    const resultAtMs = opened?.state.lastMeaningfulResult?.atMs;
+    if (opened && resultAtMs !== undefined) {
+      context().sidebarAttention.markAutomationResultRead(opened.id, resultAtMs);
+    }
     projection.publish();
-    // The state writer owns route admission; its DOM requests follow this publication's commit.
     onSettled(() => {
       if (active) {
         ensureEditorSources();
@@ -268,10 +266,13 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       connected,
     });
     nextCron.canRefresh = () => canRefreshCron(nextCron);
+    nextCron.onActionError = (message) => {
+      if (active && cron === nextCron) {
+        showToast({ severity: "error", message });
+      }
+    };
     nextCron.canRefreshRuns = () =>
-      nextCron.cronEditingJob
-        ? detailTab() === "history"
-        : !nextCron.cronCreateOpen && activityOpen();
+      nextCron.cronEditingJob ? readingHistory() : !nextCron.cronCreateOpen && activityOpen();
     cron = nextCron;
     routeSelection.requested = false;
     cron.cronAgentId = context().agentSelection.state.scopeId;
@@ -293,7 +294,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     if (!canRefreshCron() || !cron.connected || !cron.client) {
       return;
     }
-    // Owner choices share the page's visibility and Gateway admission, not an eager subscription.
     const current = cron;
     void profileDirectory(context().gateway)
       .load(forceRefresh)
@@ -313,17 +313,16 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onSettled(() => ensureEditorSources(forceRefresh));
   }
 
-  function resolveModelAgentId(state: CronState) {
+  function resolveModelAgentId(state: CronState, form = state.cronForm) {
     return resolveCronModelAgentId(
-      state.cronForm,
+      form,
       currentDisplayConfig(runtimeConfig.read()),
       agents.read().agentsList,
     );
   }
 
-  // The settled tab is authoritative; setters may still expose the previous tab.
   const isEditorOpen = () =>
-    cron.cronCreateOpen || (Boolean(cron.cronEditingJob) && detailTab() !== "history");
+    cron.cronCreateOpen || (Boolean(cron.cronEditingJob) && !readingHistory());
   const canReadEditorSources = () =>
     isEditorOpen() && canRefreshCron() && cron.connected && Boolean(cron.client);
 
@@ -334,6 +333,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     if (!canReadEditorSources()) {
       return;
+    }
+    if (cron.cronCreateOpen && canCreateCron()) {
+      void context().runtimeConfig.ensureLoaded();
     }
     if (editorChannelState !== cron || forceRefresh) {
       editorChannelState = cron;
@@ -362,9 +364,27 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     presentation.retire();
     routeSearch = search;
+    const routeData = cronRoute.resolveCronRouteData(search);
+    const job = cron.cronEditingJob;
+    if (job && routeData.jobId === job.id && !routeData.clone) {
+      const leavingSettings = routeSelection.target?.settings && !routeData.settings;
+      selectJob(job, routeData.settings ? cron.cronRunsRunId : routeData.runId, routeData.settings);
+      if (leavingSettings) {
+        onSettled(() => {
+          if (readingHistory()) {
+            void presentation.refreshStatus({ coalesce: true });
+          }
+        });
+      }
+      return;
+    }
+    cron.cronActionFeedback.clear();
     cron.cronError = null;
     cron.cronNotice = null;
-    const routeData = cronRoute.resolveCronRouteData(search);
+    if (routeData.jobId) {
+      resetEditor(false);
+      selectCronRunsForJob(cron, null);
+    }
     setActivityOpen(Boolean(routeData.activity));
     setDetailTab("history");
     routeSelection.target = routeData.jobId ? routeData : null;
@@ -378,7 +398,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   }
 
   function preparePanel() {
-    // Retire the previous presentation before displaying another panel target.
     const editingJobId = cron.cronEditingJob?.id ?? null;
     const mode = editingJobId ? "job" : cron.cronCreateOpen ? "create" : "overview";
     const panelKey = `${mode}:${editingJobId ?? ""}`;
@@ -407,7 +426,13 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
             cron === current &&
             connectionScope !== null &&
             gateway.isCurrent(connectionScope),
-          (job, runId) => selectJob(job, runId, routeData.settings),
+          (job, runId) => {
+            if (routeData.clone && canCreateCron() && canManageJob(job)) {
+              cloneJob(job);
+            } else {
+              selectJob(job, runId, routeData.settings);
+            }
+          },
         ),
       );
     }
@@ -424,13 +449,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   async function refreshCron(
     options: { coalesce?: boolean; event?: unknown; refresh?: boolean } = {},
   ) {
-    // Scope and tab setters can share this turn; optional reads follow their committed surface.
     onSettled(() => void presentation.runTask((current) => loadCronRuns(current, options)));
     await Promise.all([
-      presentation.runTask((current) => loadCronStatus(current, options)),
-      presentation.runTask((current) =>
-        loadCronJobsPage(current, { ...options, tableFilters: true }),
-      ),
+      presentation.refreshStatus(options),
+      presentation.runTask((state) => loadCronJobsPage(state, { ...options, tableFilters: true })),
     ]);
   }
 
@@ -441,7 +463,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       !canManageJob(job) ||
       !cron.connected ||
       !cron.client ||
-      cron.cronBusy
+      isCronMutationBlocked(cron, job.id)
     ) {
       return;
     }
@@ -458,11 +480,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       await toggleCronJob(state, selected, enabled);
       deliveryDirectory.reconcileRoute(state, scope, editorGeneration);
     });
-    void presentation.mutate(view, pending, { id: selected.id, enabled });
+    void presentation.mutate(view, pending);
   }
 
   function runCronAdminTask<T>(job: CronJob, task: (cronState: CronState) => Promise<T>): void {
-    // Recheck access at dispatch after possible reconnect or downgrade.
     const current = cron.cronJobs.find((entry) => entry.id === job.id) ?? cron.cronEditingJob;
     if (!current || current.id !== job.id || !canManageJob(current)) {
       return;
@@ -475,13 +496,15 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return;
     }
     const current = cron.cronForm;
-    const resolvedPatch = invalidateStaleDeliveryRoute(
+    const next = deliveryDirectory.resolveEditorForm(
       current,
       resolveCronEventPatch(current, patch),
     );
-    const next = normalizeCronFormState({ ...cron.cronForm, ...resolvedPatch }, resolvedPatch);
     cron.cronForm = next;
-    cron.cronFieldErrors = validateCronForm(cron.cronForm);
+    if (cron.cronEditingJob) {
+      cron.cronFormEdited = true;
+    }
+    cron.cronFieldErrors = validateCronForm(cron.cronForm, cron.cronEditingJob);
     if (requiresDirectoryReload(current, next)) {
       void deliveryDirectory.load();
     }
@@ -500,12 +523,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     pendingRunScroll = Boolean(runId);
     setDetailTab(cronRoute.resolveCronDetailTab(job, routeSelection.target));
     cron.cronCreateOpen = false;
-    // Inspecting another run of the current saved job must not discard its draft.
     if (cron.cronEditingJob !== job) {
       startCronEdit(cron, job);
       deliveryDirectory.openEditor();
     }
-    // Claim the history target synchronously; fetch after its selected tab settles.
     selectCronRunsForJob(cron, job.id, runId);
     publishCronState();
     onSettled(() => void presentation.runTask(loadCronRuns));
@@ -513,7 +534,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
 
   function resetEditor(createOpen: boolean) {
     routeSelection.target = null;
-    // Retire discovery before resetting its editor's form.
     eventSource.reset();
     deliveryDirectory.retireEditor();
     cancelCronEdit(cron, context().agentSelection.state.selectedId);
@@ -539,7 +559,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return;
     }
     routeSelection.target = null;
-    // A clone is a prefilled create: the editor submits cron.add, not update.
     startCronClone(cron, job);
     const identity = context().gateway.snapshot.selfUser?.identity;
     cron.cronForm.ownerProfileId = identity?.type === "profile" ? identity.id : "";
@@ -564,17 +583,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     const selectedJobId = selectedJob.id;
     const selectedJobRevision = selectedJob.updatedAtMs;
-    const confirmed = await showConfirmDialog({
-      title: t("cron.actions.removeConfirmTitle", { name: selectedJob.name }),
-      message: t("cron.actions.removeConfirmMessage"),
-      confirmLabel: t("cron.actions.remove"),
-      danger: true,
-    });
+    const confirmed = await confirmCronJobRemoval(selectedJob);
     const currentJob =
       cronState.cronEditingJob?.id === selectedJobId
         ? cronState.cronEditingJob
         : cronState.cronJobs.find((entry) => entry.id === selectedJobId);
-    // Confirmation may outlive the job revision, access, connection, or page.
     if (
       !confirmed ||
       context() !== currentContext ||
@@ -590,21 +603,28 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const pending = presentation.runTask(async (current) => {
       const editorOwnedDiscovery = current.cronEditingJob?.id === selectedJobId;
       await removeCronJob(current, currentJob);
-      // Rejected removals resolve with cronError. Only a confirmed editor exit
-      // may retire discovery, preventing late directory errors on the overview.
       if (editorOwnedDiscovery && current.cronEditingJob?.id !== selectedJobId) {
         if (current === cron && routeSelection.target?.jobId === selectedJobId) {
           routeSelection.target = null;
+          const { pathname, search } = window.location;
+          if (
+            active &&
+            gateway.isCurrent(connectionScope) &&
+            routeIdFromPath(pathname, currentContext.basePath) === "cron" &&
+            cronRoute.resolveCronRouteData(search).jobId === selectedJobId
+          ) {
+            rememberSectionLocation(currentContext.gateway, "automations", null);
+            currentContext.replace("cron", { search: "" });
+          }
         }
         deliveryDirectory.retireExitedEditor(current, connectionScope, editorGeneration);
       }
-      // The overview must resume all-job history after removing its selected task.
       if (current.cronRunsScope === "job" && current.cronRunsJobId === null) {
         selectCronRunsForJob(current, null);
         await loadCronRuns(current);
       }
     });
-    return presentation.mutate(view, pending);
+    await presentation.mutate(view, pending);
   }
 
   function closePanel() {
@@ -619,9 +639,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     if (!presentation.isCurrent(view) || !canManageCron()) {
       return;
     }
-    // Synchronize the revision-bound catalog before validating a possibly replaced definition.
     eventSource.sync();
-    const eventErrors = validateCronEventSelection(cron.cronForm, eventSource.view);
+    const source = eventSource.view;
+    if (source.loading) {
+      return;
+    }
+    const eventErrors = validateCronEventSelection(cron.cronForm, source);
     const persistedPayload = cron.cronEditingJob?.payload;
     const modelErrors = validateCronModelThinkingSelection(
       cron.cronForm,
@@ -631,9 +654,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         : undefined,
     );
     if (hasCronFormErrors(eventErrors) || hasCronFormErrors(modelErrors)) {
-      // Catalog/schema feedback is derived from the current source in the view,
-      // not retained on the form after discovery finishes or changes revision.
-      cron.cronFieldErrors = validateCronForm(cron.cronForm);
+      cron.cronFieldErrors = validateCronForm(cron.cronForm, cron.cronEditingJob);
       publishCronState();
       return;
     }
@@ -644,16 +665,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       const editedJobId = cronState.cronEditingJob?.id;
       const result = await addCronJob(cronState);
       if (!result.saved) {
-        // Conflict recovery may replace the route even though saved is false.
         deliveryDirectory.reconcileRoute(cronState, connectionScope, editorGeneration);
         return;
       }
-      // Only the current editor may affect discovery; other completion work
-      // stays on the captured CronState after navigation.
       const stillEditing = editing || Boolean(cronState.cronEditingJob);
       deliveryDirectory.afterSave(cronState, connectionScope, editorGeneration, stillEditing);
       if (editing) {
-        // A saved edit returns to the automation's prompt and history, unless another one is open.
         if (
           cronState === cron &&
           cronState.cronEditingJob?.id === editedJobId &&
@@ -661,11 +678,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
           connectionScope &&
           gateway.isCurrent(connectionScope)
         ) {
-          showDetailTab("history");
+          cronRoute.closeJobSettings(context(), cronState);
         }
         return;
       }
-      // Creating returns to the overview's all-job history.
       if (
         !cronState.cronEditingJob &&
         !cronState.cronCreateOpen &&
@@ -678,24 +694,16 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     void presentation.mutate(view, pending);
   }
 
-  function showDetailTab(tab: CronDetailTab) {
-    setDetailTab(tab);
-    onSettled(() => {
-      ensureEditorSources();
-      void presentation.runTask(loadCronRuns);
-    });
-  }
-
   const actions = {
-    onDetailTabChange: showDetailTab,
-    /** Leaving the form discards its unsaved edits and returns to the prompt and history. */
+    onOpenJobSettings: (job: CronJob) =>
+      context().navigate("cron", { search: `?job=${encodeURIComponent(job.id)}&tab=settings` }),
     onCancelEdit: () => {
       if (cron.cronEditingJob && canManageJob(cron.cronEditingJob)) {
         startCronEdit(cron, cron.cronEditingJob);
         deliveryDirectory.reconcileRoute(cron, gateway.capture(), deliveryDirectory.generation);
         publishCronState();
       }
-      showDetailTab("history");
+      cronRoute.closeJobSettings(context(), cron);
     },
     onFormChange: patchForm,
     onRefresh: () => {
@@ -703,12 +711,27 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return refreshCron({ refresh: true });
     },
     onSubmit: submitForm,
-    onSelectJob: selectJob,
+    onAcceptTransfer: (job: CronJob): void => {
+      const identity = context().gateway.snapshot.selfUser?.identity;
+      if (
+        identity?.type !== "profile" ||
+        !job.pendingOwnerProfileId ||
+        (job.pendingOwnerProfileId !== identity.id && job.ownerProfileId !== identity.id)
+      ) {
+        return;
+      }
+      const view = presentation.capture();
+      void presentation
+        .runTask((c) => acceptCronHandoff(c, job, identity.id))
+        .catch((err: unknown) => presentation.reportError(view, err));
+    },
     onOpenCreate: openCreate,
     onClosePanel: closePanel,
     onClone: cloneJob,
     onToggle: (job: CronJob, enabled: boolean) => toggle(job, enabled),
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
+    onSwitchToScript: (job: CronJob, script: string) =>
+      runCronAdminTask(job, (cronState) => switchCronJobToScript(cronState, job, script)),
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));
@@ -716,21 +739,23 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onLoadMoreRuns: () =>
       void presentation.runTask((cronState) => loadCronRuns(cronState, { append: true })),
     onRetryRuns: () => void presentation.runTask(retryCronRuns),
-    onRunsFiltersChange: (patch: Parameters<typeof updateCronRunsFilter>[1]) =>
+    onRunsFiltersChange: (patch: Parameters<typeof updateCronRunsFilter>[1]) => {
+      if (patch.cronRunsRunId !== undefined && cron.cronEditingJob) {
+        context().replace("cron", {
+          search: cronRoute.cronJobHistorySearch(cron.cronEditingJob.id, patch.cronRunsRunId),
+        });
+        return;
+      }
       void presentation.runTask(async (cronState) => {
         updateCronRunsFilter(cronState, patch);
-        if (patch.cronRunsRunId !== undefined && cronState.cronEditingJob) {
-          routeSelection.select(cronState.cronEditingJob.id, patch.cronRunsRunId);
-        }
         await loadCronRuns(cronState);
-      }),
+      });
+    },
   };
   return {
     context,
     inventories: { agents, channels, runtimeConfig },
     cron: projection.read,
-    saving: presentation.saving,
-    toggleSavingJobId: presentation.toggleSavingJobId,
     getActionRetired: () => presentation.retired,
     reads: presentation.reads,
     canManageCron,
@@ -739,6 +764,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cronModelCatalog: presentation.modelCatalog,
     resolveModelAgentId,
     activityOpen,
+    unresolvedJob: () => Boolean(routeSelection.target?.jobId && !cron.cronEditingJob),
     detailTab,
     actions,
     deliveryDirectory,
@@ -746,6 +772,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     revision: projection.revision,
     publish,
     setRouteSearch,
+    selectJob,
     registerRun(this: void, element: HTMLElement, entry: () => CronRunLogEntry) {
       runRows.set(element, entry);
       afterRender();

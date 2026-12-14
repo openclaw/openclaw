@@ -12,7 +12,6 @@ suite.define(() => {
   it("does not claim empty discovery after the installed inventory fails", () =>
     suite.withPage({ viewport: { width: 1280, height: 1000 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
-        // This scenario observes the page while its initial inventory is still pending.
         awaitInitialRoster: false,
         deferredMethods: ["skills.status", "skills.search"],
         methodResponses: { "skills.status": empty, "skills.search": { results: [] } },
@@ -57,9 +56,7 @@ suite.define(() => {
         skills: [createSkill({ name: "Recovered Skill", skillKey: "recovered" })],
       });
       await page.locator(".skill-installed-shelf").click();
-      await page
-        .getByRole("button", { name: "Open Recovered Skill details", exact: true })
-        .waitFor();
+      await page.getByRole("link", { name: "Open Recovered Skill details", exact: true }).waitFor();
       expect(await emptyClaim.count()).toBe(0);
       await page.reload();
       await gateway.waitForRequest("skills.status");

@@ -30,7 +30,6 @@ it("joins the same native close after transport loss instead of abandoning or du
   const responses: string[] = [];
   const connected = Object.getOwnPropertyDescriptor(process, "connected");
   Object.defineProperty(process, "connected", { configurable: true, value: true });
-  // Registered before startup so a rejected server cannot leak the override.
   onTestFinished(() => {
     if (connected) {
       Object.defineProperty(process, "connected", connected);

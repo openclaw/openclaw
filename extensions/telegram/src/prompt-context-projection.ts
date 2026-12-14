@@ -32,7 +32,6 @@ function isTelegramTextOnlyChannelData(
     return false;
   }
   const source = telegram.promptContextSource;
-  // Preparation may stale the correlation signature; it still has no transport effects.
   return (
     Object.keys(source).length === 2 &&
     typeof source.transcriptMessageId === "string" &&
@@ -200,7 +199,6 @@ export function resolveCompleteTelegramPromptContextProjectionIds(
   return complete;
 }
 
-/** Classifies Telegram's inert rich-text metadata so its finals count as ordinary text. */
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
 };

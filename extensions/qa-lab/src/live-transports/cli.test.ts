@@ -108,7 +108,6 @@ describe("live transport QA contributions", () => {
       "discord",
       ..."--channel-driver crabline --credential-source convex --credential-role ci".split(" "),
     );
-    // Generic option mappings are covered by qa-runtime.test.ts at the SDK owner.
     expectSuite("discord", {
       channelDriver: "crabline",
       credentialSource: "convex",

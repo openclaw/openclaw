@@ -1,4 +1,3 @@
-// Passive discovery preserves candidate order without running native login flows.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

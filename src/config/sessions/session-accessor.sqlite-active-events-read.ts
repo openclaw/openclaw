@@ -21,7 +21,6 @@ import {
 } from "./session-accessor.sqlite-reset-window.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
 
-/** Reads a bounded active-path tail while preserving transcript line and byte caps. */
 export function readRecentSessionTranscriptMessageEventsFromProjection(
   projection: CurrentTranscriptProjection,
   options: { maxBytes: number; maxLines: number; maxMessages: number },
@@ -49,8 +48,6 @@ export function readRecentSessionTranscriptMessageEventsFromProjection(
   let selectedStart = visible.total;
   let bytes = 0;
   for (const row of candidates) {
-    // Keep the newest event even when oversized, then a contiguous suffix. Size stored JSONL
-    // before loading payloads so a small usage budget cannot materialize the entire line window.
     if (selectedStart < visible.total && bytes + row.serialized_bytes > maxBytes) {
       break;
     }
@@ -64,7 +61,6 @@ export function readRecentSessionTranscriptMessageEventsFromProjection(
   };
 }
 
-/** Runs repeatable newest-first visits synchronously inside one context-tail snapshot. */
 export function withRecentSessionTranscriptActiveEventsInSnapshot<T>(
   projection: CurrentTranscriptProjection,
   maxEvents: number,
@@ -87,8 +83,6 @@ export function withRecentSessionTranscriptActiveEventsInSnapshot<T>(
         return;
       }
       let parseError: Error | undefined;
-      // Finish stepping before reporting JSON errors: SQL and payload failures take precedence,
-      // followed by the oldest malformed row in the selected tail.
       for (const row of iterateSqliteQuerySync(projection.database.db, query)) {
         const eventJson = readProjectionTranscriptPayload(projection, row, row.seq);
         let event: TranscriptEvent;
@@ -138,7 +132,6 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   const checked = oversized
     ? {
         hasOversizedMessages:
-          // Page metadata includes the JSONL newline; the probe compares raw payload bytes.
           (oversized.includeEarlier ||
             maxBytes === 0 ||
             metadata.some((row) => row.serialized_bytes > maxBytes)) &&

@@ -104,10 +104,6 @@ it(
     const readConfig = async (): Promise<OpenClawConfig> =>
       JSON.parse(await fs.readFile(state.configPath, "utf8"));
 
-    // Hold only the handoff from parsed CLI input to asynchronous write
-    // preparation. Both cases run the unchanged engine, policy owner, and writer.
-    // Revoke after automatic approval but before the writer reads its base.
-    // The approved apply finishes; the changed grant governs new requests.
     const runConfigOperations = configRunner.runConfigOperations;
     for (const revoke of [false, true]) {
       const entered = createDeferred();

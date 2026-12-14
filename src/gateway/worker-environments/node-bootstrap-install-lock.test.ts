@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as commands from "../../process/exec.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { createNodeBootstrapArtifactProvider } from "./node-bootstrap-artifact.js";
 
@@ -49,7 +50,6 @@ it.each([
     state.archive = path.join(root, "original.tgz");
     await fs.writeFile(state.archive, "archive");
     const lock = '{"lockfileVersion":3,"packages":{}}\n';
-    // npm is the external boundary: it sees the exact archive and a fresh project, never host credentials.
     const npm = vi
       .spyOn(commands, "runCommandWithTimeout")
       .mockImplementation(async (_argv, options) => {
@@ -81,19 +81,20 @@ it.each([
       const [first, concurrent] = await Promise.all([provider.prepare(), provider.prepare()]);
       expect(await provider.prepare()).toBe(first);
       expect(concurrent).toBe(first);
+      const installLock = await first.installLock;
       expect(npm).toHaveBeenCalledTimes(install === "npm" ? 1 : 0);
       if (install === "bundle") {
-        expect(first.installLock).toBeUndefined();
+        expect(installLock).toBeUndefined();
         expect(state.warnings).toEqual([]);
       } else if (fail) {
-        expect(first.installLock).toBeUndefined();
+        expect(installLock).toBeUndefined();
         expect(state.warnings).toEqual([expect.stringContaining("EALLOWREMOTE")]);
       } else {
-        expect(first.installLock).toMatchObject({
+        expect(installLock).toMatchObject({
           tarballBytes: Buffer.byteLength(lock),
           tarballSha256: createHash("sha256").update(lock).digest("hex"),
         });
-        expect(await fs.readFile(first.installLock!.tarballPath, "utf8")).toBe(lock);
+        expect(await fs.readFile(installLock!.tarballPath, "utf8")).toBe(lock);
         expect(state.warnings).toEqual([]);
       }
     } finally {
@@ -101,3 +102,40 @@ it.each([
     }
   },
 );
+
+it("keeps the runtime archive until the shared lock producer drains on close", async () => {
+  const root = tempDirs.make("bootstrap-install-lock-close-");
+  state.archive = path.join(root, "original.tgz");
+  await fs.writeFile(state.archive, "archive");
+  const entered = createDeferredCore<string>();
+  const release = createDeferredCore();
+  vi.spyOn(commands, "runCommandWithTimeout").mockImplementation(async (_argv, options) => {
+    if (typeof options === "number" || !options.cwd) {
+      throw new Error("Missing npm project");
+    }
+    entered.resolve(options.cwd);
+    await release.promise;
+    await fs.writeFile(path.join(options.cwd, "package-lock.json"), "{}");
+    return createCommandResult();
+  });
+  const provider = createNodeBootstrapArtifactProvider({
+    install: "npm",
+    packageRoot: root,
+    runningBuildId: "fixture",
+    plugins: [],
+  });
+  const pending = provider.prepare();
+  const project = await entered.promise;
+  const closing = provider.close();
+  try {
+    const archive = path.join(project, "../node-runtime.tgz");
+    expect(await fs.readFile(archive, "utf8")).toBe("archive");
+    release.resolve();
+    expect(await (await pending).installLock).toBeDefined();
+    await closing;
+    await expect(fs.access(archive)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    release.resolve();
+    await closing;
+  }
+});

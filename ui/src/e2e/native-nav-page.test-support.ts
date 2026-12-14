@@ -43,9 +43,6 @@ export function createNativeNavPageOpener(suite: ReturnType<typeof createControl
       await failNextDeviceIdentityMint(page);
     }
     if (options.nativeNav) {
-      // Mirrors the WKUserScript in DashboardWindowController.installNativeChromeScript,
-      // which runs at document end. Playwright init scripts fire before
-      // document.documentElement exists, so defer until the DOM is parsed.
       await page.addInitScript(() => {
         const nativeWindow = window as Window & {
           openclawNavMessages?: unknown[];
@@ -89,8 +86,6 @@ export function createNativeNavPageOpener(suite: ReturnType<typeof createControl
       waitUntil: options.beforeNavigate ? "domcontentloaded" : "load",
     });
     expect(response?.status()).toBe(200);
-    // The rail only becomes visible on desktop widths; drawer widths keep
-    // the sidebar hidden, so wait for DOM attachment instead of visibility.
     await page.locator(options.readySelector ?? ".sidebar-rail").waitFor({ state: "attached" });
     if (options.scenario) {
       await gateway.waitForRequest("sessions.list");

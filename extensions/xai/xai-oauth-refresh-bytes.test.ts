@@ -12,7 +12,6 @@ const credential = {
   tokenEndpoint: "https://auth.x.ai/oauth2/token",
 } satisfies OAuthCredential;
 
-/** Streams one byte at a time so multi-byte scalars straddle decoder chunks. */
 function byteStreamResponse(bytes: Buffer, status = 200): Response {
   return new Response(createClosedChunkStream(Array.from(bytes, (byte) => Uint8Array.of(byte))), {
     status,
