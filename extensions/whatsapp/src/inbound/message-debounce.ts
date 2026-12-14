@@ -65,6 +65,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       count: number;
       senderKey: string;
       expected?: Set<string>;
+      received?: Set<string>;
       backlog?: (ReplayReceipt & { id: string })[];
     }
   >();
@@ -385,6 +386,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       if (ids && history && replayId) {
         if (!batch.expected) {
           batch.expected = new Set<string>();
+          batch.received = new Set<string>();
           const backlog = await input.turnAdoptionLifecycle?.readLaneBacklog?.();
           batch.backlog = (backlog ?? [])
             .map(({ id, receivedAt, payload }) => ({
@@ -405,11 +407,18 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       while (batch.backlog?.length && byReplayReceipt(batch.backlog.at(-1)!, message) < 0) {
         batch.expected?.add(batch.backlog.pop()!.id);
       }
+      if (history) {
+        batch.received?.add(history.ingressId);
+      }
       pendingKeys.set(key, batch);
       options.onPendingWorkChanged();
       notifyWork();
     }
     await debouncer.enqueue(message);
+    const batch = pendingKeys.get(key);
+    if (batch?.expected && [...batch.expected].every((id) => batch.received?.has(id))) {
+      await debouncer.flushKey(key);
+    }
   };
   const hasPendingWork = () => pendingKeys.size > 0 || activeFlushes.size > 0;
   const pendingWorkCount = () => pendingKeys.size + activeFlushes.size;
