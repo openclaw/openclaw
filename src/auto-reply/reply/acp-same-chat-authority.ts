@@ -17,17 +17,12 @@ export function resolveChatOperatorAuthority(
     : undefined;
 }
 
-export function resolveBoundChatOperatorAuthority(params: {
-  ctx: Parameters<typeof readConversationBindingRouteFacts>[0];
-  authority: AdmittedRunOperatorAuthority | undefined;
-  isTargetSession: (boundSessionKey: string) => boolean;
-}): AdmittedRunOperatorAuthority | undefined {
-  const binding = readConversationBindingRouteFacts(params.ctx);
-  return params.authority &&
-    binding?.kind === "agent" &&
-    params.isTargetSession(binding.targetSessionKey)
-    ? params.authority
-    : undefined;
+export function isChatBoundToTargetSession(
+  ctx: Parameters<typeof readConversationBindingRouteFacts>[0],
+  isTargetSession: (boundSessionKey: string) => boolean,
+): boolean {
+  const binding = readConversationBindingRouteFacts(ctx);
+  return binding?.kind === "agent" && isTargetSession(binding.targetSessionKey);
 }
 
 export function bindReplyDispatchChatOperatorAuthority<T extends object>(

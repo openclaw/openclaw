@@ -44,7 +44,7 @@ import {
 import { stopSubagentsForRequester } from "../abort-operation.js";
 import { formatAbortReplyText, resolveAbortReplyOutcome } from "../abort.js";
 import {
-  resolveBoundChatOperatorAuthority,
+  isChatBoundToTargetSession,
   resolveChatOperatorAuthority,
 } from "../acp-same-chat-authority.js";
 import { prepareChannelRunAdmission } from "../channel-run-admission.js";
@@ -388,6 +388,14 @@ export async function handleAcpSteerAction(
             gatewayLocalUserIngress: getGatewayLocalUserIngress(params.rootCtx ?? params.ctx),
           }).admit("acp");
           const ctx = params.rootCtx ?? params.ctx;
+          const sameChatTarget =
+            parsed.value.sessionToken === undefined &&
+            isChatBoundToTargetSession(
+              ctx,
+              (bound) =>
+                resolveAcpSessionTarget({ cfg: params.cfg, sessionKey: bound }).sessionKey ===
+                sessionKey,
+            );
           const approvals = createAcpTurnApprovals({
             admittedRunContext,
             agentId,
@@ -399,7 +407,7 @@ export async function handleAcpSteerAction(
               threadId: ctx.MessageThreadId,
             },
             isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
-            chatGrants: parsed.value.sessionToken === undefined,
+            chatGrants: sameChatTarget,
           });
           const toolLoopback = createAcpTurnToolLoopback({
             admittedRunContext,
@@ -408,16 +416,9 @@ export async function handleAcpSteerAction(
             agentId,
             sessionKey,
             inputProvenance: ctx.InputProvenance,
-            sameChatOperatorAuthority:
-              parsed.value.sessionToken === undefined
-                ? resolveBoundChatOperatorAuthority({
-                    ctx,
-                    authority: resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority),
-                    isTargetSession: (bound) =>
-                      resolveAcpSessionTarget({ cfg: params.cfg, sessionKey: bound }).sessionKey ===
-                      sessionKey,
-                  })
-                : undefined,
+            sameChatOperatorAuthority: sameChatTarget
+              ? resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority)
+              : undefined,
             requester: {
               channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
               accountId: normalizeOptionalString(ctx.AccountId),

@@ -716,9 +716,10 @@ for a non-read action shows an approval prompt with up to three choices:
 - **Always allow** runs it and skips the prompt for the same kind of action
   (for example any later shell command, not only this one) in this ACP chat
   only. The prompt states which kind it covers. Requests that carry an agent
-  security warning always prompt and do not offer this choice, and neither
-  does `/acp steer --session <target>`, because the target is another chat.
-  OpenClaw keeps
+  security warning always prompt and do not offer this choice. Neither does
+  `/acp steer --session <target>`, nor a plain `/acp steer` from a chat that is
+  not bound to the session it reaches, because the target is another chat;
+  those requests also ignore grants the bound chat already made. OpenClaw keeps
   that grant in Gateway memory for up to 30 minutes. It ends when the Gateway
   restarts or the ACP chat is reset, and the agent itself is only ever told
   "allow once".

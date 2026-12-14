@@ -59,7 +59,7 @@ import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
-import { resolveBoundChatOperatorAuthority } from "./acp-same-chat-authority.js";
+import { isChatBoundToTargetSession } from "./acp-same-chat-authority.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
   collectDescribedImageAttachmentIndexes,
@@ -638,13 +638,14 @@ export async function tryDispatchAcpReplyCore(
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
       toolsAllow: params.toolsAllow,
       inputProvenance: params.ctx.InputProvenance,
-      sameChatOperatorAuthority: resolveCommandTurnTargetSessionKey(params.ctx)
-        ? undefined
-        : resolveBoundChatOperatorAuthority({
-            ctx: params.ctx,
-            authority: params.chatOperatorAuthority,
-            isTargetSession: (bound) => bound === sessionKey || bound === canonicalSessionKey,
-          }),
+      sameChatOperatorAuthority:
+        !resolveCommandTurnTargetSessionKey(params.ctx) &&
+        isChatBoundToTargetSession(
+          params.ctx,
+          (bound) => bound === sessionKey || bound === canonicalSessionKey,
+        )
+          ? params.chatOperatorAuthority
+          : undefined,
       requester: {
         channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
         accountId: effectiveDispatchAccountId,
