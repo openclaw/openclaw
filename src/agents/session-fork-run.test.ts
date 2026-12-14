@@ -164,6 +164,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
     fastMode?: boolean;
     boundaryCount: number;
     routePeerId?: string;
+    turnInput?: Pick<
+      Parameters<typeof runSessionFork>[0],
+      "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak"
+    >;
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -233,6 +237,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
           workspaceDir: fixtureState.workspaceDir,
           cachePrewarm: true,
           timeoutMs: 30_000,
+          ...params.turnInput,
         },
         async (res) => res,
       );
@@ -256,6 +261,25 @@ describe("settled fork cache identity and fastMode propagation", () => {
       prefix: "Pinned system prompt",
       sessionId: sourceSessionId,
     });
+  });
+
+  it("sends current-turn images and block replies with the forked history", async () => {
+    const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };
+    const onBlockReply = vi.fn();
+    const blockReplyChunking = {
+      minChars: 10,
+      maxChars: 100,
+      breakPreference: "paragraph" as const,
+    };
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "settled-turn-input",
+      boundaryCount: 3,
+      turnInput: { images: [image], onBlockReply, blockReplyChunking, blockReplyBreak: "text_end" },
+    });
+    expect(capturedCall?.images).toEqual([image]);
+    expect(capturedCall?.onBlockReply).toBe(onBlockReply);
+    expect(capturedCall?.blockReplyChunking).toEqual(blockReplyChunking);
+    expect(capturedCall?.blockReplyBreak).toBe("text_end");
   });
 
   it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {

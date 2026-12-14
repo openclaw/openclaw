@@ -56,8 +56,7 @@ tool surface. The forked thread gets a boundary prompt telling the model that
 everything before it is inherited reference context, not active instructions,
 and that only messages after the boundary are live. `/btw` requires an
 existing Codex thread; send a normal message first. Images attached to the
-`/btw` message are sent with the side question on the Codex harness; other
-runtimes do not receive them.
+`/btw` message are sent with the side question on every runtime.
 
 Eligible Codex side questions can use the same OpenClaw Gateway shell tools as
 the main thread. Canceling a side question or reaching its timeout stops native

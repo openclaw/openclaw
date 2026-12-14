@@ -66,6 +66,7 @@ import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
+import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import {
   readLiveSessionForkRequest,
   type SessionForkPin,
@@ -94,7 +95,13 @@ import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
 import type { NormalizedUsage } from "./usage.js";
 
-type SessionForkRunParams = {
+/** Current-turn input appended after the forked history: images and live block delivery. */
+type SessionForkTurnInput = Pick<
+  RunEmbeddedAgentParams,
+  "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak"
+>;
+
+type SessionForkRunParams = SessionForkTurnInput & {
   config: OpenClawConfig;
   source: TranscriptEntryAnchor;
   prompt: string;
@@ -738,6 +745,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       permissionMode: sourceEntry.permissionMode,
       abortSignal,
       prompt: params.prompt,
+      ...(params.images?.length ? { images: params.images } : {}),
+      ...(params.onBlockReply ? { onBlockReply: params.onBlockReply } : {}),
+      ...(params.blockReplyChunking ? { blockReplyChunking: params.blockReplyChunking } : {}),
+      ...(params.blockReplyBreak ? { blockReplyBreak: params.blockReplyBreak } : {}),
       provider: params.model.provider,
       model: params.model.model,
       ...(params.model.authProfileId
@@ -805,33 +816,35 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
 
 type SessionForkTurnOutcome = Parameters<SubagentForkedTurnParams<unknown>["onSettled"]>[0];
 
-export async function forkSessionLatestTurn<T>(input: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  owner: string;
-  session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
-  entryId?: string;
-  prompt: string;
-  tools: readonly string[];
-  optionalTools?: readonly string[];
-  requester?: SessionForkRequester;
-  runtimePluginToolGrant?: RuntimePluginToolGrant;
-  override?: { provider: string; model: string };
-  authorizeModelOverride?: (model: ModelRef, authProfileId?: string) => void;
-  /** Use the session's current model selection instead of the latest turn's model. */
-  sessionModel?: true;
-  operatorAuthority: AdmittedRunOperatorAuthority | undefined;
-  runId: string;
-  timeoutMs: number;
-  maxTokens?: number;
-  abortSignal: AbortSignal;
-  assertCurrent: () => void;
-  run: <R>(work: () => Promise<R>) => Promise<R>;
-  onSettled: (
-    outcome: SessionForkTurnOutcome,
-    usage: NormalizedUsage | undefined,
-  ) => Promise<T> | T;
-}): Promise<SubagentForkedTurnResult<T>> {
+export async function forkSessionLatestTurn<T>(
+  input: SessionForkTurnInput & {
+    cfg: OpenClawConfig;
+    agentId: string;
+    owner: string;
+    session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
+    entryId?: string;
+    prompt: string;
+    tools: readonly string[];
+    optionalTools?: readonly string[];
+    requester?: SessionForkRequester;
+    runtimePluginToolGrant?: RuntimePluginToolGrant;
+    override?: { provider: string; model: string };
+    authorizeModelOverride?: (model: ModelRef, authProfileId?: string) => void;
+    /** Use the session's current model selection instead of the latest turn's model. */
+    sessionModel?: true;
+    operatorAuthority: AdmittedRunOperatorAuthority | undefined;
+    runId: string;
+    timeoutMs: number;
+    maxTokens?: number;
+    abortSignal: AbortSignal;
+    assertCurrent: () => void;
+    run: <R>(work: () => Promise<R>) => Promise<R>;
+    onSettled: (
+      outcome: SessionForkTurnOutcome,
+      usage: NormalizedUsage | undefined,
+    ) => Promise<T> | T;
+  },
+): Promise<SubagentForkedTurnResult<T>> {
   const { cfg, agentId, session, assertCurrent } = input;
   const scope = {
     agentId,
@@ -918,6 +931,10 @@ export async function forkSessionLatestTurn<T>(input: {
         config: cfg,
         source,
         prompt: input.prompt,
+        ...(input.images ? { images: input.images } : {}),
+        ...(input.onBlockReply ? { onBlockReply: input.onBlockReply } : {}),
+        ...(input.blockReplyChunking ? { blockReplyChunking: input.blockReplyChunking } : {}),
+        ...(input.blockReplyBreak ? { blockReplyBreak: input.blockReplyBreak } : {}),
         tools: prepared.tools,
         runId: input.runId,
         owner: input.owner,

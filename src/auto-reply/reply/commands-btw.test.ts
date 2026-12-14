@@ -231,6 +231,16 @@ describe("handleBtwCommand", () => {
     expect(runnerArgs().sessionEntry).toMatchObject({ sessionId: "target-session" });
   });
 
+  it("sends no final reply when every block of the answer already reached the channel", async () => {
+    runSessionSideForkMock.mockResolvedValue({ text: "streamed answer", deliveredAsBlocks: true });
+    expect(await run(activeParams())).toEqual({ shouldContinue: false, reply: undefined });
+  });
+
+  it("sends the full answer when its blocks did not all reach the channel", async () => {
+    runSessionSideForkMock.mockResolvedValue({ text: "streamed answer" });
+    expectReply(await run(activeParams()), "streamed answer", "what changed?");
+  });
+
   it("passes every line of a multi-line side question to the runner", async () => {
     const question = "why does this fail?\nError: ENOSPC\n  at write";
     runSessionSideForkMock.mockResolvedValue({ text: "answer" });

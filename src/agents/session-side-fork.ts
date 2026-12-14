@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveSessionFilePathCore, resolveSessionFilePathOptions } from "../config/sessions.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
@@ -50,9 +51,55 @@ import type { NormalizedUsage } from "./usage.js";
 
 export type { SessionSideForkParams } from "./session-side-fork-runtime.js";
 
-type SessionSideForkResult = { text: string; usage?: NormalizedUsage };
+type SessionSideForkResult = {
+  text: string;
+  usage?: NormalizedUsage;
+  /** Every block of the answer already reached the channel; do not send `text` again. */
+  deliveredAsBlocks?: true;
+};
+
+const log = createSubsystemLogger("agents/side-fork");
 
 const SIDE_FORK_EMPTY_ANSWER = "The side question produced no answer. Try asking again.";
+
+/**
+ * Streams a side answer to the channel in blocks when the channel asked for block replies. The
+ * answer counts as delivered only when every block reached the channel; otherwise the caller sends
+ * the full text.
+ */
+export function createSideForkBlockDelivery(
+  params: Pick<
+    SessionSideForkParams,
+    "opts" | "blockReplyChunking" | "resolvedBlockStreamingBreak" | "question"
+  >,
+) {
+  const sendBlock = params.opts?.onBlockReply;
+  let sentBlocks = 0;
+  let blockFailed = false;
+  const runInput =
+    sendBlock && params.blockReplyChunking
+      ? {
+          onBlockReply: async (payload: { text?: string }) => {
+            const text = payload.text;
+            if (!text?.trim()) {
+              return;
+            }
+            sentBlocks += 1;
+            try {
+              await sendBlock({ text, btw: { question: params.question } });
+            } catch (error) {
+              blockFailed = true;
+              log.warn(`Side question block delivery failed: ${String(error)}`);
+            }
+          },
+          blockReplyChunking: params.blockReplyChunking,
+          ...(params.resolvedBlockStreamingBreak
+            ? { blockReplyBreak: params.resolvedBlockStreamingBreak }
+            : {}),
+        }
+      : {};
+  return { runInput, delivered: () => sentBlocks > 0 && !blockFailed };
+}
 
 export function buildSideQuestionForkPrompt(question: string): string {
   return [
@@ -100,12 +147,15 @@ export async function runSessionSideFork(
       throw new Error("No active session transcript.");
     }
     const abortSignal = params.opts?.abortSignal ?? new AbortController().signal;
+    const blocks = createSideForkBlockDelivery(params);
     const forked = await forkSessionLatestTurn({
       cfg: params.cfg,
       agentId: params.agentId,
       owner: params.owner,
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
       prompt: params.prompt,
+      ...(params.images?.length ? { images: params.images } : {}),
+      ...blocks.runInput,
       tools: params.tools,
       sessionModel: true,
       ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
@@ -127,7 +177,11 @@ export async function runSessionSideFork(
         if (!text) {
           throw new Error(SIDE_FORK_EMPTY_ANSWER);
         }
-        return { text, ...(usage ? { usage } : {}) };
+        return {
+          text,
+          ...(usage ? { usage } : {}),
+          ...(blocks.delivered() ? { deliveredAsBlocks: true as const } : {}),
+        };
       },
     });
     if (forked.status !== "settled") {
