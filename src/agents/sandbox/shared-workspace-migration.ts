@@ -188,6 +188,13 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       ) {
         continue;
       }
+      if (!isPathInside(migration.rootDir, canonicalRoot)) {
+        const original = await containerState(engine, migration.id, { strict: true });
+        params.assertCurrent();
+        if (original.exists) {
+          continue;
+        }
+      }
       await retireLegacySharedWorkspaceRuntime({
         runtime,
         engine,

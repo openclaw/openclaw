@@ -523,3 +523,15 @@ it("resumes a removed generation after the configured workspace root changes", a
   expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
   expect((await readRegistry()).entries).toEqual([]);
 });
+
+it("keeps an unrelated root usable while another recovery remains blocked", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValue(new Error("archive unavailable"));
+  await expect(prepare()).rejects.toThrow("archive unavailable");
+  config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unrelated-root");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
+});
