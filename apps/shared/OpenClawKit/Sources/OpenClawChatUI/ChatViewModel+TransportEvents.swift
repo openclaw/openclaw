@@ -1069,9 +1069,11 @@ extension OpenClawChatViewModel {
         guard acceptedLifecycle else { return nil }
 
         #if os(iOS)
-        let interrupted = (aborted || [phase, status].contains("aborted") || status == "cancelled" ||
-            status == "canceled") && !Self.isTimeout(Self.lowercasedAgentEventString(evt.data["stopReason"]))
-        if interrupted, !isLegacySessionStream { self.appendInterruptedReply(run: evt.runId) }
+        // A legacy stream carries the session ID, not a run ID, so it keeps the stop notice instead of a row.
+        let interrupted = !isLegacySessionStream &&
+            (aborted || [phase, status].contains("aborted") || status == "cancelled" || status == "canceled") &&
+            !Self.isTimeout(Self.lowercasedAgentEventString(evt.data["stopReason"]))
+        if interrupted { self.appendInterruptedReply(run: evt.runId) }
         #else
         let interrupted = false
         #endif

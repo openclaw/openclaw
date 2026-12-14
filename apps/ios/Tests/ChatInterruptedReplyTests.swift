@@ -135,6 +135,18 @@ final class ChatInterruptedReplyTests: XCTestCase {
         await refresh?.value
     }
 
+    func testLegacySessionStreamKeepsTheStopNotice() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        model.sessionId = "session-1"
+        let stopped = try JSONDecoder().decode(OpenClawAgentEventPayload.self, from: Data(#"""
+        {"runId":"session-1","stream":"lifecycle","data":{"phase":"end","aborted":true}}
+        """#.utf8))
+        await model.handleTransportEvent(.agent(stopped))?.value
+        XCTAssertEqual(model.errorText, "The reply was stopped.")
+        XCTAssertTrue(model.transcriptMessages.isEmpty)
+    }
+
     func testUnsavedInterruptionStaysOutOfTheTranscriptCache() async throws {
         let cache = RecordingCache()
         let transport = Transport(history: #"""
@@ -150,6 +162,24 @@ final class ChatInterruptedReplyTests: XCTestCase {
         let recorded = await cache.stored
         let stored = try XCTUnwrap(recorded)
         XCTAssertEqual(stored.map(\.rawText), ["Run the tools"])
+    }
+
+    func testCachedRowsWrittenBeforeThisChangeStillDecode() throws {
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"assistant","content":[{"type":"text","text":"Partial"}],"stopReason":"aborted",
+          "__openclaw":{"id":"m1","runId":"r"},"openclawAbort":{"aborted":true}},
+         {"role":"assistant","content":[{"type":"text","text":"Timed out"}],"stopReason":"aborted",
+          "__openclaw":{"id":"m2","runId":"t"}}]
+        """#.utf8))
+        XCTAssertEqual(rows.map(\.rawText), ["Partial", "Timed out"])
+        XCTAssertEqual(rows.map(\.workRunID), ["r", "t"])
+        XCTAssertEqual(rows.map(\.isInterruptedReply), [true, false])
+        let reloaded = try JSONDecoder().decode(
+            [OpenClawChatMessage].self,
+            from: JSONEncoder().encode(rows))
+        XCTAssertEqual(reloaded.map(\.rawText), rows.map(\.rawText))
+        XCTAssertEqual(reloaded.map(\.workRunID), rows.map(\.workRunID))
+        XCTAssertEqual(reloaded.map(\.isInterruptedReply), [true, false])
     }
 
     func testOnlyConfirmedInterruptionsAreVisibleWithoutText() {
