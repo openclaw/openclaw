@@ -97,7 +97,7 @@ export function adoptTerminalPanelSession(params: {
   }
 }
 
-export function observeTerminalRestoreInput(document: Document, signal: AbortSignal) {
+export function observeTerminalRestoreInput(document: Document, signal?: AbortSignal) {
   const input = { interacted: false, stop };
   const onInteraction = () => {
     input.interacted = true;
@@ -105,11 +105,11 @@ export function observeTerminalRestoreInput(document: Document, signal: AbortSig
   function stop() {
     stopPointer();
     stopKeyboard();
-    stopAbort();
+    stopAbort?.();
   }
   const stopPointer = listen(document, "pointerdown", onInteraction, true);
   const stopKeyboard = listen(document, "keydown", onInteraction, true);
-  const stopAbort = listen(signal, "abort", stop, { once: true });
+  const stopAbort = signal && listen(signal, "abort", stop, { once: true });
   return input;
 }
 
@@ -336,7 +336,9 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
         return cancelledByUser;
       }
       adoptSession(boot.tab, result, ownerSessionKey !== undefined);
-      boot.tab.controller.terminal.focus();
+      if (!host.findTerminalPanelViewport()?.hasAttribute("inert")) {
+        boot.tab.controller.terminal.focus();
+      }
       return true;
     } catch (error) {
       if (createdTab && !createdTab.gatewaySessionId && state.tabs.includes(createdTab)) {

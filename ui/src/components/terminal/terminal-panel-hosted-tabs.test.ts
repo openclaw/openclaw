@@ -383,6 +383,37 @@ describe("OpenClawTerminalPanel accessibility", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it.each(["none", "keydown", "pointerdown"] as const)(
+    "focuses the sole chat shell only after reveal and without newer input (%s)",
+    async (interaction) => {
+      const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
+      const listing = createDeferred();
+      const { client, calls } = eventGateway(async (method) => {
+        if (method === "terminal.list") {
+          await listing.promise;
+          return { sessions: [current] };
+        }
+        return method === "terminal.open" ? current : { ok: true };
+      });
+      const controller = createTerminalController();
+      createGhosttyTerminalMock.mockResolvedValue(controller);
+      const panel = createPanel(client, { embedded: true, sessionKey: "agent:main:review" });
+      const viewport = () => panel.findTerminalPanelViewport()!;
+      const focusWhileHidden: (string | null)[] = [];
+      controller.terminal.focus.mockImplementation(() => {
+        focusWhileHidden.push(viewport().getAttribute("aria-hidden"));
+      });
+      await waitForFast(() => expect(calls("terminal.list")).toHaveLength(1));
+      expect(viewport().getAttribute("aria-hidden")).toBe("true");
+      if (interaction !== "none") {
+        document.dispatchEvent(new Event(interaction));
+      }
+      listing.resolve();
+      await waitForFast(() => expect(viewport().getAttribute("aria-hidden")).toBe("false"));
+      expect(focusWhileHidden).toEqual(interaction === "none" ? ["false"] : []);
+    },
+  );
+
   it.each(["current", "empty", "multiple", "different", "detached", "exited"] as const)(
     "uses the initial chat shell only when confirmed by the list (%s)",
     async (inventory) => {

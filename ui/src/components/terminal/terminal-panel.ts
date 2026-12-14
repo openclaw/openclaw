@@ -243,7 +243,7 @@ export function createTerminalPanel(
       hosted: () => element.embedded,
       initialOpen: () =>
         element.embedded && !element.mobile && !(element.page && element.routeTarget),
-      soleChatShellId: () => {
+      soleChatShell: () => {
         const { tabs, activeId } = terminalSessions.state;
         const [tab] = tabs;
         return element.embedded &&
@@ -253,7 +253,7 @@ export function createTerminalPanel(
           tabs.length === 1 &&
           tab?.id === activeId &&
           tab?.status === "live"
-          ? tab.gatewaySessionId
+          ? tab
           : undefined;
       },
       connected: () => element.gatewayConnected,
