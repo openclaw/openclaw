@@ -414,8 +414,15 @@ it.for(["same run", "new run", "reset binding", "cancelled", "revoked"] as const
           return confirmation;
         },
       );
+      const session = createSession.mock.results[0];
+      assert(session?.type === "return");
+      const queued = vi.spyOn(session.value, "queueMessage");
       expect(
         queueAgentHarnessMessage(fixture.params.sessionId, steeringText, {
+          currentInboundContext: {
+            text: "Thursday",
+            consumeForSubmission: () => ({ text: "Friday" }),
+          },
           isInboundUserMessage: true,
           toolAuthorityFingerprint: handle.toolAuthorityFingerprint,
           waitForTranscriptCommit: true,
@@ -430,6 +437,7 @@ it.for(["same run", "new run", "reset binding", "cancelled", "revoked"] as const
         ),
         signal,
       );
+      expect(queued.mock.calls[0]?.[0]).toBe(`Friday\n\n${steeringText}`);
     });
     expect(first.terminal).toEqual({ kind: "failed", source: "prompt", error: failure });
     expect(histories).toEqual([priorHistory]);

@@ -63,7 +63,8 @@ export function createSteeredCliMessageInjection(params: {
             userTurnTranscriptRecorder: recorder,
           })
         : [];
-      const context = options?.currentInboundContext;
+      const inboundContext = options?.currentInboundContext;
+      const context = inboundContext?.consumeForSubmission?.() ?? inboundContext;
       let steeredText = text;
       let promptContext: CliBackendPromptContext | undefined = context
         ? {
