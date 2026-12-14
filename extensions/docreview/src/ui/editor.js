@@ -49,7 +49,7 @@ export function mountReviewEditor(
     verdict:
       "Accept is refused while remarks are still open unless you acknowledge them; a rejected remark counts as decided. Write-back applies accepted and edited remarks.",
     speech:
-      "Live review records until you stop it: select text to talk about that passage, or speak with nothing selected for general notes. Mark & speak opens the microphone when you select text and saves after a short pause. The Gateway's configured transcription turns speech into text; OpenReview keeps the text, not the audio. Manual never uses the microphone.",
+      "Live review records until you stop it: select text to talk about that passage, or speak with nothing selected for general notes. Mark & speak opens the microphone when you select text and saves after a short pause. The Gateway's configured transcription turns speech into text; OpenReview keeps the text, not the audio. With both off, OpenReview never uses the microphone.",
     writeback:
       "Creates a new revision next to the untouched original. Remarks that cannot be placed safely are skipped with a reason. Word and PDF get an annotated copy.",
   };
@@ -171,6 +171,21 @@ export function mountReviewEditor(
       return "";
     }
     return at.toLocaleDateString("en", { day: "numeric", month: "short" });
+  }
+  function occurrenceOf(quote, range) {
+    const text = state.review && typeof state.review.text === "string" ? state.review.text : "";
+    if (!range || !text) {
+      return null;
+    }
+    let count = 0;
+    let index = 0;
+    for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + quote.length)) {
+      count += 1;
+      if (at <= range.start) {
+        index = count;
+      }
+    }
+    return count > 1 && index > 0 ? { index, count } : null;
   }
   function isSpoken(annotation) {
     return annotation.via === "dictation" || annotation.via === "session-audio";
@@ -379,11 +394,6 @@ export function mountReviewEditor(
       state.review = review;
       renderReview();
       setRegion("review", "ready");
-      setRegion(
-        "remarks",
-        (state.review.annotations || []).length ? "ready" : "empty",
-        "No remarks yet. Select text in the document and add one.",
-      );
       setRegion("verdict", "ready");
       if (after) {
         after();
@@ -550,6 +560,11 @@ export function mountReviewEditor(
       line.className = "remark-quote";
       line.textContent = "\u201c" + clip(quote.replace(/\s+/gu, " ").trim(), 140) + "\u201d";
       line.title = quote;
+      // A repeated passage names which occurrence the remark belongs to.
+      const occurrence = occurrenceOf(quote, annotation.anchor.range);
+      if (occurrence) {
+        line.textContent += " (" + occurrence.index + " of " + occurrence.count + ")";
+      }
       card.appendChild(line);
     }
 
@@ -1057,7 +1072,7 @@ export function mountReviewEditor(
           })
           .catch((error) => {
             if (active()) {
-              live.error = "The passage could not be marked: " + message(error);
+              live.error = "Couldn't mark the passage: " + message(error);
               renderLive();
             }
             return null;
@@ -1077,15 +1092,6 @@ export function mountReviewEditor(
       };
     }
     return live.general;
-  }
-
-  function sameTarget(target, anchor) {
-    return (
-      target &&
-      target.kind === "passage" &&
-      target.anchor.start === anchor.start &&
-      target.anchor.end === anchor.end
-    );
   }
 
   // Segments arrive here one at a time, in the order they were spoken.
@@ -1115,7 +1121,7 @@ export function mountReviewEditor(
       applyAnnotation(annotation);
     } catch (error) {
       live.unsaved.push({ target, text, segment });
-      live.error = "What you said could not be saved: " + message(error);
+      live.error = "Couldn't save what you said: " + message(error);
     }
     if (active()) {
       renderLive();
@@ -1215,12 +1221,6 @@ export function mountReviewEditor(
     });
   }
 
-  function targetLabel(target) {
-    return target.kind === "general"
-      ? "General notes"
-      : "“" + clip(target.anchor.quote.replace(/\s+/gu, " ").trim(), 60) + "”";
-  }
-
   function renderLive() {
     const bar = el("live-bar");
     if (!bar || !active()) {
@@ -1263,7 +1263,10 @@ export function mountReviewEditor(
     const showTarget = Boolean(target) && (live.mode === "live" || listening);
     show(slot("live-target"), showTarget);
     if (showTarget) {
-      slot("live-target-label").textContent = "To " + targetLabel(target);
+      slot("live-target-label").textContent =
+        target.kind === "general"
+          ? "To general notes"
+          : "To \u201c" + clip(target.anchor.quote.replace(/\s+/gu, " ").trim(), 60) + "\u201d";
     }
     show(el("live-general"), live.mode === "live" && Boolean(target) && target.kind === "passage");
     const interim = slot("live-interim");
@@ -1347,7 +1350,13 @@ export function mountReviewEditor(
       }
       return;
     }
-    if (sameTarget(live.target, anchor)) {
+    const current = live.target;
+    if (
+      current &&
+      current.kind === "passage" &&
+      current.anchor.start === anchor.start &&
+      current.anchor.end === anchor.end
+    ) {
       return;
     }
     live.target = passageTarget(anchor);

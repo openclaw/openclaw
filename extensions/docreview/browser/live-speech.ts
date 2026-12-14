@@ -19,7 +19,7 @@ const MAX_SESSIONS = 2;
 const CLOSE_WAIT_MS = 20_000;
 
 export type LiveSpeechPhase = "idle" | "starting" | "listening" | "saving";
-export type LiveSpeechSegment = { id: string; capturedAt: string; durationMs: number };
+export type LiveSpeechSegment = { id: string; capturedAt: string };
 
 export type LiveSpeechCallbacks<T> = {
   /** The live text of one segment, while the provider is still working on it. */
@@ -89,7 +89,7 @@ function describeMicrophoneError(error: unknown): string {
   if (name === "NotReadableError") {
     return "The microphone is busy in another app. Close it there, then start again.";
   }
-  return error instanceof Error && error.message ? error.message : "The microphone did not start.";
+  return error instanceof Error && error.message ? error.message : "The microphone didn't start.";
 }
 
 function gatewayMessage(error: unknown): string {
@@ -139,7 +139,7 @@ class TranscriptionSession {
         result.audio.inputSampleRateHz !== SAMPLE_RATE_HZ
       ) {
         this.fail(
-          "Transcription failed: the Gateway asked for an audio format OpenReview does not send.",
+          "Transcription failed: the Gateway asked for an audio format OpenReview doesn't send.",
         );
         return false;
       }
@@ -163,7 +163,7 @@ class TranscriptionSession {
       this.fail(gatewayMessage(typeof event.message === "string" ? event.message : ""));
     } else if (event.type === "close") {
       if (event.reason === "error") {
-        this.fail("Transcription was interrupted by the Gateway.");
+        this.fail("The Gateway stopped transcribing.");
       }
       this.closed.resolve();
     }
@@ -358,11 +358,7 @@ export function createLiveSpeech<T>(
     }
     pending += 1;
     const text = session.finish();
-    const meta = {
-      id: closing.id,
-      capturedAt: closing.capturedAt,
-      durationMs: Math.round((closing.samples / SAMPLE_RATE_HZ) * 1000),
-    };
+    const meta = { id: closing.id, capturedAt: closing.capturedAt };
     delivery = delivery
       .then(async () => {
         const spoken = await text;
@@ -415,7 +411,7 @@ export function createLiveSpeech<T>(
     }
     if (owner.queued > MAX_QUEUED_BYTES) {
       owner.fail(
-        "Transcription is falling behind, so recording stopped. Speech already captured is still saved.",
+        "Transcription fell behind, so recording stopped. OpenReview still saves what you already said.",
       );
       return;
     }
@@ -502,7 +498,7 @@ export function createLiveSpeech<T>(
         for (const track of stream.getTracks()) {
           track.stop();
         }
-        throw new Error("This browser cannot record audio at 8 kHz for transcription.");
+        throw new Error("This browser can't record audio for transcription.");
       }
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(FRAME_SAMPLES, 1, 1);

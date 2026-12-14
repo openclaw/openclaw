@@ -476,9 +476,10 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   font-size: var(--text-sm);
   color: var(--muted-strong);
 }
-.live-meter { display: inline-flex; flex: none; align-items: flex-end; gap: 2px; height: 14px; }
+.live-meter { display: none; flex: none; align-items: flex-end; gap: 2px; height: 14px; }
+.live-bar[data-phase="listening"] .live-meter { display: inline-flex; }
 .live-meter i { width: 3px; height: 3px; border-radius: 1px; background: var(--control-border); transition: height 75ms ease; }
-.live-bar[data-phase="listening"] .live-meter i { background: var(--ok); }
+.live-meter i { background: var(--ok); }
 .live-bar[data-phase="listening"] .live-state { color: var(--text-strong); }
 .live-target {
   display: inline-flex;
@@ -497,7 +498,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   white-space: nowrap;
 }
 .live-general { flex: none; padding: 2px 8px; font-size: var(--text-xs); color: var(--muted-strong); }
-.live-bar .icon-btn[data-info] { margin-left: auto; }
 .live-interim,
 .live-error {
   flex-basis: 100%;
@@ -738,9 +738,9 @@ export function renderReviewBody(): string {
         <div class="live-bar" id="live-bar" role="group" aria-label="Speech" data-mode="manual" data-phase="idle">
           <button type="button" id="live-toggle" class="live-toggle" data-speech aria-pressed="false"><span class="rec-dot" aria-hidden="true"></span><span data-slot="live-toggle-label">Start live review</span></button>
           <button type="button" id="mark-toggle" class="live-mark" data-speech aria-pressed="false">${icon("i-mic")}<span>Mark &amp; speak</span></button>
-          <span class="live-status"><span class="live-meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="live-state" data-slot="live-state" role="status" aria-live="polite">Microphone off</span></span>
-          <span class="live-target" data-slot="live-target" hidden><span class="live-target-label" data-slot="live-target-label"></span><button type="button" id="live-general" class="live-general" data-speech hidden>General notes</button></span>
           <button type="button" class="icon-btn" aria-label="About speech" data-info="speech">${icon("i-info")}</button>
+          <span class="live-status"><span class="live-meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="live-state" data-slot="live-state" role="status" aria-live="polite">Microphone off</span></span>
+          <span class="live-target" data-slot="live-target" hidden><span class="live-target-label" data-slot="live-target-label"></span><button type="button" id="live-general" class="live-general" data-speech title="Send what you say next to general notes" hidden>General notes</button></span>
           <p class="live-interim" data-slot="live-interim" hidden></p>
           <div class="live-error" data-slot="live-error" hidden><p class="error-text" role="alert"></p><button type="button" id="live-retry" data-speech hidden>Retry saving</button></div>
         </div>

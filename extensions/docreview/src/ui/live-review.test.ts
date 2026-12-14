@@ -291,6 +291,7 @@ async function setup() {
         card.querySelector(".remark-tool")!.textContent,
         card.querySelector(".remark-body")!.textContent,
       ]),
+    quotes: () => [...shadow().querySelectorAll(".remark-quote")].map((line) => line.textContent),
     /** Text offset of a rendered mark inside the document pane. */
     markOffset(annotationId: string) {
       const mark = query(`mark[data-annotation-id="${annotationId}"]`);
@@ -316,7 +317,7 @@ it("binds live speech to the target of its capture time and saves it in spoken o
   expect(ui.mic.requests).toBe(0);
   ui.click("#live-toggle");
   await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
-  expect(ui.query('[data-slot="live-target-label"]').textContent).toBe("To General notes");
+  expect(ui.query('[data-slot="live-target-label"]').textContent).toBe("To general notes");
 
   ui.relay.heard.push("Overall the tone is fine.");
   ui.speak();
@@ -373,6 +374,11 @@ it("binds live speech to the target of its capture time and saves it in spoken o
   );
   expect((await annotationAt(ui, SECOND.start))?.body).toBe("Second sentence is redundant.");
   expect(await annotationAt(ui, FIRST.start)).toMatchObject({ tool: "comment" });
+  // The cards say which of the identical sentences each remark belongs to.
+  expect(ui.quotes()).toEqual([
+    "\u201cThe term ends.\u201d (2 of 2)",
+    "\u201cThe term ends.\u201d (1 of 2)",
+  ]);
   ui.click("#live-toggle");
   expect(ui.released()).toBe(true);
   expect(ui.mic.contexts.every((context) => context.closed)).toBe(true);

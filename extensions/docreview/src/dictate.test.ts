@@ -97,7 +97,7 @@ it("records general notes without a passage and reports them as unplaceable on w
     { annotationId: note.id, reason: "a general note addresses no passage of the text" },
   ]);
   const markdown = await service.exportReview({ documentId, format: "markdown" });
-  expect(markdown.content).toContain("Allgemeine Notiz (ganzes Dokument)");
+  expect(markdown.content).toContain("Overall the tone is fine. Check the dates.");
   expect((await service.status(documentId)).openAnnotations).toBe(1);
 });
 

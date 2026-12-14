@@ -10,7 +10,7 @@ import {
 import type { VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError, docReviewErrorMessage } from "./errors.js";
 import { asRecord } from "./json.js";
-import type { CreateAnnotationRequest, DictationRequest, DocReviewService } from "./service.js";
+import type { CreateAnnotationRequest, DocReviewService } from "./service.js";
 
 function paramsOf(params: unknown): Record<string, unknown> {
   return asRecord(params) ?? {};
@@ -155,15 +155,26 @@ export function registerDocReviewMethods(
     }),
   );
   write("docreview.annotations.dictate", async (params) => {
-    if (params.via !== "dictation" && params.via !== "session-audio") {
+    const via = params.via;
+    if (via !== "dictation" && via !== "session-audio") {
       throw new Error("via must be one of dictation, session-audio");
     }
+    const range = asRecord(params.range);
     return service().dictate({
-      ...(params as unknown as DictationRequest),
       documentId: stringParam(params, "documentId"),
       segmentId: stringParam(params, "segmentId"),
       text: stringParam(params, "text"),
-      via: params.via,
+      via,
+      ...(typeof params.annotationId === "string" ? { annotationId: params.annotationId } : {}),
+      ...(params.general === true ? { general: true } : {}),
+      ...(typeof params.quote === "string" ? { quote: params.quote } : {}),
+      ...(typeof range?.start === "number" && typeof range.end === "number"
+        ? { range: { start: range.start, end: range.end } }
+        : {}),
+      ...(typeof params.part === "string" ? { part: params.part } : {}),
+      ...(typeof params.start === "number" ? { start: params.start } : {}),
+      ...(typeof params.end === "number" ? { end: params.end } : {}),
+      ...(typeof params.capturedAt === "string" ? { capturedAt: params.capturedAt } : {}),
     });
   });
   write("docreview.annotations.reply", async (params) =>

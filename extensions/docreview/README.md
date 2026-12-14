@@ -26,7 +26,7 @@ First slice (PR #79):
   the feedback text and a delivery proposal that never sends on its own;
 - agent tools and operator-scoped Gateway methods for the same operations.
 
-Second slice (this change):
+Second slice:
 
 - the Control UI page is **native**: manifest `uiCapabilities: ["page", "navigation"]`, a tab
   descriptor without `path` (a `path` would advertise a fallback iframe) and a browser entry
@@ -42,8 +42,9 @@ Second slice (this change):
   of the Control UI tab;
 - the document list carries the open-remark count per row, taken from the same status owner
   that feeds the verdict;
-- the speech toggle: `off` | `dictation` (per-mark) | `session` (record, then align), stored on
-  the review and recorded on every speech session;
+- the review-level speech mode: `off` | `dictation` (per-mark) | `session` (record, then align),
+  recorded on every speech session (the page's dropdown for it gave way to the recording bar, see
+  [Speech](#speech));
 - Word write-back through OOXML: tracked changes (`w:ins`/`w:del`), Word comments
   (`w:comment` + content type + relationship) and the wave-one run formatting
   (`w:highlight`/`w:u`/`w:strike`);
@@ -54,6 +55,10 @@ Second slice (this change):
   roots as a review and selects it, and a named, actionable error when the Gateway refuses
   a page request (HTTP 401/403) instead of an empty list;
 - retention enforcement for speech sessions.
+
+Live speech: the recording bar (Live review, Mark & speak), browser microphone capture through
+the Gateway's configured transcription, speech bound to the passage it was captured for,
+general notes, and edits that keep speech saved meanwhile. See [Speech](#speech).
 
 Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a rendered PDF view.
 
@@ -99,6 +104,39 @@ incremental annotation). Coordinates are PDF user space (origin bottom-left, y u
 
 ## Speech
 
+The review page has a recording bar above the document:
+
+- **Start live review** opens the microphone until you stop it. Selecting text saves a
+  highlight at once and sends what you say next to that passage. A click in the text without a
+  selection, or **General notes**, sends it to the review's general notes.
+- **Mark & speak** arms the page without opening the microphone. Each selection saves a
+  highlight and opens the microphone; a short pause after speaking saves the remark and closes
+  the microphone. The page stays armed for the next selection.
+- With both off, the page never uses the microphone, and typing remarks works as before. A
+  loaded or reloaded review never starts recording by itself.
+
+The Gateway's configured transcription turns speech into text, through the relay chat
+dictation uses (`talk.session.*` with `mode: "transcription"`, which needs Talk access on the
+connection). The browser sends audio nowhere else, and OpenReview keeps the text, not the audio.
+
+Audio is cut into segments at each pause, at each change of target, and after 30 seconds. A
+segment belongs to the target that was current when it was captured, even when its text arrives
+after the next selection, and segments save in the order they were spoken. While the provider
+works, its interim text shows at the quoted passage and in the bar. Each segment appends to its
+remark through `docreview.annotations.dictate`: a highlight that receives speech becomes a
+comment, a retried segment is recorded once, and a remark from another document is refused. An
+edit that started before speech arrived keeps that speech after the edited text.
+
+Stop, a document switch, lost write access, or leaving the page releases the microphone at once;
+speech already captured still saves to its own document. The bar names a blocked microphone, a
+refused transcription, and a failed save; a failed save keeps its text for **Retry saving**. The
+standalone page has no Gateway connection for transcription, so it offers manual review and says
+that live speech runs in the OpenReview tab of the Control UI.
+
+General notes are remarks with a `document` anchor. You edit and triage them like other remarks,
+they count as open remarks for the verdict, and write-back reports them as skipped.
+
+Recorded speech sessions (`docreview.speech.record`) keep the review-level mode:
 `dictation` attaches one remark per mark while the operator speaks; `session` records the
 whole review and aligns the transcript to the marks afterwards. Both go through
 `alignSpeechToMarks`; a transcript without timestamps yields no claimed mapping. Sessions
