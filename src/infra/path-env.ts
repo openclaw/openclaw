@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   normalizeStringEntries,
-  normalizeUniqueStringEntries,
+  uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
 import { shellEscape } from "../shared/shell-quote.js";
@@ -121,7 +121,10 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: stri
   }
 }
 
-function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
+function candidateBinDirs(
+  existingPathParts: ReadonlySet<string>,
+  macGateway: boolean,
+): {
   prepend: string[];
   append: string[];
 } {
@@ -135,7 +138,7 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
 
   const execDir = path.dirname(execPath);
   const siblingCli = canAccessSync(path.join(execDir, "openclaw"), fs.constants.X_OK);
-  if (siblingCli && platform === "darwin" && isGatewayServiceEnv(process.env)) {
+  if (siblingCli && macGateway) {
     const cliDir = isolateGatewayCli(existingPathParts, execDir);
     if (cliDir) {
       prepend.push(cliDir);
@@ -229,17 +232,20 @@ export function ensureOpenClawCliOnPath() {
   }
   process.env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
 
-  const existing = process.env.PATH ?? "";
-  const existingPathParts = new Set(normalizeStringEntries(existing.split(path.delimiter)));
-  const { prepend, append } = candidateBinDirs(existingPathParts);
+  const macGateway = process.platform === "darwin" && isGatewayServiceEnv(process.env);
+  const existing = (process.env.PATH ?? "").split(path.delimiter);
+  const existingPathParts = new Set(
+    macGateway ? existing.filter(Boolean) : normalizeStringEntries(existing),
+  );
+  const { prepend, append } = candidateBinDirs(existingPathParts, macGateway);
   if (prepend.length === 0 && append.length === 0) {
     return;
   }
 
-  const merged = normalizeUniqueStringEntries([
-    ...prepend,
-    ...existing.split(path.delimiter),
-    ...append,
+  const merged = uniqueStrings([
+    ...normalizeStringEntries(prepend),
+    ...existingPathParts,
+    ...normalizeStringEntries(append),
   ]).join(path.delimiter);
   if (merged) {
     process.env.PATH = merged;

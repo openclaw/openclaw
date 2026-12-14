@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { normalizeProfileName } from "../cli/profile-utils.js";
 import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -116,7 +115,7 @@ export async function resolveMacosAppServicePath(
 ): Promise<string | undefined> {
   const bin = await resolveMacosAppCliBinDir(params);
   const servicePath = params.command.environment?.PATH;
-  const dirs = normalizeStringEntries(servicePath?.split(":"));
+  const dirs = servicePath?.split(":").filter(Boolean) ?? [];
   if (!bin || dirs.includes(bin)) {
     return servicePath;
   }
