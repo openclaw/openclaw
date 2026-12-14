@@ -104,8 +104,6 @@ it(
         const baseUrl = await provider.listen();
         const gateway = await owner.start({
           repoRoot: process.cwd(),
-          // Allocate on the checkout's filesystem; small tmpfs mounts cannot satisfy the
-          // managed-worktree owner's disk reserve, even for this tiny project.
           command: {
             executablePath: process.execPath,
             argsPrefix: [path.resolve("dist/index.js")],
@@ -215,7 +213,6 @@ it(
         const [childTree] = await trees();
         expect.assert(childTree);
         if (childTree.ownerId === home) {
-          // Wait for the binding commit, not merely the checkout allocation, on the red path.
           await expect.poll(async () => (await row(home)).worktree?.id).toBe(childTree.id);
           await expect(homeFiles()).resolves.toMatchObject({ root: childTree.path });
           expect(await row(home)).toMatchObject({ sessionId: before.sessionId, projectId });
@@ -227,7 +224,6 @@ it(
         expect(action).toBe("sessions_spawn");
         const childKey = childTree.ownerId;
         expect.assert(childKey);
-        // Prompt preparation publishes the checkout ID before the final binding clears its intent.
         await expect
           .poll(
             () => {
@@ -272,8 +268,6 @@ it(
           key: ordinary,
           label: "Ordinary control",
         });
-        // A late Home follow-up still contains its earlier request; only this turn
-        // may consume the ordinary-session control.
         pendingRequest = "Let’s work on Juniper in this conversation.";
         await send(ordinary, pendingRequest);
         expect(pendingRequest).toBeUndefined();

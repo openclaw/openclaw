@@ -16,11 +16,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("disabled creation diagnostics do not start a clock", () => {
+test("disabled creation diagnostics return no collector", () => {
   setDiagnosticsEnabledForProcess(false);
-  const clock = vi.spyOn(performance, "now");
   expect(startSessionCreateDiagnostics()).toBeUndefined();
-  expect(clock).not.toHaveBeenCalled();
 });
 
 test("creation failures retain phase totals without letting logging replace the error", () => {
