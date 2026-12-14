@@ -1414,7 +1414,7 @@ export async function runAcpHarnessAttempt(params: {
           mayRetry &&
           (status === 429 ||
             status >= 500 ||
-            (status === 404 && Boolean(text || reasoning || toolUpdates.size))),
+            (status === 404 && Boolean(text || sawSilentSegment || reasoning || toolUpdates.size))),
         error: Object.assign(
           new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
           { status, code },

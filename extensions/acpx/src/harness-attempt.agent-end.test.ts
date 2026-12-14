@@ -2487,7 +2487,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
     {
       name: "as the first output after a silent reply",
-      first: ["NO_REPLY\n⚠ UNAVAILABLE (code 503): Service unavailable.\n"],
+      first: ["NO_REPLY", "usage", "\n\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
       reply: "Gates passed.",
     },
   ])(
