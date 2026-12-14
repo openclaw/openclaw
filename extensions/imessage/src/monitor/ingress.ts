@@ -252,7 +252,7 @@ export function createIMessageDurableIngress(options: {
         }
         return;
       }
-      const discard = row && !receiveOpts?.catchup ? options.groupHistory?.buffer(row) : undefined;
+      const discard = row ? options.groupHistory?.buffer(row) : undefined;
       try {
         const result = await monitor.admit({
           raw,

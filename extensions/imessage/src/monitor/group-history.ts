@@ -13,18 +13,30 @@ export function createIMessageGroupHistory() {
   const histories = new Map<string, IMessageHistoryEntry[]>();
   const retained = new Set<{ key: string; rows: IMessageHistoryEntry[] }>();
   const owner = Symbol("imessage-group-history");
-  const buffered = new Map<string, IMessagePayload>();
+  const buffered = new Map<string, IMessagePayload & { watchChatId?: number }>();
 
-  function buffer(message: Record<string, unknown>) {
+  function buffer(message: Record<string, unknown>, delivered = false) {
     const { guid, id, chat_id, sender } = message;
     if (
       typeof guid !== "string" ||
       typeof id !== "number" ||
       typeof chat_id !== "number" ||
       typeof sender !== "string" ||
-      message.is_from_me ||
-      buffered.has(guid)
+      message.is_from_me
     ) {
+      return undefined;
+    }
+    const original = buffered.get(guid);
+    if (original && !delivered) {
+      return undefined;
+    }
+    if (
+      original?.id === id &&
+      (original.chat_id === chat_id || original.chat_id === 0) &&
+      normalizeIMessageHandle(original.sender ?? "") === normalizeIMessageHandle(sender)
+    ) {
+      original.watchChatId = original.chat_id;
+      original.chat_id = chat_id;
       return undefined;
     }
     buffered.set(guid, { guid, id, chat_id, sender });
@@ -61,7 +73,7 @@ export function createIMessageGroupHistory() {
     if (
       original &&
       original.id === message.id &&
-      original.chat_id === message.chat_id &&
+      (original.chat_id === message.chat_id || original.watchChatId === message.chat_id) &&
       normalizeIMessageHandle(original.sender ?? "") === sender
     ) {
       original.text = message.text;
