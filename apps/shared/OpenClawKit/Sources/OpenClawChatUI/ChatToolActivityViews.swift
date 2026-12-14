@@ -411,6 +411,11 @@ extension ChatToolActivityItem {
             childKey: childKey)
     }
 
+    /// The permission a paired device refused the call for (web chat-tool-cards.solid.tsx:202-203).
+    var permissionRequest: NodePermissionRequest? {
+        ChatToolActivity.permissionRequest(in: self.receiptDetails)
+    }
+
     /// A paired, accepted receipt proves the turn intentionally handed off (web chat-sessions-yield.ts:29-79).
     var isConfirmedHandoff: Bool {
         let name = self.callName
@@ -475,6 +480,26 @@ extension OpenClawChatMessage {
             ChatToolActivity.items(message: self).contains { $0.isVisible && $0.sessionLaunch != nil }
     }
 
+    #if os(iOS)
+    /// A refusal for a missing device permission stands on its own like a launch: what to grant, and where,
+    /// never folds into completed work or an activity group (web isStandaloneActivity).
+    var recordsPermissionRequest: Bool {
+        let carries = { (details: AnyCodable?) in ChatToolActivity.permissionRequest(in: details) != nil }
+        if carries(self.details) || self.content.contains(where: { carries($0.details) }) { return true }
+        // A call split from its result by narration reads the refusal from the envelope's results.
+        guard self.presentationRecordedToolResults.contains(where: { carries($0.details) }) else { return false }
+        return ChatToolActivity.items(message: self).contains { $0.permissionRequest != nil }
+    }
+    #endif
+
+    var standsAlone: Bool {
+        #if os(iOS)
+        self.recordsSessionLaunch || self.recordsPermissionRequest
+        #else
+        self.recordsSessionLaunch
+        #endif
+    }
+
     /// One lowercased display name per tool block, or the result row's tool. A result
     /// named only by its call's ID takes that call's name.
     private var recordedToolNames: [String] {
@@ -494,6 +519,22 @@ extension OpenClawChatMessage {
 }
 
 enum ChatToolActivity {
+    /// web packages/gateway-protocol/src/node-permissions.ts readNodePermissionRequest
+    static func permissionRequest(in details: AnyCodable?) -> NodePermissionRequest? {
+        func filled(_ value: String) -> Bool {
+            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let value = details?.dictionaryValue?["permissionMissing"],
+              !(value.dictionaryValue?["nodeName"]?.value is NSNull),
+              let data = try? JSONEncoder().encode(value),
+              let request = try? JSONDecoder().decode(NodePermissionRequest.self, from: data),
+              filled(request.nodeId), filled(request.command), request.nodeName.map(filled) != false,
+              !request.capabilities.isEmpty, request.capabilities.allSatisfy(filled),
+              Set(request.capabilities).count == request.capabilities.count
+        else { return nil }
+        return request
+    }
+
     /// Tool search dispatchers carry another tool's call; they are never the work itself
     /// (src/agents/tool-display-call.ts isToolCallDispatcherName).
     static func isDispatcher(_ name: String?) -> Bool {
@@ -1245,10 +1286,22 @@ struct ChatToolActivityList: View {
                     ChatSessionLaunchGroupRow(launches: run.compactMap { shown[$0].sessionLaunch })
                     #endif
                 } else {
+                    #if os(iOS)
+                    let item = shown[run[0]]
+                    // A failed call is the refusal itself; an action that landed keeps its receipt above it.
+                    if item.permissionRequest == nil || !item.isError {
+                        ChatToolActivityRow(item: item, attempts: self.repeats.attempts[item.id] ?? [])
+                            .equatable()
+                    }
+                    if let request = item.permissionRequest {
+                        ChatPermissionNotice(request: request)
+                    }
+                    #else
                     ChatToolActivityRow(
                         item: shown[run[0]],
                         attempts: self.repeats.attempts[shown[run[0]].id] ?? [])
                         .equatable()
+                    #endif
                 }
             }
             #if os(iOS)

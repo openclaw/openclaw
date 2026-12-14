@@ -91,16 +91,23 @@ async function haveSameDirectoryIdentity(leftPath: string, rightPath: string): P
 export async function inspectGatewayServiceInstallationDrift(
   layout: Pick<GatewayServiceLayoutSummary, "packageRootReal" | "packageVersion"> | undefined,
   activeRoot: string,
+  checkDeadline?: () => void,
 ): Promise<GatewayServiceInstallationDrift | undefined> {
   const serviceRoot = layout?.packageRootReal;
-  const activeRootReal = await tryRealpath(activeRoot);
-  if (!serviceRoot || !activeRootReal || serviceRoot === activeRootReal) {
+  if (!serviceRoot) {
     return undefined;
   }
+  const activeRootReal = await tryRealpath(activeRoot);
+  if (!activeRootReal || serviceRoot === activeRootReal) {
+    return undefined;
+  }
+  checkDeadline?.();
   if (await haveSameDirectoryIdentity(serviceRoot, activeRootReal)) {
     return undefined;
   }
+  checkDeadline?.();
   const activeVersion = (await readPackageVersion(activeRootReal)) ?? undefined;
+  checkDeadline?.();
   const serviceVersion =
     layout.packageVersion ?? (await readPackageVersion(serviceRoot)) ?? undefined;
   return { serviceRoot, activeRoot: activeRootReal, serviceVersion, activeVersion };
@@ -158,6 +165,7 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
 
 export function resolveServiceEntrypoint(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  checkDeadline?: () => void,
 ): string | undefined {
   const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
   if (entrypointIndex === undefined) {
@@ -177,9 +185,10 @@ export function resolveServiceEntrypoint(
       return undefined;
     }
   }
+  checkDeadline?.();
   return (
-    resolveGitReleaseEntrypointForLauncher(entrypoint) ??
-    resolveGitReleaseEntrypointForForwardingTree(entrypoint) ??
+    resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
+    resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
     entrypoint
   );
 }
@@ -253,10 +262,12 @@ async function isGatewayServiceSourceCheckoutRoot(candidate: string): Promise<bo
   );
 }
 
-async function resolveOpenClawPackageRoot(entrypoint: string): Promise<string | undefined> {
+async function resolveOpenClawPackageRoot(entrypoint: string, checkDeadline?: () => void) {
   let current = path.dirname(path.resolve(entrypoint));
   for (let depth = 0; depth < 8; depth += 1) {
-    if ((await readPackageName(current)) === "openclaw") {
+    const name = await readPackageName(current);
+    checkDeadline?.();
+    if (name === "openclaw") {
       return current;
     }
     const next = path.dirname(current);
@@ -266,6 +277,23 @@ async function resolveOpenClawPackageRoot(entrypoint: string): Promise<string | 
     current = next;
   }
   return undefined;
+}
+
+export async function resolveGatewayServicePackage(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  checkDeadline?: () => void,
+) {
+  const entrypoint = resolveServiceEntrypoint(command, checkDeadline);
+  checkDeadline?.();
+  const entrypointReal = await tryRealpath(entrypoint);
+  checkDeadline?.();
+  const packageRoot = entrypointReal
+    ? await resolveOpenClawPackageRoot(entrypointReal, checkDeadline)
+    : undefined;
+  checkDeadline?.();
+  const packageRootReal = await tryRealpath(packageRoot);
+  checkDeadline?.();
+  return { entrypoint, entrypointReal, packageRoot, packageRootReal };
 }
 
 export async function summarizeGatewayServiceLayout(
@@ -278,13 +306,11 @@ export async function summarizeGatewayServiceLayout(
     return undefined;
   }
   const sourcePath = command.sourcePath?.trim() || undefined;
-  const entrypoint = resolveServiceEntrypoint(command);
-  const [sourcePathReal, entrypointReal] = await Promise.all([
+  const [sourcePathReal, installation] = await Promise.all([
     tryRealpath(sourcePath),
-    tryRealpath(entrypoint),
+    resolveGatewayServicePackage(command),
   ]);
-  const packageRoot = entrypointReal ? await resolveOpenClawPackageRoot(entrypointReal) : undefined;
-  const packageRootReal = await tryRealpath(packageRoot);
+  const { entrypoint, entrypointReal, packageRoot, packageRootReal } = installation;
   const packageVersion = packageRoot
     ? ((await readPackageVersion(packageRoot)) ?? undefined)
     : undefined;

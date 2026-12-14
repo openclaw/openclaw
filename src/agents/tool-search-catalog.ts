@@ -29,6 +29,7 @@ import { participationToolMatcher } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
+import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { compactToolInputHint, compactToolOutputHint } from "./tool-schema-hints.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
@@ -65,6 +66,7 @@ const catalogMetadata = new WeakMap<
     toolExecutionAllow?: readonly string[];
     directTools?: readonly AnyAgentTool[];
     directClientTools?: readonly CatalogTool[];
+    pinnedMcpAliases?: ReadonlySet<string>;
   }
 >();
 const MAX_SEARCH_MCP_INSTRUCTIONS_CHARS = 512;
@@ -260,14 +262,20 @@ const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 export function selectDirectMcpToolNames(
   tools: readonly AnyAgentTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
-): ReadonlySet<string> {
+  selection?: ToolSearchSelection,
+): Set<string> {
+  const explicitPlacement = pinnedToolNames && (selection?.include || selection?.exclude);
   const nameCounts = new Map<string, number>();
   for (const tool of tools) {
     nameCounts.set(tool.name, (nameCounts.get(tool.name) ?? 0) + 1);
   }
   const mcpTools = tools.filter((tool) => {
     const { source, mcp } = classifyAgentToolSource(tool);
-    return source === "mcp" && !mcp?.instructions && nameCounts.get(tool.name) === 1;
+    return (
+      source === "mcp" &&
+      (explicitPlacement || !mcp?.instructions) &&
+      nameCounts.get(tool.name) === 1
+    );
   });
   if (pinnedToolNames) {
     return new Set(
@@ -325,11 +333,36 @@ export function collectUniqueCatalogToolNames(tools: readonly AnyAgentTool[]): S
   );
 }
 
+export function setToolSearchPinnedMcpAliases(
+  catalogRef: ToolSearchCatalogRef | undefined,
+  aliases: ReadonlySet<string> | undefined,
+): boolean {
+  const current = catalogRef?.current;
+  const metadata = current && catalogMetadata.get(current);
+  if (!current || !metadata) {
+    return false;
+  }
+  metadata.pinnedMcpAliases = aliases;
+  if (!aliases) {
+    return false;
+  }
+  return (
+    current.entries.some((entry) => aliases.has(entry.name) && !entry.requiresExactId) ||
+    metadata.directTools?.some(
+      (tool) =>
+        aliases.has(tool.name) &&
+        shouldCatalogTool(tool) &&
+        classifyAgentToolSource(tool).source === "mcp",
+    ) === true
+  );
+}
+
 function finalizeCatalogAvailability(
   entries: ToolSearchCatalogEntry[],
   toolExecutionAllow?: readonly string[],
   directTools: readonly AnyAgentTool[] = [],
   directClientTools: readonly CatalogTool[] = [],
+  pinnedMcpAliases?: ReadonlySet<string>,
 ): ToolSearchCatalogEntry[] {
   const orderedEntries = entries.toSorted((a, b) => a.id.localeCompare(b.id));
   const directNames = new Set(
@@ -344,7 +377,8 @@ function finalizeCatalogAvailability(
   ];
   finalizeAgentToolAvailability(tools, { toolExecutionAllow });
   orderedEntries.forEach((entry, index) => {
-    const requiresExactId = directNames.has(entry.name);
+    const requiresExactId =
+      directNames.has(entry.name) || pinnedMcpAliases?.has(entry.name) === true;
     if (
       entry.parameters !== entry.tool.parameters ||
       entry.description !== entry.tool.description ||
@@ -371,8 +405,9 @@ function registerToolSearchCatalog(params: {
   directClientTools?: readonly CatalogTool[];
 }): boolean {
   const existing = params.catalogRef.current;
+  const metadata = existing && catalogMetadata.get(existing);
   const prior = params.mode === "append" ? existing : undefined;
-  const priorMetadata = prior && catalogMetadata.get(prior);
+  const priorMetadata = prior && metadata;
   const toolExecutionAllow = prior ? priorMetadata?.toolExecutionAllow : params.toolExecutionAllow;
   const directTools = params.directTools ?? priorMetadata?.directTools;
   const directClientTools = params.directClientTools ?? priorMetadata?.directClientTools;
@@ -389,9 +424,9 @@ function registerToolSearchCatalog(params: {
     toolExecutionAllow,
     directTools,
     directClientTools,
+    metadata?.pinnedMcpAliases,
   );
   const publication = prepareToolSearchCatalogDescriptors(entries);
-  const metadata = existing && catalogMetadata.get(existing);
   const sameRunCatalog =
     params.mode === "reuse" &&
     existing &&
@@ -406,11 +441,17 @@ function registerToolSearchCatalog(params: {
   const directOnlyToolNames = new Set(
     [...(directTools ?? []), ...(directClientTools ?? [])].map((tool) => tool.name),
   );
+  const nextMetadata = {
+    toolExecutionAllow,
+    directTools,
+    directClientTools,
+    pinnedMcpAliases: metadata?.pinnedMcpAliases,
+  };
   params.catalogRef.directOnlyToolNames = directOnlyToolNames;
   params.catalogRef.baselineDirectOnlyToolNames = directOnlyToolNames;
   if (existing && sameRunCatalog) {
     existing.entries = entries;
-    catalogMetadata.set(existing, { toolExecutionAllow, directTools, directClientTools });
+    catalogMetadata.set(existing, nextMetadata);
     return true;
   }
   const next = {
@@ -420,11 +461,7 @@ function registerToolSearchCatalog(params: {
     describeCount: prior?.describeCount ?? 0,
     callCount: prior?.callCount ?? 0,
   };
-  catalogMetadata.set(next, {
-    toolExecutionAllow,
-    directTools,
-    directClientTools,
-  });
+  catalogMetadata.set(next, nextMetadata);
   params.catalogRef.current = next;
   if (!prior) {
     disposeCodeModeResults(params.catalogRef);
@@ -479,6 +516,7 @@ export function restrictToolSearchCatalog(params: {
     metadata?.toolExecutionAllow,
     metadata?.directTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
     metadata?.directClientTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
+    metadata?.pinnedMcpAliases,
   );
   if (
     entries.length === current.entries.length &&
@@ -646,14 +684,21 @@ export function applyToolCatalogCompaction(
     };
   }
 
+  const pinnedMcpToolNames = catalogRef.sessionPinnedToolNames
+    ? selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames, params.selection)
+    : new Set<string>();
   const visible: AnyAgentTool[] = [];
   const directTools: AnyAgentTool[] = [];
   const catalog: ToolSearchCatalogEntry[] = [];
   const selected = createToolSearchSelectionMatcher(params.selection);
-  const catalogsTool = (tool: AnyAgentTool) =>
-    shouldCatalogTool(tool) &&
-    (params.shouldCatalogTool?.(tool) ?? true) &&
-    selected({ ...classifyAgentToolSource(tool), name: tool.name });
+  const aliases = catalogRef.current && catalogMetadata.get(catalogRef.current)?.pinnedMcpAliases;
+  const catalogsTool = (tool: AnyAgentTool) => {
+    if (!shouldCatalogTool(tool) || params.shouldCatalogTool?.(tool) === false) {
+      return false;
+    }
+    const { source } = classifyAgentToolSource(tool);
+    return (source === "mcp" && aliases?.has(tool.name)) || selected({ source, name: tool.name });
+  };
   const isDirectVisible = createFamilyVisibility({
     tools,
     catalogsTool,
@@ -676,7 +721,7 @@ export function applyToolCatalogCompaction(
         isDirectVisible(tool) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
           !controlToolNames.has(tool.name) &&
-          classifyAgentToolSource(tool).source !== "mcp");
+          (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
@@ -713,6 +758,7 @@ export function applyToolCatalogCompaction(
 
 export function addClientToolsToToolCatalog(params: {
   tools: ToolDefinition[];
+  reservedMcpNames?: readonly string[];
   enabled: boolean;
   catalogRef?: ToolSearchCatalogRef;
   selection?: ToolSearchSelection;
@@ -743,6 +789,16 @@ export function addClientToolsToToolCatalog(params: {
     !catalogMetadata.get(catalogRef.current)?.directClientTools?.length
   ) {
     return { tools: params.tools, compacted: false, catalogToolCount: 0, catalogReused: false };
+  }
+  const metadata = catalogMetadata.get(catalogRef.current);
+  if (metadata && params.reservedMcpNames?.length && entries.length) {
+    const reserved = new Set(params.reservedMcpNames.map(normalizeToolPolicyName));
+    const collisions = entries
+      .map((entry) => entry.name)
+      .filter((name) => reserved.has(normalizeToolPolicyName(name)));
+    if (collisions.length) {
+      metadata.pinnedMcpAliases = new Set([...(metadata.pinnedMcpAliases ?? []), ...collisions]);
+    }
   }
   const catalogReused = registerToolSearchCatalog({
     catalogRef,
