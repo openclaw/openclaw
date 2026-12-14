@@ -142,6 +142,26 @@ it("keeps tunnel confirmation with the submitting owner across restart, independ
     await closeHttpServer(server);
     await service.stop();
   }
+  const before = await readStoredClaw();
+  const { invite_id: id, expires_at: expiresAt } = Object.values(before!.authority!.invites).find(
+    (invite) => invite.created_by === "root",
+  )!.cap;
+  expect(before?.invite_reports?.[id]?.tunnelSubmitter).toEqual({
+    ownerDevice: await fingerprint(cert.body.device_pub),
+    listedSeq: 2,
+  });
+  await closeOpenClawStateDatabaseAsync();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(expiresAt * 1000);
+    await createOpenClawIdAuthority(store).load();
+    await closeOpenClawStateDatabaseAsync();
+    const expired = await readStoredClaw();
+    expect(expired?.authority?.invites[id]?.cap.expires_at).toBe(expiresAt);
+    expect(expired?.invite_reports?.[id]?.tunnelSubmitter).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("saves an escaped full-capacity claw and restores every section after reopening", async ({
