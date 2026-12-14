@@ -38,7 +38,9 @@ async function observeWorkerSteering(gatewayUrl: string) {
   const peers = new Set<{ upstream: WebSocket; downstream: WebSocket }>();
   const steers: Array<SteerTarget & { text: string }> = [];
   const receipts: Array<SteerTarget & { state: string }> = [];
-  let inferenceStarts = 0;
+  // Per run and epoch: the worker's own live events, and each model call it asked the Gateway for.
+  const liveRuns: Array<Omit<SteerTarget, "steerIdentity">> = [];
+  const inferenceStarts: Array<Omit<SteerTarget, "steerIdentity">> = [];
   const parse = (data: RawData) => {
     try {
       return JSON.parse(rawDataToString(data)) as {
@@ -63,8 +65,16 @@ async function observeWorkerSteering(gatewayUrl: string) {
         const { runEpoch, runId, steerIdentity, state } = frame.params;
         receipts.push({ runEpoch, runId, steerIdentity, state: String(state) });
       }
-      if (frame?.type === "req" && frame.method === "worker.inference.start") {
-        inferenceStarts++;
+      if (
+        frame?.type === "req" &&
+        (frame.method === "worker.live-event" || frame.method === "worker.inference.start") &&
+        frame.params
+      ) {
+        const { runEpoch, runId } = frame.params;
+        (frame.method === "worker.live-event" ? liveRuns : inferenceStarts).push({
+          runEpoch,
+          runId,
+        });
       }
       if (upstream.readyState === WebSocket.OPEN) {
         upstream.send(data);
@@ -123,8 +133,18 @@ async function observeWorkerSteering(gatewayUrl: string) {
       );
     },
     receiptStates: () => receipts.map((receipt) => receipt.state),
-    /** Gateway inference: the worker asked the Gateway for each model call. */
-    inferenceStarts: () => inferenceStarts,
+    /** The epochs in which the worker ran this run, and its model calls made through the Gateway. */
+    run(runId: string) {
+      const epochs = [
+        ...new Set(liveRuns.filter((run) => run.runId === runId).map((run) => run.runEpoch)),
+      ];
+      return {
+        epochs,
+        gatewayInference: inferenceStarts.filter(
+          (start) => start.runId === runId && epochs.includes(start.runEpoch),
+        ).length,
+      };
+    },
     async close() {
       for (const peer of peers) {
         peer.upstream.terminate();
@@ -238,7 +258,13 @@ async function readHistory(
   }
 }
 
-type UiCall = { method: string; params: unknown; result?: unknown; ackAt?: number };
+type UiCall = {
+  method: string;
+  params: unknown;
+  result?: unknown;
+  ackAt?: number;
+  requestsAtAck?: number;
+};
 const UI_METHODS = new Set(["chat.send", "chat.steerNow", "chat.abort", "sessions.abort"]);
 
 async function openControlUi(
@@ -247,6 +273,7 @@ async function openControlUi(
     runCli(args: readonly string[]): Promise<string>;
   },
   mark: (event: string) => void,
+  requestCount: () => number,
 ) {
   const [{ chromium }, pairing, readiness, urls, executable] = await Promise.all([
     import("playwright"),
@@ -289,6 +316,7 @@ async function openControlUi(
       const call = received?.id ? calls.get(received.id) : undefined;
       if (call && call.ackAt === undefined) {
         call.ackAt = Date.now();
+        call.requestsAtAck = requestCount();
         mark(`ui ${call.method} ack`);
         call.result = received!.ok ? received!.payload : { error: received!.error };
         if (call.method === "chat.steerNow") {
@@ -367,6 +395,8 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
     let requestsAtSendReturn: number | undefined;
     const requests: ChatRequest[] = [];
     const runStarts: string[] = [];
+    // Runs started when each model request arrived: the work run until a follow-up starts.
+    const requestRunStarts: number[] = [];
     let toolStarted = false;
     let workSteps = 0;
     let steerWriteSent = false;
@@ -442,6 +472,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           return;
         }
         requests.push(parsed);
+        requestRunStarts.push(runStarts.length);
         mark(`provider request ${requests.length} arrived nonce=${nonceCount(parsed)}`);
         const id = `steer-${requests.length}`;
         const toolIds = parsed.messages.flatMap((message) =>
@@ -669,7 +700,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         let workRunId = `worker-steer-work-${name}`;
         let sent: unknown;
         if (UI_DIR) {
-          ui = await openControlUi(gateway, mark);
+          ui = await openControlUi(gateway, mark, () => requests.length);
           await ui.open(key);
           await ui.send(WORK_PROMPT);
           workRunId = await waitFor("work run start", () => runStarts[0]);
@@ -799,6 +830,8 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         }
         let requestsAtStop = 0;
         let ackAt = Number.POSITIVE_INFINITY;
+        // Sampled with the ACK itself, so every request is either before it or after it.
+        let requestsAtAck = requests.length;
         let abortAck: unknown;
         let abortRunId: unknown;
         let stopByRunId: boolean | undefined;
@@ -814,6 +847,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
               () => ui!.acked("sessions.abort")[0] ?? ui!.acked("chat.abort")[0],
             );
             ackAt = call.ackAt!;
+            requestsAtAck = call.requestsAtAck!;
             abortAck = call.result;
             // A session-key Stop names the run it ended in its ack.
             abortRunId =
@@ -822,12 +856,18 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             stopByRunId = (call.params as { runId?: string } | undefined)?.runId !== undefined;
           } else {
             abortRunId = workRunId;
-            abortAck = await operator.request("chat.abort", { sessionKey: key, runId: workRunId });
-            ackAt = Date.now();
+            abortAck = await operator
+              .request("chat.abort", { sessionKey: key, runId: workRunId })
+              .then((ack) => {
+                ackAt = Date.now();
+                requestsAtAck = requests.length;
+                return ack;
+              });
             mark("abort ack");
           }
+        } else {
+          requestsAtAck = requests.length;
         }
-        const requestsAtAck = requests.length;
         const midRun = await readHistory(operator, key);
         await ui?.shot(`${name}-2-${isStop ? "stopped" : "steered"}`);
         const finished = await waitRun(workRunId);
@@ -872,12 +912,12 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             return folder;
           }
           if (placement === "profile") {
-            // A cancelled correction writes nothing, so its workspace need not change.
+            // A cancelled or stopped correction writes nothing, so its workspace need not change.
             await settlement.wait(
               operator!,
               key,
               signal,
-              scenario === "cancel" ? undefined : baseManifestRef,
+              scenario === "cancel" || isStop ? undefined : baseManifestRef,
             );
           }
           const described = (await describe()).session;
@@ -891,8 +931,28 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           }
           return run === workRunId ? "work" : run === runStarts[1] ? "follow-up" : "other";
         };
-        const route =
-          placement === "local" ? "local" : steering!.inferenceStarts() > 0 ? "gateway" : "worker";
+        // The route each run actually took, the follow-up included: whether the worker ran it, and
+        // whether each of its model requests went through the Gateway.
+        const routes = (isStop ? [workRunId, runStarts[1]] : [workRunId]).map((runId, index) => {
+          const { epochs, gatewayInference } = steering!.run(runId ?? "");
+          const modelRequests = requestRunStarts.filter((started) =>
+            index === 0 ? started <= 1 : started === index + 1,
+          ).length;
+          return {
+            run: index === 0 ? "work" : "follow-up",
+            route:
+              epochs.length === 0
+                ? "local"
+                : gatewayInference === 0
+                  ? "worker"
+                  : gatewayInference === modelRequests
+                    ? "gateway"
+                    : "mixed",
+            epochs: epochs.length,
+            gatewayInference,
+            modelRequests,
+          };
+        });
         process.stderr.write(
           `[worker-steer:${inference}:${scenario}:${placement}] ${JSON.stringify({
             finished: (finished as { status?: string }).status,
@@ -928,7 +988,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             abortTargeted: isStop ? abortRunId === workRunId : undefined,
             stopByRunId,
             workerReceipts: steering?.receiptStates(),
-            route,
+            routes,
             requester: (requesterFinished as { status?: string } | undefined)?.status,
             sendResult: sendResult
               ? {
@@ -946,8 +1006,22 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             uiNonceBubbles,
           })}\n`,
         );
-        // The route this turn actually took, from the worker's own connection, not its label.
-        expect(route, "selected inference route").toBe(placement === "local" ? "local" : inference);
+        // The route each run actually took, from the worker's own connection, not its label: each
+        // run made model requests, and only Gateway inference asked the Gateway for them.
+        expect(
+          routes.map(({ run, route, modelRequests }) => ({
+            run,
+            route,
+            requested: modelRequests > 0,
+          })),
+          "selected inference route per run",
+        ).toEqual(
+          routes.map(({ run }) => ({
+            run,
+            route: placement === "local" ? "local" : inference,
+            requested: true,
+          })),
+        );
         expect(requests.length, "model requests reached the provider").toBeGreaterThan(0);
         expect(
           requests
