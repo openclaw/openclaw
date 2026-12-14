@@ -295,9 +295,11 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         outdated = true;
       };
       let worker;
+      let failed = false;
       try {
         worker = (await sessions.describe({ key }, { client: connection.client, refresh })).session;
       } catch (error) {
+        failed = true;
         if (current() && isRetryableGatewayReadError(error, "sessions.describe")) {
           void sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt++), signal).then(
             enqueue,
@@ -314,7 +316,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         attempt = 0;
         lookup.row = worker?.key === key && !worker.archived ? worker : null;
         lookup.refresh = (pendingOnly) => {
-          if (!pendingOnly || !lookup.row) {
+          if (!pendingOnly || failed) {
             enqueue();
           }
         };

@@ -669,26 +669,31 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  it("retains resolved workers across an unchanged sidebar refresh", async () => {
-    const { sidebar, list, worker, child, describeWorker } = await mountWorkerPage();
-    const rows = Array.from({ length: 200 }, (_, i) => ({
-      ...child,
-      key: child.key + i,
-      spawnedBy: worker.key + i,
-    }));
-    describeWorker.mockImplementation((key: string) => ({ session: { ...worker, key } }));
-    list.mockResolvedValue({ ...sessionsResult(rows), hasMore: false, nextOffset: null });
-    vi.useFakeTimers();
-    await sidebar.sessionData.loadMoreSidebarSessions();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(describeWorker).toHaveBeenCalledTimes(rows.length);
-    describeWorker.mockClear();
-    list.mockClear();
-    await sidebar.sessionData.refreshSidebarSessions();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(list.mock.calls.some(([q]) => q?.excludeSubagentKeys)).toBe(true);
-    expect(describeWorker).not.toHaveBeenCalled();
-  });
+  it.each(["active", "archived", "absent"])(
+    "retains resolved workers across an unchanged sidebar refresh (%s)",
+    async (status) => {
+      const { sidebar, list, worker, child, describeWorker } = await mountWorkerPage();
+      const rows = Array.from({ length: 200 }, (_, i) => ({
+        ...child,
+        key: child.key + i,
+        spawnedBy: worker.key + i,
+      }));
+      describeWorker.mockImplementation((key: string) => ({
+        session: status === "absent" ? null : { ...worker, key, archived: status === "archived" },
+      }));
+      list.mockResolvedValue({ ...sessionsResult(rows), hasMore: false, nextOffset: null });
+      vi.useFakeTimers();
+      await sidebar.sessionData.loadMoreSidebarSessions();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(describeWorker).toHaveBeenCalledTimes(rows.length);
+      describeWorker.mockClear();
+      list.mockClear();
+      await sidebar.sessionData.refreshSidebarSessions();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list.mock.calls.some(([q]) => q?.excludeSubagentKeys)).toBe(true);
+      expect(describeWorker).not.toHaveBeenCalled();
+    },
+  );
 
   it("paces a page of distinct missing worker parents", async () => {
     const hold = createDeferred();
