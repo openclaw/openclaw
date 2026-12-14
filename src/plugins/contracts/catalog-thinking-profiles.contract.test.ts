@@ -219,6 +219,11 @@ it("omits Mistral choices whose mapped wire effort is rejected", () => {
   };
   expect(resolve(custom, registry).levels).not.toContain("low");
   expect(resolve(custom, registry).levels).toContain("high");
+  const onlyRejected = {
+    ...custom,
+    compat: { supportedReasoningEfforts: ["low"], reasoningEffortMap: { low: "none" } },
+  };
+  expect(resolve(onlyRejected, registry)).toEqual({ levels: ["off"], defaultLevel: "off" });
 });
 
 it("sends a row without a default thinking level to its provider hook", () => {

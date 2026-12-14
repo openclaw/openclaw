@@ -143,11 +143,12 @@ export function resolveThinkingProfile(
     }
     if (accepted?.length) {
       const mapping = reasoningEffortMap ?? {};
-      return resolveEffortThinkingProfile(
-        [...accepted, ...Object.keys(mapping)].filter((level) =>
-          accepted.includes(mapping[level] ?? level),
-        ),
+      const levels = [...accepted, ...Object.keys(mapping)].filter((level) =>
+        accepted.includes(mapping[level] ?? level),
       );
+      return levels.length
+        ? resolveEffortThinkingProfile(levels)
+        : { levels: [{ id: "off" }], defaultLevel: "off" };
     }
     if (!reasoningEffortMap || ENABLED_THINKING_LEVELS.some((level) => reasoningEffortMap[level])) {
       return undefined;

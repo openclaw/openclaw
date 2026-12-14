@@ -199,7 +199,12 @@ function appendCatalogAdvancedThinkingLevels(
       }
     }
   }
-  for (const level of compat?.supportedReasoningEfforts ?? []) {
+  const accepted = compat?.supportedReasoningEfforts ?? [];
+  for (const level of accepted) {
+    const mapped = compat?.reasoningEffortMap?.[level]?.trim();
+    if (mapped && !accepted.includes(mapped)) {
+      continue;
+    }
     if (
       level === "ultra" ||
       ((level === "adaptive" || level === "xhigh" || level === "max") &&
