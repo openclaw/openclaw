@@ -167,6 +167,8 @@ flow:
               continuationSnapshot.messages.flatMap((message) => {
                 if (message.direction !== "outbound" || message.deleted || message.isError ||
                     message.accountId !== continueInbound.accountId ||
+                    (message.replyToId !== undefined && message.replyToId !== goalStartInbound.id &&
+                      message.replyToId !== continueInbound.id) ||
                     message.conversation.id !== continueInbound.conversation.id ||
                     message.conversation.kind !== continueInbound.conversation.kind ||
                     message.threadId !== continueInbound.threadId || !message.text.includes(config.doneMarker)) return [];
@@ -269,10 +271,7 @@ flow:
             else:
               - set: doneMarker
                 value:
-                  expr: >-
-                    retainedMarkers.find(({ message, firstDoneAt }) => firstDoneAt >= completionAt &&
-                      (message.replyToId === undefined || message.replyToId === goalStartInbound.id ||
-                        message.replyToId === continueInbound.id))
+                  expr: retainedMarkers.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
         - set: artifactDeadline
           value:
             expr: Math.min(deadlineMarker.firstDoneAt, completionAt)

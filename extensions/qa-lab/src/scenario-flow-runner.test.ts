@@ -627,8 +627,9 @@ describe("scenario-flow-runner", () => {
       receipt: { at: 1020, runId: "completing-run", kind: "nested" },
     },
     {
-      name: "direct continue completion despite a different completed goal",
+      name: "direct continue completion despite an unrelated goal and DONE",
       observedGoal: { id: "goal-2", status: "complete", completedAt: 1005 },
+      deliveries: [{ at: 1005, text: goalDone, replyToId: "another-message" }],
       receipt: { at: 1020, runId: "continue-run" },
       continueStartedAt: 1000,
     },
