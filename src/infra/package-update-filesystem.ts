@@ -199,7 +199,7 @@ async function renamePackageRootWithWindowsRetries(
   const parents = [...new Set([path.dirname(source), path.dirname(destination)])].map(
     (directory) => ({ directory, identity: fsSync.lstatSync(directory, { bigint: true }) }),
   );
-  let renameFailure: unknown;
+  let renameFailure: Error | undefined;
   let attempts = 0;
   try {
     await retryAsync(
@@ -222,8 +222,8 @@ async function renamePackageRootWithWindowsRetries(
         try {
           await fs.rename(source, destination);
         } catch (error) {
-          renameFailure = error;
-          throw error;
+          renameFailure = error instanceof Error ? error : new Error(String(error));
+          throw renameFailure;
         }
       },
       {
