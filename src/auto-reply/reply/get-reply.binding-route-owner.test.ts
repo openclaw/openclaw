@@ -498,6 +498,7 @@ it("stops staging when a derived session input is cancelled", async () => {
     CommandAuthorized: true,
     media: [{ path: file, contentType: "text/plain" }],
   });
+  const before = await fs.readdir(state.statePath("media"));
   const reason = new Error("cancelled while staging");
   const resolve = mediaReference.resolveInboundMediaReference;
   let cancelled = false;
@@ -513,4 +514,5 @@ it("stops staging when a derived session input is cancelled", async () => {
   expect(ctx.media?.[0]?.path).toBe(file);
   expect(runEmbeddedAgent).not.toHaveBeenCalled();
   expect(outcome).toBe(reason);
+  expect(await fs.readdir(state.statePath("media"))).toEqual(before);
 });

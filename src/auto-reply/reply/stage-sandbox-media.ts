@@ -207,6 +207,15 @@ async function stageSandboxMediaIntoWorkspace(
     return EMPTY_STAGE_RESULT;
   }
 
+  const staged = new Map<number, string>();
+  await using _ = {
+    async [Symbol.asyncDispose]() {
+      if (hostInputRoot && staged.size === 0) {
+        // Nonrecursive removal preserves any copy completed before cancellation.
+        await fs.rmdir(hostInputRoot).catch(() => {});
+      }
+    },
+  };
   if (!sandbox) {
     assertCurrent();
     await fs.mkdir(effectiveWorkspaceDir, { recursive: true });
@@ -219,7 +228,6 @@ async function stageSandboxMediaIntoWorkspace(
     : [];
 
   const usedNames = new Set<string>();
-  const staged = new Map<number, string>();
   const unavailable = new Map<number, string>();
   const stagedUrls = new Map<number, string>();
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
@@ -423,10 +431,6 @@ async function stageSandboxMediaIntoWorkspace(
     }
   }
 
-  if (hostInputRoot && staged.size === 0) {
-    // A skipped source can leave an empty private root even with expiry disabled.
-    await fs.rmdir(hostInputRoot).catch(() => {});
-  }
   assertCurrent();
   if (
     !ctx.MediaRemoteHost &&

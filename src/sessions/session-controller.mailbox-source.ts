@@ -144,6 +144,9 @@ export function beginSessionControllerSourceInjection(
   });
   let started = false;
   let finished = false;
+  // Retries supply a target up front. Channel steering binds it on acceptance,
+  // before source retirement can clear the steer-now control.
+  let receivingTurn = options.target?.[replyMessageInjectionTargetOwner].ownerSettlement;
   const finish = (consumed: boolean) => {
     if (finished || input.injection !== pending) {
       return;
@@ -166,10 +169,8 @@ export function beginSessionControllerSourceInjection(
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
-    // Retried followups have a receiving turn even without a steer-now control.
-    const target = options.target ?? input.steerNow?.target;
-    if (consumed && target) {
-      input.consumingTurnSettlement = target[replyMessageInjectionTargetOwner].ownerSettlement;
+    if (consumed) {
+      input.consumingTurnSettlement = receivingTurn;
     }
     pending.settle(consumed);
     if (
@@ -242,6 +243,7 @@ export function beginSessionControllerSourceInjection(
       if (accepted) {
         settleSessionControllerSourceInjectionOrder(input, true);
         pending.accepted = true;
+        receivingTurn ??= steerNow?.target[replyMessageInjectionTargetOwner].ownerSettlement;
         input.steerNow = steerNow ?? input.steerNow;
         notifySessionControllerInputSteering(input);
       }
