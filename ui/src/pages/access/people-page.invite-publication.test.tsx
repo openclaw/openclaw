@@ -185,6 +185,40 @@ async function createPendingInvite(container: HTMLElement) {
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
 }
 
+it.each(["form closed", "list invalidated"])(
+  "does not replay an unconfirmed invitation after %s during lookup",
+  async (reason) => {
+    const { container, request, update, emit } = await mountPage([linked({ invites: [] })]);
+    const original = request.getMockImplementation()!;
+    const lookup = Promise.withResolvers<{ status: string }>();
+    const actions: unknown[] = [];
+    request.mockImplementation(async (method, params) => {
+      if (method !== "openclawId.authority") {
+        return original(method, params);
+      }
+      actions.push(params?.action);
+      if (params?.action === "register_invite") {
+        throw new Error("Registration response lost");
+      }
+      return lookup.promise;
+    });
+    await createPendingInvite(container);
+    button(container, "Retry")!.click();
+    await vi.waitFor(() => expect(actions).toHaveLength(2));
+    if (reason === "form closed") {
+      update({ member: "other" });
+      expect(button(container, "Retry")).toBeUndefined();
+      update({});
+    } else {
+      emit();
+    }
+    request.mockClear();
+    lookup.resolve({ status: "missing" });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith("openclawId.status", {}));
+    expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
+  },
+);
+
 it("keeps invitation guidance through another decision and a failed owner check, not owner loss", async () => {
   const status = linked();
   const { container, request, emit } = await mountPage([status]);

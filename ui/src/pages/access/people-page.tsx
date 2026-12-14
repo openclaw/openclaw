@@ -1,4 +1,4 @@
-import { createSignal, latest, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import {
   fingerprint,
   type IrohEndpointKey,
@@ -11,6 +11,7 @@ import { roleText } from "./access-text.ts";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
+  type CreatedInvite,
   decideInvite,
   matchesInviteTarget,
   removeMember,
@@ -270,6 +271,19 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     !latest(busy);
 
   const request = () => (props.params?.member ? undefined : props.params?.request);
+  const inviteForm = createMemo((previous: object | undefined) =>
+    latest(ownerDevice) && !props.params?.member && !request() ? (previous ?? {}) : undefined,
+  );
+  const inviteCurrent = (invite: CreatedInvite) => {
+    const current = latest(state);
+    const { connected, canAdmin, gatewayUrl } = latest(connection);
+    if (!current || !matchesInviteTarget(invite, current.link, gatewayUrl)) {
+      return false;
+    }
+    return connected && canAdmin && latest(ownerDevice)?.verified && current.isCurrent()
+      ? true
+      : undefined;
+  };
   const pendingMembers = () =>
     (latest(state)?.link.invites ?? []).filter(
       (invite) =>
@@ -355,7 +369,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       </Show>
                     </div>
                   </Show>
-                  <Show when={latest(ownerDevice) && !props.params?.member && !request()}>
+                  <Show when={inviteForm()}>
                     <InviteForm
                       sandboxSetup={canManage() ? sandboxSetup : undefined}
                       redact={host.redact}
@@ -369,18 +383,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       onReset={() =>
                         setError((failure) => (failure?.target === "invite" ? null : failure))
                       }
-                      isCurrent={(invite) => {
-                        const { connected, canAdmin, gatewayUrl } = latest(connection);
-                        if (!matchesInviteTarget(invite, current().link, gatewayUrl)) {
-                          return false;
-                        }
-                        return connected &&
-                          canAdmin &&
-                          latest(ownerDevice)?.verified &&
-                          current().isCurrent()
-                          ? true
-                          : undefined;
-                      }}
+                      isCurrent={inviteCurrent}
                       onCreate={(email, role: MemberRole, confirmedAdmin, existingProfileId) =>
                         run("invite", (link, gateway, gatewayUrl) =>
                           createInvite(
@@ -394,14 +397,20 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                           ),
                         )
                       }
-                      onRetry={(invite) =>
-                        run(
+                      onRetry={(invite) => {
+                        const form = latest(inviteForm);
+                        const isCurrent = current().isCurrent;
+                        const canReplay = () =>
+                          isCurrent() &&
+                          latest(inviteForm) === form &&
+                          inviteCurrent(invite) === true;
+                        return run(
                           "invite",
                           (link, gateway, gatewayUrl) =>
-                            retryInvitePublication(gateway, link, gatewayUrl, invite),
+                            retryInvitePublication(gateway, link, gatewayUrl, invite, canReplay),
                           { retryInvite: invite.publication },
-                        )
-                      }
+                        );
+                      }}
                     />
                   </Show>
                   <Show when={!props.params?.member}>
