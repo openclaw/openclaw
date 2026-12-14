@@ -594,15 +594,15 @@ export function buildInboundUserContext(
       : undefined;
   if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
     const historyLines = boundedHistory.flatMap((entry, index) => {
-      const mediaTypes = [
-        ...new Set(
-          entry.media?.flatMap((media) => {
-            const contentType = normalizePromptMetadataString(media.contentType);
-            return contentType ? [contentType] : [];
-          }) ?? [],
-        ),
-      ];
       const formatLine = (body: string, captionInQuote?: boolean) => {
+        const mediaTypes = [
+          ...new Set(
+            entry.media?.flatMap((media) => {
+              const contentType = normalizePromptMetadataString(media.contentType);
+              return contentType ? [contentType] : [];
+            }) ?? [],
+          ),
+        ];
         const line = formatChatWindowMessage(
           {
             message_id: entry.messageId,
