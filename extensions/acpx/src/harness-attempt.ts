@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   AcpPermissionHandler,
   AcpRuntimeOptions,
@@ -1139,6 +1140,10 @@ export async function runAcpHarnessAttempt(params: {
     }
     const previousIndex = entries.findIndex((entry) => entry.id === previousEntry?.id);
     const requestAnchor = admission?.entryId ?? findLastInput() ?? input.runId;
+    // The context above can predate this turn's user message.
+    const admittedInput = entries.some((entry) => entry.id === admission?.entryId)
+      ? undefined
+      : recorder?.getPersistedMessage?.();
     const bootstrapAppended =
       systemPromptAppend !== undefined &&
       !lastRequestId &&
@@ -2202,23 +2207,28 @@ export async function runAcpHarnessAttempt(params: {
           ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
           stopHookActive: false,
           lastAssistantMessage: text,
-          messages: [...messages, ...toolMessages, assistant],
+          messages: [
+            ...messages,
+            ...(admittedInput ? [admittedInput] : []),
+            ...toolMessages,
+            assistant,
+          ],
         },
         ctx: hookContext,
         hookRunner: finalizeHookRunner,
       });
       assertActive();
-      // A call that may write is the host's own only if the host's record has a run for it.
-      const hostRuns = [...(toolFacts?.executedToolNames ?? [])];
+      // A call that may write is the host's own only if the host ran that tool with those arguments.
+      const hostRuns = [...(toolFacts?.executedToolCalls ?? [])];
       const ranOutsideHost = [...toolKinds].some(([id, kind]) => {
         if (ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "")) {
           return false;
         }
-        const name =
-          (kind ?? "other") === "other" && typeof id === "string"
-            ? toolCalls.openclawToolName(id)
+        const call =
+          ((kind ?? "other") === "other" || kind === "execute") && typeof id === "string"
+            ? toolCalls.openclawToolCall(id)
             : undefined;
-        const run = name ? hostRuns.indexOf(name) : -1;
+        const run = call ? hostRuns.findIndex((ran) => isDeepStrictEqual(ran, call)) : -1;
         if (run >= 0) {
           hostRuns.splice(run, 1);
         }
@@ -2285,7 +2295,7 @@ export async function runAcpHarnessAttempt(params: {
   const {
     toolCallCount = 0,
     hadPotentialSideEffects: _,
-    executedToolNames: _names,
+    executedToolCalls: _calls,
     ...deliveredFacts
   } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];

@@ -5712,8 +5712,49 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
   });
 
+  it.each([
+    { branch: "misses", entries: [] },
+    {
+      branch: "already holds",
+      entries: [{ type: "message", id: "user-entry-1" }],
+    },
+  ])(
+    "gives the first verdict the admitted user message once when the context $branch it",
+    async ({ entries }) => {
+      const admitted: AgentMessage = {
+        role: "user",
+        content: [
+          { type: "text", text: "Describe this picture." },
+          { type: "image", data: "aGk=", mimeType: "image/png" },
+        ],
+        timestamp: 2,
+      };
+      const history = entries.length ? [...snapshotMessages, admitted] : snapshotMessages;
+      sessionMock.openModelContext.mockImplementation(async () => ({
+        getBranch: () => entries.map((entry) => ({ ...entry, message: admitted })),
+        buildSessionContext: () => ({ messages: history }),
+      }));
+      const recorder = Object.assign(makeRecorder(), { getPersistedMessage: () => admitted });
+      replyStream("Draft answer.");
+      const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+      await runAttempt(makeInput({ userTurnTranscriptRecorder: recorder }));
+
+      expect(beforeFinalize).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messages: [...snapshotMessages, admitted, expect.objectContaining({ role: "assistant" })],
+        }),
+        expect.anything(),
+      );
+    },
+  );
+
   function toolThenReply(
-    tool: { kind?: "edit" | "execute" | "read" | "other"; title: string },
+    tool: {
+      kind?: "edit" | "execute" | "read" | "other";
+      title: string;
+      rawInput?: Record<string, unknown>;
+    },
     toolCallIds = ["call-1"],
     // acpx fills the title an update omits with "tool call".
     updateTitle = "tool call",
@@ -5747,12 +5788,25 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(result.assistantTexts).toEqual(["Done."]);
   });
 
+  const hostRan = (...executedToolCalls: Array<{ name: string; args: object }>) => ({
+    ...noEffects,
+    executedToolCalls,
+  });
+  const read = { action: "read" };
+  const envelope = {
+    kind: "execute" as const,
+    title: "call_mcp_tool",
+    rawInput: { ServerName: "openclaw", ToolName: "message", Arguments: read },
+  };
+  const eager = { kind: "other" as const, title: "openclaw_message", rawInput: read };
+
   it.each([
-    { kind: "read" as const, title: "File note.txt", executedToolNames: [] },
-    { kind: "other" as const, title: "openclaw_message", executedToolNames: ["message"] },
-  ])("still revises after a $kind tool call titled $title", async (tool) => {
+    { tool: { kind: "read" as const, title: "File note.txt" }, ran: [] },
+    { tool: eager, ran: [{ name: "message", args: read }] },
+    { tool: envelope, ran: [{ name: "message", args: read }] },
+  ])("still revises after a $tool.kind tool call titled $tool.title", async ({ tool, ran }) => {
     toolThenReply(tool);
-    toolsMock.close.mockResolvedValue({ ...noEffects, executedToolNames: tool.executedToolNames });
+    toolsMock.close.mockResolvedValue(hostRan(...ran));
     installFinalizeHook({ action: "revise", reason: "Revise." });
 
     const result = await runToolsTurn();
@@ -5761,23 +5815,36 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
   });
 
   it.each([
-    { reports: ["call-1"], executedToolNames: [] },
-    { reports: ["call-1"], executedToolNames: ["sessions_list"] },
-    { reports: ["call-1", "call-2"], executedToolNames: ["message"] },
-  ])(
-    "keeps the reply when the host ran $executedToolNames but ACP reports $reports",
-    async ({ reports, executedToolNames }) => {
-      const title = "openclaw_message";
-      toolThenReply({ kind: "other", title }, reports, title);
-      toolsMock.close.mockResolvedValue({ ...noEffects, executedToolNames });
-      installFinalizeHook({ action: "revise", reason: "Revise." });
-
-      const result = await runToolsTurn();
-
-      expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
-      expect(result.assistantTexts).toEqual(["Done."]);
+    { case: "nothing", tool: eager, reports: ["call-1"], ran: [] },
+    {
+      case: "another tool",
+      tool: eager,
+      reports: ["call-1"],
+      ran: [{ name: "sessions_list", args: read }],
     },
-  );
+    {
+      case: "one of two reports",
+      tool: eager,
+      reports: ["call-1", "call-2"],
+      ran: [{ name: "message", args: read }],
+    },
+    {
+      case: "the same tool with other arguments",
+      tool: { ...eager, rawInput: { action: "send", message: "hi" } },
+      reports: ["call-1"],
+      ran: [{ name: "message", args: read }],
+    },
+    { case: "nothing for an execute envelope", tool: envelope, reports: ["call-1"], ran: [] },
+  ])("keeps the reply when the host ran $case", async ({ tool, reports, ran }) => {
+    toolThenReply(tool, reports, tool.title);
+    toolsMock.close.mockResolvedValue(hostRan(...ran));
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Done."]);
+  });
 
   it("does not ask the hook to review the failed-tool notice", async () => {
     failedToolStream();

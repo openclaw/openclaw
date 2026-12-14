@@ -348,7 +348,7 @@ session-keyed or run-keyed map, because a run can contain several attempts.
 - The first presentation in hook priority order wins.
 - A revision decision discards the candidate's presentation. An explicit `finalize`
   that follows a revision can carry only its own presentation.
-- Only natural final answers in the embedded runner support this. It does not apply
+- Only natural final answers in the embedded runner and on ACP (ACPX) turns support this. It does not apply
   to empty, silent, failed, canceled, or incomplete turns, explicit tool or approval
   output, the native Codex relay, Copilot, or settled-tool finalization.
 - The flag does not say whether the destination renders cards.

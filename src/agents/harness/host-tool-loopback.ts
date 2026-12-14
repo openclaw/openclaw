@@ -96,8 +96,8 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     successfulCronAdds: number;
     /** A tool call that was not blocked and is not proven replay-safe. */
     hadPotentialSideEffects?: true;
-    /** One name per tool call the host handled and did not block. */
-    executedToolNames?: string[];
+    /** Each tool call the host handled and did not block. */
+    executedToolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
     sourceReplyDelivered?: true;
     didDeliverSourceReplyViaMessageTool?: true;
   };
@@ -428,7 +428,7 @@ export async function openHarnessToolLoopback(params: {
           toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.(),
         });
         if (call.outcome !== "blocked") {
-          (facts.executedToolNames ??= []).push(toolName);
+          (facts.executedToolCalls ??= []).push({ name: toolName, args });
           if (!isReplaySafeToolCall(toolName, args)) {
             facts.hadPotentialSideEffects = true;
           }
