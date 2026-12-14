@@ -81,7 +81,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
 
   const dryRun = Boolean(opts.dryRun);
   const previewPlan =
-    dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun() : undefined;
+    dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun(runtime) : undefined;
   let skipped: IncompatibleOpenClawDatabase[] = [];
   if (scope === "config+creds+sessions") {
     const { preflightOpenClawDatabaseSchemas } =

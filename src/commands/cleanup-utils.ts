@@ -60,6 +60,7 @@ type MoveToTrashResult = { removed: AgentDeleteRemovedPath } | { failed: AgentDe
 type CleanupResolvedPaths = {
   stateDir: string;
   configPath: string;
+  configInputPaths?: readonly string[];
   oauthDir: string;
   configInsideState: boolean;
   oauthInsideState: boolean;
@@ -487,8 +488,10 @@ async function resolveSelectedStateEntries(
     | Awaited<ReturnType<typeof collectCleanupPathDependencies>>
     | undefined;
   if (config && cleanup.configInsideState && requiresConfigForRetry) {
-    const dependencies = await collectCleanupPathDependencies([cleanup.configPath]);
-    const protectedLookup = dependencies.entries.some(
+    const dependencies = await collectCleanupPathDependencies([
+      ...new Set([cleanup.configPath, ...(cleanup.configInputPaths ?? [])]),
+    ]);
+    const protectedLookup = dependencies.inputs[0]!.entries.some(
       (entry) =>
         entry.requested !== cleanup.configPath &&
         isPathInside(entry.requested, cleanup.configPath) &&
@@ -604,6 +607,12 @@ async function assertSelectedCleanupEntriesCurrent(
   for (const entry of selected.removalEntries) {
     await assertSelectedCleanupEntryCurrent(entry);
   }
+  for (const input of selected.retainedConfigDependencies?.inputs.slice(1) ?? []) {
+    const entry = input.entries.find((candidate) => candidate.requested === input.requested);
+    if (entry?.stat) {
+      await assertSelectedCleanupEntryCurrent(entry);
+    }
+  }
 }
 
 async function removeSelectedStateEntries(
@@ -615,11 +624,11 @@ async function removeSelectedStateEntries(
 ): Promise<void> {
   if (selected.retainedConfigDependencies) {
     if (!dryRun && selected.config) {
-      await assertSelectedCleanupEntryCurrent(selected.config);
+      await assertSelectedCleanupEntriesCurrent(selected);
       assertCurrent();
     }
     runtime.error(
-      terminalText`${dryRun ? "[dry-run] " : ""}Retained config ${shortenHomeInString(cleanup.configPath)} because it is needed to identify custom workspaces on retry. Other safe cleanup continues. Move the custom workspaces outside the state directory and update the configuration, or intentionally select --workspace to remove them.`,
+      terminalText`${dryRun ? "[dry-run] " : ""}Retained config ${shortenHomeInString(cleanup.configPath)} because it is needed to identify custom workspaces. Other safe cleanup continues. On retry, explicitly supply the same OPENCLAW_CONFIG_PATH; removed environment files may no longer select it. Move the custom workspaces outside the state directory and update the configuration, or intentionally select --workspace to remove them.`,
     );
   } else if (selected.config) {
     if (dryRun) {

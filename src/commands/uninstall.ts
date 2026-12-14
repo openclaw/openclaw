@@ -140,7 +140,7 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
   let cleanupPlan;
   if (removesLocalData && serviceSafe) {
     cleanupPlan = await attemptCleanup("Failed to prepare local data cleanup", () =>
-      dryRun ? resolveCleanupPlanForDryRun() : resolveCleanupPlanForRemoval(runtime),
+      dryRun ? resolveCleanupPlanForDryRun(runtime) : resolveCleanupPlanForRemoval(runtime),
     );
     if (!cleanupPlan) {
       failed = true;

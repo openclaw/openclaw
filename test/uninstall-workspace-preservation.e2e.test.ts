@@ -82,6 +82,7 @@ it.for([
   "custom",
   "settings",
   "oauth",
+  "include-oauth",
   "config-alias",
   "config-alias-oauth",
   "workspace-alias",
@@ -114,7 +115,7 @@ it.for([
     const settings = path.dirname(fixture.config);
     let config = layout === "custom" ? path.join(custom, "openclaw.json") : fixture.config;
     let credentials: string | undefined;
-    if (layout === "oauth") {
+    if (layout === "oauth" || layout === "include-oauth") {
       credentials = path.join(settings, "credentials");
       await fs.mkdir(credentials);
       config = path.join(credentials, "openclaw.json");
@@ -146,14 +147,20 @@ it.for([
     if (config !== fixture.config) {
       await fs.unlink(fixture.config);
     }
-    await fs.writeFile(
-      config,
-      JSON.stringify({
-        agents: { ownership: "explicit", entries: { main: { workspace: custom } } },
-      }),
-    );
+    const configData = {
+      agents: { ownership: "explicit", entries: { main: { workspace: custom } } },
+    };
+    const includes: string[] = [];
+    if (layout === "include-oauth") {
+      const included = path.join(path.dirname(config), "agents.json5");
+      await fs.writeFile(included, JSON.stringify(configData));
+      await fs.writeFile(config, JSON.stringify({ $include: "agents.json5" }));
+      includes.push(included);
+    } else {
+      await fs.writeFile(config, JSON.stringify(configData));
+    }
     fixture.env.OPENCLAW_CONFIG_PATH = config;
-    const files = [...fixture.files, note];
+    const files = [...fixture.files, note, ...includes];
     const before = await contents(files);
     const configBytes = await fs.readFile(config);
     const configPhysical = await fs.realpath(config);
@@ -161,6 +168,7 @@ it.for([
       const result = fixture.execute(...args);
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout + result.stderr).toContain("Retained config");
+      expect(result.stdout + result.stderr).toContain("the same OPENCLAW_CONFIG_PATH");
       expect(result.stdout + result.stderr).toContain("Move the custom workspaces outside");
     };
     for (let pass = 0; pass < 2; pass += 1) {

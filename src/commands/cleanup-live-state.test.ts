@@ -18,6 +18,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
+import { isFileLoggingSuppressed, withoutFileLogging } from "../logging/state.js";
 import { createNonExitingRuntime, defaultRuntime } from "../runtime.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -25,6 +26,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { resolveCleanupPlanForDryRun } from "./cleanup-plan.js";
 import * as cleanupUtils from "./cleanup-utils.js";
 
 const gatewayService = vi.hoisted(() => ({
@@ -149,6 +151,71 @@ function quietRuntime(runtime = createNonExitingRuntime()) {
   vi.spyOn(runtime, "error").mockImplementation(() => {});
   return runtime;
 }
+
+it.for(["missing", "legacy", "parse", "include", "valid-include"] as const)(
+  "keeps read-only cleanup preview parity for %s configuration",
+  async (kind) => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    const workspace = state.statePath("projects", "team");
+    const included = path.join(path.dirname(state.configPath), "agents.json5");
+    const configData = { agents: { defaults: { workspace } } };
+    if (kind === "missing") {
+      await fs.unlink(state.configPath);
+    } else if (kind === "legacy") {
+      await fs.writeFile(
+        state.configPath,
+        JSON.stringify({ agents: { defaults: { workspace }, list: [{ id: "main" }] } }),
+      );
+    } else if (kind === "parse") {
+      await fs.writeFile(state.configPath, "{");
+    } else {
+      await fs.writeFile(state.configPath, JSON.stringify({ $include: "agents.json5" }));
+      if (kind === "valid-include") {
+        await fs.writeFile(included, JSON.stringify(configData));
+      }
+    }
+    const before = kind === "missing" ? undefined : await fs.readFile(state.configPath);
+    const configApi = await import("../config/config.js");
+    const expected = cleanupUtils.buildCleanupPlan({
+      cfg: await withoutFileLogging(() => configApi.readSourceConfigBestEffort()),
+      stateDir: state.stateDir,
+      configPath: state.configPath,
+      oauthDir: state.statePath("credentials"),
+    });
+    const readSnapshot = configApi.readConfigFileSnapshot;
+    const read = vi.spyOn(configApi, "readConfigFileSnapshot").mockImplementation((options) => {
+      expect(isFileLoggingSuppressed()).toBe(true);
+      return readSnapshot(options);
+    });
+    const observe = vi.spyOn(await import("../config/io.observe.js"), "observeConfigSnapshot");
+    const activate = vi.spyOn(await import("../plugins/loader.js"), "loadOpenClawPlugins");
+    const runtime = quietRuntime();
+
+    const plan = await resolveCleanupPlanForDryRun(runtime);
+
+    expect(plan.workspaceDirs).toEqual(expected.workspaceDirs);
+    expect(read).toHaveBeenCalledExactlyOnceWith({ observe: false, pluginValidation: "core-only" });
+    expect(observe).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    if (kind === "missing") {
+      await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await fs.readFile(state.configPath)).toEqual(before);
+    }
+    if (kind === "valid-include") {
+      expect(plan.configInputPaths).toContain(included);
+      expect(await fs.readFile(included, "utf8")).toBe(JSON.stringify(configData));
+    }
+    if (kind === "parse" || kind === "include") {
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringMatching(/CONFIG_(SOURCE_INVALID|READ_FAILED)/),
+      );
+    }
+  },
+);
 
 function runCleanup(
   uninstall: boolean,
