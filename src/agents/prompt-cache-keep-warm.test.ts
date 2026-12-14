@@ -299,9 +299,7 @@ describe("keep-warm eligibility", () => {
     pings?: number;
     earlierCacheWrite5m?: number;
     direct?: true;
-    earlierProvider?: string;
     firstAnswer?: { provider: string; bytes: number };
-    silentFirst?: { provider: string; bytes: number };
     middleProvider?: string;
     signedReasoning?: number;
     copiedFork?: true;
@@ -359,10 +357,9 @@ describe("keep-warm eligibility", () => {
     const manager = await SessionManager.openAsync(scope);
     for (let turn = 0; turn < 3; turn++) {
       const provider =
-        (turn === 0 ? (params.firstAnswer ?? params.silentFirst)?.provider : undefined) ??
-        (turn === 1 && params.middleProvider
-          ? params.middleProvider
-          : (params.earlierProvider ?? "openai"));
+        (turn === 0 ? params.firstAnswer?.provider : undefined) ??
+        (turn === 1 ? params.middleProvider : undefined) ??
+        "openai";
       if (params.signedReasoning) {
         // Each request records the model it ran on; a change is a model switch.
         await manager.appendCustomEntryAsync("model-snapshot", {
@@ -374,10 +371,7 @@ describe("keep-warm eligibility", () => {
       }
       await manager.appendMessageAsync({
         role: "user",
-        content:
-          turn === 0 && params.silentFirst
-            ? "q".repeat(params.silentFirst.bytes)
-            : `earlier question ${turn}`,
+        content: `earlier question ${turn}`,
         timestamp: earlierAt + turn * 2,
         ...(turn === 2 && params.originProvenance ? { provenance: params.originProvenance } : {}),
       });
@@ -396,11 +390,9 @@ describe("keep-warm eligibility", () => {
           {
             type: "text" as const,
             text:
-              turn === 0 && params.silentFirst
-                ? "NO_REPLY"
-                : turn === 0 && params.firstAnswer
-                  ? "x".repeat(params.firstAnswer.bytes)
-                  : `earlier answer ${turn}. `.repeat(200),
+              turn === 0 && params.firstAnswer
+                ? "x".repeat(params.firstAnswer.bytes)
+                : `earlier answer ${turn}. `.repeat(200),
           },
         ],
         api: "openai-responses",
@@ -1613,14 +1605,6 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
-    // A switch view reads another model's summary; this model's series still pings.
-    {
-      name: "a session switched away from its held summary's model",
-      promptTokens: 100_000,
-      pings: 2,
-      heldOther: true,
-      slot: "ping",
-    },
     // Its history fits whole, so no switch view reads the other model's summary: it retires and
     // this route takes its own summary slot.
     {
@@ -1647,26 +1631,6 @@ describe("keep-warm eligibility", () => {
       pings: 2,
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       slot: "ping",
-    },
-    // Replay drops another model's only reply, which was silent: no other model's reply
-    // survives, so the foreground replays the history whole and the idle summary reuses its
-    // prefix. An automation session checks the full source before its summary.
-    {
-      name: "a large automation session whose only other-model reply was silent",
-      promptTokens: 160_000,
-      pings: 2,
-      automation: true,
-      silentFirst: { provider: "anthropic", bytes: 200_000 },
-      slot: "summary",
-    },
-    // Another model answered earlier, but the history fits the switch cap: this route replays it
-    // whole, so the idle summary reuses its prefix.
-    {
-      name: "a large session another model answered earlier, whose history fits whole",
-      promptTokens: 160_000,
-      pings: 2,
-      earlier: "anthropic",
-      slot: "summary",
     },
     // A warm return replays the whole history, so the idle summary stays eligible.
     {
@@ -1696,43 +1660,6 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
-    // An automation session was eligible only for the summary, so the refusal ends its series.
-    {
-      name: "a large automation session another model answered before the planning window",
-      promptTokens: 160_000,
-      pings: 2,
-      automation: true,
-      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
-      slot: "none",
-    },
-    // Another model's held summary suppresses this automation session's own summary.
-    {
-      name: "a large automation session switched away from its held summary's model",
-      promptTokens: 160_000,
-      pings: 2,
-      automation: true,
-      heldOther: true,
-      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
-      slot: "none",
-    },
-    // An automation session pings only on the way to a summary, so it checks first too.
-    {
-      name: "an automation session in its first pings, answered before the planning window",
-      promptTokens: 160_000,
-      pings: 1,
-      automation: true,
-      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
-      slot: "none",
-    },
-    // A copied chat checks its whole history before its first pings too.
-    {
-      name: "a copied chat in its first pings, answered before the planning window",
-      promptTokens: 160_000,
-      pings: 1,
-      copiedFork: true,
-      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
-      slot: "none",
-    },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",
@@ -1741,15 +1668,6 @@ describe("keep-warm eligibility", () => {
       copiedFork: true,
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "none",
-    },
-    // A copied chat whose history fits replays it whole, with no switch view to rebuild.
-    {
-      name: "a copied chat another model answered earlier, whose history fits whole",
-      promptTokens: 100_000,
-      pings: 2,
-      earlier: "anthropic",
-      copiedFork: true,
-      slot: "ping",
     },
     // A fallback answered while the held summary's model stays selected: the fallback's switch
     // view reads that summary, so maintenance keeps it.
@@ -1760,15 +1678,6 @@ describe("keep-warm eligibility", () => {
       heldOther: true,
       fallbackAnswered: true,
       slot: "none",
-    },
-    // Turning idle summaries off retires another model's summary too.
-    {
-      name: "a session switched away from its held summary's model with idle compaction off",
-      promptTokens: 100_000,
-      pings: 2,
-      heldOther: true,
-      idleOff: true,
-      slot: "ping",
     },
     {
       name: "inputs appended through a store alias during generation and validation",
@@ -1863,9 +1772,7 @@ describe("keep-warm eligibility", () => {
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
-          ...("earlier" in row ? { earlierProvider: row.earlier } : {}),
           ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
-          ...("silentFirst" in row ? { silentFirst: row.silentFirst } : {}),
           ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
           ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),

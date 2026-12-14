@@ -278,7 +278,7 @@ const RENDERED_MESSAGE_OVERHEAD_BYTES = 128;
  * model prompt, when it has one), tool-call names and arguments and tool-result text.
  * Signatures, usage and routing metadata do not spend the cap.
  */
-export function handoffMessageBytes(message: AgentMessage): number {
+function handoffMessageBytes(message: AgentMessage): number {
   const summary = Reflect.get(message, "summary");
   const content = Reflect.get(projectRecordedModelPrompt(message), "content");
   const parts = Array.isArray(content)
