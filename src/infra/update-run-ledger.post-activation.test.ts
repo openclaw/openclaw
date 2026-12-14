@@ -76,7 +76,6 @@ it("retains post-completion advice from a closed tick scope without reopening th
     await tick.drain();
     closed.resolve();
     await job;
-    // The watcher owns the advisory job; stopping it joins that work.
     await watcher.stop();
     expect(getUpdateRun(run.runId, options)?.steps).toContainEqual(
       expect.objectContaining({ step: "plugins", detail: "Closed tick plugin receipt." }),

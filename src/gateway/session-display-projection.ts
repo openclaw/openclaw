@@ -46,7 +46,6 @@ function extractUserText(message: Record<string, unknown>): string | undefined {
   return typeof message.text === "string" ? message.text : undefined;
 }
 
-/** Projects text after model-context selection, or applies ordinary display visibility. */
 export function projectSessionDisplayMessage(
   message: unknown,
   options: SessionDisplayProjectionOptions = {},
@@ -107,7 +106,6 @@ export function buildSessionPreviewItems(
   view: "display" | "model-context" = "display",
 ): SessionPreviewItem[] {
   const items: SessionPreviewItem[] = [];
-  // Rejected rows do not consume the limit; older text cannot affect a full preview.
   for (let index = messages.length - 1; index >= 0 && items.length < maxItems; index -= 1) {
     const projected = projectSessionDisplayMessage(messages[index], { maxChars, view });
     if (!projected) {

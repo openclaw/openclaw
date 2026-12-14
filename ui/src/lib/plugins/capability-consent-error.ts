@@ -1,5 +1,3 @@
-// Kept out of the boot-path plugin barrel: only the lazily loaded plugins page
-// and consent controller need these, so startup never pays for them.
 import {
   readCapabilityConsentErrorDetails,
   type CapabilityConsentErrorDetails,

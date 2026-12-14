@@ -52,17 +52,13 @@ import type { SessionTranscriptProjectionReceipt } from "./session-transcript-pr
 const MAX_SNAPSHOTS = 128;
 const MAX_BYTES = 8 * 1024 * 1024;
 
-// Transcript producers replace changed rows and envelopes. Memoize array items
-// (rows or exact-context events), not their immutable payload descendants.
 const transcriptSizes = new WeakMap<object, number>();
 
 export function ensureReplicaSubscription(): void {
   if (pool.unsubscribe) {
     return;
   }
-  // Lifecycle cleanup also clears listeners; subscribe only when this owner resumes.
   pool.unsubscribe = sessionChanges.subscribeFacts((change) => {
-    // Receipt installation reorders the LRU map, so visit the original cells once.
     const cellsBeforePublication = [
       ...("all" in change
         ? pool.cells.values()
@@ -86,7 +82,6 @@ export function ensureReplicaSubscription(): void {
         !pool.cells.has(sessionActorReplicaTargetKey(target)) &&
         isSessionEntryPublicationSourceCurrent(created.source)
       ) {
-        // Creation already owns the complete entry; its first reader need not fetch it again.
         retainSessionActorEntryFacts(
           target.database,
           [
@@ -111,15 +106,12 @@ export function ensureReplicaSubscription(): void {
       ) {
         continue;
       }
-      // A command's partial publication precedes its full receipt. Its native
-      // token rejects superseded postimages without cancelling that receipt.
       const prepared = publishedKey === sessionKey ? created : undefined;
       const unchangedMarker =
         !prepared &&
         !("all" in change) &&
         !change.factsInvalidated &&
         (!change.facts || change.facts.kind === "unchanged");
-      // Board writes use unchanged-entry markers, so they revoke row projection coverage.
       const unchangedEntry =
         unchangedMarker && cell.entry ? { ...cell.entry, projection: undefined } : undefined;
       const previousTranscript = cell.transcript;
@@ -164,12 +156,9 @@ export function ensureReplicaSubscription(): void {
         change.facts?.kind === "participants" &&
         previousTranscript
       ) {
-        // Keep payloads private until a fresh actor snapshot confirms their transcript version.
         retainTranscript(cell, previousTranscript);
       }
       if (unchangedEntry) {
-        // Transcript/metadata markers do not revoke an installed entry receipt.
-        // Its original scoped token still rejects any unaccounted storage write.
         retainEntry(cell, unchangedEntry);
       }
       if (
@@ -213,7 +202,6 @@ export function ensureReplicaSubscription(): void {
             previousProjection
               ? { hasBoard: previousProjection.hasBoard }
               : undefined);
-          // Metadata receipts retain side-table facts when their writer did not change sharing.
           const sharingUnchanged = readPreparedSessionSharingChange(change) === "unchanged";
           retainEntry(cell, {
             target: cell.target,
@@ -227,8 +215,6 @@ export function ensureReplicaSubscription(): void {
           });
         }
       }
-      // Keep a bounded empty slot through pending publication so its complete
-      // entry receipt can install without retaining a reader handle.
       if (!change.factsInvalidated && !unchangedMarker) {
         forgetUnused(cell);
       }
@@ -256,8 +242,6 @@ function retainSnapshot(
   }
   const previousTranscript = cell.transcript;
   discard(cell);
-  // Worker-decoded facts are plain data. Protect borrowed reads without inspecting
-  // their shape again; unchanged frozen subtrees retain their identity.
   freezeTrustedJsonSnapshot(state.target);
   state.entry = shareSessionActorEntryFields(state.entry);
   freezeTrustedJsonSnapshot(state.entry);
@@ -293,7 +277,6 @@ function retainTranscript(cell: ReplicaCell, transcript: SessionActorTranscriptR
   touch(cell);
 }
 
-/** The caller already borrowed this immutable postimage under its live actor authority. */
 export function readSessionActorTranscriptReplica(
   state: SessionActorHotState,
 ): SessionActorTranscriptReplica | undefined {
@@ -335,7 +318,6 @@ function touch(cell: ReplicaCell): void {
       forgetUnused(candidate);
       continue;
     }
-    // Live handles retain empty cells; only resident payloads consume the cache budget.
     if (pool.snapshots <= MAX_SNAPSHOTS && (pool.bytes <= MAX_BYTES || pool.snapshots === 1)) {
       break;
     }
@@ -344,7 +326,6 @@ function touch(cell: ReplicaCell): void {
       candidate.transcript &&
       (candidate.snapshot || candidate.entry)
     ) {
-      // Drop reloadable history before the entry reference that keeps append receipts compact.
       pool.bytes -= candidate.transcriptBytes;
       candidate.bytes -= candidate.transcriptBytes;
       candidate.transcript = undefined;
@@ -396,7 +377,6 @@ function readCurrentEntryCell(target: FileTarget, admitted?: DatabasePathIdentit
   return token ? { cell, state, incarnation: cell.generation } : undefined;
 }
 
-/** Borrow frozen entry facts; callers copy changed fields and retain their own live authority. */
 export function readSessionActorEntryFacts(
   target: FileTarget,
   snapshotFields: SessionActorEntryFacts["snapshots"] = "full",
@@ -451,7 +431,6 @@ function readCurrentEntryCellForPath(
   return undefined;
 }
 
-/** Only the complete actor postimage covers pending-input absence for its current window. */
 export function readSessionActorEmptyPendingInputHistory(
   admitted: DatabasePathIdentity,
   sessionKey: string,
@@ -467,7 +446,6 @@ export function readSessionActorEmptyPendingInputHistory(
     : undefined;
 }
 
-/** Borrow current physical facts; the admitted reader retains disclosure authority. */
 export function readSessionActorTranscriptStateFromReplica(params: {
   path: string;
   sessionKey: string;
@@ -477,7 +455,6 @@ export function readSessionActorTranscriptStateFromReplica(params: {
   return snapshot?.entry?.sessionId === params.sessionId ? snapshot : undefined;
 }
 
-/** Complete transcript bodies share the actor's receipt token and bounded residency. */
 export function readSessionActorCompleteTranscriptFromReplica(params: {
   path: string;
   sessionKey: string;
@@ -494,7 +471,6 @@ export function readSessionActorCompleteTranscriptFromReplica(params: {
     : undefined;
 }
 
-/** Recorded transcript facts survive actor release; delivery authority stays with the caller. */
 export function readSessionActorTranscriptAnchorsFromReplica(
   params: { path: string; sessionKey: string; sessionId: string; agentId: string },
   selection: SessionTranscriptAnchorSelection,
@@ -512,7 +488,6 @@ export function readSessionActorTranscriptAnchorsFromReplica(
     : undefined;
 }
 
-/** Reuse complete actor facts before requesting the same row from the history worker. */
 export function readSessionActorRowFacts(params: {
   path: string;
   sessionKey: string;
@@ -533,7 +508,6 @@ export function readSessionActorRowFacts(params: {
     return undefined;
   }
   const transcript = current?.cell.snapshot?.transcript.projection;
-  // Raw active counts include pre-reset messages; only complete, unreset actors can answer here.
   const transcriptHasMessages =
     transcript && !transcript.cold && transcript.latestSeq === null
       ? false
@@ -545,13 +519,11 @@ export function readSessionActorRowFacts(params: {
           transcript.state.indexedSeq === transcript.latestSeq
         ? transcript.state.activeMessageCount > 0
         : undefined;
-  // The row owns its mutable shell; nested facts already belong to the frozen replica.
   return {
     sessionKey: params.sessionKey,
     entry: attachSessionEntrySnapshots({ ...state.entry }, {}, "list"),
     hasBoard: projection.hasBoard,
     transcriptHasMessages,
-    // An empty actor transcript settles its row facts; history needs the page's exact read.
     ...(transcriptHasMessages === false
       ? { transcriptPreview: null, transcriptTerminalModel: null, fallbackTitle: null }
       : {}),
@@ -560,7 +532,6 @@ export function readSessionActorRowFacts(params: {
   };
 }
 
-/** A single cold entry batch and actor commands publish into the same bounded MAIN owner. */
 export function retainSessionActorEntryFacts(
   database: FileTarget["database"],
   entries: readonly {
@@ -594,7 +565,6 @@ export function retainSessionActorEntryFacts(
   }
 }
 
-/** Handles retain their own authority; complete physical postimages survive handle release. */
 export function createSessionActorReplica(params: {
   lifetime: SessionActorLifetime;
   target: FileTarget;
@@ -637,8 +607,6 @@ export function createSessionActorReplica(params: {
     retainSnapshot(owned, state, expectedGeneration);
     return owned.snapshot !== undefined;
   };
-  // The writer FIFO orders production operations; cache installation needs only
-  // the current scoped token, not a second reservation/settlement protocol.
   const begin = () => {
     params.lifetime.assertCurrent();
     if (closed) {
@@ -648,7 +616,6 @@ export function createSessionActorReplica(params: {
   };
 
   return {
-    /** Borrow the immutable revision only after validating its current physical generation. */
     read(this: void): SessionActorHotState | undefined {
       params.lifetime.assertReadable();
       if (closed || !owned.snapshot) {
@@ -656,8 +623,6 @@ export function createSessionActorReplica(params: {
       }
       const token = scopedWriteToken(target, owned.snapshot.dependencySessionIds);
       if (token === undefined) {
-        // An unrelated unsettled writer can temporarily fence disclosure without
-        // discarding this session's still-valid postimage.
         return undefined;
       }
       if (!accepts(owned.snapshot, owned.generation, token)) {
@@ -668,7 +633,6 @@ export function createSessionActorReplica(params: {
       touch(owned);
       return owned.snapshot;
     },
-    // Entry receipts belong to the physical database, not one worker connection.
     readEntry: () => (!closed ? readCurrentEntryCell(target)?.state : undefined),
     beginRead() {
       const expectedGeneration = begin();
@@ -681,7 +645,6 @@ export function createSessionActorReplica(params: {
       const previousGeneration = owned.generation;
       const expectedGeneration = begin();
       return {
-        // Compression only: the worker must confirm this exact revision before using it.
         preimage: previousGeneration === expectedGeneration ? reference : undefined,
         settle<Value>(outcome: SessionActorOutcome<Value>): boolean {
           if (outcome.kind === "rolled-back") {
@@ -698,8 +661,6 @@ export function createSessionActorReplica(params: {
           if (outcome.kind === "stale-version") {
             return install(outcome.postimage, expectedGeneration);
           }
-          // The command owner has already validated the committed receipt.
-          // Closing revokes this handle's disclosure, not accepted commit custody.
           const installed = install(outcome.receipt.postimage, expectedGeneration);
           if (installed) {
             retainTranscript(

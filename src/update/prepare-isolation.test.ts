@@ -41,7 +41,6 @@ it("isolates release dependencies from the serving checkout's custom virtual sto
     await fs.readFile(new URL("../../pnpm-lock.yaml", import.meta.url), "utf8"),
   );
   expect(environment).not.toBeNull();
-  // The pinned binary still resolves its own config dependency from the lock's environment.
   await fs.writeFile(
     path.join(target.source, "pnpm-lock.yaml"),
     `---\n${environment}\n---\nlockfileVersion: '9.0'\nimporters: {}\n`,

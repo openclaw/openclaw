@@ -37,7 +37,6 @@ export function resolveOpenAICallbackHost(env: NodeJS.ProcessEnv = process.env):
   return host;
 }
 
-/** Maps a token result to credentials; sign-in and refresh failures keep their own shapes. */
 export function resolveOpenAICredentials(
   result: Awaited<ReturnType<typeof refreshOpenAIAccessToken>>,
 ): OAuthCredentials {
@@ -85,10 +84,7 @@ export function resolveOpenAICredentials(
 
 export async function loginOpenAICodex(options: {
   onAuth: (info: { url: string; instructions?: string }) => Promise<void> | void;
-  // Manual entry races the browser callback from the start; either can complete the login.
   onManualCodeInput: (signal: AbortSignal) => Promise<string>;
-  // A browser refusal keeps the callback listening and a busy port leaves only manual entry;
-  // `reason` reports either while the manual entry prompt stays open.
   onProgress?: (message: string, reason?: ProviderAuthFailureReason) => void;
   originator?: string;
   signal?: AbortSignal;
@@ -100,7 +96,6 @@ export async function loginOpenAICodex(options: {
   const redirectUri = `http://${callbackHost === "::1" ? "[::1]" : callbackHost}:1455/auth/callback`;
   const { verifier, challenge } = await generatePKCE();
   const state = generateOAuthState();
-  // Codex authorize parameters: its consent page rejects requests without them.
   const url = new URL("https://auth.openai.com/oauth/authorize");
   for (const [key, value] of Object.entries({
     response_type: "code",
@@ -138,7 +133,6 @@ export async function loginOpenAICodex(options: {
       }),
     });
   } catch (error) {
-    // An unavailable callback port still permits manual entry; retired owners do not.
     options.assertCurrent?.();
     throwIfOAuthLoginAborted(options.signal);
     portBusy = extractErrorCode(error) === "EADDRINUSE";
@@ -156,7 +150,6 @@ export async function loginOpenAICodex(options: {
       ),
     );
     throwIfOAuthLoginAborted(options.signal);
-    // onRefusal keeps the listener open after a refusal, so it settles with a code.
     const redirect = waitForOAuthRedirect({
       server,
       paste: options.onManualCodeInput,
@@ -164,7 +157,6 @@ export async function loginOpenAICodex(options: {
       ...(options.signal ? { signal: options.signal } : {}),
     });
     if (portBusy) {
-      // Said once the manual entry prompt is open, so setup apps show it beside that field.
       options.onProgress?.(
         new ProviderAuthFailure("callback_port_busy").message,
         "callback_port_busy",
@@ -180,7 +172,6 @@ export async function loginOpenAICodex(options: {
       assertCurrent: options.assertCurrent,
     });
     if (result.type !== "success") {
-      // A retired owner's refused request reports the retirement, not a network failure.
       options.assertCurrent?.();
     }
     return resolveOpenAICredentials(result);

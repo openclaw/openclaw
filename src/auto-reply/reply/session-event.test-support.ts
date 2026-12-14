@@ -70,7 +70,6 @@ export function runEventFixture(
   run: (state: OpenClawTestState) => Promise<void>,
 ) {
   const work = withOpenClawTestState({ label, env: { OPENCLAW_TEST_FAST: "0" } }, run);
-  // Cancellation must settle the state owner even when the test body times out.
   onTestFinished(async () => {
     await Promise.allSettled([work]);
   });
@@ -90,7 +89,6 @@ export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
   });
 }
 
-/** Admits an event turn and opens its real managed tool host; only the model is synthetic. */
 export async function openEventToolHost(
   params: RunEmbeddedAgentParams,
   label: string,

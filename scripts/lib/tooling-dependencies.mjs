@@ -47,8 +47,6 @@ function qualifiedPackage(manifest, root, specifier, consumer, owner = root) {
   const name = packageName(specifier);
   const required = declaredVersion(manifest, name);
   const modules = realpathSync(join(root, "node_modules"));
-  // A workspace link would execute another checkout's source. Only installed
-  // third-party packages can fill missing dependencies in this checkout.
   const directory = contained(modules, join(owner, "node_modules", name));
   const installed = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
   if (!required || installed.name !== name || installed.version !== required) {
@@ -59,7 +57,6 @@ function qualifiedPackage(manifest, root, specifier, consumer, owner = root) {
   return directory;
 }
 
-// Keep repository identity aligned with scripts/pr's tooling-root bootstrap.
 function repository(url, root) {
   if (/^(?:\.?\.?\/|\/)/.test(url)) {
     return realpathSync(resolve(root, url));
@@ -75,7 +72,6 @@ function repository(url, root) {
 }
 
 export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {}) {
-  // A configured pnpm modules directory keeps the shim's existing link contract.
   if (
     statSync(join(checkout, "node_modules"), { throwIfNoEntry: false })?.isDirectory() ||
     resolveConfiguredModulesDir(checkout)
@@ -84,7 +80,6 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
   }
   let root = checkout;
   try {
-    // Hook-local Git context must not redirect probes for another checkout.
     const gitEnv = { ...process.env };
     for (const key of [
       "GIT_DIR",
@@ -174,7 +169,6 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         if (base.status !== 0 || sourceLock.status !== 0 || sourceLock.stdout !== lock) {
           throw new Error("Changed lockfile requires an independently installed checkout.");
         }
-        // Never reconcile a donor that another launch may still be using.
         const replacement = mkdtempSync(join(dirname(canonical), "shared-pr-tooling-"));
         const created = git(
           canonical,
@@ -225,7 +219,6 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     tsxImport = pathToFileURL(contained(directory, require.resolve("tsx/esm"))).href;
   }
   console.error(`[${consumer}] resolving missing packages from scripts/pr tooling root ${root}`);
-  // A node_modules link would change scripts/pr's wrapper selection in this checkout.
   return { execArgv: ["--import", hook.href], ...(tsxImport ? { tsxImport } : {}) };
 }
 
@@ -262,7 +255,6 @@ if (root) {
         return nextResolve(specifier, context);
       }
       const owner = sourceOwner(context);
-      // Dependency-owned imports retain their own private versions and failures.
       if (!owner) {
         return nextResolve(specifier, context);
       }
@@ -286,16 +278,12 @@ if (root) {
           throw new Error("Tooling package escapes its installed dependency owner.");
         }
       }
-      // A workspace package owns its pins and its donor resolution context.
-      // Its pnpm links may land in the root store, never in foreign source.
       const donor =
         owner.directory === checkout
           ? root
           : contained(root, join(root, relative(checkout, owner.directory)));
       const directory = qualifiedPackage(owner.manifest, root, specifier, consumer, donor);
       const donorParent = join(donor, "package.json");
-      // CJS nextResolve retains its original parent. Resolve exports from the
-      // qualified donor before passing its absolute entry through the hook chain.
       const request = context.conditions.includes("require")
         ? createRequire(donorParent).resolve(specifier)
         : specifier;

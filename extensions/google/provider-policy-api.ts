@@ -23,7 +23,6 @@ export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {
   const modelId = context.modelId?.replace(/^google\//, "");
-  // Authored endpoints (proxies, Vertex) and non-chat operations keep today's single route.
   if (
     context.provider !== "google" ||
     !modelId ||
@@ -44,8 +43,6 @@ export function resolveModelRoutes(
       authRequirement,
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
-  // The plan is served only by Interactions; an API key keeps an authored API (for example
-  // GenerateContent for cachedContent).
   const plan = route("subscription");
   const apiKey = route(
     "api-key",

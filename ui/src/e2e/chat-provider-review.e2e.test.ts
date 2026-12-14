@@ -154,7 +154,6 @@ suite.define(() => {
     await exactButton(page, "Review findings").click();
     const dialog = page.locator(".chat-provider-review-dialog");
     await dialog.getByText(row.providerReview.explanation, { exact: true }).waitFor();
-    // The pause disables the composer, so /reset and /clear cannot be typed.
     expect(await composer.isDisabled()).toBe(true);
     await exactButton(dialog, "Reset chat").click();
     const reset = await gateway.waitForRequest("sessions.reset");

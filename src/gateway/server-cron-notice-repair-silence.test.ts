@@ -49,7 +49,6 @@ it("lets the agent stay silent after a posted automation notice", async () => {
   });
   const { runPreparedCliAgent } = await import("../agents/cli-runner.js");
   const execution = await import("../agents/cli-runner/execute.runtime.js");
-  // The agent has nothing to add: the user already has the notice.
   using output = vi
     .spyOn(execution, "executePreparedCliRun")
     .mockResolvedValue({ text: "NO_REPLY", rawText: "NO_REPLY" });
@@ -89,7 +88,6 @@ it("lets the agent stay silent after a posted automation notice", async () => {
     const settled = await receipt.settled;
     expect(settled.error).toBeUndefined();
     expect(settled.status).toBe("completed");
-    // One model call: silence is accepted, not retried into a filler reply.
     expect(output).toHaveBeenCalledTimes(1);
   } finally {
     handoff.mockRestore();
@@ -105,7 +103,6 @@ it("lets the agent stay silent after a posted automation notice", async () => {
     sessionId: generation?.sessionId ?? SESSION_ID,
     ...(generation ? { storePath: generation.storePath } : {}),
   });
-  // Chat shows the posted notice and nothing else.
   const shown = projectChatDisplayMessages(entries.map((entry) => entry.message));
   expect(
     shown.map((message) => [

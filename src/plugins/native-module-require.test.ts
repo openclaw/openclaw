@@ -157,7 +157,6 @@ it("declines an in-flight ESM require race for source-transform fallback", () =>
 });
 
 it("keeps native paths, file URLs, and source SDK aliases on the process module graph", async () => {
-  // tsx's CommonJS hook accepts file URLs and masks Node's native contract.
   await expectProbe(
     (
       ownerUrl,
@@ -202,9 +201,7 @@ console.log("native contracts passed");
   );
 });
 
-// Exercise Node's ESM hooks even when the parent suite runs under Bun.
 it("retains terminal ESM failures across eviction and alias changes until a new path loads", async () => {
-  // tsx changes named-import linking, so this contract needs an unhooked Node process.
   await expectProbe(
     (
       ownerUrl,

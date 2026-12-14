@@ -102,17 +102,10 @@ function assertQueuedCompactionPreparationActive(
   params: CompactEmbeddedAgentSessionParams,
   host: QueuedCompactionHostOptions,
 ): void {
-  // Preparation runs outside the execution queue. Revalidate after each await
-  // so a cancelled or replaced owner cannot continue expensive setup.
   params.abortSignal?.throwIfAborted();
   host.assertActive?.();
 }
 
-/**
- * Compacts a session with lane queueing (session lane + global lane).
- * Use this from outside a lane context. If already inside a lane, use
- * `compactEmbeddedAgentSessionDirect` to avoid deadlocks.
- */
 export async function compactQueuedEmbeddedAgentSession(
   input: CompactEmbeddedAgentSessionParams,
   options: QueuedCompactionHostOptions,
@@ -152,8 +145,6 @@ export async function compactQueuedEmbeddedAgentSession(
         ...params,
         missingSessionKey: "resolve-existing",
       }));
-    // Turns and Stop select a session by the caller's store scope; the runtime target is only
-    // the storage address. Admitting under the address made a second controller entry Stop missed.
     const controllerStorePath = params.sessionTarget?.storePath ?? runtimeTarget.storePath;
     if (
       params.trigger === "manual" &&
@@ -181,8 +172,6 @@ export async function compactQueuedEmbeddedAgentSession(
         },
         async (operation, operationSignal, onSettled) => {
           host.replyOperation = operation;
-          // A committed compaction cannot be stopped, so a later Stop never reports it as stopped.
-          // A borrowed chat turn stays stoppable for the rest of its reply.
           host.onTranscriptCommitted = () => {
             if (!sourceOperation) {
               operation?.freezeAbort();
@@ -201,7 +190,6 @@ export async function compactQueuedEmbeddedAgentSession(
           if (releaseForeground) {
             onSettled(releaseForeground);
           }
-          // Resolve the storage address first, then freeze its owner before runtime/plugin awaits.
           const entry =
             host.preparedSession?.entry ??
             (await readSessionEntryReadOnlyInWorker(
@@ -236,7 +224,6 @@ export async function compactQueuedEmbeddedAgentSession(
           };
           let activeParams = resolvedParams;
           if (resolvedParams.trigger === "manual") {
-            // The native compactor borrows this turn and must not overlap its attached writer.
             const attachment = operation
               ? getSessionControllerEntryForOperation(operation).attachment
               : undefined;
@@ -320,9 +307,6 @@ async function compactEmbeddedAgentSessionImpl(
       selectedHarnessRuntime: resolveSessionPinnedHarnessId(inputParams.sessionEntry),
     };
     const runtimeSelection = resolveCompactionRuntimeSelection(requestedSelection);
-    // Native control operations reuse the backend's existing authenticated session.
-    // Run them before generic model preparation so subscription-only CLI sessions do
-    // not incorrectly require an OpenClaw model API credential.
     const nativeCliResult = await compactNativeCliSession({
       runtime: runtimeSelection.selectedHarnessRuntime,
       replyOperation: host.replyOperation,
@@ -338,8 +322,6 @@ async function compactEmbeddedAgentSessionImpl(
       return nativeCliResult;
     }
     assertQueuedCompactionPreparationActive(inputParams, host);
-    // Compaction admits new work even when an engine restores a predecessor context.
-    // Keep caller authority, but select metadata from the committed inventory.
     const lease = await runOutsidePluginRuntimeGenerationScope(() =>
       acquireAgentRunPreparedModelRuntime(
         {
@@ -371,7 +353,6 @@ async function compactEmbeddedAgentSessionImpl(
       ),
     );
     owner.adoptLease(lease);
-    // Admission can replace config and agent storage while preserving the requested workspace.
     const admittedParams = {
       ...inputParams,
       ...(placementSandbox ? { sandbox: placementSandbox } : {}),
@@ -397,8 +378,6 @@ async function compactEmbeddedAgentSessionImpl(
       if (lockedHarnessRuntime === "auto") {
         return lockedCompactionRuntimeFailure();
       }
-      // A concrete model lock does not pin the observed or requested runtime. Only
-      // durable native ownership can forbid a prepared transport's host fallback.
       const {
         runtimePolicySessionKey,
         runtimePolicyAgentId,
@@ -421,7 +400,6 @@ async function compactEmbeddedAgentSessionImpl(
       const lockedNativeHarness = Boolean(
         lockedHarnessRuntime && lockedHarnessRuntime !== "openclaw",
       );
-      // Ensure the policy-selected harness plugin so selection can pick implicit codex.
       await ensureSelectedAgentHarnessPlugin({
         config: params.config,
         provider: ceProvider,
@@ -446,8 +424,6 @@ async function compactEmbeddedAgentSessionImpl(
       });
       assertQueuedCompactionPreparationActive(params, host);
       const { model: ceRuntimeModel, authStorage, modelRegistry } = modelResolution;
-      // Stock compaction prepares auth inside its fallback owner. Checking the primary
-      // here would reject a cooled profile before that owner can select a healthy model.
       const preparedAuth =
         contextEngine.info.ownsCompaction || selectedNativeHarnessCompaction
           ? await prepareCompactionHarnessAuth({
@@ -523,8 +499,6 @@ async function compactEmbeddedAgentSessionImpl(
               runtimeAuthPlan,
             }
           : {
-              // The executing owner resolves the full attempt set; forwarding one
-              // generated plan would collapse cross-route and direct fallback.
               authProfileId: resolvedCompactionTarget.authProfileId,
               authProfileIdSource: resolvedCompactionTarget.authProfileId
                 ? params.authProfileIdSource

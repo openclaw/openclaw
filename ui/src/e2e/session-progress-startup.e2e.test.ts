@@ -251,8 +251,6 @@ suite.define(() => {
       await composer.fill(draft);
       const textarea = await composer.elementHandle();
       expect(textarea).not.toBeNull();
-      // Initial history owns progress admission. A live message can independently
-      // refresh that history while the first progress response is still pending.
       await gateway.deferNext("chat.history");
       const before = (await gateway.getRequests("chat.history")).length;
       await gateway.emitGatewayEvent("session.message", {

@@ -1,4 +1,3 @@
-// OpenRouter OAuth support exchanges PKCE browser login codes for API keys.
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
@@ -122,9 +121,6 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
       const authorizeUrl = buildAuthorizationUrl(OPENROUTER_OAUTH_REDIRECT_URI);
       ctx.runtime.log(`\nOpen this URL in your LOCAL browser:\n\n${authorizeUrl}\n`);
       const linkShown = createDeferred();
-      // The listener binds before the link opens; the paste step opens once it has. onProgress
-      // keeps the listener open after a refusal. OpenRouter nests the state inside
-      // callback_url, so it is the expected state.
       const callback = waitForLocalOAuthCallback({
         expectedState: state,
         timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
@@ -136,7 +132,6 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         paste: async (signal) => {
           await linkShown.promise;
-          // A running spinner would draw over the prompt.
           progress.stop("Sign-in link ready");
           return await ctx.prompter.text({
             message: "Paste the OpenRouter redirect URL",
@@ -158,7 +153,6 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
       linkShown.resolve();
       return (await callback).code;
     })();
-    // The link step ended the first progress line before the paste prompt opened.
     progress.stop();
     progress = ctx.prompter.progress("Exchanging OpenRouter OAuth code...");
     ctx.signal?.throwIfAborted();
@@ -182,7 +176,6 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
           : AbortSignal.timeout(OPENROUTER_OAUTH_FETCH_TIMEOUT_MS),
       },
       beforeRequest: () => ctx.assertCurrent?.(),
-      // The endpoint is fixed; preserve operator-configured proxy routing.
       mode: "trusted_env_proxy",
       auditContext: "openrouter.oauth",
     });

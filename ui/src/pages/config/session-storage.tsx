@@ -89,7 +89,6 @@ export function SessionStorageSettings(props: SettingsProps) {
   const [ageDraft, setAgeDraft] = createSignal<string | null>(null);
   const [runOutcome, setRunOutcome] = createSignal<string | null>(null);
   const [submitting, setSubmitting] = createOptimistic(false);
-  // Admission and retirement are synchronous; Solid owns the visible submission state.
   let runOperation: AbortController | null = null;
   let followingRun = false;
   const maintenancePoll = useVisiblePoll(2_000, () => {
@@ -237,7 +236,6 @@ export function SessionStorageSettings(props: SettingsProps) {
           showToast({ severity: "error", message });
         }
       } else {
-        // A missing reply doesn't say whether maintenance started. Re-read status, not Run now.
         const hint = t("configView.sessionStorage.refreshAfterError");
         showToast({
           severity: "error",

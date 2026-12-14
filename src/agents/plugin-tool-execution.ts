@@ -24,7 +24,6 @@ export type PluginToolExecutionCapabilities = Pick<
   "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
-/** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
 export function preparePluginToolExecutionCapabilities(params: {
   sandbox?: SandboxContext | null;
   skillsSnapshot?: SkillSnapshot;
@@ -63,7 +62,6 @@ export function preparePluginToolExecutionCapabilities(params: {
       ) {
         continue;
       }
-      // Prompt preparation remaps filePath; selection retains the canonical source identity.
       const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
       if (source?.fileHost === "workspace") {
         continue;

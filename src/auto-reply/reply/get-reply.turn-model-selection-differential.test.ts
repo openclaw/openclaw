@@ -38,6 +38,7 @@ async function observeReplySelection(
   fixture: Omit<turn.TurnModelDifferentialFixture, "expected">,
   sessionKey: string,
   options?: Parameters<typeof getReplyFromConfig>[1],
+  profilePreparation: "prepared" | "deferred" = "prepared",
 ): Promise<turn.TurnModelSelectionVerdict> {
   const storePath = path.join(state.sessionsDir("main"), "sessions.json");
   expect(
@@ -93,11 +94,15 @@ async function observeReplySelection(
     vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0],
     `reply path did not prepare a run for ${fixture.name}`,
   );
-  expect(selected.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
-    providerId: selected.provider,
-    canonicalModelId: selected.model,
-    task: "chat",
-  });
+  if (profilePreparation === "deferred") {
+    expect(selected.preparedModelProfile).toBeUndefined();
+  } else {
+    expect(selected.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+      providerId: selected.provider,
+      canonicalModelId: selected.model,
+      task: "chat",
+    });
+  }
   return turn.turnModelVerdict(
     { provider: selected.provider, model: selected.model },
     fixture.locked ? "locked" : undefined,
@@ -178,8 +183,8 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-it("prepares the final reply candidate before requesting its thinking defaults", async () => {
-  const prepareProfile = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+it("prepares the provisional reply profile before requesting its thinking defaults", async () => {
+  const prepareProfile = vi.spyOn(profileSelection, "prepareProvisionalModelProfile");
   const resolveDirectives = expectDefined(
     mocks.resolveReplyDirectives.getMockImplementation(),
     "directive fixture",
@@ -187,9 +192,12 @@ it("prepares the final reply candidate before requesting its thinking defaults",
   mocks.resolveReplyDirectives.mockImplementation(async (...args) => {
     const directives = await resolveDirectives(...args);
     const resolveLevels = directives.result.resolveModelLevels;
-    directives.result.resolveModelLevels = async () => {
+    directives.result.resolveModelLevels = async (
+      preparedModelProfile: ReturnType<typeof profileSelection.prepareProvisionalModelProfile>,
+    ) => {
       expect(prepareProfile).toHaveBeenCalledOnce();
-      return resolveLevels();
+      expect(preparedModelProfile).toBe(prepareProfile.mock.results[0]?.value);
+      return resolveLevels(preparedModelProfile);
     };
     return directives;
   });
@@ -200,7 +208,8 @@ it("prepares the final reply candidate before requesting its thinking defaults",
 });
 
 it("keeps command-only replies outside profile preparation", async () => {
-  const prepareProfile = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+  const prepareProfile = vi.spyOn(profileSelection, "prepareProvisionalModelProfile");
+  const prepareCandidate = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
   vi.mocked(runPreparedReplyMock).mockClear();
   mocks.initSessionState.mockResolvedValue(
     replyFixtures.createGetReplySessionState({
@@ -222,6 +231,7 @@ it("keeps command-only replies outside profile preparation", async () => {
     markCompleteReplyConfig({ agents: { defaults: { workspace: state.workspaceDir } } }),
   );
   expect(prepareProfile).not.toHaveBeenCalled();
+  expect(prepareCandidate).not.toHaveBeenCalled();
   expect(runPreparedReplyMock).not.toHaveBeenCalled();
 });
 
@@ -263,11 +273,16 @@ describe("event turn with its producing run's model", () => {
   const wake = {
     internalEventExecution: { producingRunModel, onStarted: () => {}, onTerminal: () => {} },
   };
-  const observe = (child: SessionEntry, options?: typeof wake) =>
+  const observe = (
+    child: SessionEntry,
+    options?: typeof wake,
+    profilePreparation: "prepared" | "deferred" = "prepared",
+  ) =>
     observeReplySelection(
       { name: "wake", ctx: {}, child, locked: child.modelSelectionLocked },
       "agent:main:wake",
       options,
+      profilePreparation,
     );
 
   it("runs on the producing run's model instead of the agent default", async () => {
@@ -289,6 +304,16 @@ describe("event turn with its producing run's model", () => {
 
   it("keeps a locked session off the producing run's model", async () => {
     const child = turn.createTurnModelEntry({ locked: true });
+    await expect(observe(child, wake, "deferred")).resolves.toMatchObject(
+      turn.TURN_MODEL_DEFAULT_REF,
+    );
+  });
+
+  it("prepares the profile for a plugin-owned locked session", async () => {
+    const child = {
+      ...turn.createTurnModelEntry({ locked: true }),
+      pluginOwnerId: "fixture-plugin",
+    };
     await expect(observe(child, wake)).resolves.toMatchObject(turn.TURN_MODEL_DEFAULT_REF);
   });
 });

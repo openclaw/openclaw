@@ -273,7 +273,6 @@ describe("Search settings", () => {
         page.gateway.publish(page.snapshot);
       }
       if (request === "test") {
-        // The new agent's route has nothing to test, so the test leaves with the old one.
         await waitForSolid(() =>
           change === "agent"
             ? expect(page.input("Search query")).toBeNull()
@@ -562,7 +561,6 @@ describe("Search settings", () => {
       expect(query.disabled).toBe(false);
       expect(page.calls("webSearch.test")[0]?.[1]).toMatchObject({ query: "Query A" });
       if (outcome === "success") {
-        // The result proves the route; its pages and answer stay out of Settings.
         page.expectText("SearXNG · 1 ms");
         page.expectNoText("Previous answer", "Docs");
         expect(page.element.querySelector("a[href], img")).toBeNull();
@@ -680,7 +678,6 @@ describe("Search settings", () => {
     flush();
     expect(page.calls("webSearch.test")).toHaveLength(1);
 
-    // WebKit can deliver the committing Enter just after compositionend with both flags cleared.
     editInput(query, "大阪", false);
     query.dispatchEvent(new CompositionEvent("compositionend", { data: "大阪", bubbles: true }));
     query.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

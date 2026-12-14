@@ -1,4 +1,3 @@
-/** Keeps native Codex workspace containment in every QA-owned runtime. */
 export function buildQaCodexAppServerArgs(
   params: {
     providerBaseUrl?: string;
@@ -12,8 +11,6 @@ export function buildQaCodexAppServerArgs(
   }
   const existingArgs = params.existingArgs?.trim();
   if (existingArgs && !providerBaseUrl) {
-    // Preserve live provider, feature, and transport flags. Native Codex
-    // applies repeated overrides in order, so QA containment remains final.
     return [
       existingArgs,
       "-c",

@@ -41,7 +41,6 @@ export function resolveMcpEventsConfig(value: unknown): McpEventsConfig {
   return { callbackOrigin: url.origin, maxPendingEvents };
 }
 
-/** DNS/public-address preflight is not a reachability claim or permission to expose the Gateway. */
 export async function preflightCallbackOrigin(origin: string, signal: AbortSignal): Promise<void> {
   const url = new URL(origin);
   await resolvePinnedHostnameWithPolicy(url.hostname, { signal });

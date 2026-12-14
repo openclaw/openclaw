@@ -22,7 +22,6 @@ it("resends a turn a context engine imported during mid-turn compaction without 
   await withInterruptedTurn(
     true,
     async (fixture) => {
-      // Mid-turn compact_only recovery retries by resending the admitted turn in place.
       const { attempt, target } = fixture;
       await using promptState = await createEmbeddedRunSessionPromptState({
         runParams: {
@@ -57,9 +56,6 @@ it("resends a turn a context engine imported during mid-turn compaction without 
           const live = session.messages;
           const userIndex = live.findIndex((message) => message.role === "user");
           const user = live[userIndex] as Extract<AgentMessage, { role: "user" }>;
-          // The engine's compaction imported the current turn as raw content, without host
-          // metadata. Assembly restores that metadata through the canonical replay read,
-          // which runs under the current turn's admission fence.
           const imported = {
             role: "user" as const,
             content: user.content,
@@ -127,7 +123,6 @@ it("resends a turn a context engine imported during mid-turn compaction without 
       interruptedTurn: false,
       toolProgress: true,
       admittedReceipt: true,
-      // A scheduled run's admitted row carries host provenance the engine copy lacks.
       provenance: { kind: "internal_system", sourceTool: "cron" },
     },
   );

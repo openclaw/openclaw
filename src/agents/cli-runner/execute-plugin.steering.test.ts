@@ -83,7 +83,6 @@ it("steers configured, session and explicit inputs through current authority int
       agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {} } },
       tools: { sandbox: { tools: { deny: ["exec"] } }, exec: { security: "full", ask: "off" } },
     };
-    // Storage consumes the runtime-prepared config, including in a fresh Bun worker.
     setRuntimeConfigSnapshot(config);
     const policyScope = { agentId: "main", sessionKey: policyKey };
     await upsertSessionEntryCore(policyScope, {
@@ -263,7 +262,6 @@ it("steers configured, session and explicit inputs through current authority int
       expect(followup).not.toHaveBeenCalled();
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
 
-      // A forwarded completion steered into the running turn keeps its own origin and context.
       const completion = recordInput(RUNTIME_EVENT_USER_PROMPT, {
         kind: "inter_session",
         sourceTool: "subagent_announce",
@@ -285,7 +283,13 @@ it("steers configured, session and explicit inputs through current authority int
       const queuedCompletion = await beginReplyMessageInjectionTarget(
         target,
         RUNTIME_EVENT_USER_PROMPT,
-        { userTurnTranscriptRecorder: completion, currentInboundContext: { text, fragments } },
+        {
+          userTurnTranscriptRecorder: completion,
+          currentInboundContext: {
+            text: "draft",
+            consumeForSubmission: () => ({ text, fragments }),
+          },
+        },
       );
       await expect(queuedCompletion.outcome).resolves.toMatchObject({ status: "accepted" });
       await completionObserved.promise;
@@ -300,14 +304,12 @@ it("steers configured, session and explicit inputs through current authority int
         "The fixture count is 42.",
       );
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
-      // Initial host turn, human steers, then the forwarded completion.
       expect(await readLines("received-origins.ndjson")).toEqual([
         true,
         ...routes.map(() => false),
         true,
       ]);
 
-      // A recorder failure before native acceptance rejects the input instead of losing it.
       const unresolvedRecorder = recordInput("unresolved input");
       vi.spyOn(unresolvedRecorder, "resolveMessage").mockRejectedValueOnce(new Error("preflight"));
       const unresolved = await beginReplyMessageInjectionTarget(target, "unresolved input", {
@@ -317,7 +319,6 @@ it("steers configured, session and explicit inputs through current authority int
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
       expect(unresolvedRecorder.hasPersisted()).toBe(false);
 
-      // Revoke stored policy after selection but before the ordered final worker read.
       const read = sessionReads.withSessionEntriesFromStoresInWorker;
       let revoked = false;
       vi.spyOn(sessionReads, "withSessionEntriesFromStoresInWorker").mockImplementation(
@@ -358,7 +359,6 @@ it("steers configured, session and explicit inputs through current authority int
       await expect(refused.acceptance).resolves.toBe(false);
       const refusal = await refused.outcome;
       expect(revoked, JSON.stringify(refusal)).toBe(true);
-      // Changed execution policy leaves unconsumed input eligible for a fresh followup.
       expect(refusal).toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
       vi.restoreAllMocks();
@@ -420,7 +420,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     const { context } = await createExecution({ config, timeoutMs: 30_000 });
     const { params } = context;
     const { sessionId } = params;
-    // Spawn admits the child with the requester's operator source and origin.
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "owner",
       scopes: ["operator.read", "operator.write"],
@@ -462,7 +461,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     context.workspaceDir = root;
     context.cwd = root;
     const observe = vi.spyOn(joinObservation, "captureReplyMessageJoinObservation");
-    // Same binding CLI preparation gives a direct child turn.
     using callerAuthority = captureCliRunToolAuthority(params, {
       agentId: "main",
       workspaceDir: root,
@@ -475,7 +473,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     );
     params.toolAuthorityFingerprint = fingerprint;
     operation.setPhase("running");
-    // Session lanes hand the turn to the CLI through a placeholder native owner.
     const lifecycle = createDeferredEmbeddedRunLifecycleManager({
       runId: params.runId,
       sessionId,
@@ -515,7 +512,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    // The sessions_send steering request, as its delivery owner builds it.
     const steer = (
       text: string,
       origin: typeof requesterOrigin = requesterOrigin,
@@ -562,8 +558,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
               },
               config,
               executionSelection: observe.mock.results[0]?.value.executionSelection,
-              selectedRoute: { provider: params.provider, model: context.modelId },
-              fallbackAvailability: { kind: "none_configured", source: "inherited" },
             },
           });
           if (join.kind === "prepared") {

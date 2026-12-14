@@ -1,4 +1,3 @@
-// Preserve fixture setup before production consumers.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import path from "node:path";
@@ -284,7 +283,6 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
         if (change !== "source switched" || !(error instanceof AggregateError)) {
           throw error;
         }
-        // Queued cleanup can observe the same source change as the suspended hook.
         expect(error.errors.length).toBeGreaterThan(0);
         for (const failure of error.errors) {
           expect(failure).toBeInstanceOf(Error);
@@ -296,7 +294,6 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
       });
       expect(ended).toHaveBeenCalledTimes(change === "current" ? 1 : 0);
       if (change === "source switched") {
-        // Hook preparation handles authority loss best-effort; an earlier loss rejects the sweep.
         if (!outcome.completed) {
           expect(outcome.error).toMatchObject({
             message: "Queued registry write lost its original database",

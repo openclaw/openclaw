@@ -53,8 +53,6 @@ function completedCall(overrides: Parameters<typeof makePersistedCall>[0] = {}) 
 beforeEach(() => {
   resetPluginStateStoreForTests();
   installStateRuntime();
-  // Finish hooks are LIFO: managers must persist terminal state before stores
-  // close, and clear fake timers before the clock is restored.
   onTestFinished(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -275,7 +273,6 @@ it.each([
       reason: "hangup-bot",
     });
     expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(0);
-    // Speech still arriving on the carrier leg starts no turn, even if the hangup did not land.
     await expect(
       manager.processEvent({
         id: "late-speech",

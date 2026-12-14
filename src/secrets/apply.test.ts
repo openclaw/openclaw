@@ -1,4 +1,3 @@
-/** Tests secrets apply dry-run/write behavior across config and auth stores. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -32,6 +31,7 @@ import {
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
+import * as pluginManifestRegistry from "../plugins/manifest-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -54,6 +54,7 @@ import {
 } from "./apply.test-support.js";
 import { buildConfigureCandidatesForScope, buildSecretsConfigurePlan } from "./configure-plan.js";
 import type { SecretsApplyPlan } from "./plan.js";
+import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";
 import { resolveSecretRefValue } from "./resolve.js";
 
 const { prepareSecretsRuntimeSnapshotMock } = vi.hoisted(() => ({
@@ -325,6 +326,54 @@ describe("secrets apply", () => {
     }
   });
 
+  it("migrates Control UI, edge header, and storage credentials through configure and apply", async () => {
+    const value = "synthetic-credential";
+    fixture.env[OPENAI_API_KEY_ENV_REF.id] = value;
+    const configFor = (credential: string | typeof OPENAI_API_KEY_ENV_REF) => ({
+      gateway: {
+        controlUi: { github: { token: credential } },
+        remote: {
+          url: "wss://gateway.example.test",
+          edgeAuth: { "CF-Access-Client-Secret": credential, "X-Access.Token": credential },
+        },
+      },
+      storage: {
+        locations: {
+          backup: {
+            provider: "filesystem",
+            settings: { path: fixture.rootDir },
+            encryption: { passphrase: credential },
+          },
+        },
+      },
+    });
+    const config = configFor(value);
+    await writeConfig(config);
+    const candidates = buildConfigureCandidatesForScope({ config }).filter(
+      (candidate) => !candidate.isDerived,
+    );
+    expect(candidates.map(({ path: targetPath }) => targetPath).toSorted()).toEqual([
+      "gateway.controlUi.github.token",
+      "gateway.remote.edgeAuth.CF-Access-Client-Secret",
+      'gateway.remote.edgeAuth["X-Access.Token"]',
+      "storage.locations.backup.encryption.passphrase",
+    ]);
+    const plan = buildSecretsConfigurePlan({
+      selectedTargets: new Map(
+        candidates.map((candidate) => [
+          candidate.path,
+          { ...candidate, ref: OPENAI_API_KEY_ENV_REF },
+        ]),
+      ),
+      providerChanges: { upserts: {}, deletes: [] },
+    });
+
+    expect(await apply(plan, false)).toMatchObject({ mode: "dry-run", changed: true });
+    expect(await readJsonFile(fixture.configPath)).toEqual(config);
+    expect(await apply(plan)).toMatchObject({ mode: "write", changed: true });
+    expect(await readJsonFile(fixture.configPath)).toMatchObject(configFor(OPENAI_API_KEY_ENV_REF));
+  });
+
   it("preflights and applies one-way scrub without plaintext backups", async () => {
     await fs.appendFile(
       fixture.envPath,
@@ -385,6 +434,83 @@ describe("secrets apply", () => {
       "UNRELATED=value\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n",
     );
   });
+
+  it.each(["existing", "upserted", "deleted"] as const)(
+    "preserves surviving %s exec provider passEnv sources",
+    async (mode) => {
+      const command = path.join(fixture.rootDir, "resolver.sh");
+      await fs.writeFile(command, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      const provider = { source: "exec" as const, command, passEnv: ["GH_TOKEN"] };
+      await writeConfig({
+        secrets: { providers: mode === "upserted" ? {} : { execmain: provider } },
+        models: { providers: { openai: createOpenAiProviderConfig() } },
+      });
+      await writeProfiles({});
+      await fs.appendFile(fixture.envPath, "GH_TOKEN=sk-openai-plaintext\n");
+      await apply(
+        createPlan({
+          targets: [
+            createOpenAiProviderTarget({
+              ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+            }),
+          ],
+          options: SCRUB_OPTIONS,
+          ...(mode === "upserted" ? { providerUpserts: { execmain: provider } } : {}),
+          ...(mode === "deleted" ? { providerDeletes: ["execmain"] } : {}),
+        }),
+        true,
+        true,
+      );
+      expect(await readText(fixture.envPath)).toBe(
+        mode === "deleted"
+          ? "UNRELATED=value\n"
+          : "UNRELATED=value\nGH_TOKEN=sk-openai-plaintext\n",
+      );
+    },
+  );
+
+  it.each(["active", "unavailable", "deleted"] as const)(
+    "retains only available %s plugin-managed passEnv sources",
+    async (mode) => {
+      const integration = createPluginSecretProviderFixture();
+      try {
+        const plugin = expectDefined(integration.manifestRegistry.plugins[0], "fixture plugin");
+        expectDefined(plugin.secretProviderIntegrations?.vault, "fixture integration").passEnv = [
+          "GH_TOKEN",
+        ];
+        vi.spyOn(pluginManifestRegistry, "loadPluginManifestRegistryCore").mockReturnValue(
+          integration.manifestRegistry,
+        );
+        await writeConfig({
+          ...integration.config,
+          ...(mode === "unavailable"
+            ? { plugins: { entries: { [plugin.id]: { enabled: false } } } }
+            : {}),
+          models: { providers: { openai: createOpenAiProviderConfig() } },
+        });
+        await writeProfiles({});
+        await fs.appendFile(fixture.envPath, "GH_TOKEN=sk-openai-plaintext\n");
+        await apply(
+          createPlan({
+            targets: [
+              createOpenAiProviderTarget({
+                ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+              }),
+            ],
+            options: SCRUB_OPTIONS,
+            ...(mode === "deleted" ? { providerDeletes: ["vault"] } : {}),
+          }),
+        );
+        expect(await readText(fixture.envPath)).toBe(
+          mode === "active"
+            ? "UNRELATED=value\nGH_TOKEN=sk-openai-plaintext\n"
+            : "UNRELATED=value\n",
+        );
+      } finally {
+        await fs.rm(integration.rootDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([undefined, { scrubEnv: false }])(
     "preserves durable env refs through a fresh resolution (%j)",
@@ -566,7 +692,6 @@ describe("secrets apply", () => {
       { key: "sk-openai-plaintext" }, // pragma: allowlist secret
     ],
   ] as const)("provider scrub %s", async (_name, type, fields, remaining) => {
-    // Seed persisted residue directly; normal writes strip inline values beside refs.
     writePersistedAuthProfileStoreRaw(
       createAuthProfileStoreFixture({ "openai:default": { type, provider: "openai", ...fields } }),
       fixture.agentDir,

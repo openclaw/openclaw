@@ -42,7 +42,6 @@ describeLive("Codex async questions real-binary bridge", () => {
     const nativeHome = resolveCodexAppServerHomeDir(agentDir);
     await fs.mkdir(workspace, { recursive: true });
     await fs.mkdir(nativeHome, { recursive: true, mode: 0o700 });
-    // Copy only the existing login into the disposable home, never user config or sessions.
     const authFile = path.join(nativeHome, "auth.json");
     await fs.copyFile(path.join(resolveCodexAppServerUserHomeDir(), "auth.json"), authFile);
     await fs.chmod(authFile, 0o600);

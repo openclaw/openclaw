@@ -73,39 +73,29 @@ enum ChatPeerAuthorship {
 struct ChatRowSpacing {
     private static let half = OpenClawChatView.Layout.messageSpacing / 2
     private static let runFrameInset: CGFloat = 4
-    private var tops: [ChatAssistantListCell.ID: CGFloat] = [:]
-    private var tightBottoms: Set<ChatAssistantListCell.ID> = []
+    private let cells: [ChatAssistantListCell]
+    private let peers: [UUID: ChatPeerPlacement]
 
     init(_ cells: [ChatAssistantListCell], peers: [UUID: ChatPeerPlacement]) {
-        func author(_ cell: ChatAssistantListCell) -> String? {
-            if cell.group.runID != nil { return "agent" }
-            switch cell.part {
-            case nil, .tool?: return "agent"
-            case let .row(.message(message))?:
-                switch message.role.lowercased() {
-                case "user":
-                    if let placement = peers[message.presentationID] {
-                        return placement.author.sender?.key ?? "unattributed"
-                    }
-                    return "you"
-                case "assistant": return "agent"
-                default: return nil
+        self.cells = cells
+        self.peers = peers
+    }
+
+    private func author(_ cell: ChatAssistantListCell) -> String? {
+        if cell.group.runID != nil { return "agent" }
+        switch cell.part {
+        case nil, .tool?: return "agent"
+        case let .row(.message(message))?:
+            switch message.role.lowercased() {
+            case "user":
+                if let placement = self.peers[message.presentationID] {
+                    return placement.author.sender?.key ?? "unattributed"
                 }
-            case .row?: return nil
+                return "you"
+            case "assistant": return "agent"
+            default: return nil
             }
-        }
-        for (previous, cell) in zip(cells, cells.dropFirst()) where !cell.joinsAbove && !previous.joinsBelow {
-            guard let before = author(previous), let after = author(cell) else { continue }
-            if before == after, before != "unattributed" {
-                if before != "agent" {
-                    self.tightBottoms.insert(previous.id)
-                    self.tops[cell.id] = 3
-                }
-                continue
-            }
-            let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
-                (cell.group.runID != nil ? Self.runFrameInset : 0)
-            self.tops[cell.id] = 18 - Self.half - frames
+        case .row?: return nil
         }
     }
 
@@ -116,11 +106,21 @@ struct ChatRowSpacing {
         {
             return 0
         }
-        return self.tops[cell.id] ?? Self.half
+        guard cell.position > 0 else { return Self.half }
+        let previous = self.cells[cell.position - 1]
+        guard let before = self.author(previous), let after = self.author(cell) else { return Self.half }
+        if before == after, before != "unattributed" { return before == "agent" ? Self.half : 3 }
+        let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
+            (cell.group.runID != nil ? Self.runFrameInset : 0)
+        return 18 - Self.half - frames
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
-        cell.joinsBelow || self.tightBottoms.contains(cell.id) ? 0 : Self.half
+        if cell.joinsBelow { return 0 }
+        guard cell.position + 1 < self.cells.count,
+              let before = self.author(cell), before != "agent", before != "unattributed",
+              self.author(self.cells[cell.position + 1]) == before else { return Self.half }
+        return 0
     }
 }
 

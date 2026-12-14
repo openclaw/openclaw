@@ -1,4 +1,3 @@
-/** Pure configured-model selection helpers safe for config validation. */
 import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -12,11 +11,9 @@ import type { ModelFallbackAvailability } from "./model-fallback.types.js";
 import type { ModelManifestNormalizationContext, ModelRef } from "./model-ref-shared.js";
 import { normalizeModelSelection, resolveConfiguredModelRef } from "./model-selection-shared.js";
 
-/** Shown wherever a model must run but the agent has none configured. */
 export const NO_MODEL_CONFIGURED_MESSAGE =
   "No model is configured. Choose one in Settings → Models, send `/model <provider/model>` in chat, or run `openclaw models set <provider/model>`.";
 
-/** The agent's configured primary model; undefined when no model is configured. */
 export function resolveDefaultModelForAgent(
   params: {
     cfg: OpenClawConfig;
@@ -28,7 +25,6 @@ export function resolveDefaultModelForAgent(
   return resolveConfiguredModelRef({ ...params, defaultProvider: DEFAULT_PROVIDER });
 }
 
-/** The agent's configured primary model for a caller that must run one. */
 export function requireDefaultModelForAgent(
   params: Parameters<typeof resolveDefaultModelForAgent>[0],
 ): ModelRef {
@@ -66,13 +62,6 @@ function modelFallbackAvailabilityFromModels(
     : { kind: "none_configured", source };
 }
 
-/**
- * Projects availability onto the candidate-resolver override contract. Inherited
- * availability must project to `undefined`: the resolver then owns the ladder — it
- * re-derives the same configured fallbacks and appends the configured primary as the
- * final candidate (see model-fallback-candidates.ts). Collapsing inherited state into
- * an explicit list silently drops that last hop.
- */
 export function modelFallbackOverrideFromAvailability(
   availability: ModelFallbackAvailability,
 ): string[] | undefined {
@@ -86,10 +75,6 @@ export function modelFallbackOverrideFromAvailability(
   }
 }
 
-/**
- * Resolves fallback availability once for the run scope. A different user-selected model
- * disables the configured ladder; selecting the configured primary keeps its fallbacks.
- */
 export function resolveModelFallbackAvailability(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -100,7 +85,6 @@ export function resolveModelFallbackAvailability(params: {
   hasAutoFallbackProvenance?: boolean;
   modelSelectionLocked?: boolean;
   modelFallbacksOverride?: string[];
-  /** Declared child lineage includes visible sessions with dashboard keys. */
   subagentSpawnLineage?: boolean;
 }): ModelFallbackAvailability {
   if (params.modelSelectionLocked) {
@@ -125,11 +109,9 @@ export function resolveModelFallbackAvailability(params: {
     ) {
       return { kind: "disabled_by_model_override" };
     }
-    // Older clients persisted the displayed default as a user override.
     hasSessionModelOverride = false;
   }
   const hiddenSubagent = isSubagentSessionKey(params.sessionKey);
-  // Hidden children without an effective override retain their existing agent policy.
   const useSubagentFallbacks = hasSessionModelOverride
     ? hiddenSubagent || params.subagentSpawnLineage === true
     : !hiddenSubagent &&
@@ -138,7 +120,6 @@ export function resolveModelFallbackAvailability(params: {
   const fallbacksOverride = useSubagentFallbacks
     ? resolveSubagentSpawnModelFallbacksOverride(params.cfg, params.agentId)
     : resolveAgentModelFallbacksOverride(params.cfg, params.agentId);
-  // Auto overrides consume an explicit list, preventing a configured-primary append.
   const source =
     fallbacksOverride !== undefined || hasSessionModelOverride ? "explicit" : "inherited";
   return modelFallbackAvailabilityFromModels(

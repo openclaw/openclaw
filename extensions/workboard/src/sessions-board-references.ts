@@ -25,7 +25,6 @@ async function readableSessionReferences(
     return new Set();
   }
   try {
-    // Readability is independent of the board's saved theme, activity window and exclusions.
     return await gateway.withSessionFacts(
       {
         sessionKeys: [...new Set(keys)],
@@ -37,7 +36,6 @@ async function readableSessionReferences(
         new Set(sessions.filter((row) => !row.unavailable).map(({ key }) => key)),
     );
   } catch {
-    // Boards are still usable without session facts, but raw references are not a fallback.
     return new Set();
   }
 }
@@ -81,7 +79,6 @@ function projectBoard<T extends Board>(board: T, readable: Set<string>): T {
       scope: {
         ...scope,
         ...(hidden?.length ? { hiddenSessionKeys: hidden } : {}),
-        // An explicit empty selection must never look like an unrestricted board.
         ...(includeSessionKeys
           ? { includeSessionKeys: includeSessionKeys.filter((key) => readable.has(key)) }
           : {}),

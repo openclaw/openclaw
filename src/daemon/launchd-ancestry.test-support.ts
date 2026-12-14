@@ -43,7 +43,6 @@ vi.mock("./service-process-membership.js", async (importOriginal) => ({
 }));
 const getSelfAndAncestorPidsSync = vi.hoisted(() => vi.fn<() => Set<number>>());
 const launchdCallerPids = vi.hoisted(() => {
-  // Keep the synthetic caller graph separate from host PIDs and both service fixture PIDs.
   const caller = Math.max(process.pid, process.ppid, 4242, 4343) + 1;
   return [caller, caller + 1];
 });
@@ -119,7 +118,6 @@ export async function installLaunchAgent(
     !state.files.has(resolveLaunchAgentPlistPath(args.env)) &&
     !state.serviceStates.has(SERVICE_ID)
   ) {
-    // A cached job without a rollback plist must opt in explicitly.
     state.serviceLoaded = false;
     state.serviceRunning = false;
   }
@@ -217,7 +215,6 @@ function executeLaunchctlMock(file: string, args: string[]) {
     }
     if (state.bootstrapError) {
       const detail = state.bootstrapError;
-      // Model a booted-out job finishing teardown after one bootstrap attempt.
       state.bootstrapError = state.bootstrapTransient ? "" : detail;
       if (state.bootstrapLoadsServiceOnFailure) {
         Object.assign(state, { serviceLoaded: true, serviceRunning: state.bootstrapStartsService });
@@ -316,7 +313,6 @@ const initialState = { ...state };
 afterEach(() => vi.unstubAllEnvs());
 
 beforeEach(() => {
-  // Reset from the state fixture's defaults, retaining the filesystem mock's installed resolver.
   Object.assign(state, initialState, {
     fsRoot: filesystemDirs.make("openclaw-launchd-fs-"),
     resolveFsPath: state.resolveFsPath,

@@ -231,11 +231,7 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
             try {
               await movePathToTrash(profileDir);
               deleted = true;
-            } catch {
-              // Config deletion is already durable. Preserve user data and
-              // report deleted=false instead of returning an unretryable
-              // partial failure after the profile no longer exists.
-            }
+            } catch {}
           }
         }
       } finally {

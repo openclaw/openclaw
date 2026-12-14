@@ -87,10 +87,7 @@ function normalizeMinimaxProviderConfig(rawConfig: Record<string, unknown>, cfg?
         resolveConfiguredPortalTtsBaseUrl(cfg) ??
         DEFAULT_MINIMAX_TTS_BASE_URL,
     ),
-    model:
-      trimToUndefined(raw?.model) ??
-      trimToUndefined(process.env.MINIMAX_TTS_MODEL) ??
-      "speech-2.8-hd",
+    model: trimToUndefined(raw?.model) ?? trimToUndefined(process.env.MINIMAX_TTS_MODEL),
     voiceId:
       trimToUndefined(raw?.voiceId) ??
       trimToUndefined(process.env.MINIMAX_TTS_VOICE_ID) ??
@@ -214,7 +211,6 @@ export function buildMinimaxSpeechProvider({
     resolveTalkOverrides: ({ params }) =>
       readMinimaxOverrides({ ...params, model: params.modelId }),
     listVoices: async () => MINIMAX_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ cfg, providerConfig }) =>
       Boolean(
         resolveMinimaxDirectTtsApiKey(readMinimaxProviderConfig(providerConfig, cfg).apiKey) ||
@@ -260,7 +256,7 @@ export function buildMinimaxSpeechProvider({
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            model: overrides.model ?? config.model,
+            model: overrides.model ?? config.model ?? MINIMAX_TTS_MODELS[0],
             text: req.text,
             stream: false,
             output_format: "hex",

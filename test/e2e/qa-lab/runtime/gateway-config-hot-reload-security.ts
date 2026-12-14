@@ -1,4 +1,3 @@
-// Real listener, signed clients, and config RPCs exercise live security policy publication.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -366,7 +365,6 @@ export async function proveHotReloadSecurity({
               });
             },
           );
-        // Pair this exact identity while its origin is explicitly allowed; Host spoofing is not locality.
         await patch({
           gateway: { controlUi: { allowedOrigins: [ORIGIN, RETAINED_ORIGIN, fallbackOrigin] } },
         });

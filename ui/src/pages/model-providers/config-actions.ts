@@ -51,14 +51,12 @@ export function createModelProviderConfigActions(deps: {
     state.keyDraft = "";
   }
 
-  // A save warns about its own provider's listing, not another provider's failure.
   function providerCatalogWarning(provider: string): string | null {
     const id = canonicalModelAuthProviderId(provider);
     const own = (state.data?.providerOutcomes ?? []).filter(
       (outcome) => canonicalModelAuthProviderId(outcome.provider) === id,
     );
     if (own.length === 0) {
-      // A pending provider has no outcome yet; another provider's failure is not its warning.
       if (
         !state.data?.catalogRequestFailed &&
         state.data?.pendingProviders.some(
@@ -74,7 +72,6 @@ export function createModelProviderConfigActions(deps: {
       : null;
   }
 
-  // The same check as Test access, run on the key just saved. Null when the Gateway can't check.
   async function checkSavedKey(params: {
     client: GatewayBrowserClient;
     agentId: string;
@@ -85,7 +82,6 @@ export function createModelProviderConfigActions(deps: {
     activate: boolean;
     ownsProbe: () => boolean;
   }): Promise<ModelProviderRowMessage | null> {
-    // With no usable model yet, activation runs the same check and makes the key the default.
     if (params.activate) {
       const activated = await activateAddedKey({
         context,
@@ -146,11 +142,9 @@ export function createModelProviderConfigActions(deps: {
         ),
       };
     }
-    // The Gateway reports a fixed, secret-free reason per status; fall back to the status label.
     const reason = formatUiExternalText(
       result.error ?? t(`modelProviders.probe.status.${result.status}`),
     );
-    // Authentication and billing failures need different recovery; other checks are inconclusive.
     const inconclusive = result.status !== "auth" && result.status !== "billing";
     return {
       kind: inconclusive ? "warning" : "error",
@@ -278,13 +272,10 @@ export function createModelProviderConfigActions(deps: {
     if (!result?.ok || !isCurrent()) {
       return;
     }
-    // A key the provider rejected stays in its form, ready to correct. A check that couldn't
-    // finish says nothing about the key, so the saved key closes its form as before.
     if (result.rejected) {
       return;
     }
     if (action === "add") {
-      // An activated first provider keeps its dialog open on Start chat.
       if (state.addStartChat) {
         state.addProviderKey = "";
         return;
@@ -324,13 +315,11 @@ export function createModelProviderConfigActions(deps: {
         }),
       (error) => setMessage("defaults", { kind: "error", text: modelProviderErrorMessage(error) }),
     );
-    // Retry retains rejected writes in the config owner; the picker shows saved defaults.
     if (settled != null && state.defaultsDraft === defaults) {
       state.defaultsDraft = null;
     }
   }
 
-  // The add dialog's actions; Save activates the key when the agent has no usable model yet.
   const addProviderActions = {
     onAddProviderToggle: () => {
       setAddProviderOpen((open) => !open);

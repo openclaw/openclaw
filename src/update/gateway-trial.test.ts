@@ -151,7 +151,6 @@ function trialFor(runId: string, phase: Trial["phase"]): Trial {
   };
 }
 
-// These records model another process's custody, not a native handle held by this test.
 async function seedPreparationLock(input: Omit<UpdateLock, "startedAt"> & { startedAt?: number }) {
   const file = path.join(resolvePrefix(), "releases", ".update.lock");
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -534,8 +533,6 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
   child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
     stderr += chunk;
   });
-  // No wall-clock deadline: a child the IPC channel keeps alive fails at the test timeout,
-  // and the tsx import of the module graph on a loaded runner cannot lose a race.
   const exited = once(child, "exit");
   try {
     const [message] = await withinTest(once(child, "message"), signal);
@@ -630,7 +627,6 @@ it.each([
         rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
       });
       expect(finished?.steps.some((step) => step.step === "outcome")).toBe(false);
-      // The new build failed while the launcher restarted the Gateway.
       expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
         status: "failed",
       });
@@ -654,7 +650,6 @@ it("keeps the launcher's restart window when an earlier trial settles hours late
   openOpenClawStateDatabase(options);
   const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
   const at = Date.now() - 2 * 60 * 60 * 1000;
-  // A later `openclaw update` settles a committed trial nobody reported at readiness.
   const settled = await settleTrialHistory({
     ...trialFor(run.runId, "committed"),
     outcome: { status: "succeeded", downtimeMs: 26_000, at },
@@ -735,9 +730,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
       expect(await getUpdateRunAsync(run.runId)).toMatchObject({
         phase: "finished",
         status: "succeeded",
-        // The launcher's measured restart window becomes the run's downtime.
         downtimeMs: 26_000,
-        // The launcher's restart is the run's restarting phase, from the old Gateway's exit.
         steps: expect.arrayContaining([
           expect.objectContaining({ step: "activating", endedAtMs: restartedAtMs }),
           expect.objectContaining({
@@ -878,7 +871,6 @@ it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
       await announceReady(null);
 
       if (ownerState !== "dead" && ownerState !== "reused-pid") {
-        // This Gateway's own update in progress (or a live CLI) keeps running and keeps its lock.
         expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({ status: "running" });
         expect(await readUpdateLock()).toMatchObject({
           runId: run.runId,
@@ -912,7 +904,6 @@ it("preserves a new preparer while settling a previously observed dead run", asy
   vi.spyOn(writes, "finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
     const result = await finish(runId, ...args);
     if (runId === stale.runId) {
-      // Another process publishes custody while the Gateway joins the old row's settlement.
       await seedPreparationLock({ runId: successor.runId, pid: process.pid, deadlineMs: 60_000 });
     }
     return result;
@@ -1104,7 +1095,6 @@ it("finishes a ready update before plugin work can be aborted", async ({ signal 
   const state = await useState("openclaw-trial-stop-");
   const release = path.join(state, "release");
   await fs.mkdir(release);
-  // The installer must reach its own work while the Windows boot child is reading the open pipe.
   const installer = `if (process.platform === "win32") process.stdin.destroy();
 require("node:fs").writeFileSync("maintenance-ready", "ready");
 setInterval(() => {}, 60_000);`;
@@ -1193,6 +1183,8 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     return publishStaging(staging);
   };
   const obsolete = await publish("obsolete");
+  const blocked = await publish("blocked");
+  await fs.writeFile(path.join(blocked, ".git"), "gitdir: missing\n");
   const previous = await publish("previous");
   const selected = await publish("selected");
   await switchLink(path.relative(prefix, previous), prefix);
@@ -1219,7 +1211,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   );
   await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
   const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-  for (const release of [obsolete, previous, selected]) {
+  for (const release of [obsolete, blocked, previous, selected]) {
     await fs.utimes(path.dirname(release), past, past);
   }
   await announceReady(null);
@@ -1227,12 +1219,18 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     async () =>
       expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual([
         ".trial",
+        "blocked",
         "previous",
         "selected",
       ]),
     { timeout: 10_000 },
   );
   expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
+  await vi.waitFor(() =>
+    expect(maintenanceWarning).toHaveBeenCalledWith(
+      expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
+    ),
+  );
   for (const kept of [previous, selected]) {
     expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
   }

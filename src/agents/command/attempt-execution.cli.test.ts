@@ -532,8 +532,6 @@ describe("CLI attempt execution", () => {
     workspaceDir = tmpDir,
     text = "old reply",
   ) {
-    // Claude stores resumable sessions under a workspace-derived project dir,
-    // so stale-session tests must create the same on-disk shape.
     const projectsDir = resolveClaudeCliProjectDirForWorkspace({
       workspaceDir,
       homeDir,
@@ -996,7 +994,6 @@ describe("CLI attempt execution", () => {
     let uninstallReplacement: (() => void) | undefined;
     runCliAgentMock
       .mockImplementationOnce(async (runParams: RunCliAgentParams) => {
-        // Replace the placement owner after effects, without aborting the turn.
         uninstallReplacement = installSessionPlacementAdmissionProvider({ ...provider });
         expect(runParams.abortSignal?.aborted).toBe(false);
         return cliResult;
@@ -1181,7 +1178,6 @@ describe("CLI attempt execution", () => {
     let retryAllowed: boolean | undefined;
     runCliAgentMock.mockImplementationOnce(async (runArgs: RunCliAgentParams) => {
       const retry = cliRetry(runArgs, cliSessionId);
-      // The real session read yields after the initial media check.
       registerGeneratedMediaTaskActivity("tool:image_generate:retry-read", sessionKey);
       retryAllowed = await retry;
       throw abortError;
@@ -1356,7 +1352,6 @@ describe("CLI attempt execution", () => {
     await runCli();
 
     expect(runCliAgentMock).toHaveBeenCalledTimes(1);
-    // Clear stale continuity without losing the candidate needed by transcript reseeding.
     expectMockArgFields(runCliAgentMock, {
       cliSessionId: "phantom-claude-session",
       cliSessionBinding: {
@@ -1374,7 +1369,6 @@ describe("CLI attempt execution", () => {
   it("keeps the bound claude-cli session id as the reuse candidate when the native transcript is missing (so reseed can recover)", async () => {
     const sessionKey = "agent:main:direct:claude-missing-transcript-reseed";
     const cliSessionId = "cli-sid-abc";
-    // A live child keeps both continuity and its candidate despite a missing transcript.
     const homeDir = path.join(tmpDir, "home-missing-transcript");
     const projectsDir = resolveClaudeCliProjectDirForWorkspace({
       workspaceDir: tmpDir,
@@ -1889,9 +1883,6 @@ describe("CLI attempt execution", () => {
         messageChannel: "telegram",
       });
 
-      // The command loop is a second fallback entry point; its CLI grant must
-      // carry the same gate as the auto-reply candidate or the loopback surface
-      // resolves to full.
       const grantContext = buildCliMcpGrantContext({
         run: firstRunCliAgentArg() as unknown as Parameters<
           typeof buildCliMcpGrantContext
@@ -2263,7 +2254,6 @@ describe("CLI attempt execution", () => {
         ...childEntry,
         spawnedBy: "agent:main:direct:another-requester",
       };
-      // The awaiting lookup must observe revocation after yielding.
       const pending = mode === "awaiting" ? resolve() : undefined;
       if (pending) {
         replaceSessionEntrySync({ sessionKey: childSessionKey, storePath }, replacement);

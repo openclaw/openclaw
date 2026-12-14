@@ -387,14 +387,12 @@ describe("node worker provider provisioning", () => {
                 admitsCloudWorkerSetup: enrollmentManager.admitsNodeSetupCompletion,
               }),
             ).resolves.toMatchObject({ completion: { setupId: enrollment.setupId, deviceId } });
-            // The real pairing writer publishes a new immutable row before wait returns.
             guard();
             expect(await enrollment.waitForDeviceId()).toBe(deviceId);
             guard();
             const current = state.store.list()[0]!;
             expect(current).toMatchObject({ nodeDeviceId: deviceId, resourceReceipt: receipt });
             if (outcome === "ready") {
-              // Inject changed owner observations after genuine enrollment; none may be adopted.
               for (const changed of [
                 { ...current, ownerEpoch: current.ownerEpoch + 1 },
                 { ...current, provisionOperationId: "replacement-operation" },

@@ -63,11 +63,6 @@ function enoent(): never {
   throw Object.assign(new Error("no such file or directory"), { code: "ENOENT" });
 }
 
-/**
- * A /proc without CONFIG_PROC_CHILDREN: thread directories exist, per-thread
- * children files never do, and stat lines remain the only parent map. The
- * returned rows model processes that appear after admission.
- */
 function installProcWithoutChildrenFiles(): Map<number, string> {
   const rows = new Map<number, string>();
   fs.readdir.mockImplementation((path) =>
@@ -146,7 +141,6 @@ it("tolerates an ESRCH stat read for a retiring foreign process before an adopte
   const census = fs.readFile.getMockImplementation()!;
   fs.readFile.mockImplementation((path) => {
     if (path === `/proc/${retiring}/stat`) {
-      // The kernel opened the stat file, but the task was gone by the read.
       throw Object.assign(new Error("no such process"), { code: "ESRCH" });
     }
     return census(path);

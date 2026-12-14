@@ -117,7 +117,6 @@ function registerUploadPolicyTests(suite: OpenAiMediaSuite | ResponsesUploadSuit
       }
     });
 
-    // Upload admission branches on part kind, before inspecting inline/URL source data.
     it.each([
       {
         name: "malformed image before decoding",

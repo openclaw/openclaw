@@ -66,7 +66,6 @@ export type SessionsBoardProps = {
 
 export function SessionsBoard(props: SessionsBoardProps) {
   const state = createMemo(() => {
-    // The controller and host own mutable state; their notification publishes this projection.
     void props.revision;
     const controller = props.controller;
     const host = props.host;
@@ -171,7 +170,6 @@ export function SessionsBoard(props: SessionsBoardProps) {
     };
   });
 
-  // One shared action menu serves every tile, like the Cards board.
   const menuId = `workboard-session-menu-${createUniqueId()}`;
   const [menuKey, setMenuKey] = createSignal<string>();
   let menuPanel!: HTMLDivElement;

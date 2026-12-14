@@ -17,10 +17,6 @@ import {
   testing,
 } from "./code-mode.test-support.js";
 
-// Opt-in measurement: public exec/wait owner with deterministic external tool I/O.
-// OPENCLAW_CODE_MODE_MEASURE=1 node scripts/run-vitest.mjs <this-file> -t '^node '
-// Separate processes and alternate engines for independent comparison arms.
-// OPENCLAW_CODE_MODE_MEASURE_ALLOCATIONS=1 adds separate sampled-allocation runs.
 const enabled = process.env.OPENCLAW_CODE_MODE_MEASURE === "1";
 const rounds = Number(process.env.OPENCLAW_CODE_MODE_MEASURE_ROUNDS ?? 12);
 const allocationSampling = process.env.OPENCLAW_CODE_MODE_MEASURE_ALLOCATIONS === "1";
@@ -128,7 +124,6 @@ describe.runIf(enabled).each(measurementModes)(
       const initialLoad = loadavg();
       try {
         for (let index = -3; index < rounds; index++) {
-          // Probe cancellation retires the baseline worker; warm every measured cell.
           await host.run(() => h.run("return 42;", `warm-${index}`));
           started = createDeferred();
           const abort = new AbortController();
@@ -226,8 +221,6 @@ describe.runIf(enabled).each(measurementModes)(
           },
           modelContextWindowTokens: 1_000_000,
         });
-        // Production keeps Node workers alive under the Gateway resource owner.
-        // Without this host, each Node cell retires its pool and measures cold startup.
         const host = new LegacyPluginSdkResourceHost();
         host.bindScheduler(new GatewayScheduler());
         let observed: TaskTiming[] = [];

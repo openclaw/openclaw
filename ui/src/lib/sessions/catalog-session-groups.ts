@@ -6,8 +6,6 @@ import { foldWorktreeCheckoutPath, sessionActorGroupId } from "./catalog-project
 type CatalogProjectGroup = {
   kind: "custom" | "project" | "person";
   key: string;
-  // Collapse ids predate the group-kind namespace. Read the old suffix until
-  // the next toggle migrates that section to its canonical id.
   legacySectionKey?: string;
   label: string;
   title: string;
@@ -54,7 +52,6 @@ export function groupCatalogSessionsByProject(sessions: readonly SessionCatalogS
           }
         );
       }
-      // Missing project identities stay in the flat tail, including worktrees with no origin.
       const trimmedPath = session.cwd?.trim();
       const projectPath = trimmedPath ? foldWorktreeCheckoutPath(trimmedPath) : null;
       return projectPath
@@ -68,12 +65,10 @@ export function groupCatalogSessionsByProject(sessions: readonly SessionCatalogS
           })
         : null;
     },
-    // Preserve first occurrence within each kind, with custom groups ahead of projects.
     (left, right) => Number(right.kind === "custom") - Number(left.kind === "custom"),
   );
 }
 
-/** Native threads have no attributed creator until the Gateway adopts them. */
 export function groupCatalogSessionsByPerson(sessions: readonly SessionCatalogSession[]) {
   return collectCatalogGroups(
     sessions,

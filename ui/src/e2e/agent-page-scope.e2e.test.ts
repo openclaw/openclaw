@@ -81,7 +81,6 @@ suite.define(() => {
         await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/agents/reviewer");
         await expectAgent(selectedAgent, "reviewer");
         if (ordering === "route before hello") {
-          // The held hello must restore a real warm boot, without a connect-timeout retry.
           await expect
             .poll(() =>
               page.evaluate(() =>
