@@ -4,6 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
@@ -139,13 +140,13 @@ export async function runAgentTurnWithOutcome(
       if (eventExecution.execSourceRunId && params.sessionKey?.includes(":subagent:")) {
         const { bindLateExecCompletion } =
           await import("../../agents/subagents/registry/subagent-late-exec-completion.js");
-        const sessionId = params.followupRun.run.sessionId;
-        if (sessionId) {
+        const agentId = params.followupRun.run.agentId;
+        const storePath = params.storePath;
+        if (agentId && storePath) {
           await bindLateExecCompletion({
             sourceRunId: eventExecution.execSourceRunId,
             continuationRunId: runId,
-            childSessionKey: params.sessionKey,
-            childSessionId: sessionId,
+            child: chatRef({ agentId, storePath, sessionKey: params.sessionKey }),
             assertCurrent: () => {
               params.replyOperation?.abortSignal.throwIfAborted();
               eventExecution.assertCurrent?.();

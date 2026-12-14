@@ -281,7 +281,8 @@ async function killSubagentRunTree(
           tree.entry.pauseReason === "sessions_yield" ||
           (params.suppressTaskDelivery &&
             suppressCompletedWakes &&
-            tree.entry.requesterSettleWake) ||
+            (tree.entry.requesterSettleWake ||
+              (tree.entry.lateExecCompletion && !tree.entry.lateExecCompletion.settled))) ||
           commands?.owners.length
         ) {
           let stopped: Awaited<ReturnType<typeof killLatestSubagentRun>> | undefined;

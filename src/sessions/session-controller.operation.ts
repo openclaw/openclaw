@@ -699,7 +699,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       apply({ type: "freeze" });
       for (const runId of getOperationBackendRunIds(operation) ?? []) {
         const owned = getAgentRunContext(runId);
-        if (owned?.sessionKey === operation.key && owned.sessionId === operation.sessionId) {
+        if (owned) {
           owned.watchdogStopped = true;
         }
       }
