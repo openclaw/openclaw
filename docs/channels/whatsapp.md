@@ -577,7 +577,7 @@ opt-in status surface described above.
   </Accordion>
 
   <Accordion title="Logout behavior">
-    `openclaw channels logout --channel whatsapp [--account <id>]` clears WhatsApp auth state for that account. When a gateway is reachable, logout stops the live listener for that account first, so the linked session stops receiving messages before the next restart. If the account ID resolves to an auth directory that belongs to another configured account, such as a display name that falls back to `default`, logout clears nothing and reports that no saved auth was cleared. `openclaw channels remove --channel whatsapp` also stops the live listener before disabling or deleting account config.
+    `openclaw channels logout --channel whatsapp [--account <id>]` clears WhatsApp auth state for that account. When a gateway is reachable, logout stops the live listener for that account first, so the linked session stops receiving messages before the next restart. If `--account` matches no configured account and is not a valid account ID, such as a display name written only in non-Latin characters, logout clears nothing and reports that no saved auth was cleared, instead of falling back to the `default` session. `openclaw channels remove --channel whatsapp` also stops the live listener before disabling or deleting account config.
 
     Logout leaves explicitly configured credential directories outside the managed account tree in place. It never deletes unrelated OAuth credentials from the shared root.
 

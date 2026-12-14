@@ -434,16 +434,10 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
             await loadWhatsAppChannelRuntime()
           ).waitForWebLogin({ accountId, timeoutMs, currentQrDataUrl }),
         logoutAccount: async ({ cfg, accountId, account, runtime }) => {
-          const accounts = cfg.channels?.whatsapp?.accounts;
-          const accountKey = (id: string) =>
-            resolveAccountKey(accounts, id) ?? normalizeOptionalAccountId(id) ?? id.trim();
-          const ownerKey = accountKey(accountId);
-          const ownedByAnotherAccount = listWhatsAppAccountIds(cfg).some(
-            (id) =>
-              accountKey(id) !== ownerKey &&
-              resolveWhatsAppAccount({ cfg, accountId: id }).authDir === account.authDir,
-          );
-          if (ownedByAnotherAccount) {
+          if (
+            !resolveAccountKey(cfg.channels?.whatsapp?.accounts, accountId) &&
+            !normalizeOptionalAccountId(accountId)
+          ) {
             return { cleared: false, loggedOut: false };
           }
           const cleared = await (

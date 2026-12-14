@@ -120,12 +120,12 @@ describe("whatsapp plugin logout", () => {
     await fsPromises.rm(oauthDir, { recursive: true, force: true });
   });
 
-  async function logout(accountId: string) {
+  async function logout(accountId: string, listDefault = true) {
     const cfg = {
       channels: {
         whatsapp: {
           accounts: {
-            default: {},
+            ...(listDefault ? { default: {} } : {}),
             work: {},
             工作: { authDir: path.join(oauthDir, "whatsapp", "gongzuo") },
           },
@@ -145,10 +145,15 @@ describe("whatsapp plugin logout", () => {
     return { result, remaining };
   }
 
-  it.each(["客服", "!!!", "__proto__"])(
-    "keeps the default account's credentials for unlisted account %j",
-    async (accountId) => {
-      expect(await logout(accountId)).toEqual({
+  it.each([
+    ["客服", true],
+    ["!!!", true],
+    ["__proto__", true],
+    ["客服", false],
+  ])(
+    "keeps the default account's credentials for unlisted account %j (default listed: %s)",
+    async (accountId, listDefault) => {
+      expect(await logout(accountId, listDefault)).toEqual({
         result: { cleared: false, loggedOut: false },
         remaining: ["default", "work", "gongzuo"],
       });
