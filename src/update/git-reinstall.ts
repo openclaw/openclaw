@@ -18,26 +18,18 @@ async function nextCommit(prefix: string, launcher: string, env: NodeJS.ProcessE
   if (!trial || trial.phase === "rolled-back" || trial.phase === "committed") {
     return selected && readBuiltRuntimeCommit(selected.releaseRoot);
   }
+  const { phase, target, buildId, previous, restoring, attempts } = trial;
   let root: string | undefined;
-  if (trial.phase === "pending" && (await isManagedReleaseLauncher(launcher, env))) {
-    root = await fs.realpath(path.resolve(prefix, trial.target));
-    if (!trial.buildId) {
-      return null;
-    }
-  } else if (!trial.phase && selected) {
+  if (phase === "pending" && buildId && (await isManagedReleaseLauncher(launcher, env))) {
+    root = await fs.realpath(path.resolve(prefix, target));
+  } else if (!phase && selected) {
     const { readGitReleasePlacement } = await import("../infra/git-release.js");
     const { unserved } = await readGitReleasePlacement(selected);
     if (unserved && !unserved.selected) {
       root = unserved.root;
-    } else if (
-      trial.buildId &&
-      trial.previous &&
-      trial.target &&
-      !trial.restoring &&
-      trial.attempts < 2
-    ) {
+    } else if (buildId && previous && target && !restoring && attempts < 2) {
       const base = path.dirname(slot);
-      if (path.resolve(base, trial.target) === path.resolve(base, selected.target)) {
+      if (path.resolve(base, target) === path.resolve(base, selected.target)) {
         root = selected.releaseRoot;
       }
     }
@@ -45,7 +37,7 @@ async function nextCommit(prefix: string, launcher: string, env: NodeJS.ProcessE
   if (!root?.startsWith(path.join(prefix, "releases") + path.sep)) {
     return null;
   }
-  if (trial.buildId && (await readBuiltGatewayBuildId(root)) !== trial.buildId) {
+  if (buildId && (await readBuiltGatewayBuildId(root)) !== buildId) {
     return null;
   }
   return readBuiltRuntimeCommit(root);
@@ -75,11 +67,8 @@ export async function prepareGitReinstall(params: {
   }
   const rebuilt = path.join(checkout, "dist/entry.js");
   for (const updater of [rebuilt, launcher]) {
-    const run = spawnSync(
-      runtime,
-      [updater, "update", "--sha", revision, "--no-restart", "--yes"],
-      { cwd, env, encoding: "utf8" },
-    );
+    const args = [updater, "update", "--sha", revision, "--no-restart", "--yes"];
+    const run = spawnSync(runtime, args, { cwd, env, encoding: "utf8" });
     if (run.error) {
       throw run.error;
     }
@@ -88,14 +77,10 @@ export async function prepareGitReinstall(params: {
       return;
     }
     const output = run.stdout + run.stderr;
-    if (
-      updater === rebuilt &&
-      (run.status === 0
-        ? next === previous
-        : /--sha needs a checkout that tracks an upstream branch|unknown option ['"]?--sha/.test(
-            output,
-          ))
-    ) {
+    const unsupported =
+      /--sha needs a checkout that tracks an upstream branch|unknown option ['"]?--sha/;
+    const retry = run.status === 0 ? next === previous : unsupported.test(output);
+    if (updater === rebuilt && retry) {
       continue;
     }
     throw new Error(
