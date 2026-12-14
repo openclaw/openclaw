@@ -77,12 +77,7 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
   return typeof classifyGatewayCommand(programArguments) === "object";
 }
 
-function detectGatewayCommandMarker(args: string[], environment?: unknown): Marker | null {
-  const command = classifyGatewayCommand(args);
-  if (typeof command === "string") {
-    return null;
-  }
-  const { entry } = command;
+function detectGatewayEntrypointMarker(entry: string, environment?: unknown): Marker | null {
   const normalized = normalizeLowercaseStringOrEmpty(entry.replaceAll("\\", "/"));
   const launcher = path.posix.basename(normalized).replace(/\.(?:mjs|cmd|exe)$/u, "");
   if (launcher === "openclaw" || launcher === "clawdbot") {
@@ -110,6 +105,18 @@ function detectGatewayCommandMarker(args: string[], environment?: unknown): Mark
     ) {
       return "clawdbot";
     }
+  }
+  return null;
+}
+
+function detectGatewayCommandMarker(args: string[], environment?: unknown): Marker | null {
+  const command = classifyGatewayCommand(args);
+  if (typeof command === "string") {
+    return null;
+  }
+  const marker = detectGatewayEntrypointMarker(command.entry, environment);
+  if (marker) {
+    return marker;
   }
   const text = normalizeLowercaseStringOrEmpty(args.join("\n"));
   return EXTRA_MARKERS.find((marker) => text.includes(marker)) ?? null;
@@ -266,9 +273,12 @@ export function detectWindowsServiceExecutionMarker(
   ) {
     return "openclaw";
   }
-  const marker = detectGatewayCommandMarker(args, environment);
-  if (marker) {
-    return marker;
+  const gateway = classifyGatewayCommand(args);
+  if (typeof gateway === "object") {
+    const marker = detectGatewayEntrypointMarker(gateway.entry, environment);
+    if (marker) {
+      return marker;
+    }
   }
   const command = normalizeLowercaseStringOrEmpty(args.join("\n"));
   if (command.includes("clawdbot")) {

@@ -695,6 +695,11 @@ describe("inventory projections", () => {
       ),
       task("\\Clawdbot Legacy", "C:\\clawdbot\\clawdbot.exe", "run"),
       task(
+        "\\OpenClaw Gateway (legacy)",
+        "node.exe",
+        `"${root}/openclaw/clawdbot/dist/entry.js" gateway`,
+      ),
+      task(
         "\\OpenClaw Gateway Monitor",
         "C:\\tools\\monitor.exe",
         "--gateway-url http://127.0.0.1:18789",
@@ -715,6 +720,7 @@ describe("inventory projections", () => {
       expectedService("\\OpenClaw Gateway Backup"),
       expectedService("\\OpenClaw Node"),
       expectedService("\\Clawdbot Legacy", true),
+      expectedService("\\OpenClaw Gateway (legacy)", true),
       expectedService("\\OpenClaw CrossAction"),
       expectedService("\\Custom Service"),
     ]);

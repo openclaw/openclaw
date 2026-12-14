@@ -304,7 +304,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   }
   await writeCommand(
     "runtime-options",
-    "/usr/bin/node -C development --import /opt/bootstrap.mjs /opt/openclaw/dist/entry.js --profile rescue gateway run\n" +
+    `/usr/bin/node -C development --import /opt/bootstrap.mjs "${home}/openclaw/dist/entry.js" --profile rescue gateway run\n` +
       "Environment=CLAWDBOT_SERVICE_MARKER=clawdbot CLAWDBOT_SERVICE_KIND=gateway",
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
