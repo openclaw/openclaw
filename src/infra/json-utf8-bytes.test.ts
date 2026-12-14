@@ -34,11 +34,13 @@ describe("jsonUtf8Bytes", () => {
     });
   });
 
-  it("uses string conversion when JSON serialization throws", () => {
+  it("fails closed when a structured value cannot be serialized", () => {
     const value = createCircularValue();
-    const bytes = Buffer.byteLength("[object Object]", "utf8");
-    expect(jsonUtf8Bytes(value)).toBe(bytes);
-    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({ bytes, json: undefined });
+    expect(jsonUtf8Bytes(value)).toBe(Number.POSITIVE_INFINITY);
+    expect(stringifyJsonWithUtf8Bytes(value)).toEqual({
+      bytes: Number.POSITIVE_INFINITY,
+      json: undefined,
+    });
   });
 });
 

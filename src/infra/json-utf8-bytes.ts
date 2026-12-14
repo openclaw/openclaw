@@ -6,8 +6,16 @@ function tryJsonStringify(value: unknown): string | undefined {
   }
 }
 
+function jsonUnserializableBytes(value: unknown): number {
+  if (value === undefined) {
+    return Buffer.byteLength("undefined", "utf8");
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
 export function jsonUtf8Bytes(value: unknown): number {
-  return Buffer.byteLength(tryJsonStringify(value) ?? String(value), "utf8");
+  const json = tryJsonStringify(value);
+  return json === undefined ? jsonUnserializableBytes(value) : Buffer.byteLength(json, "utf8");
 }
 
 export function stringifyJsonWithUtf8Bytes(value: unknown): {
@@ -15,7 +23,10 @@ export function stringifyJsonWithUtf8Bytes(value: unknown): {
   json: string | undefined;
 } {
   const json = tryJsonStringify(value);
-  return { bytes: Buffer.byteLength(json ?? String(value), "utf8"), json };
+  return {
+    bytes: json === undefined ? jsonUnserializableBytes(value) : Buffer.byteLength(json, "utf8"),
+    json,
+  };
 }
 
 export type BoundedJsonUtf8Bytes = {
