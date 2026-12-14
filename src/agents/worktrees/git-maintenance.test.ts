@@ -407,7 +407,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(bound)).toBeLessThan(before.bound);
 });
 
-it("limits shared-scope writable-source eligibility to its managed sibling", async () => {
+it("keeps shared-scope source maintenance conservative during lazy runtime migration", async () => {
   const workspaceRoot = await fs.realpath(tempDirs.make("worktree-shared-sibling-"));
   const shared = await initRepo(path.join(workspaceRoot, "shared-a4d26868"));
   const privateSource = await initRepo(path.join(workspaceRoot, `workspace-${"c".repeat(32)}`));
@@ -420,7 +420,7 @@ it("limits shared-scope writable-source eligibility to its managed sibling", asy
   };
   expect(await isSandboxWritableWorktreeSource({ repoRoot: shared }, config, env)).toBe("writable");
   expect(await isSandboxWritableWorktreeSource({ repoRoot: privateSource }, config, env)).toBe(
-    false,
+    "writable",
   );
 });
 

@@ -78,6 +78,7 @@ async function sandboxHostLayouts(
           workspaceDir: agentWorkspaceDir,
         });
         workspaceDirs.add(sandboxWorkspaceDir);
+        workspaceDirs.add(workspaceRoot);
       } else {
         for (const target of targets) {
           const [slug] = path.relative(workspaceRoot, target).split(path.sep);

@@ -7,7 +7,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { BROWSER_BRIDGES } from "./browser-bridges.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
-import { hasActiveContainerUsage } from "./container-usage.js";
+import { waitForSandboxContainerUsage } from "./container-usage.js";
 import { dockerPersistentTargetToEngineTarget } from "./docker-persistent-target.js";
 import { removeSandboxRuntimeGeneration } from "./manage.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
@@ -18,6 +18,7 @@ import {
   withSandboxRegistryEntryLock,
   writeSharedWorkspaceMigration,
 } from "./registry.js";
+import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
 import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
@@ -50,7 +51,9 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       canonicalPath: context.admission.identity.canonicalPath,
     },
   };
-  let target = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+  let target =
+    params.pending?.engineTarget ??
+    (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
   if (!target && engine.id === "docker" && engine.globalArgs?.[0] === "--host") {
     const info = await execContainer(engine, ["info", "--format", "{{.ID}}"]);
     target = dockerPersistentTargetToEngineTarget({
@@ -65,6 +68,10 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
     );
   }
   await validateSandboxContainerEngineTarget(engine, target);
+  const engineStore = await captureSharedWorkspaceEngineStore(engine);
+  if (params.pending && params.pending.engineStore !== engineStore) {
+    throw new Error("Original sandbox container store changed; recovery retained");
+  }
   const key =
     "sandbox-shared-workspace-v1:" +
     createHash("sha256")
@@ -80,6 +87,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
     id: params.id,
     engineId: engine.id,
     engineTarget: target,
+    ...(engineStore ? { engineStore } : {}),
     recoveryDirectory: path.join(
       resolveStateDir(context.environment),
       "workspace-recovery",
@@ -107,28 +115,25 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           assertPruneCurrent();
         };
         assertCurrent();
-        if (hasActiveContainerUsage(runtime.entry)) {
-          throw new Error("Legacy sandbox still has admitted work; retry after it settles");
-        }
+        await waitForSandboxContainerUsage(runtime.entry);
         if (runtime.kind === "container" && runtime.entry.runtimeState === "pending") {
           throw new Error(
             "Legacy sandbox allocation is still pending; retry after its owner settles",
           );
         }
         if (engine.id === "docker") {
-          const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
-          if (
-            await hasSandboxPersistentExecCustody({
-              containerName: runtime.entry.containerName,
-              containerId: params.id,
-            })
-          ) {
-            throw new Error("Legacy sandbox still has persistent work; retry after it settles");
-          }
+          const { waitForSandboxPersistentExecCustody } = await import("./persistent-exec.js");
+          await waitForSandboxPersistentExecCustody({
+            containerName: runtime.entry.containerName,
+            containerId: params.id,
+          });
         }
         assertCurrent();
         migration = await writeSharedWorkspaceMigration(runtime, migration, guard, true);
         const remove = async (selected: SharedWorkspaceRuntime) => {
+          if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
+            throw new Error("Original sandbox container store changed; recovery retained");
+          }
           const named = await containerState(engine, selected.entry.containerName, {
             strict: true,
             includePaused: true,
@@ -161,7 +166,12 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 migration,
                 assertCurrent,
                 recovered: record,
-                remove: removePhysicalGeneration,
+                remove: async () => {
+                  if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
+                    throw new Error("Original sandbox container store changed; recovery retained");
+                  }
+                  await removePhysicalGeneration();
+                },
               }),
           });
         };

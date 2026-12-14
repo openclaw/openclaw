@@ -189,6 +189,10 @@ export async function containerState(
     id: data.Id,
     readOnlyRoot: data.ReadonlyRootfs === true,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
+    sessionKey:
+      isRecord(data.Labels) && typeof data.Labels["openclaw.sessionKey"] === "string"
+        ? data.Labels["openclaw.sessionKey"]
+        : null,
     sharedWorkspaceCutover:
       isRecord(data.Labels) && data.Labels[SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL] === "1",
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),

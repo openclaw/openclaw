@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
 import { execContainer } from "./container-engine.js";
+import { retainSandboxContainerUsage } from "./container-usage.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
@@ -63,6 +64,8 @@ let agentWorkspace: string;
 let mounts: Array<{ Type: string; Source: string; Destination: string; RW: boolean }>;
 let legacyExists: boolean;
 let runtimeConfigHash: string | undefined;
+let runtimeSessionKey: string;
+let podmanStore: string;
 let runtimeSharedWorkspaceCutover: boolean;
 let runtimeWorkdir: string;
 let recordedPodman: { mounts: typeof mounts; cutover: boolean; unavailable?: boolean } | undefined;
@@ -85,6 +88,8 @@ beforeEach(async () => {
   setRuntimeConfigSnapshot(config);
   legacyExists = true;
   runtimeConfigHash = undefined;
+  runtimeSessionKey = "shared";
+  podmanStore = "/var/lib/containers/storage";
   runtimeSharedWorkspaceCutover = false;
   runtimeWorkdir = "/workspace";
   recordedPodman = undefined;
@@ -112,6 +117,7 @@ beforeEach(async () => {
             Id: legacyId,
             State: { Running: true, Paused: false },
             Labels: {
+              "openclaw.sessionKey": "agent:other:main",
               [SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL]: recordedPodman.cutover ? "1" : undefined,
             },
             Mounts: recordedPodman.mounts,
@@ -124,7 +130,14 @@ beforeEach(async () => {
     }
     let stdout: string;
     if (args[0] === "info") {
-      stdout = "migration-test-daemon";
+      stdout =
+        _engine.id === "podman"
+          ? JSON.stringify({
+              graphRoot: podmanStore,
+              runRoot: "/run/containers/storage",
+              graphDriverName: "overlay",
+            })
+          : "migration-test-daemon";
     } else if (args[0] === "ps") {
       stdout = legacyExists ? `${legacyId}\tlegacy-shared\n` : "";
     } else if (args[0] === "rm") {
@@ -142,6 +155,7 @@ beforeEach(async () => {
         Id: legacyId,
         State: { Running: true, Paused: false },
         Labels: {
+          "openclaw.sessionKey": runtimeSessionKey,
           "openclaw.configHash": runtimeConfigHash,
           [SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL]: runtimeSharedWorkspaceCutover ? "1" : undefined,
         },
@@ -351,6 +365,7 @@ it("retires a legacy browser root mount outside the image working directory", as
 });
 
 async function registerLegacy(scope = "shared", backend: "docker" | "podman" = "docker") {
+  runtimeSessionKey = scope;
   await updateRegistry({
     containerName: "legacy-shared",
     backendId: backend,
@@ -370,6 +385,81 @@ it("retires an unmarked read-only root regardless of its historical scope name",
   await registerLegacy("agent:former:main");
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
+});
+
+it("refuses an unrecorded Docker daemon when the original generation is absent", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  legacyExists = false;
+  await expect(prepare()).rejects.toThrow("Cannot establish the workspace mounts");
+  expect((await readRegistry()).entries).toHaveLength(1);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("refuses a same-named generation from another owner", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  runtimeSessionKey = "agent:other:main";
+  await expect(prepare()).rejects.toThrow("Cannot establish the workspace mounts");
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("checks a writable agent workspace beneath a legacy parent mount", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
+  agentWorkspace = path.join(root, "private-agent");
+  expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
+  expect(legacyExists).toBe(false);
+});
+
+it("preserves an expressly configured legacy custom bind", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy("agent:private:main");
+  config.agents!.defaults!.sandbox!.docker = { binds: [`${root}:/intentional-share`] };
+  mounts = [
+    { Type: "bind", Source: generatedDirectory(), Destination: "/workspace", RW: true },
+    { Type: "bind", Source: root, Destination: "/intentional-share", RW: true },
+  ];
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("waits for admitted container usage before retiring the generation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  const release = retainSandboxContainerUsage("shared");
+  const pending = prepare();
+  await vi.waitFor(() =>
+    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "ps")).toBe(true),
+  );
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  release();
+  expect((await pending)?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+});
+
+it("retains recovered Podman work if the native container store changes", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy("shared", "podman");
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+    async ({ migration, recovered, remove }) => {
+      await recovered({ ...migration, phase: "recovered", files: [] });
+      await remove();
+      throw new Error("interrupted after physical removal");
+    },
+  );
+  await expect(prepare()).rejects.toThrow("interrupted after physical removal");
+  podmanStore = "/different/store";
+  await expect(prepare()).rejects.toThrow("container store changed");
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
 });
 
 it("retains an incomplete recovery and retries only that exact generation", async () => {

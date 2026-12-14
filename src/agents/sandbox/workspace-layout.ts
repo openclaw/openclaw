@@ -14,7 +14,10 @@ import { ensureSandboxWorkspace } from "../workspace.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
-import { prepareManagedSandboxWorkspaceDirectory } from "./shared-workspace-migration.js";
+import {
+  assertLegacySharedWorkspaceRetired,
+  prepareManagedSandboxWorkspaceDirectory,
+} from "./shared-workspace-migration.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
@@ -68,8 +71,18 @@ export async function ensureSandboxWorkspaceLayout(
   });
 
   assertCurrent?.();
+  if (cfg.workspaceAccess === "rw") {
+    await assertLegacySharedWorkspaceRetired({
+      cfg,
+      config: params.config,
+      rootDir: workspaceDir,
+      guard,
+      assertCurrent: assertCurrent ?? (() => {}),
+    });
+  }
   await prepareManagedSandboxWorkspaceDirectory({
     cfg,
+    config: params.config,
     rootDir: cfg.workspaceAccess === "rw" ? skillsWorkspaceRoot : workspaceRoot,
     workspaceDir: cfg.workspaceAccess === "rw" ? materializedSkillsRoot : sandboxWorkspaceDir,
     guard,

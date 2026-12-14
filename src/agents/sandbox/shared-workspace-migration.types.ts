@@ -15,6 +15,7 @@ export type SharedWorkspaceMigration = {
   id: string;
   engineId: "docker" | "podman";
   engineTarget?: SandboxContainerEngineTarget;
+  engineStore?: string;
   recoveryDirectory: string;
   files: SharedWorkspaceRecoveryFile[];
   pausedByMigration?: boolean;

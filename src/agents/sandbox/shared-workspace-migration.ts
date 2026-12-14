@@ -1,9 +1,14 @@
 import path from "node:path";
 import { formatCliCommand } from "../../cli/command-format.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
+import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxConfigForAgent } from "./config.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
@@ -36,6 +41,7 @@ import type { SandboxConfig } from "./types.js";
 /** A configured root may be an alias; a generated managed leaf may not. */
 export async function prepareManagedSandboxWorkspaceDirectory(params: {
   cfg: SandboxConfig;
+  config?: OpenClawConfig;
   rootDir: string;
   workspaceDir: string;
   guard?: WorkspaceStateGuard;
@@ -61,13 +67,15 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
  * selection cannot revoke their access. The canonical runtime owner preserves
  * recoverable work and retires only locally owned, idle generations.
  */
-async function assertLegacySharedWorkspaceRetired(params: {
+export async function assertLegacySharedWorkspaceRetired(params: {
   cfg: SandboxConfig;
+  config?: OpenClawConfig;
   rootDir: string;
   assertCurrent: () => void;
   guard?: WorkspaceStateGuard;
 }): Promise<void> {
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
+  const pending = await readSharedWorkspaceMigrations(canonicalRoot);
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
   params.assertCurrent();
   // Registry workspace paths preserve original recovery custody across config
@@ -101,7 +109,14 @@ async function assertLegacySharedWorkspaceRetired(params: {
     if (backend !== "docker" && backend !== "podman") {
       continue;
     }
-    const target = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+    const receipt = pending.find(
+      (migration) =>
+        migration.kind === runtime.kind &&
+        migration.containerName === runtime.entry.containerName &&
+        migration.createdAtMs === runtime.entry.createdAtMs,
+    );
+    const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+    const target = receipt?.engineTarget ?? recordedTarget;
     let engine: SandboxContainerEngine;
     try {
       if (backend === "podman") {
@@ -121,6 +136,18 @@ async function assertLegacySharedWorkspaceRetired(params: {
       // the actual unmarked mount is selected as affected.
       if (engine.id === "docker") {
         await validateSandboxContainerEngineTarget(engine, target);
+      }
+      if (!receipt && (!recordedTarget || (backend === "podman" && target?.key === "local"))) {
+        const named = await containerState(engine, runtime.entry.containerName, { strict: true });
+        if (
+          !named.exists ||
+          named.sessionKey !== runtime.entry.sessionKey ||
+          (runtime.entry.configHash && named.configHash !== runtime.entry.configHash)
+        ) {
+          throw new Error(
+            "The original legacy sandbox generation could not be identified on this engine",
+          );
+        }
       }
     } catch (cause) {
       const command = formatCliCommand(
@@ -144,7 +171,6 @@ async function assertLegacySharedWorkspaceRetired(params: {
     addEngine(bindPodmanSandboxEngine(target));
   }
   params.assertCurrent();
-  const pending = await readSharedWorkspaceMigrations(canonicalRoot);
   for (const { engine, owners } of engines.values()) {
     for (const migration of pending) {
       const runtime = owners.get(migration.containerName);
@@ -208,12 +234,64 @@ async function assertLegacySharedWorkspaceRetired(params: {
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
+      const runtime = name ? owners.get(name) : undefined;
+      const ownerAgentId = runtime
+        ? parseAgentSessionKey(runtime.entry.sessionKey)?.agentId
+        : undefined;
+      const ownerConfig =
+        runtime && params.config
+          ? resolveSandboxConfigForAgent(params.config, ownerAgentId)
+          : undefined;
+      const dockerConfig =
+        ownerConfig && runtime?.kind === "browser"
+          ? resolveSandboxBrowserDockerCreateConfig(ownerConfig)
+          : ownerConfig?.docker;
+      const intentionalSources = (dockerConfig?.binds ?? []).flatMap((spec) => {
+        const bind = splitSandboxBindSpec(spec);
+        if (!bind) {
+          return [];
+        }
+        return [
+          {
+            source: resolveSandboxHostPathViaExistingAncestor(bind.host),
+            destination: path.posix.normalize(bind.container),
+            readOnly: bind.options.split(",").includes("ro"),
+          },
+        ];
+      });
+      if (
+        ownerConfig?.workspaceAccess === "rw" &&
+        params.config &&
+        runtime?.entry.workspaceDir &&
+        dockerConfig
+      ) {
+        for (const agentId of ownerAgentId ? [ownerAgentId] : listAgentIds(params.config)) {
+          const configuredWorkspace = resolveAgentWorkspaceDir(params.config, agentId);
+          if (
+            resolveSandboxHostPathViaExistingAncestor(configuredWorkspace) ===
+            resolveSandboxHostPathViaExistingAncestor(runtime.entry.workspaceDir)
+          ) {
+            intentionalSources.push({
+              source: resolveSandboxHostPathViaExistingAncestor(configuredWorkspace),
+              destination: path.posix.normalize(dockerConfig.workdir),
+              readOnly: false,
+            });
+          }
+        }
+      }
       // Browser images keep their image workdir, so inspect all mounts
       // rather than infer the legacy workspace from Config.WorkingDir.
       if (
         !state.mounts.some(
           (mount) =>
             mount.type === "bind" &&
+            !intentionalSources.some(
+              (intentional) =>
+                getSandboxHostPathPolicyKey(intentional.source) ===
+                  getSandboxHostPathPolicyKey(mount.source) &&
+                intentional.destination === path.posix.normalize(mount.destination) &&
+                (!intentional.readOnly || !mount.writable),
+            ) &&
             sources.some((source) =>
               isPathInside(
                 getSandboxHostPathPolicyKey(mount.source),
@@ -224,10 +302,17 @@ async function assertLegacySharedWorkspaceRetired(params: {
       ) {
         continue;
       }
-      const runtime = name ? owners.get(name) : undefined;
       if (!runtime) {
         throw new Error(
           `Legacy sandbox ${id} exposes managed workspace root ${params.rootDir}, but belongs to another or unfinished state owner. Preserve it and finish migration through its original Gateway.`,
+        );
+      }
+      if (
+        state.sessionKey !== runtime.entry.sessionKey ||
+        (runtime.entry.configHash && state.configHash !== runtime.entry.configHash)
+      ) {
+        throw new Error(
+          `Legacy sandbox ${id} no longer matches its recorded owner; recovery retained`,
         );
       }
       try {

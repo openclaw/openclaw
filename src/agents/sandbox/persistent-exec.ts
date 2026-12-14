@@ -33,6 +33,7 @@ type ActiveExecution = {
   containerId: string;
   attemptId: string;
   stop: () => Promise<void>;
+  completed: Promise<RunExit>;
 };
 
 const active = new Map<string, ActiveExecution>();
@@ -144,6 +145,23 @@ export async function hasSandboxPersistentExecCustody(params: {
         (params.containerId === undefined || params.containerId === owner.containerId),
     )
   );
+}
+
+export async function waitForSandboxPersistentExecCustody(params: {
+  containerName: string;
+  containerId: string;
+}): Promise<void> {
+  const store = createSandboxPersistentExecStore();
+  const owners = [...active.values()].filter(
+    (owner) =>
+      owner.databasePath === store.databasePath &&
+      owner.containerName === params.containerName &&
+      owner.containerId === params.containerId,
+  );
+  await Promise.all(owners.map((owner) => owner.completed));
+  if (await hasSandboxPersistentExecCustody(params)) {
+    throw new Error("Legacy sandbox persistent execution cleanup is uncertain; recovery retained");
+  }
 }
 
 export async function recoverSandboxPersistentExecOrphans(entries: SandboxRegistryEntry[]) {
@@ -450,6 +468,7 @@ export function createSandboxPersistentExecOwner(params: { scheduler: GatewaySch
           containerId: capability.containerId,
           attemptId,
           stop: settle,
+          completed: completion.promise,
         };
         active.set(activeKey, activeEntry);
         preparation = await capability.prepare({
