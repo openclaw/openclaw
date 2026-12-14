@@ -56,7 +56,7 @@ struct ChatMediaAudioAttachment: View {
         VStack(alignment: .leading, spacing: 6) {
             self.row.disabled(!allowed)
             if !allowed {
-                Text(String(localized: "Pause Talk mode before playing this attachment."))
+                Text(String(localized: "Stop Talk mode or finish the voice note to play this attachment."))
                     .font(OpenClawChatTypography.caption)
                     .foregroundStyle(.secondary)
             }
