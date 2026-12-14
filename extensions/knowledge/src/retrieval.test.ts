@@ -992,13 +992,24 @@ it("filtered temp FTS cache reuses across repeated queries, isolates bindings, b
     expect(evictedMiss.tempInserts).toBeGreaterThan(0);
     expect(tempVirtualTables().length).toBe(4);
 
-    // A rolled-back filtered search after eviction preserves the committed cache map and temp cap.
+    // A commit failure after eviction rolls back SQLite and preserves the committed cache map.
+    let createdBeforeRollback = false;
+    let evictedBeforeRollback = false;
+    let commitDenied = false;
     db.setAuthorizer((action, table, _column, schema) => {
+      if (schema === "temp" && action === constants.SQLITE_CREATE_VTABLE) {
+        createdBeforeRollback = true;
+      }
       if (
+        createdBeforeRollback &&
         schema === "temp" &&
-        action === constants.SQLITE_READ &&
+        action === constants.SQLITE_DROP_VTABLE &&
         table?.startsWith("keyword_query_v2_")
       ) {
+        evictedBeforeRollback = true;
+      }
+      if (evictedBeforeRollback && action === constants.SQLITE_TRANSACTION && table === "COMMIT") {
+        commitDenied = true;
         return constants.SQLITE_DENY;
       }
       return constants.SQLITE_OK;
@@ -1009,6 +1020,8 @@ it("filtered temp FTS cache reuses across repeated queries, isolates bindings, b
     } finally {
       db.setAuthorizer(null);
     }
+    expect(evictedBeforeRollback).toBe(true);
+    expect(commitDenied).toBe(true);
     expect(rolledBack.index.state).toBe("unavailable");
     expect(tempVirtualTables().length).toBe(4);
     // tag_3 was the oldest committed entry before the rollback and must still be cached.
