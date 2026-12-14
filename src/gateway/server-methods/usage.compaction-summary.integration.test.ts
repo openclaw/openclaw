@@ -12,6 +12,7 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
 import { readSessionCostUsageRollupRowsInDatabase } from "../../infra/session-cost-usage-cache.kernel.js";
+import { prepareSessionCostUsageRefreshLock } from "../../infra/session-cost-usage-cache.sqlite.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureSessionUsageTables } from "../../state/openclaw-agent-session-usage-schema.js";
@@ -79,7 +80,13 @@ it("bills a compaction summary once on its charge day across rewrites, recounts 
       expect(await view()).toEqual(expected);
       const rebuildRows = readSessionCostUsageRollupRowsInDatabase(db);
       vi.setSystemTime(Date.now() + 1_000);
-      db.prepare("UPDATE session_usage_sources SET applied_seq = NULL").run();
+      const refreshOwner = await prepareSessionCostUsageRefreshLock("main");
+      await refreshOwner.acquire(true);
+      try {
+        db.prepare("UPDATE session_usage_sources SET applied_seq = NULL").run();
+      } finally {
+        await refreshOwner.release();
+      }
       expect(
         await refreshCostUsageCacheForAgent({
           config: getRuntimeConfig(),
