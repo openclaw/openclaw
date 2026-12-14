@@ -7,7 +7,7 @@ import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
-import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
+import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import type { PreparedNativeMcpPolicy } from "../agent-bundle-mcp-types.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isRecord } from "../bundle-mcp-adapter.js";
@@ -238,20 +238,21 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     onServerUnavailable: params.onServerUnavailable,
     toolOverrides: scopedToolOverrides,
   });
+  const staticBundleMcp = loadStaticBundleMcpConfig({
+    workspaceDir: run.workspaceDir,
+    cfg: run.config,
+    toolOverrides: scopedToolOverrides,
+  });
   const projectableMcpServers = {
     ...Object.fromEntries(
-      Object.entries(
-        loadStaticBundleMcpConfig({
-          workspaceDir: run.workspaceDir,
-          cfg: run.config,
-          toolOverrides: scopedToolOverrides,
-        }).config.mcpServers,
-      ).filter(([name]) => !Object.hasOwn(run.config?.mcp?.servers ?? {}, name)),
+      Object.entries(staticBundleMcp.config.mcpServers).filter(
+        ([name]) => !Object.hasOwn(run.config?.mcp?.servers ?? {}, name),
+      ),
     ),
     ...configuredMcpServers,
   };
-  const mcpNamespaces = [...assignSafeServerNames(Object.keys(projectableMcpServers)).values()].map(
-    (safeName) => safeName + TOOL_NAME_SEPARATOR,
+  const mcpNamespaces = Object.keys(projectableMcpServers).map(
+    (name) => (staticBundleMcp.safeServerNamesByServer.get(name) ?? name) + TOOL_NAME_SEPARATOR,
   );
   const policyAllowlists = buildConversationToolPolicyPipelineSteps({
     capabilityProfile,

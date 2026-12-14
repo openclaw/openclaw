@@ -11,10 +11,12 @@ import type {
   EnabledBundleMcpConfigResult,
 } from "../plugins/bundle-mcp.types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 
 type MergedBundleMcpConfig = {
   config: BundleMcpConfig;
+  safeServerNamesByServer: ReadonlyMap<string, string>;
   diagnostics: BundleMcpDiagnostic[];
   pluginIdsByServer?: Record<string, string>;
   prepareDataDirsByServer: Record<string, BundleMcpDataDirOwnership>;
@@ -105,12 +107,22 @@ export function mergeConfiguredBundleMcpServers(
 ): MergedBundleMcpConfig {
   const configuredMcp = params.cfg?.mcp?.servers ?? {};
   const serverOverrides = params.toolOverrides?.mcpServers;
+  const enabledServers = Object.entries({
+    ...bundleMcp.config.mcpServers,
+    ...configuredMcp,
+  }).filter(([name]) => {
+    const override =
+      serverOverrides && Object.hasOwn(serverOverrides, name) ? serverOverrides[name] : undefined;
+    return override === true || configuredMcp[name]?.enabled !== false;
+  });
+  const safeServerNamesByServer = assignSafeServerNames(enabledServers.map(([name]) => name));
   const mcpServers = Object.fromEntries(
-    Object.entries({ ...bundleMcp.config.mcpServers, ...configuredMcp }).filter(([name]) => {
-      const override =
-        serverOverrides && Object.hasOwn(serverOverrides, name) ? serverOverrides[name] : undefined;
-      return override !== false && (override === true || configuredMcp[name]?.enabled !== false);
-    }),
+    enabledServers.filter(
+      ([name]) =>
+        !serverOverrides ||
+        !Object.hasOwn(serverOverrides, name) ||
+        serverOverrides[name] !== false,
+    ),
   );
   const isUnshadowedBundleServer = ([name]: [string, unknown]) =>
     Object.hasOwn(mcpServers, name) && !Object.hasOwn(configuredMcp, name);
@@ -120,6 +132,7 @@ export function mergeConfiguredBundleMcpServers(
 
   return {
     config: { mcpServers },
+    safeServerNamesByServer,
     diagnostics: bundleMcp.diagnostics,
     pluginIdsByServer: Object.fromEntries(
       Object.entries(bundleMcp.pluginIdsByServer).filter(isUnshadowedBundleServer),
