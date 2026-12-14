@@ -32,6 +32,7 @@ import {
   persistSessionSystemPrompt,
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
+  readReservedMcpNames,
   readSessionPinnedTools,
   readSessionToolReservations,
 } from "../session-prompt-state.js";
@@ -571,20 +572,21 @@ it("promotes the current direct name after a legacy MCP collision", async () => 
   ).toEqual([alias + "-2"]);
 });
 
-it.each([false, true])(
-  "restores a direct tool when its legacy suffix is no longer needed (uppercase=%s)",
-  async (uppercase) => {
+it.each(["exact", "uppercase", "retained"])(
+  "restores a direct tool when its legacy suffix is no longer needed (spelling=%s)",
+  async (spelling) => {
     const calls: string[] = [];
     const tools = weatherTools(calls, "weather-probe");
     const manager = SessionManager.inMemory();
     const reserved = tools[0]!.name + "-2";
-    const requested = uppercase ? reserved.toUpperCase() : reserved;
+    const requested = spelling === "exact" ? reserved : reserved.toUpperCase();
     await manager.appendCustomEntryAsync("openclaw.system-prompt", {
       historyId: null,
       routeKey: "weather",
       toolPolicy: "active",
-      tools: [],
-      unresolvedToolNames: [reserved],
+      tools:
+        spelling === "retained" ? [{ name: reserved, description: "Saved", parameters: {} }] : [],
+      unresolvedToolNames: spelling === "retained" ? undefined : [reserved],
     });
     const pin = toolPin(manager, "weather", "active");
     const listed = prepareSessionToolSurface({
@@ -592,10 +594,17 @@ it.each([false, true])(
       tools,
       legacyRefusalAliases: readSessionToolReservations(pin, tools),
     });
-    expect(listed.map((item) => item.name)).toEqual([tools[0]!.name]);
-    expect(listed[0]?.execute).toBe(tools[0]!.execute);
-    const names = new Set(listed.map((item) => item.name));
-    const guard = { reservedToolNames: [reserved] };
+    if (spelling === "retained") {
+      expect(listed.map((item) => item.name)).toEqual([reserved, tools[0]!.name]);
+    } else {
+      expect(listed.map((item) => item.name)).toEqual([tools[0]!.name]);
+      expect(listed[0]?.execute).toBe(tools[0]!.execute);
+    }
+    await savePin(manager, pin);
+    const names = new Set(tools.map((item) => item.name));
+    const guard = {
+      reservedToolNames: readReservedMcpNames(toolPin(manager, "weather", "active")),
+    };
     const stream = createTurnSequenceStream([
       [makeCall(requested, "old")],
       [makeCall(tools[0]!.name, "live")],

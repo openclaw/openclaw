@@ -27,6 +27,7 @@ import {
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
+import { readReservedMcpNames } from "../session-prompt-state.js";
 import { repairRejectedThinkingReplayInSessionManager } from "../thinking-replay-repair.js";
 import {
   dropReasoningFromHistory,
@@ -261,7 +262,8 @@ export function installEmbeddedAttemptStreamGuards(
     get reservedToolNames() {
       const fork = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
       const state = input.prepared.sessionRuntime.sessionPromptState;
-      return (fork ?? state?.pendingToolSurface ?? state?.toolSurface)?.unresolvedToolNames;
+      const pin = fork ?? state?.pendingToolSurface ?? state?.toolSurface;
+      return pin && readReservedMcpNames(pin);
     },
   };
   let lastReplyScrubbedEndingToolName: string | undefined;
