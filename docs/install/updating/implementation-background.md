@@ -74,7 +74,9 @@ Recovery admission still refuses a live in-place update lease and an
 `.openclaw-restore-*` directory that may contain the only original state files.
 Current preparation locks, active trials, and ordinary preflight checks still
 apply. Owned release leftovers are collected by path after the Gateway is ready,
-never by matching version strings. Doctor retains its separate cleanup for old
+never by matching version strings. A release that a running Gateway or open
+terminal UI still loads from is kept until that process exits, so a TUI left open
+across updates does not lose its code. Doctor retains its separate cleanup for old
 in-place updater runtimes; that process census is not on the update critical path.
 
 Packaged bundled plugins belong to the selected core release, not a second

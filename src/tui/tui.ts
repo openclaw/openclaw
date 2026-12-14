@@ -20,6 +20,8 @@ import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { acquirePackageReleaseLease } from "../infra/package-release-lease.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { registerUncaughtExceptionHandler } from "../infra/unhandled-rejections.js";
 import { setConsoleSubsystemFilter, withConsoleSubsystemsSuppressed } from "../logging/console.js";
@@ -455,20 +457,31 @@ export function createTuiConnectionLineage() {
 
 export async function runTui(opts: RunTuiOptions): Promise<TuiResult> {
   const previousConsoleSubsystemFilter = loggingState.consoleSubsystemFilter;
-  return await withConsoleSubsystemsSuppressed(async () => {
-    if (opts.local === true && opts.backend === undefined) {
-      const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
-      return await runWithLocalStateOwner({
-        method: "tui --local",
-        params: {},
-        target: "agent state",
-        onForeignOwner: "refuse",
-        onlineAlternative: "Omit --local to connect to the Gateway.",
-        runLocal: () => runTuiUnlocked(opts, previousConsoleSubsystemFilter),
-      });
-    }
-    return await runTuiUnlocked(opts, previousConsoleSubsystemFilter);
-  });
+  let releaseLease = () => {};
+  try {
+    const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+    releaseLease = installRoot ? acquirePackageReleaseLease(installRoot) : releaseLease;
+  } catch {}
+  try {
+    return await withConsoleSubsystemsSuppressed(async () => {
+      if (opts.local === true && opts.backend === undefined) {
+        const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
+        return await runWithLocalStateOwner({
+          method: "tui --local",
+          params: {},
+          target: "agent state",
+          onForeignOwner: "refuse",
+          onlineAlternative: "Omit --local to connect to the Gateway.",
+          runLocal: () => runTuiUnlocked(opts, previousConsoleSubsystemFilter),
+        });
+      }
+      return await runTuiUnlocked(opts, previousConsoleSubsystemFilter);
+    });
+  } finally {
+    try {
+      releaseLease();
+    } catch {}
+  }
 }
 
 async function runTuiUnlocked(
