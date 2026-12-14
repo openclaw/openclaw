@@ -6,8 +6,8 @@ import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-confi
 import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
 import {
   ConfigBackupInspectionError,
-  rewriteConfigBackups,
   rewriteConfigBackupSet,
+  visitConfigBackups,
 } from "../config/backup-rotation.js";
 import {
   isInternalIncludeWriteTarget,
@@ -427,7 +427,7 @@ export function prepareSecretsConfigBackupRecovery(params: ConfigBackupSelection
       recovery.files.set(source.path, { source, raw, suffix: "" });
     }
     for (const base of source.backupPaths) {
-      rewriteConfigBackups(
+      visitConfigBackups(
         base,
         (backupRaw, backupPath) => {
           recovery.files.set(backupPath, {
@@ -435,9 +435,7 @@ export function prepareSecretsConfigBackupRecovery(params: ConfigBackupSelection
             raw: backupRaw,
             suffix: backupPath.slice(base.length),
           });
-          return backupRaw;
         },
-        false,
         params.warnings,
       );
     }
@@ -530,32 +528,27 @@ function scrubSecretsConfigBackupSource(
         onIncludeResolved: (ownership) => {
           for (const source of matchingRecoverySources(params, ownership)) {
             for (const backupBase of source.backupPaths) {
-              rewriteConfigBackups(
-                backupBase,
-                (raw) => {
-                  const historical = resolveRecoveryConfigKey(
-                    config,
-                    params.source.path,
-                    "secrets",
-                    params.env,
-                    {
-                      replacement: { path: source.path, raw },
-                    },
+              visitConfigBackups(backupBase, (raw) => {
+                const historical = resolveRecoveryConfigKey(
+                  config,
+                  params.source.path,
+                  "secrets",
+                  params.env,
+                  {
+                    replacement: { path: source.path, raw },
+                  },
+                );
+                const historicalProvider = historical.secrets?.providers?.[ref.provider];
+                if (
+                  !isBuiltInDefaultSecretProviderRef(historical, ref) &&
+                  (historicalProvider === undefined ||
+                    !isDeepStrictEqual(historicalProvider, provider))
+                ) {
+                  throw new ConfigBackupInspectionError(
+                    `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. A managed secrets include has incompatible recovery settings. Reconcile its backup generations before applying this plan.`,
                   );
-                  const historicalProvider = historical.secrets?.providers?.[ref.provider];
-                  if (
-                    !isBuiltInDefaultSecretProviderRef(historical, ref) &&
-                    (historicalProvider === undefined ||
-                      !isDeepStrictEqual(historicalProvider, provider))
-                  ) {
-                    throw new ConfigBackupInspectionError(
-                      `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. A managed secrets include has incompatible recovery settings. Reconcile its backup generations before applying this plan.`,
-                    );
-                  }
-                  return raw;
-                },
-                false,
-              );
+                }
+              });
             }
           }
         },
@@ -717,14 +710,9 @@ function scrubSecretsConfigBackupSource(
         }),
       );
       for (const backupBase of source.backupPaths) {
-        rewriteConfigBackups(
-          backupBase,
-          (raw, backupPath) => {
-            selectKeys(parseSecretsConfigBackup({ ...params, source, raw, backupPath }));
-            return raw;
-          },
-          false,
-        );
+        visitConfigBackups(backupBase, (raw, backupPath) => {
+          selectKeys(parseSecretsConfigBackup({ ...params, source, raw, backupPath }));
+        });
       }
     }
     for (const key of relevantKeys) {
@@ -744,16 +732,9 @@ function scrubSecretsConfigBackupSource(
               ),
             );
             for (const backupBase of source.backupPaths) {
-              rewriteConfigBackups(
-                backupBase,
-                (raw, backupPath) => {
-                  preserveSelected(
-                    parseSecretsConfigBackup({ ...params, source, raw, backupPath }),
-                  );
-                  return raw;
-                },
-                false,
-              );
+              visitConfigBackups(backupBase, (raw, backupPath) => {
+                preserveSelected(parseSecretsConfigBackup({ ...params, source, raw, backupPath }));
+              });
             }
           }
         },

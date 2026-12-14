@@ -99,10 +99,9 @@ export function readConfigBackupFile(backupPath: string): string {
   }
 }
 
-export function rewriteConfigBackups(
+export function visitConfigBackups(
   configPath: string,
-  transform: (raw: string, backupPath: string) => string,
-  write: boolean,
+  visit: (raw: string, backupPath: string) => void,
   warnings?: string[],
 ): void {
   const managed = managedBackupPaths(configPath);
@@ -114,26 +113,7 @@ export function rewriteConfigBackups(
       }
       continue;
     }
-    const raw = readConfigBackupFile(backupPath);
-    const content = transform(raw, backupPath);
-    if (write && content !== raw) {
-      replaceFileAtomicSync({
-        filePath: backupPath,
-        content,
-        mode: 0o600,
-        dirMode: "preserve",
-        destinationHardlinks: "reject",
-        allowDrvfsRenameRecovery: true,
-        throwOnCleanupError: true,
-        beforeRename: () => {
-          if (readConfigBackupFile(backupPath) !== raw) {
-            throw new ConfigMutationConflictError("config backup changed during cleanup", {
-              retryable: false,
-            });
-          }
-        },
-      });
-    }
+    visit(readConfigBackupFile(backupPath), backupPath);
   }
 }
 

@@ -6,7 +6,6 @@ import { useConfigCliIntegrationHarness } from "../cli/config-cli.integration.te
 import {
   createPreUpdateConfigSnapshot,
   prepareConfigFileWrite,
-  rewriteConfigBackups,
   rewriteConfigBackupSet,
   runWithConfigBackupTransform,
 } from "./backup-rotation.js";
@@ -161,7 +160,11 @@ describe("config backup rotation", () => {
       await fs.chmod(directory, 0o755);
       await fs.writeFile(backupPath, "original", { mode: 0o600 });
 
-      rewriteConfigBackups(configPath, () => "scrubbed", true);
+      await rewriteConfigBackupSet({
+        configPaths: [configPath],
+        files: new Map([[backupPath, { raw: "original", content: "scrubbed" }]]),
+        env: process.env,
+      });
 
       await expectFile(backupPath, "scrubbed", 0o600);
       expectPosixMode((await fs.stat(directory)).mode, 0o755);
