@@ -78,14 +78,13 @@ suite.define(() => {
         await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("workspace");
         await expect.poll(async () => (await trigger.textContent())?.trim()).toBe("Auto-review");
         await expect.poll(() => trigger.isEnabled()).toBe(true);
-        const notice = pane.locator(".chat-error");
-        await notice.waitFor();
-        await expect
-          .poll(() => notice.locator(".app-toast__message").textContent())
-          .toBe("OpenClaw saved your permissions change but couldn’t refresh this session.");
-        await expect
-          .poll(() => notice.locator(".app-toast__description").textContent())
-          .toBe("Reload to see the saved permissions.");
+        await pane
+          .getByRole("alert")
+          .getByText(
+            "OpenClaw saved your permissions change but couldn’t refresh this session. Reload to see the saved permissions.",
+            { exact: true },
+          )
+          .waitFor();
       },
       async ({ page }) => {
         await page.screenshot({ path: `${artifacts}/final-state.png` });
