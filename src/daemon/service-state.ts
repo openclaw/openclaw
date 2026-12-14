@@ -90,6 +90,7 @@ export async function readGatewayServiceState(
           selected ??
           (await findSystemdGatewayInstallation(baseEnv, {
             requireLoaded: args.requireLoadedCommand,
+            requireExclusiveState: args.requireEffective && args.requireLoadedCommand,
             loadForInspection: args.loadForInspection,
             timeoutMs:
               inspectionDeadline === undefined ? undefined : inspectionDeadline - budget.now(),

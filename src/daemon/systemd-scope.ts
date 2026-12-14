@@ -18,8 +18,10 @@ import {
 } from "../config/paths.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   GATEWAY_SERVICE_KIND,
   isGatewayServiceEnv,
@@ -68,6 +70,7 @@ type SystemdDiscoveryOptions = Pick<
   GatewayServiceReadOptions,
   "requireLoaded" | "loadForInspection" | "timeoutMs"
 > & {
+  requireExclusiveState?: boolean;
   onAccountMismatch?: (mismatch: SystemdServiceAccountMismatch) => void;
 };
 
@@ -252,7 +255,15 @@ export async function assertSystemdGatewayUnitUnowned(
   }
   const user = await findSystemdGatewayScope({ ...env, OPENCLAW_SYSTEMD_UNIT: selected }, "user");
   const seen = new Set<string>();
-  const system = user && (await findCompetingSystemGateway(env, user, options, deadline, seen));
+  const system =
+    user &&
+    (await findCompetingSystemGateway(
+      env,
+      user,
+      { ...options, requireExclusiveState: true },
+      deadline,
+      seen,
+    ));
   if (loadedOwner && (!seen.has(unit) || system?.unitName === unit)) {
     throw loadedOwner;
   }
@@ -529,9 +540,11 @@ async function systemdUnitsShareInstallation(
     }
   };
   assertCurrent();
-  const selected = await systemdInstallationIdentity(env);
+  let selected = options?.requireExclusiveState
+    ? undefined
+    : await systemdInstallationIdentity(env);
   assertCurrent();
-  let port: number | null = null;
+  let port: number | null | undefined;
   for (const target of [system, user]) {
     assertCurrent();
     const remaining = deadline === undefined ? undefined : deadline - now();
@@ -548,18 +561,25 @@ async function systemdUnitsShareInstallation(
     if (!command) {
       return false;
     }
-    const identity = await systemdInstallationIdentity(command.environment);
+    const identity = options?.requireExclusiveState
+      ? await resolveIdentityPathViaExistingAncestor(
+          resolveOpenClawStateSqlitePath(command.environment),
+        )
+      : await systemdInstallationIdentity(command.environment);
     assertCurrent();
+    selected ??= identity;
     if (identity !== selected) {
       return false;
     }
     await inspectSystemdGatewayCommandLayout(command);
     assertCurrent();
-    const commandPort = systemdGatewayCommandPort(command);
-    if (port !== null && commandPort !== null && port !== commandPort) {
-      return false;
+    if (!options?.requireExclusiveState) {
+      const commandPort = systemdGatewayCommandPort(command);
+      if (port !== undefined && port !== commandPort) {
+        return false;
+      }
+      port = commandPort;
     }
-    port = commandPort;
   }
   return true;
 }

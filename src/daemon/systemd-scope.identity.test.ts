@@ -141,6 +141,7 @@ it("keeps the selected user unit but checks its current system name before write
   const current = "openclaw-gateway-work";
   const env = { HOME, OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: legacy };
   files = [userPath(legacy), userPath(current), systemPath(current)];
+  const ownership = { requireExclusiveState: true };
   const read = vi
     .spyOn(serviceFiles, "readSystemdServiceExecStart")
     .mockImplementation(async (_, options) => ({
@@ -149,15 +150,18 @@ it("keeps the selected user unit but checks its current system name before write
         "/usr/bin/node",
         import.meta.filename,
         "gateway",
-        ...(options?.systemdReadTarget?.unitName.includes("@") ? [] : ["--port", "19002"]),
+        ...(options?.systemdReadTarget?.unitName.includes("@")
+          ? []
+          : ["--port", options?.systemdReadTarget?.scope === "system" ? "19003" : "19002"]),
       ],
       sourcePath: options?.systemdReadTarget?.unitPath,
     }));
-  await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({
+  await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
     kind: "dueling",
     user: { unitPath: userPath(legacy) },
     system: { unitPath: systemPath(current) },
   });
+  await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({ kind: "user" });
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   const systemctl = vi.spyOn(systemdExec, "execSystemctl").mockResolvedValue(nativeExit("loaded"));
   const check = vi.spyOn(systemdSystem, "assertNoSystemSystemdOwnership").mockResolvedValueOnce();
@@ -176,7 +180,7 @@ it("keeps the selected user unit but checks its current system name before write
   });
   marker(`${current}@gateway`);
   read.mockRejectedValueOnce(new ServiceOwnershipRefusalError("systemd-account-refused"));
-  await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({
+  await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
     kind: "dueling",
     system: { unitName: `${current}@gateway.service` },
   });
@@ -191,7 +195,7 @@ it("keeps the selected user unit but checks its current system name before write
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow("Both user and system");
   for (const selector of [undefined, legacy]) {
     await expect(
-      findSystemdGatewayInstallation({ ...env, OPENCLAW_SYSTEMD_UNIT: selector }),
+      findSystemdGatewayInstallation({ ...env, OPENCLAW_SYSTEMD_UNIT: selector }, ownership),
     ).resolves.toMatchObject({
       kind: "dueling",
       system: { unitPath: systemPath(`${current}@gateway`) },
