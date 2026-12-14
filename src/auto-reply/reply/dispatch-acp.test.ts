@@ -34,6 +34,7 @@ import {
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { readGlobalSingleton } from "../../shared/global-singleton.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { ReplyDispatchRun } from "../get-reply-options.types.js";
@@ -389,6 +390,12 @@ describe("tryDispatchAcpReplyCore", () => {
     });
   });
   beforeEach(() => {
+    const fingerprints = readGlobalSingleton(
+      Symbol.for("openclaw.acpPromptBootstrapFingerprints"),
+    );
+    if (fingerprints instanceof Map) {
+      fingerprints.clear();
+    }
     auditMocks.emitAcpLifecycleStart.mockReset();
     auditMocks.emitAcpRuntimeEvent.mockReset();
     auditMocks.emitAcpLifecycleEnd.mockReset();
@@ -1949,5 +1956,68 @@ describe("tryDispatchAcpReplyCore", () => {
       text: "f",
       textMode: "delta",
     });
+  });
+
+  it("forwards normalized chatType to acpManager.runTurn and keeps transcript clean", async () => {
+    managerMocks.resolveSessionAsync.mockResolvedValueOnce({
+      kind: "ready",
+      sessionKey,
+      agentId: "codex-acp",
+      meta: createAcpSessionMeta({ cwd: "/tmp/acp-cwd" }),
+    });
+
+    mockVisibleTextTurn("final reply");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "hello group",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram", ChatType: "group" },
+    });
+
+    const turnInput = managerMocks.runTurn.mock.calls.at(-1)?.[0] as {
+      text?: string;
+      chatType?: string;
+    };
+    expect(turnInput?.chatType).toBe("group");
+    expect(turnInput?.text).toBe("hello group");
+
+    const transcriptInput = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(-1)?.[0] as {
+      promptText?: string;
+    };
+    expect(transcriptInput?.promptText).toBe("hello group");
+  });
+
+  it("preserves clean transcript prompt after a failed dispatched turn", async () => {
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("synthetic ACP failure"));
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "original user text",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher,
+    });
+
+    const failedPlainTranscript = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(
+      -1,
+    )?.[0] as {
+      promptText?: string;
+    };
+    expect(failedPlainTranscript?.promptText).toBe("original user text");
+
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("synthetic ACP failure 2"));
+    const { dispatcher: mediaDispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "original user text\n\n[media notice]",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher: mediaDispatcher,
+      ctxOverrides: { MediaUnderstandingTranscriptText: "recognized media text" },
+    });
+
+    const failedMediaTranscript = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(
+      -1,
+    )?.[0] as {
+      promptText?: string;
+    };
+    expect(failedMediaTranscript?.promptText).toBe("recognized media text");
   });
 });

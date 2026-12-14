@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type {
   AcpRuntimeEvent,
   AcpRuntimeTurn,
@@ -318,4 +321,63 @@ describe("AcpSessionManager turn results", () => {
       expect(states).not.toContain("error");
     },
   );
+
+  it("injects scoped workspace instructions at the resolved-session boundary and re-injects on handle replacement", async () => {
+    const staleDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-stale-"));
+    const resolvedDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-resolved-"));
+    try {
+      await fs.writeFile(path.join(staleDir, "SOUL.md"), "Stale workspace.", "utf8");
+      await fs.writeFile(path.join(resolvedDir, "SOUL.md"), "Resolved workspace.", "utf8");
+      await fs.writeFile(path.join(resolvedDir, "MEMORY.md"), "Private DM memory.", "utf8");
+
+      const state = setupRuntime(
+        readySessionMeta({
+          cwd: staleDir,
+          runtimeOptions: { cwd: resolvedDir },
+          identity: resolvedIdentity({ agentSessionId: "agent-sid-1" }),
+        }),
+        "agent:codex:acp:bootstrap-boundary",
+      );
+      state.ensureSession.mockImplementation(async (input) =>
+        runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`, {
+          cwd: input.cwd,
+          agentSessionId: input.resumeSessionId ? "agent-sid-1" : "agent-sid-2",
+        }),
+      );
+      const sentTexts: string[] = [];
+      state.runTurn.mockImplementation(async function* (input) {
+        sentTexts.push(input.text);
+        yield { type: "done" as const };
+      });
+
+      await state.run({ text: "Turn 1", chatType: "direct" });
+      expect(sentTexts[0]).toContain("Resolved workspace.");
+      expect(sentTexts[0]).toContain("Private DM memory.");
+      expect(sentTexts[0]).not.toContain("Stale workspace.");
+      expect(sentTexts[0]).toContain("Turn 1");
+
+      await state.run({ text: "Turn 2", chatType: "direct" });
+      expect(sentTexts[1]).toBe("Turn 2");
+
+      await state.run({ text: "Turn 3", chatType: "group" });
+      expect(sentTexts[2]).toContain("Resolved workspace.");
+      expect(sentTexts[2]).not.toContain("Private DM memory.");
+      expect(sentTexts[2]).toContain("Turn 3");
+
+      state.ensureSession.mockResolvedValueOnce(
+        runtimeHandle(state.sessionKey, `${state.sessionKey}:persistent:runtime`, {
+          cwd: resolvedDir,
+          agentSessionId: "agent-sid-2",
+        }),
+      );
+      await state.run({ text: "Turn 4", chatType: "direct" });
+      expect(sentTexts[3]).toContain("Resolved workspace.");
+      expect(sentTexts[3]).toContain("Turn 4");
+    } finally {
+      await Promise.all([
+        fs.rm(staleDir, { recursive: true, force: true }),
+        fs.rm(resolvedDir, { recursive: true, force: true }),
+      ]);
+    }
+  });
 });

@@ -7,7 +7,9 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { logVerbose } from "../../globals.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
@@ -19,6 +21,12 @@ import { AcpRuntimeError, formatAcpErrorChain, toAcpRuntimeError } from "../runt
 import { matchesAcpSessionRuntimeLocator } from "../runtime/session-control-owner.js";
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
+import {
+  prepareAcpTurnPromptContext,
+  readAcpPromptBootstrapFingerprint,
+  recordAcpPromptBootstrapFingerprint,
+  type AcpPromptBootstrapIdentity,
+} from "./acp-prompt-bootstrap.js";
 import { markAcpTurnActive } from "./active-turns.js";
 import {
   isFailoverWorthyBackendError,
@@ -54,6 +62,7 @@ import {
   requireReadySessionMeta,
   resolveStoredAcpSession,
 } from "./manager.utils.js";
+import { normalizeText } from "./runtime-options.js";
 
 const ACP_TURN_TIMEOUT_GRACE_MS = 1_000;
 
@@ -428,6 +437,38 @@ export async function runManagerTurn(params: {
               }
 
               assertActorCurrent();
+              const resolvedWorkspaceDir =
+                normalizeText(handle.cwd) ??
+                normalizeText(meta.runtimeOptions?.cwd) ??
+                normalizeText(meta.cwd) ??
+                resolveAgentWorkspaceDir(input.cfg, agentId);
+              const bootstrapIdentity: AcpPromptBootstrapIdentity = {
+                agentId,
+                sessionKey,
+                sessionId: resolution.kind === "ready" ? resolution.entry?.sessionId : undefined,
+                lifecycleRevision:
+                  resolution.kind === "ready" ? resolution.entry?.lifecycleRevision : undefined,
+                runtimeSessionName: meta.runtimeSessionName,
+                agentSessionId: meta.identity?.agentSessionId,
+              };
+              const previousBootstrapFingerprint =
+                readAcpPromptBootstrapFingerprint(bootstrapIdentity);
+              const preparedPrompt = await prepareAcpTurnPromptContext({
+                cfg: input.cfg,
+                agentId,
+                sessionKey,
+                sessionId: bootstrapIdentity.sessionId,
+                chatType:
+                  input.chatType ??
+                  normalizeChatType(
+                    resolution.kind === "ready" ? resolution.entry?.chatType : undefined,
+                  ),
+                promptText: input.text,
+                meta,
+                workspaceDir: resolvedWorkspaceDir,
+                previousBootstrapFingerprint,
+              });
+              assertActorCurrent();
               activeTurnStarted = true;
               const turnToCancel = activeTurn;
               const cancelTurn = () =>
@@ -468,7 +509,7 @@ export async function runManagerTurn(params: {
                 }),
                 turn: {
                   handle,
-                  text: input.text,
+                  text: preparedPrompt.promptText,
                   attachments: input.attachments,
                   mode: input.mode,
                   requestId: input.requestId,
@@ -598,6 +639,12 @@ export async function runManagerTurn(params: {
                     : {}),
                 })
                 .catch(cancellationCleanupFailed);
+              if (preparedPrompt.injectedBootstrap && !cancelling) {
+                recordAcpPromptBootstrapFingerprint(
+                  bootstrapIdentity,
+                  preparedPrompt.bootstrapFingerprint,
+                );
+              }
               return;
             } catch (error) {
               const acpError = toAcpRuntimeError({
