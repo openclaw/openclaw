@@ -1,11 +1,50 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
+import {
+  hasUnansweredSteeredUserInput,
+  noteReplyOperationSourceReply,
+  noteReplyOperationSteeredUserInput,
+} from "../sessions/reply-operation-steered-input.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   projectEmbeddedMessageDeliveryFact,
   projectPluginMessageDeliveryFact,
   readEmbeddedMessageDeliveryFact,
+  recordSourceReplySettlement,
 } from "./embedded-agent-message-delivery.js";
+
+it("keeps a steer unanswered after progress-only delivery", () => {
+  const operation = {
+    markSourceReplyDelivered: vi.fn(() => noteReplyOperationSourceReply(operation)),
+  } as unknown as ReplyOperation;
+  noteReplyOperationSteeredUserInput(operation);
+  const result = {
+    kind: "send",
+    channel: "telegram",
+    action: "send",
+    to: "chat",
+    handledBy: "plugin",
+    payload: {},
+    toolResult: { content: [] },
+    dryRun: false,
+  } satisfies MessageActionResult;
+  const settlement = {
+    result,
+    delivery: { status: "settled" as const, partialDelivery: false, createdThreadIds: [] },
+    currentSourceReply: true,
+    operation,
+    progress: undefined,
+  };
+
+  recordSourceReplySettlement({ ...settlement, final: false });
+  expect(hasUnansweredSteeredUserInput(operation)).toBe(true);
+  expect(operation.markSourceReplyDelivered).not.toHaveBeenCalled();
+
+  recordSourceReplySettlement({ ...settlement, final: true });
+  expect(hasUnansweredSteeredUserInput(operation)).toBe(false);
+  expect(operation.markSourceReplyDelivered).toHaveBeenCalledOnce();
+});
 
 describe("projectEmbeddedMessageDeliveryFact", () => {
   it.each([

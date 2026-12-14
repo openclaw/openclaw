@@ -9,7 +9,6 @@ import {
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
-import { noteReplyOperationSourceReply } from "../sessions/reply-operation-steered-input.js";
 import {
   readSourceReplyProgress,
   type ReplyOperation,
@@ -148,8 +147,6 @@ export function recordSourceReplySettlement({
   if (!createsConversation && final !== false) {
     delivery.sourceReplyDelivered = true;
     operation?.markSourceReplyDelivered();
-  } else if (!createsConversation && result.kind === "send") {
-    noteReplyOperationSourceReply(operation);
   }
   if (result.kind !== "send" && (result.kind !== "action" || !createsConversation)) {
     return;

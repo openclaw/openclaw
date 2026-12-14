@@ -400,15 +400,16 @@ steered into the running turn and has no visible reply yet:
 - The first `sessions_yield` call without `acknowledgment` returns
   `acknowledgment_required`. This is guidance, not an error, and the turn stays
   active. Reply with the message tool, or call `sessions_yield` again with a
-  short `acknowledgment`.
+  short `acknowledgment`. Finished command results and no-wait outcomes are
+  returned normally, without this extra step.
 - If the turn still ends waiting with no reply to that message, OpenClaw sends
   one generic waiting status so the user knows the work continues.
 
 Sub-agent and cron turns never get this check. Waiting replies are not sent from
 silent turns, or from heartbeat turns that no user message was steered into,
 and they do not replace a reply or message already delivered during the turn
-(for a steered message, delivered after it arrived). Progress-card edits
-do not count as a reply. This host-owned waiting status bypasses
+(for a steered message, delivered after it arrived). Progress-card edits and
+progress-only (`final: false`) sends do not count as a reply. This host-owned waiting status bypasses
 message-tool-only source suppression; ordinary model replies remain private
 unless the model sends them through the message tool.
 

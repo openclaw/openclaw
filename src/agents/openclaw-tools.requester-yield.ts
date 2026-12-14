@@ -35,7 +35,7 @@ export function createRequesterAcknowledgmentGate(params: {
   requesterTurnRunId?: string;
   swarmCollector?: boolean;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
-}): (() => boolean) | undefined {
+}): (() => ReturnType<typeof claimSteeredUserInputAcknowledgmentGate>) | undefined {
   const runId = params.requesterTurnRunId;
   if (
     !runId ||

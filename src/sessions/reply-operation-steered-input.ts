@@ -41,14 +41,16 @@ export function hasUnansweredSteeredUserInput(operation: object | undefined): bo
   );
 }
 
-export function claimSteeredUserInputAcknowledgmentGate(operation: object | undefined): boolean {
+export function claimSteeredUserInputAcknowledgmentGate(
+  operation: object | undefined,
+): "required" | "already_requested" | undefined {
   if (!operation || !hasUnansweredSteeredUserInput(operation)) {
-    return false;
+    return undefined;
   }
   const state = readState(operation);
   if (state.gatedSteers === state.steers) {
-    return false;
+    return "already_requested";
   }
   state.gatedSteers = state.steers;
-  return true;
+  return "required";
 }

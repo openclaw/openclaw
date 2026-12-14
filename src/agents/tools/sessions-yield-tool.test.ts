@@ -258,10 +258,11 @@ describe("sessions_yield steered user input acknowledgment", () => {
     const first = await execute();
     expect(first.details).toMatchObject({ status: "acknowledgment_required" });
     expect(isToolResultError(first)).toBe(false);
-    expect(claimYield).not.toHaveBeenCalled();
+    expect(claimYield).toHaveBeenCalledOnce();
     expect(onYield).not.toHaveBeenCalled();
 
     expect((await execute()).details).toMatchObject({ status: "yielded" });
+    expect(claimYield).toHaveBeenCalledTimes(2);
     expect(onYield).toHaveBeenCalledOnce();
   });
 
@@ -274,6 +275,30 @@ describe("sessions_yield steered user input acknowledgment", () => {
       acknowledgment: "On it.",
     });
     expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it("reaches the waiting-status floor when an earlier child is still running", async () => {
+    const operation = {};
+    noteReplyOperationSteeredUserInput(operation);
+    const pendingChildren = [
+      {
+        runId: "worker",
+        childSessionKey: "agent:main:subagent:worker",
+        state: "running" as const,
+        wakeArmed: true,
+      },
+    ];
+    const claimYield = vi.fn(() => ({ pendingChildren }));
+    const { execute, onYield } = setup({
+      claimYield,
+      claimAcknowledgmentGate: () => claimSteeredUserInputAcknowledgmentGate(operation),
+    });
+
+    expect((await execute()).details).toMatchObject({ status: "acknowledgment_required" });
+    expect(onYield).not.toHaveBeenCalled();
+    expect((await execute()).details).toMatchObject({ status: "yielded", pendingChildren });
+    expect(onYield).toHaveBeenCalledOnce();
+    expect(claimYield).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -298,6 +323,39 @@ describe("sessions_yield steered user input acknowledgment", () => {
     noteReplyOperationSteeredUserInput(operation);
 
     expect((await execute()).details).toMatchObject({ status: "acknowledgment_required" });
+  });
+
+  it.each([
+    { claim: false, status: "nothing_pending" },
+    { claim: { error: "Unavailable" }, status: "error" },
+    {
+      claim: { exitedExecs: [{ text: "done", details: {}, acknowledge: vi.fn() }] },
+      status: "exec_exited",
+    },
+    {
+      claim: {
+        pendingChildren: [
+          {
+            runId: "paused",
+            childSessionKey: "agent:main:subagent:paused",
+            state: "paused" as const,
+            wakeArmed: false,
+          },
+        ],
+      },
+      status: "already_pending",
+    },
+  ])("preserves $status before asking for acknowledgment", async ({ claim, status }) => {
+    const operation = {};
+    noteReplyOperationSteeredUserInput(operation);
+    const claimYield = vi.fn(() => claim);
+    const claimAcknowledgmentGate = vi.fn(() => claimSteeredUserInputAcknowledgmentGate(operation));
+    const { execute, onYield } = setup({ claimYield, claimAcknowledgmentGate });
+
+    expect((await execute()).details).toMatchObject({ status });
+    expect(claimYield).toHaveBeenCalledOnce();
+    expect(claimAcknowledgmentGate).not.toHaveBeenCalled();
+    expect(onYield).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -127,7 +127,7 @@ export function createSessionsYieldTool(opts?: {
   claimYield?: (
     intent?: SessionsYieldIntent,
   ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
-  claimAcknowledgmentGate?: () => boolean;
+  claimAcknowledgmentGate?: () => "required" | "already_requested" | undefined;
   onYield?: SessionsYieldCallback;
 }): AnyAgentTool {
   const tool: AnyAgentTool = {
@@ -159,30 +159,9 @@ export function createSessionsYieldTool(opts?: {
             "Earlier async tool results from this response arrive with this result. Use them, then yield again only if external work still requires waiting.",
         });
       }
-      if (!acknowledgment && opts.claimAcknowledgmentGate?.()) {
-        return jsonResult({
-          status: "acknowledgment_required",
-          note: ACKNOWLEDGMENT_REQUIRED_NOTE,
-        });
-      }
       const claim = await opts.claimYield?.(
         waitFor ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) } : undefined,
       );
-      if (typeof claim === "object" && "pendingChildren" in claim) {
-        if (acknowledgment && hasResumingPendingChild(claim.pendingChildren)) {
-          await opts.onYield(message, acknowledgment, undefined);
-          return jsonResult({
-            status: "yielded",
-            acknowledgment,
-            pendingChildren: claim.pendingChildren,
-          });
-        }
-        return jsonResult({
-          status: "already_pending",
-          message: formatPendingChildrenMessage(claim.pendingChildren),
-          pendingChildren: claim.pendingChildren,
-        });
-      }
       if (typeof claim === "object" && "exitedExecs" in claim) {
         return attachInternalToolResultAcknowledgement(
           jsonResult({
@@ -207,6 +186,37 @@ export function createSessionsYieldTool(opts?: {
             waitFor === "message"
               ? `No active native task registered this message wait. ${NO_PENDING_CHILD_COMPLETION_MESSAGE}`
               : NO_PENDING_CHILD_COMPLETION_MESSAGE,
+        });
+      }
+      const pendingChildren =
+        typeof claim === "object" && "pendingChildren" in claim ? claim.pendingChildren : undefined;
+      const resumingPendingChild = pendingChildren && hasResumingPendingChild(pendingChildren);
+      const acknowledgmentGate =
+        !acknowledgment && (!pendingChildren || resumingPendingChild)
+          ? opts.claimAcknowledgmentGate?.()
+          : undefined;
+      if (acknowledgmentGate === "required") {
+        return jsonResult({
+          status: "acknowledgment_required",
+          note: ACKNOWLEDGMENT_REQUIRED_NOTE,
+        });
+      }
+      if (pendingChildren) {
+        if (
+          (acknowledgment || acknowledgmentGate === "already_requested") &&
+          resumingPendingChild
+        ) {
+          await opts.onYield(message, acknowledgment, undefined);
+          return jsonResult({
+            status: "yielded",
+            ...(acknowledgment ? { acknowledgment } : {}),
+            pendingChildren,
+          });
+        }
+        return jsonResult({
+          status: "already_pending",
+          message: formatPendingChildrenMessage(pendingChildren),
+          pendingChildren,
         });
       }
       const messageWaitRegistered =
