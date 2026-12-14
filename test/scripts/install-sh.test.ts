@@ -3416,11 +3416,9 @@ JS
         printf '%s\\n' "$HOME/state-alias/git-install/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
         cp "$release/dist/entry.js" "$repo/dist/entry.js"
         export refuse=1
-        (
-          publish_executable_wrapper() { touch "$HOME/write-attempted"; return 1; }
-          gateway_before_install="" install_openclaw_from_git "$repo"
-        ) && exit 1
-        test -f "$HOME/write-attempted"
+        activate_git_checkout_cli "$(type -P node)" "$repo" "$HOME/.local/bin" && exit 1
+        test -s "$repo/.git/openclaw-launcher"
+        (publish_executable_wrapper() { return 1; }; gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         test -s "$repo/.git/openclaw-launcher"
         gateway_before_install="" install_openclaw_from_git "$repo"
         test ! -e "$repo/.git/openclaw-launcher"
