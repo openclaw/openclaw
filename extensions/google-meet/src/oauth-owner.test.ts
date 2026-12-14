@@ -284,3 +284,23 @@ it.each(["account", "plugin", "config"] as const)(
     expect(network).toHaveBeenCalledOnce();
   },
 );
+
+it("seeds a refresh-token-only grant without writing undefined credential fields", async () => {
+  // A refresh-token-only OAuth grant has no accessToken/expiresAt. The durable owner
+  // must seed just the refresh token; writing the absent fields as `undefined` fails
+  // the keyed store's JSON-serializable validation before the first refresh can run.
+  current.plugins.entries["google-meet"].config.oauth = {
+    clientId: initial.clientId,
+    clientSecret: initial.clientSecret,
+    refreshToken: initial.refreshToken,
+  };
+  const network = stubFetch(async (url, init) => {
+    expect(resolveRequestUrl(url)).toBe("https://oauth2.googleapis.com/token");
+    expect(new URLSearchParams(await new Response(init?.body).text()).get("grant_type")).toBe(
+      "refresh_token",
+    );
+    return Response.json(rotated);
+  });
+  await expectToken();
+  expect(network).toHaveBeenCalledOnce();
+});
