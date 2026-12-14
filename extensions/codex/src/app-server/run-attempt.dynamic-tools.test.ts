@@ -138,7 +138,8 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     onTestFinished(() => {
       sample.mockRestore();
     });
-    const { harness, run } = await startTool(tool);
+    const onEvent = vi.fn<NonNullable<ReturnType<typeof createTestParams>["onAgentEvent"]>>();
+    const { harness, run } = await startTool(tool, { onAgentEvent: onEvent });
     await run.waitForTurnAccepted();
     const args = { path: "clip.mp4", start: 0, duration: 1, fps: 1 };
     const first = await callTool(harness, tool.name, "clip", args);
@@ -152,6 +153,16 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     });
     expect(replay).toEqual(first);
     expect(sample).toHaveBeenCalledTimes(1);
+    const projectedResult = onEvent.mock.calls
+      .map(([event]) => event)
+      .find((event) => event.stream === "tool" && event.data.phase === "result")?.data.result;
+    const projectedContent = [{ type: "text", text: expect.stringContaining("Audio attached.") }];
+    expect(projectedResult).toEqual({ content: projectedContent });
+    const toolResult = (await run).messagesSnapshot.find(
+      (message) => message.role === "toolResult" && message.toolCallId === "clip",
+    );
+    expect(toolResult).toMatchObject({ content: projectedContent });
+    expect(JSON.stringify(toolResult)).not.toContain(audio.toString("base64"));
   });
 
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
