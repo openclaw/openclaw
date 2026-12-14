@@ -68,6 +68,7 @@ import { makeAssistantMessageFixture } from "../../test-helpers/assistant-messag
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { findToolSearchCatalogEntry } from "../../tool-search-catalog-lookup.js";
 import {
+  buildToolSchemaDirectoryPrompt,
   createToolSearchTools,
   createToolSearchCatalogRef,
   clearToolSearchCatalog,
@@ -1637,10 +1638,13 @@ describe("saved MCP aliases", () => {
   it.each([{}, { toolPolicy: "new" }, { routeKey: "new" }, { requesterMcpListingKey: "bob" }])(
     "requires an exact catalog ID after a legacy upgrade %j",
     async (change) => {
-      const { seed, current, load, open, calls } = weatherSession();
+      const { seed, current, load, open, calls, fixture } = weatherSession();
       await seed([alias, "old_scope_only"]);
       Object.assign(current, change);
       const live = await open(both);
+      const { toolSearchCatalogRef: catalogRef, toolSearchConfig } = fixture.input.toolBase;
+      const directory = buildToolSchemaDirectoryPrompt({ catalogRef, toolSearchConfig });
+      expect(directory).toMatch(/^- mcp:weather:weather__weather-probe(?:[ :]|$)/m);
       const listed = live.list();
       if (Object.keys(change).length) {
         expect(listed.map((t) => t.name)).not.toContain("old_scope_only");
