@@ -33,6 +33,7 @@ import {
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import {
   readChannelContextAdmissionEvidence,
   readChannelContextGatewayContextResolver,
@@ -704,6 +705,7 @@ export async function tryDispatchAcpReplyCore(
         inputProvenance: params.ctx.InputProvenance,
         sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
       }).actorType,
+      chatType: normalizeChatType(params.ctx.ChatType),
       text: modelPromptText,
       attachments: attachments.length > 0 ? attachments : undefined,
       mode: "prompt",

@@ -7,7 +7,9 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { logVerbose } from "../../globals.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
@@ -27,6 +29,12 @@ import { matchesAcpSessionRuntimeLocator } from "../runtime/session-control-owne
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
 import type { AcpTurnToolLoopbackBinder } from "../turn-tool-loopback.js";
+import {
+  prepareAcpTurnPromptContext,
+  readAcpPromptBootstrapFingerprint,
+  recordAcpPromptBootstrapFingerprint,
+  type AcpPromptBootstrapIdentity,
+} from "./acp-prompt-bootstrap.js";
 import { markAcpTurnActive } from "./active-turns.js";
 import {
   isFailoverWorthyBackendError,
@@ -62,6 +70,7 @@ import {
   requireReadySessionMeta,
   resolveStoredAcpSession,
 } from "./manager.utils.js";
+import { normalizeText } from "./runtime-options.js";
 
 const ACP_TURN_TIMEOUT_GRACE_MS = 1_000;
 
@@ -440,6 +449,49 @@ export async function runManagerTurn(params: {
               }
 
               assertActorCurrent();
+              modelExecution?.assertCurrent();
+              const resolvedWorkspaceDir =
+                normalizeText(handle.cwd) ??
+                normalizeText(meta.runtimeOptions?.cwd) ??
+                normalizeText(meta.cwd) ??
+                resolveAgentWorkspaceDir(input.cfg, agentId);
+              const resolvedChatType =
+                input.chatType ??
+                normalizeChatType(
+                  resolution.kind === "ready" ? resolution.entry?.chatType : undefined,
+                );
+              const bootstrapChatType = resolvedChatType ?? "group";
+              const bootstrapIdentity: AcpPromptBootstrapIdentity = {
+                agentId,
+                sessionKey,
+                sessionId: resolution.kind === "ready" ? resolution.entry?.sessionId : undefined,
+                lifecycleRevision:
+                  resolution.kind === "ready" ? resolution.entry?.lifecycleRevision : undefined,
+                runtimeSessionName: meta.runtimeSessionName,
+                agentSessionId: meta.identity?.agentSessionId,
+              };
+              const preparedPrompt = signal.aborted
+                ? {
+                    promptText: input.text,
+                    transcriptPromptText: input.text,
+                    bootstrapFingerprint: "",
+                    injectedBootstrap: false,
+                    workspaceDir: resolvedWorkspaceDir,
+                  }
+                : await prepareAcpTurnPromptContext({
+                    cfg: input.cfg,
+                    agentId,
+                    sessionKey,
+                    sessionId: bootstrapIdentity.sessionId,
+                    chatType: bootstrapChatType,
+                    promptText: input.text,
+                    meta,
+                    workspaceDir: resolvedWorkspaceDir,
+                    previousBootstrapFingerprint:
+                      readAcpPromptBootstrapFingerprint(bootstrapIdentity),
+                  });
+              assertActorCurrent();
+              modelExecution?.assertCurrent();
               activeTurnStarted = true;
               const turnToCancel = activeTurn;
               const cancelTurn = () =>
@@ -523,7 +575,7 @@ export async function runManagerTurn(params: {
                 }),
                 turn: {
                   handle,
-                  text: input.text,
+                  text: preparedPrompt.promptText,
                   attachments: input.attachments,
                   mode: input.mode,
                   requestId: input.requestId,
@@ -656,6 +708,12 @@ export async function runManagerTurn(params: {
                     : {}),
                 })
                 .catch(cancellationCleanupFailed);
+              if (preparedPrompt.injectedBootstrap && !cancelling) {
+                recordAcpPromptBootstrapFingerprint(
+                  bootstrapIdentity,
+                  preparedPrompt.bootstrapFingerprint,
+                );
+              }
               return;
             } catch (error) {
               const acpError = toAcpRuntimeError({
