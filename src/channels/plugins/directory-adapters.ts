@@ -7,7 +7,6 @@ export const emptyChannelDirectoryList: NonNullable<
   ChannelDirectoryAdapter["listPeers"]
 > = async () => [];
 
-/** Build a channel directory adapter with a null self resolver by default. */
 export function createChannelDirectoryAdapter(
   params: Omit<ChannelDirectoryAdapter, "self"> & {
     self?: ChannelDirectoryAdapter["self"];

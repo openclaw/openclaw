@@ -47,7 +47,6 @@ describe("runReplyAgent lazy partial text", () => {
       partialSanitizes = sanitizeUserFacingText.mock.calls.length - before;
       return { payloads: [{ text }], meta: { agentMeta: { usage: { input: 1, output: 1 } } } };
     });
-    // Visibility alone does not prove that a sanitized partial has content.
     const onPartialReply = vi.fn(async () => true).mockResolvedValueOnce(false);
 
     const { run } = createBaseRun({ reply: { opts: { onPartialReply } } });

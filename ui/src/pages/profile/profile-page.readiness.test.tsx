@@ -41,13 +41,12 @@ it("reveals identity and following settings before preferences finish, then enab
   try {
     await waitForSolid(() => {
       expect(request).not.toHaveBeenCalledWith("users.self", {});
-      // No person yet and the identity is pending: no agent header that the person would replace.
       expect(page.querySelector(".profile-hero")).toBeNull();
       expect(page.querySelector("#settings-profile-access")).not.toBeNull();
       expect(page.querySelector(".settings-loading-skeleton")).not.toBeNull();
       expect(personalInstructions).not.toBeNull();
       expect(page.querySelector("openclaw-model-accounts")).toBeNull();
-      expect(page.querySelector("button.settings-row--nav")).toBeNull();
+      expect(page.querySelector('[id="profile.usageStatistics"]')).toBeNull();
     });
     harness.emitSnapshot({ selfUser: { id: modelAccountProfile.id, name: "Ada" } });
     await waitForSolid(() => {
@@ -55,7 +54,7 @@ it("reveals identity and following settings before preferences finish, then enab
       expect(page.querySelector(".profile-hero__name")?.textContent).toBe("Ada");
       expect(page.querySelector("#settings-profile-access")).toBeNull();
       expect(page.querySelector("openclaw-model-accounts")).toBeNull();
-      expect(page.querySelector("button.settings-row--nav")).toBeNull();
+      expect(page.querySelector('[id="profile.usageStatistics"]')).toBeNull();
     });
     identity.resolve({ profile: modelAccountProfile });
     await waitForSolid(() => {
@@ -69,7 +68,7 @@ it("reveals identity and following settings before preferences finish, then enab
       expect(page.textContent).toContain("ada@example.test");
       expect(page.querySelector("#settings-profile-access")).not.toBeNull();
       expect(page.querySelector("openclaw-model-accounts")).not.toBeNull();
-      expect(page.querySelector("button.settings-row--nav")?.textContent).toContain(
+      expect(page.querySelector('a[id="profile.usageStatistics"]')?.textContent).toContain(
         "Usage statistics",
       );
       expect(input()).toMatchObject({ value: "Ada", disabled: true });

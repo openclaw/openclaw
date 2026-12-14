@@ -37,6 +37,7 @@ import { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, recordPluginInstall } from "./installs.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
+import { listStaleLocalBundledPluginInstallRecords } from "./stale-local-bundled-plugin-install-records.js";
 import { formatClawHubInstallFailure, formatNpmInstallFailure } from "./update-attempt.js";
 import {
   buildLoadPathHelpers,
@@ -109,8 +110,6 @@ async function syncPluginsForUpdateChannelWithLease(
 
   let next = params.config;
   const loadHelpers = buildLoadPathHelpers(next.plugins?.load?.paths ?? [], env);
-  // Discovery loads packaged bundled roots without a load path, and Doctor removes
-  // these aliases (bundled-plugin-load-paths). Writing one would churn every update.
   const addBundledLoadPath = (localPath: string) => {
     if (buildBundledPluginLoadPathAliases(localPath).length === 0) {
       loadHelpers.addPath(localPath);
@@ -139,36 +138,57 @@ async function syncPluginsForUpdateChannelWithLease(
     logger.warn?.(warning);
   }
 
-  if (params.channel === "dev") {
-    for (const [pluginId, record] of Object.entries(installs)) {
-      const bundledInfo = bundled.get(pluginId);
-      if (!bundledInfo || retainedLinks.has(pluginId) || params.skipIds?.has(pluginId)) {
-        continue;
-      }
-
-      addBundledLoadPath(bundledInfo.localPath);
-
-      const alreadyBundled =
-        record.source === "path" && userPathsEqual(record.sourcePath, bundledInfo.localPath, env);
-      if (alreadyBundled) {
-        continue;
-      }
-
-      next = recordPluginInstall(next, {
-        pluginId,
-        source: "path",
-        sourcePath: bundledInfo.localPath,
-        installPath: bundledInfo.localPath,
-        ...(bundledInfo.contextEngineIds
-          ? { contextEngineIdsByPlugin: { [pluginId]: [...bundledInfo.contextEngineIds] } }
-          : {}),
-        spec: record.spec ?? bundledInfo.npmSpec,
-        version: record.version,
-      });
-      summary.switchedToBundled.push(pluginId);
-      changed = true;
+  const retired = new Set(
+    listStaleLocalBundledPluginInstallRecords({ installRecords: installs, bundled, env }).map(
+      ({ pluginId }) => pluginId,
+    ),
+  );
+  for (const [pluginId, record] of Object.entries(installs)) {
+    if (retainedLinks.has(pluginId) || params.skipIds?.has(pluginId)) {
+      retired.delete(pluginId);
+      continue;
     }
-  } else {
+    const bundledInfo = bundled.get(pluginId);
+    if (params.channel !== "dev" || !bundledInfo) {
+      continue;
+    }
+    if (buildBundledPluginLoadPathAliases(bundledInfo.localPath).length > 0) {
+      retired.add(pluginId);
+      summary.switchedToBundled.push(pluginId);
+      continue;
+    }
+    if (retired.has(pluginId)) {
+      continue;
+    }
+    addBundledLoadPath(bundledInfo.localPath);
+    const alreadyBundled =
+      record.source === "path" && userPathsEqual(record.sourcePath, bundledInfo.localPath, env);
+    if (alreadyBundled) {
+      continue;
+    }
+    next = recordPluginInstall(next, {
+      pluginId,
+      source: "path",
+      sourcePath: bundledInfo.localPath,
+      installPath: bundledInfo.localPath,
+      ...(bundledInfo.contextEngineIds
+        ? { contextEngineIdsByPlugin: { [pluginId]: [...bundledInfo.contextEngineIds] } }
+        : {}),
+      spec: record.spec ?? bundledInfo.npmSpec,
+      version: record.version,
+    });
+    summary.switchedToBundled.push(pluginId);
+    changed = true;
+  }
+  installs = next.plugins?.installs ?? installs;
+  if (retired.size > 0) {
+    installs = Object.fromEntries(
+      Object.entries(installs).filter(([pluginId]) => !retired.has(pluginId)),
+    );
+    next = { ...next, plugins: { ...next.plugins, installs } };
+    changed = true;
+  }
+  if (params.channel !== "dev") {
     const bridges = params.externalizedBundledPluginBridges ?? [];
     for (const bridge of bridges) {
       const targetPluginId = getExternalizedBundledPluginTargetId(bridge);
@@ -202,8 +222,6 @@ async function syncPluginsForUpdateChannelWithLease(
         removeBridgeBundledLoadPaths({ bridge, loadPaths: loadHelpers, env });
         continue;
       }
-      // A registry record does not say whether the source was chosen explicitly.
-      // Only image-owned bundled paths authorize automatic source replacement.
       if (existing && !isBridgeBundledPathRecord({ bridge, record: existing.record, env })) {
         continue;
       }
@@ -237,19 +255,9 @@ async function syncPluginsForUpdateChannelWithLease(
         continue;
       }
       const effectiveNpmSpec = channelNpmSpecs?.installSpec ?? npmSpec;
-      const channelClawHubSpecs = clawhubSpec
-        ? resolveClawHubInstallSpecsForUpdateChannel({
-            spec: clawhubSpec,
-            updateChannel: params.channel,
-            officialPackageName: trustedSourceLinkedOfficialInstall
-              ? parseClawHubPluginSpec(clawhubSpec)?.name
-              : undefined,
-            coreVersion: params.coreVersion,
-          })
-        : undefined;
       const sources = resolvePluginInstallSources({
         npmSpec: effectiveNpmSpec,
-        clawhubSpec: channelClawHubSpecs?.installSpec,
+        clawhubSpec,
       });
       if (sources.length === 0) {
         const message = `Failed to update ${targetPluginId}: no declared remote source.`;
@@ -263,10 +271,8 @@ async function syncPluginsForUpdateChannelWithLease(
         logger.warn?.(warning);
       };
       const install = async (source: "npm" | "clawhub", spec: string) => {
-        // A catalog digest authenticates only its original npm target, never another source/version.
         const expectedIntegrity =
           source === "npm" && spec === npmSpec ? bridge.expectedIntegrity?.trim() : undefined;
-        // Each source attempt owns its staged review; a registry fallback cannot inherit approval.
         const capabilityConsent = await prepareManagedPluginArtifactConsentHandler({
           config: next,
           env,
@@ -285,6 +291,7 @@ async function syncPluginsForUpdateChannelWithLease(
           workTimeoutMs: params.workTimeoutMs,
           expectedPluginId: targetPluginId,
           logger,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
         });
         let result:
@@ -323,22 +330,37 @@ async function syncPluginsForUpdateChannelWithLease(
         params.beforePersistentEffect?.();
         return { result, capabilityConsent, installSpec: spec };
       };
+      let channelClawHubSpecs:
+        | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
+        | undefined;
       const {
         attempt: { result, capabilityConsent, installSpec },
         source: installedSource,
       } = await installWithSourceFallback({
         sources,
-        install: (source) =>
-          source.source === "npm"
-            ? install("npm", source.spec)
-            : installWithChannelFallback({
-                installSpec: source.spec,
-                fallbackSpec: channelClawHubSpecs?.fallbackSpec,
-                install: (spec) => install("clawhub", spec),
-                isRetryable: (attempt) =>
-                  !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
-                onFallback,
-              }),
+        install: async (source) => {
+          if (source.source === "npm") {
+            return await install("npm", source.spec);
+          }
+          channelClawHubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
+            spec: source.spec,
+            updateChannel: params.channel,
+            baseUrl: bridge.clawhubUrl,
+            timeoutMs: params.timeoutMs,
+            officialPackageName: trustedSourceLinkedOfficialInstall
+              ? parseClawHubPluginSpec(source.spec)?.name
+              : undefined,
+            coreVersion: params.coreVersion,
+          });
+          return await installWithChannelFallback({
+            installSpec: channelClawHubSpecs.installSpec,
+            fallbackSpec: channelClawHubSpecs.fallbackSpec,
+            install: (spec) => install("clawhub", spec),
+            isRetryable: (attempt) =>
+              !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
+            onFallback,
+          });
+        },
         result: (attempt) => attempt.result,
         onFallback,
       });
@@ -442,8 +464,6 @@ async function syncPluginsForUpdateChannelWithLease(
       if (!userPathsEqual(record.sourcePath, bundledInfo.localPath, env)) {
         continue;
       }
-      // Keep explicit bundled installs on release channels. Replacing them with
-      // npm installs can reintroduce duplicate-id shadowing and packaging drift.
       addBundledLoadPath(bundledInfo.localPath);
       if (userPathsEqual(record.installPath, bundledInfo.localPath, env)) {
         continue;

@@ -37,7 +37,6 @@ export async function getRawExecuteAgentTurnForTest() {
               resolveSessionStorePathCore(run.config.session?.store, { agentId: run.agentId }),
             getSessionId: () => run.sessionId,
           });
-          // Production admits the physical store before capturing its tool-authority source.
           await actor.bind();
           await replyOperation.bindToolAuthoritySnapshotAsync(
             prepareReplyToolAuthority(
@@ -50,7 +49,6 @@ export async function getRawExecuteAgentTurnForTest() {
         },
       );
     } finally {
-      // The outer turn must release retained execution before its database claim can retire.
       await actor?.[Symbol.asyncDispose]();
     }
   };

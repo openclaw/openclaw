@@ -1,15 +1,3 @@
-/**
- * Owner probe: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/ws-event-metrics-measure.ts --output .local/buf136/base.json
- * Run unchanged on base/candidate in alternating order. Defaults: five warm
- * 2,000-turn timing passes and a separate 10,000-turn sampled-allocation pass.
- * Each turn records raw and wire bytes for 65 synthetic sockets, then drains the
- * real owner/exporter. The .metrics golden must match byte-for-byte. This measures
- * telemetry ownership, not network delivery or whole-Gateway performance.
- * Compare allocation/frame and main-thread CPU/frame; GC and loop tails need
- * matched A/A controls before an adverse conclusion. --iterations/--repeats make
- * short probes possible; --port selects an isolated loopback port (>=40000).
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";

@@ -15,8 +15,9 @@ import { readDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-wo
 
 export type SqliteSnapshotReclamation = { removed: number; bytes: number; skipped: number };
 
-// Keep the one-shot execFile output limit when inspections use IPC.
 export const SQLITE_READONLY_WORKER_MAX_BUFFER = 1024 * 1024;
+
+export const SQLITE_READONLY_SESSION_READY_ARG = "--openclaw-sqlite-readonly-ready";
 
 export type SqliteReadOnlyWorkerMode =
   | "sync"
@@ -61,8 +62,6 @@ export type SqliteReadOnlyWorkerResult =
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}
 
-// Released updater parents require exactly { ok, message }. A negotiated worker
-// protocol can replace this owner-generated tag when those parents are retired.
 export const SQLITE_INSPECTION_CONTENTION_PREFIX = "Retryable SQLite inspection contention: ";
 export const SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX =
   "SQLite snapshot directory creation refused: ";
@@ -235,7 +234,6 @@ export function createSqliteReadOnlyWorkerError(
   stderr: string,
   options?: ErrorOptions,
 ): Error {
-  // Node can split a decoded surrogate pair when its child stderr buffer overflows.
   const stderrTail = toUSVString(sliceUtf16Safe(stderr.trim(), -SQLITE_READONLY_STDERR_TAIL_CHARS));
   return new Error(
     `SQLite read-only worker ${message}${stderrTail ? `\nstderr (tail): ${stderrTail}` : ""}`,

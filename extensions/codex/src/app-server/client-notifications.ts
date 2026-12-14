@@ -8,8 +8,6 @@ export type CodexServerNotificationHandler = (
   notification: CodexServerNotification,
 ) => Promise<void> | void;
 
-// Codex exposes no warning codes. Keep complete templates here so changed or
-// actionable warnings still reach chat instead of matching a broad substring.
 const LOG_ONLY_CODEX_WARNING_PATTERNS = [
   /^Configured service tier `[^`\r\n]+` is not advertised as supported for model `[^`\r\n]+` and will be omitted from requests\.$/,
   /^Code Mode is enabled in configuration, but model `[^`\r\n]+` does not advertise Code Mode support\. This may degrade model performance\. Disable `features\.code_mode` and `features\.code_mode_only`, or select a model whose metadata enables Code Mode\.$/,
@@ -33,8 +31,6 @@ function logCodexAppServerManagedWarning(notification: CodexServerNotification):
     return false;
   }
   const message = readCodexAppServerWarningMessage(notification.params);
-  // Codex 0.158.0 log_write_warning.rs emits one process-wide warning per reporter.
-  // Record it at receipt, before per-turn buffering/fan-out can replay that failure.
   const logWriteFailure =
     notification.method === "warning" &&
     notification.params.threadId === null &&
@@ -47,10 +43,7 @@ function logCodexAppServerManagedWarning(notification: CodexServerNotification):
   }
   try {
     embeddedAgentLog.warn(message);
-  } catch {
-    // Like the Gateway file logger, diagnostics are best-effort. A failed sink
-    // must not turn a valid notification into a shared transport failure.
-  }
+  } catch {}
   return true;
 }
 
@@ -60,7 +53,6 @@ export class CodexAppServerNotifications {
 
   addHandler(handler: CodexServerNotificationHandler): () => void {
     this.handlers.add(handler);
-    // Configuration warnings may precede the first shared turn router.
     for (const notification of this.pendingStartupWarnings.splice(0)) {
       this.dispatch(notification);
     }

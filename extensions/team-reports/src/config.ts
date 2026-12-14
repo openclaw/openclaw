@@ -15,10 +15,8 @@ const secretInputSchema = z.union([
   }),
 ]);
 const personSchema = z.strictObject({
-  // The first GitHub login is the primary/display login; remaining entries are aliases.
   github: z.array(nonempty).min(1),
   display: nonempty.optional(),
-  // Public affiliation and free-form role, access, and stewardship labels.
   affiliation: nonempty.optional(),
   roleGroup: nonempty.optional(),
   roleLabel: nonempty.optional(),
@@ -132,7 +130,6 @@ export function parseTeamReportsConfig(
   const config = teamReportsConfigSchema.parse(value);
   config.basePath = config.basePath.replace(/\/+$/, "");
   const controlPath = controlUiBasePath?.replace(/\/+$/, "");
-  // The root UI shares the Gateway with plugin routes; only an explicitly mounted UI reserves a prefix.
   if (
     controlPath &&
     (config.basePath === controlPath || config.basePath.startsWith(`${controlPath}/`))
@@ -147,7 +144,6 @@ const MAX_PEOPLE_FILE_BYTES = 2 * 1024 * 1024;
 const peopleFileDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 async function readPeopleFile(filePath: string) {
-  // Reach the regular-file check even when the configured path is a FIFO without a writer.
   const handle = await open(filePath, constants.O_RDONLY | constants.O_NONBLOCK);
   const invalidFileMessage =
     "team-reports.peopleFile must be a regular JSON file of at most 2 MiB.";
@@ -223,7 +219,6 @@ export async function resolveTeamReportsConfig(
       );
       applyResolvedAssignments({ assignments: context.assignments, resolved });
     } catch {
-      // Provider errors can include secret identifiers or material; expose only the affected capability.
       throw new Error(
         "Team Reports could not resolve its source credentials. Check the configured SecretRefs and restart the Gateway.",
       );

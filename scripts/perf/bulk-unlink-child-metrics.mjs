@@ -1,4 +1,3 @@
-// NODE_OPTIONS preload for the disposable bulk-unlink workload only.
 import fs from "node:fs";
 import path from "node:path";
 import { getHeapStatistics } from "node:v8";

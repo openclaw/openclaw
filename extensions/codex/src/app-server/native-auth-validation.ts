@@ -3,7 +3,6 @@ import type { CodexAppServerClient } from "./client.js";
 import { readProviderField } from "./inference-provider-config.js";
 import { isJsonObject, type CodexGetAccountResponse, type JsonObject } from "./protocol.js";
 
-/** Bind the host-selected route; Codex owns native credential composition and validation. */
 export function assertCodexNativeCommandAuthConfig(params: {
   provider: string;
   baseUrl: string | undefined;
@@ -28,13 +27,6 @@ export function assertCodexNativeCommandAuthConfig(params: {
   }
 }
 
-/**
- * Native-home connections are verified, never logged into. Both directions of the
- * check protect the same billing boundary: a subscription route cannot run without
- * ChatGPT tokens, and a Platform route must not silently spend the operator's
- * ChatGPT plan. An absent account is left alone because the native home may serve a
- * custom model provider that reports no OpenAI account at all.
- */
 export async function assertNativeCodexAccountMatchesRoute(
   client: CodexAppServerClient,
   authRequirement: CodexAppServerAuthRequirement | undefined,

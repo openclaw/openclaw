@@ -55,12 +55,11 @@ async function recordedFixture(stateDir: string, scopes: string[]) {
 it("admits an untiered person's session work only through their recorded, current source", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const { admit, record } = await recordedFixture(stateDir, ["operator.write"]);
-    await expect(admit()).rejects.toThrow("Gateway access is not active");
+    await expect(admit()).rejects.toThrow("Your role on this Gateway does not allow it");
 
     await record();
     const admitted = await admit();
     try {
-      // The original connection's scopes, never an administrator substitute.
       expect(admitted.authority.scopes).toEqual(["operator.write"]);
     } finally {
       admitted.release();
@@ -78,7 +77,6 @@ it("admits a restart wake for a Tailscale Control UI person whose browser key wa
       device: pairedOperator(),
       tokenlessDevice: true,
     });
-    // Tailscale Serve skips Control UI pairing: the browser presents its key, unpaired.
     const config: OpenClawConfig = {
       gateway: { auth: { mode: "token", token: "fixture-token", allowTailscale: true } },
     };
@@ -96,9 +94,8 @@ it("admits a restart wake for a Tailscale Control UI person whose browser key wa
         ...fixture.target,
         sessionPrincipal: true,
       });
-    await expect(admit()).rejects.toThrow("Gateway access is not active");
+    await expect(admit()).rejects.toThrow("Your role on this Gateway does not allow it");
 
-    // A new message from this person is admitted and records its source.
     const message = expectDefined(
       await prepareGatewayOperatorRunAuthority({
         client: captureAgentTurnPrincipal(fixture.client),

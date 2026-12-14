@@ -263,8 +263,6 @@ describe("managed npm root", () => {
       dependencySpec: "5.0.0",
     });
 
-    // The installed package leaves managedPeerDependencies so the next peer sync
-    // cannot re-pin or delete the explicitly requested version.
     await expect(readManifest(npmRoot)).resolves.toEqual({
       private: true,
       dependencies: { plugin: "1.0.0", "runtime-peer": "5.0.0" },

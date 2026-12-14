@@ -1,6 +1,7 @@
 import { isFailoverError, readDirectErrorCode } from "../agents/failover/error.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { emitAgentEvent, emitAgentEventForOwner } from "../infra/agent-events.js";
@@ -9,6 +10,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
   buildSessionObserverPrompt,
   type defaultCompleteModel,
@@ -21,16 +23,8 @@ import {
 } from "./session-observer-model.js";
 
 const observerLog = createSubsystemLogger("gateway/session-observer");
-// CLI-backed utility models (for example claude-cli Haiku) take 9-16s per call.
 const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
 const REJECTED_OUTPUT_MAX_CHARS = 160;
-
-/** One deadline covers the whole utility chain, so every configured candidate needs a call's worth. */
-function resolveObserverDeadlineMs(cfg: OpenClawConfig, agentId: string | undefined): number {
-  const setting = readUtilityModelSetting(cfg, agentId);
-  const candidates = setting.kind === "disabled" ? 1 : setting.fallbacks.length + 1;
-  return SESSION_OBSERVER_MODEL_TIMEOUT_MS * Math.max(1, candidates);
-}
 
 export function reportSessionObserverDegradation(
   state: SessionObserverState,
@@ -94,12 +88,38 @@ export function reportSessionObserverDegradation(
   });
 }
 
+export class SessionObserverOwnerRefusal extends Error {
+  constructor(readonly reason: "agent-denied" | "role-policy") {
+    super(`session observer refused for the session owner (${reason})`);
+  }
+}
+
 export function createSessionObserverCompletion(params: {
   getConfig: SessionObserverDeps["getConfig"];
   prepareModel: typeof defaultPrepareModel;
   completeModel: typeof defaultCompleteModel;
   isCurrent: (state: SessionObserverState) => boolean;
+  readEntry: (state: SessionObserverState) => Promise<SessionEntry | undefined>;
 }) {
+  const resolveOwnerAuthority = async (state: SessionObserverState) => {
+    const entry = await params.readEntry(state);
+    const owner = createActivitySummaryAuthority({
+      agentId: state.agentId,
+      getEntry: () => entry ?? {},
+      getConfig: params.getConfig,
+      assertCurrent: () => undefined,
+    });
+    try {
+      const prepared = await owner.prepare(entry);
+      const reason = prepared.refused?.reason;
+      if (reason === "agent-denied" || reason === "role-policy") {
+        throw new SessionObserverOwnerRefusal(reason);
+      }
+      return prepared.operatorAuthority;
+    } finally {
+      owner.release();
+    }
+  };
   const ensurePrepared = async (state: SessionObserverState) => {
     const modelRef = state.utilityModelRef;
     if (!modelRef) {
@@ -109,6 +129,7 @@ export function createSessionObserverCompletion(params: {
       cfg: params.getConfig(),
       agentId: state.agentId,
       modelRef,
+      sessionPrimary: state.sessionPrimary,
       useUtilityModel: true,
     }));
     let reusable = false;
@@ -117,8 +138,6 @@ export function createSessionObserverCompletion(params: {
       reusable = !prepared.agentHarnessRuntimeOverride;
       return prepared;
     } finally {
-      // Share pending work and successful native routes. Failed or borrowed routes
-      // re-prepare next digest so newly available credentials can restore HTTP.
       if (!reusable && state.preparedPromise === preparedPromise) {
         state.preparedPromise = undefined;
       }
@@ -128,14 +147,20 @@ export function createSessionObserverCompletion(params: {
   return async (state: SessionObserverState, notes: readonly string[]) => {
     const controller = new AbortController();
     state.activeController = controller;
-    const timeout = setTimeout(
-      () => controller.abort(),
-      resolveObserverDeadlineMs(params.getConfig(), state.agentId),
-    );
+    const timeout = setTimeout(() => controller.abort(), SESSION_OBSERVER_MODEL_TIMEOUT_MS);
     const ownedWork = new AsyncWorkScope();
     try {
       const execute = async () => {
+        const operatorAuthority = await (state.ownerAuthority ??= resolveOwnerAuthority(
+          state,
+        ).catch((error: unknown) => {
+          if (!(error instanceof SessionObserverOwnerRefusal)) {
+            state.ownerAuthority = undefined;
+          }
+          throw error;
+        }));
         const prepared = await ensurePrepared(state);
+        clearTimeout(timeout);
         let lastRejectedText = "";
         for (let attempt = 0; attempt < 2; attempt += 1) {
           if (!params.isCurrent(state) || controller.signal.aborted) {
@@ -144,6 +169,7 @@ export function createSessionObserverCompletion(params: {
           let parsed: ReturnType<typeof normalizeSessionObserverModelOutput> = null;
           const result = await params.completeModel({
             ...prepared,
+            ...(operatorAuthority ? { operatorAuthority } : {}),
             purpose: "session-observer",
             config: params.getConfig(),
             systemPrompt: SESSION_OBSERVER_SYSTEM_PROMPT,
@@ -152,6 +178,7 @@ export function createSessionObserverCompletion(params: {
             abortSignal: controller.signal,
             answerTokenBudget: 300,
             streamParams: { temperature: 0.2 },
+            streamParamsMode: "preferred",
             classifyResult: ({ result: candidateResult }) => {
               parsed = normalizeSessionObserverModelOutput(candidateResult.text);
               return parsed
@@ -184,8 +211,6 @@ export function createSessionObserverCompletion(params: {
       );
     } finally {
       clearTimeout(timeout);
-      // A logical result can precede tracked cleanup. Join this digest's scope,
-      // never the shared parent that is itself waiting for this completion.
       await AsyncWorkScope.runWhenAllIdle(
         () => [ownedWork],
         () => ownedWork.drain(),

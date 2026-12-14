@@ -1,5 +1,3 @@
-// Run separately on baseline and candidate with Node 26 --expose-gc --import ./scripts/tsx.mjs.
-// Analyze the synthetic snapshots externally; primitive string equality cannot prove sharing.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
@@ -29,7 +27,6 @@ type Checkpoint = CustomEntry<{
   restart: boolean;
 }>;
 
-// A named synthetic owner makes its fileEntries visible to the existing retention analyzer.
 class SystemPromptPoolRetentionOwner {
   fileEntries: Checkpoint[] = [];
 }
@@ -57,7 +54,6 @@ assert(values["output-dir"], "Provide a new --output-dir");
 assert(global.gc, "Run with --expose-gc");
 const outputDir = path.resolve(values["output-dir"]);
 process.umask(0o077);
-// Refuse existing directories so another variant's evidence cannot be overwritten.
 await mkdir(outputDir, { mode: 0o700 });
 
 function sha256(text: string): string {
@@ -86,7 +82,6 @@ function decodeCheckpoint(index: number, cohort: number, shape: Scenario): Check
       restart: true,
     },
   };
-  // Each call crosses an independent decode boundary; no source strings survive this helper.
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- Exercise the transcript JSON decode boundary.
   return JSON.parse(JSON.stringify(entry)) as Checkpoint;
 }
@@ -98,7 +93,6 @@ function createOwners(shape: Scenario) {
   for (let cohort = 0; cohort < shape.cohorts; cohort++) {
     const owner = new SystemPromptPoolRetentionOwner();
     owners.push(owner);
-    // Sequential cohorts exceed the old LRU's reuse distance while prior cohorts remain live.
     for (let index = 0; index < shape.uniqueValues; index++) {
       const decoded = decodeCheckpoint(index, cohort, shape);
       expected.update(JSON.stringify(decoded));
@@ -138,7 +132,6 @@ async function capture(sample: number, phase: string) {
   return { phase, snapshot, snapshotBytes: bytes, heapUsed, external, arrayBuffers, rss };
 }
 
-// Warm the same construction and production paths without retaining the warmup's owner or pool.
 createOwners({ uniqueValues: 1, totalCharacters: 2048, cohorts: 1 });
 await drainGlobalSingletonLifecycleState("restart");
 await collect();

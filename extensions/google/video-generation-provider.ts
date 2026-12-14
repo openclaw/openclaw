@@ -46,8 +46,6 @@ function exceedsGoogleVideoByteLimit(base64: string, maxBytes: number): boolean 
   if (estimateBase64DecodedBytes(base64) <= maxBytes) {
     return false;
   }
-  // ProtoJSON permits whitespace and omitted padding. Count without allocating
-  // before canonicalization; the existing validator still rejects malformed data.
   let dataLength = 0;
   for (let index = 0; index < base64.length; index += 1) {
     const code = base64.charCodeAt(index);
@@ -128,7 +126,6 @@ function extractGeneratedVideos(operation: unknown): Array<{ video?: unknown }> 
 }
 
 function redactGoogleVideoSdkError(error: unknown, headers: Record<string, string>): Error {
-  // Preserve diagnostic metadata without retaining credential-bearing SDK causes or responses.
   const safeError = new Error(redactProviderResponseErrorText(formatErrorMessage(error), headers));
   safeError.name = redactProviderResponseErrorText(readErrorName(error) || "Error", headers);
   const code = extractErrorCode(error);
@@ -223,7 +220,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
     if ((req.inputImages?.length ?? 0) > 0 && (req.inputVideos?.length ?? 0) > 0) {
       throw new Error("Google video generation does not support image and video inputs together.");
     }
-    const apiKey = await resolveGoogleGenerationApiKey(req);
+    const apiKey = await resolveGoogleGenerationApiKey(req, "video-generation");
 
     const configuredUrl = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
     const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configuredUrl);
@@ -442,8 +439,6 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
               });
               try {
                 if (!response.ok) {
-                  // A debug-capture clone can keep the tee open, so waiting for cancel
-                  // would hang before the HTTP error and dispatcher can be released.
                   void response.body?.cancel().catch(() => undefined);
                   throw new Error(
                     redactProviderResponseErrorText(

@@ -1,4 +1,3 @@
-/** The structural schemas admit these fields before applying their cross-field checks. */
 export function hasValidNodeHostResources(stats: {
   memoryFreeBytes: number;
   memoryTotalBytes: number;

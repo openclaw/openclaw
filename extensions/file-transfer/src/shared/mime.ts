@@ -1,8 +1,5 @@
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 
-// MIME types we treat as inline-displayable images for vision-capable models.
-// Note: heic/heif are detectable but not all providers can render them, so we
-// leave them out of the inline-image set and let them flow as text+saved-path.
 export const IMAGE_MIME_INLINE_SET = new Set([
   "image/png",
   "image/jpeg",

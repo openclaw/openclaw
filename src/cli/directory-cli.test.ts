@@ -91,7 +91,7 @@ function secretFixture() {
   const sourceConfig = { channels: { slack: { botToken: tokenRef } } };
   const runtimeConfig = { ...sourceConfig, messages: { responsePrefix: "runtime-default" } };
   configSnapshot(sourceConfig, runtimeConfig);
-  return { tokenRef, sourceConfig, runtimeConfig };
+  return { tokenRef, runtimeConfig };
 }
 
 function resolveSecrets(config: Parameters<typeof createTestConfigSnapshot>[0]) {

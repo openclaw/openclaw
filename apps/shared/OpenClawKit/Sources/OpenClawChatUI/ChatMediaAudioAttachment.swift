@@ -63,6 +63,100 @@ struct ChatMediaAudioAttachment: View {
         }
     }
 
+    #if os(iOS)
+    private var previewRow: some View {
+        ChatResourceTile(name: self.label) {
+            self.leadButton(systemImage: "play.fill", label: String(localized: "Play")) {
+                self.requestAudio()
+            }
+            .disabled(!self.resolverReady)
+        } detail: {
+            if let durationSeconds {
+                Text(openClawVoiceNoteDurationLabel(durationSeconds))
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private func waitingRow(_ message: String) -> some View {
+        ChatResourceTile(name: self.label) {
+            ProgressView()
+        } detail: {
+            Text(message)
+        } trailing: {
+            if let durationSeconds {
+                Text(openClawVoiceNoteDurationLabel(durationSeconds))
+                    .font(OpenClawChatTypography.caption)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func playerRow(_ player: ChatMediaAudioPlayer) -> some View {
+        if player.isUnavailable {
+            self.unavailableRow
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                ChatResourceTile(name: self.label) {
+                    self.leadButton(
+                        systemImage: player.isPlaying ? "pause.fill" : "play.fill",
+                        label: player.isPlaying ? String(localized: "Pause") : String(localized: "Play"))
+                    {
+                        player.toggle()
+                    }
+                } detail: {
+                    HStack(spacing: 10) {
+                        Slider(
+                            value: Binding(
+                                get: { player.currentTime },
+                                set: { player.seek(to: $0) }),
+                            in: 0...max(player.duration, 0.001))
+                            .accessibilityLabel(String(localized: "Audio position"))
+                            .accessibilityValue(self.playbackPositionLabel(player))
+                        Text(verbatim: self.playbackPositionLabel(player))
+                            .monospacedDigit()
+                    }
+                }
+                if player.isPlaybackBlocked {
+                    Text(String(localized: "Pause Talk mode before playing this attachment."))
+                        .font(OpenClawChatTypography.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var unavailableRow: some View {
+        ChatResourceTile(name: self.label) {
+            Image(systemName: "waveform.badge.exclamationmark")
+        } detail: {
+            Text(String(localized: "Audio unavailable"))
+        } trailing: {
+            Button {
+                self.requestAudio()
+            } label: {
+                Text(String(localized: "Retry"))
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(Color.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func leadButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14))
+                .foregroundStyle(OpenClawChatTheme.assistantText)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(-4)
+        .accessibilityLabel(label)
+    }
+    #else
     private var previewRow: some View {
         HStack(spacing: 10) {
             Button {
@@ -168,6 +262,7 @@ struct ChatMediaAudioAttachment: View {
             self.requestAudio()
         }
     }
+    #endif
 
     private func requestAudio() {
         guard self.resolverReady else { return }

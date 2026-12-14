@@ -8,7 +8,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const AGENT_COUNT = 200;
 
-/** Every receipt-owned job takes the owner-route lookup. */
 function makeFleetConfig(storePath: string, utilityModel?: string): OpenClawConfig {
   const entries: NonNullable<OpenClawConfig["agents"]>["entries"] = {};
   for (let index = 0; index < AGENT_COUNT; index += 1) {
@@ -24,7 +23,6 @@ function makeFleetConfig(storePath: string, utilityModel?: string): OpenClawConf
   };
 }
 
-/** Counts how often the roster is read: every walk starts at `agents.entries`. */
 function countRosterReads(cfg: OpenClawConfig): { cfg: OpenClawConfig; reads: () => number } {
   let reads = 0;
   const agents = new Proxy(cfg.agents as object, {
@@ -47,7 +45,6 @@ describe("getStatusSummary heartbeat roster", () => {
     "projects fleet status without re-walking the roster per agent (utility model: %s)",
     async (utilityModel) =>
       withOpenClawTestState({ label: "status-job-roster" }, async (state) => {
-        // An absent store keeps the read-only route probe empty; only roster work is under test.
         const storePath = state.statePath("sessions.json");
         const cfg = makeFleetConfig(storePath, utilityModel);
         const jobs = Object.keys(cfg.agents!.entries!).map((agentId) =>
@@ -65,8 +62,6 @@ describe("getStatusSummary heartbeat roster", () => {
         expect(
           summary.heartbeat.agents.every((agent) => agent.enabled && agent.waitingForRoute),
         ).toBe(true);
-        // Enrollment plus the owner-route lookup ran per agent before; both must
-        // now share one roster pass, so reads stay far below the fleet size.
         expect(counted.reads()).toBeLessThan(AGENT_COUNT);
       }),
   );

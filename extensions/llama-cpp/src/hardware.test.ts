@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { detectLlamaCppHardware } from "./hardware.js";
 
@@ -28,6 +29,7 @@ vi.mock("node:child_process", () => ({
 
 const GIB = 1024 ** 3;
 const readStat = fs.stat;
+const open = fs.open;
 const disk = {
   type: 0xef53,
   bsize: 4096,
@@ -46,6 +48,7 @@ async function useSeparateVolume() {
   vi.mocked(fs.stat).mockResolvedValueOnce(stat);
 }
 
+let inventory: string;
 beforeEach(async () => {
   probes.output = "";
   probes.error = undefined;
@@ -56,12 +59,22 @@ beforeEach(async () => {
   vi.spyOn(os, "freemem").mockReturnValue(4 * GIB);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
   vi.spyOn(process, "availableMemory").mockReturnValue(4 * GIB);
-  vi.spyOn(fs, "readFile").mockResolvedValue("MemAvailable:   16777216 kB\n");
+  inventory = await fs.mkdtemp(path.join(os.tmpdir(), "llama-cpp-hardware-"));
+  const meminfo = path.join(inventory, "meminfo");
+  await fs.writeFile(meminfo, "MemAvailable:   16777216 kB\n");
+  vi.spyOn(fs, "open").mockImplementation((file, ...args) =>
+    open(file === "/proc/meminfo" ? meminfo : file, ...args),
+  );
   vi.spyOn(fs, "statfs").mockResolvedValue(disk);
   vi.spyOn(fs, "stat").mockResolvedValue(await fs.stat(os.tmpdir()));
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (inventory) {
+    await fs.rm(inventory, { recursive: true, force: true });
+  }
+});
 
 it("uses the Gateway container budget instead of the physical host capacity", async () => {
   vi.spyOn(process, "constrainedMemory").mockReturnValue(8 * GIB);

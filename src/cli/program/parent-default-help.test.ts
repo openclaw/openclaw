@@ -1,4 +1,3 @@
-// Parent default help tests cover parent command help fallback behavior.
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureEnv } from "../../test-utils/env.js";
@@ -23,7 +22,6 @@ describe("applyParentDefaultHelpAction (#73077)", () => {
     const parent = program.command("parent").description("test parent");
     parent.exitOverride();
     parent.command("list").action(() => {});
-    parent.command("status").action(() => {});
     return parent;
   }
 

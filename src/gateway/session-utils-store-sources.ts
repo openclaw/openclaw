@@ -11,6 +11,7 @@ import {
 import { captureSessionTranscriptStorageEnvironment } from "../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeOwnedDirectory } from "../infra/owned-directory-observation.js";
+import { normalizeDatabasePath } from "../infra/sqlite-worker-identity.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import {
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
@@ -25,7 +26,7 @@ import type { GatewaySessionStoreSourceRequest } from "./session-utils-store.typ
 
 type SessionStoreRouting = GatewaySessionStoreSourceRequest["routing"];
 
-function captureSessionStoreRouting(cfg: OpenClawConfig): SessionStoreRouting {
+export function captureSessionStoreRouting(cfg: OpenClawConfig): SessionStoreRouting {
   return withAgentRosterFactsBatch(cfg, () => ({
     agentIds: listConfiguredSessionStoreAgentIds(cfg),
     store: cfg.session?.store,
@@ -94,7 +95,6 @@ function observeSourcePath(memo: SourceMemo, pathname: string, used: Set<string>
       memo.observations.set(
         observationKey,
         observeOwnedDirectory(directory, (filename, event) => {
-          // Content writes do not replace the prepared source identities.
           if (event === "change" && filename !== undefined) {
             return;
           }
@@ -107,8 +107,6 @@ function observeSourcePath(memo: SourceMemo, pathname: string, used: Set<string>
               ? filename.toLowerCase() === name.toLowerCase()
               : filename === name)
           ) {
-            // Notifications can arrive in bursts across turns. Validate once on the
-            // next read, not synchronously for every ancestor/recovery notification.
             memo.pathsNeedValidation = true;
           }
         }),
@@ -118,7 +116,6 @@ function observeSourcePath(memo: SourceMemo, pathname: string, used: Set<string>
   }
 }
 
-/** Retain discovery facts and watches; ordinary reads refresh invalidated facts in place. */
 export async function prepareGatewaySessionStoreReadSourcesAsync(
   params: SourcePreparationParams,
 ): Promise<{ request: GatewaySessionStoreSourceRequest | undefined }> {
@@ -142,7 +139,6 @@ export async function prepareGatewaySessionStoreReadSourcesAsync(
     };
     sourcePreparations.set(key, memo);
   }
-  // The same pending owner covers both path validation and a replacement preparation.
   if (!memo.refreshing && (memo.pathsNeedValidation || memo.dirty || memo.registry !== registry)) {
     const selected = memo;
     const previous = selected.prepared;
@@ -159,9 +155,7 @@ export async function prepareGatewaySessionStoreReadSourcesAsync(
           ) {
             return await previous;
           }
-        } catch {
-          // Changed physical paths require a new preparation under the same pending owner.
-        }
+        } catch {}
       }
       if (!selected.current) {
         throw storeChanged();
@@ -175,7 +169,6 @@ export async function prepareGatewaySessionStoreReadSourcesAsync(
         selected,
         (pathname) => observeSourcePath(selected, pathname, used),
       );
-      // Reuse common watches before dropping paths absent from the refreshed roster.
       for (const [observationKey, observation] of selected.observations) {
         if (!used.has(observationKey)) {
           observation.close();
@@ -244,7 +237,27 @@ async function prepareSourceRequest(
     path: params.registryPath,
     includeIncompatibleSchemaVersions: true,
   });
-  const registry = await registryRead.read();
+  const registry = await registryRead.read(
+    undefined,
+    (mutation, entries) =>
+      mutation.kind === "upsert" &&
+      mutation.sources.every(
+        (registration) =>
+          entries?.some(
+            (entry) =>
+              entry.agentId === registration.agentId &&
+              entry.path === registration.path &&
+              entry.schemaVersion === registration.schemaVersion,
+          ) &&
+          observations.some(
+            (observed) =>
+              "inode" in observed &&
+              (observed.lexicalPath === registration.path ||
+                normalizeDatabasePath(observed.realPath) === registration.physicalPath) &&
+              registration.identity === `file:${observed.device}:${observed.inode}`,
+          ),
+      ),
+  );
   if (!memo.current) {
     throw storeChanged();
   }
@@ -258,7 +271,7 @@ async function prepareSourceRequest(
         }))
       : undefined;
   const registeredPaths = (registeredDatabases ?? [])
-    .filter((registered) => registered.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION)
+    .filter((registered) => registered.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION)
     .map((registered) => registered.path);
   if (registeredPaths.length > 0) {
     const registered = await prepareSessionStoreCandidatesInWorker({
@@ -273,7 +286,6 @@ async function prepareSourceRequest(
     observations = registered.observations;
     registered.candidates.forEach(capture);
   }
-  // Validate physical identities; later notifications only dirty the next read.
   memo.pathsNeedValidation = false;
   await memo.pathsCurrent();
   registry.assertCurrent();

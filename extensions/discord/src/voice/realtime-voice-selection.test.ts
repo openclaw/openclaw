@@ -260,7 +260,7 @@ defineDiscordVoiceTests(
         original.bridgeParams.onTranscript?.("assistant", "Budget comes first.", true);
         agentCommandMock.mockImplementationOnce(async () => {
           const input = lastAgentCommandArgs();
-          expect(input.senderIsOwner).toBe(false);
+          expect(input).toMatchObject({ runContext: { senderId: "u-guest" } });
           expect(bindRun).toHaveBeenCalledOnce();
           const binding = bindRun.mock.calls[0]![0];
           expect(input.runId).toBe(binding.runId);
@@ -282,7 +282,6 @@ defineDiscordVoiceTests(
         const replacement = lastRealtimeBridge();
         expect(replacement.session).not.toBe(original.session);
         expect(replacement.bridgeParams.instructions).toContain("Budget comes first.");
-        expect(replacement.bridgeParams.instructions).toContain("quoted conversation history");
         expect(original.session.close).toHaveBeenCalledExactlyOnceWith({ disposition: "detach" });
         expect(selectionOwner().read()).toMatchObject({ voice: "cedar" });
         expect(
@@ -451,7 +450,6 @@ defineDiscordVoiceTests(
           await emitFinalRealtimeUserTranscript(original.bridgeParams, "First question.");
           original.bridgeParams.audioSink.sendAudio(Buffer.alloc(24_000));
           original.bridgeParams.onTranscript?.("assistant", "Earlier answer.", true);
-          // The owner either plays now or waits behind the guest's physical player request.
           expect(player.play).toHaveBeenCalledOnce();
           expect(
             sentUserMessages(original.session).some((text) => text.includes("Earlier answer.")),

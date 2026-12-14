@@ -1,17 +1,3 @@
-/**
- * Synthetic SQLite actor hydration; no Gateway or production state access.
- * Prepare once, then alternate fresh baseline/candidate processes against the same fixture:
- *   node --import ./scripts/tsx.mjs scripts/perf/session-actor-participant-hydration-measure.ts \
- *     --prepare-only --output <new-fixture-directory>
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-participant-hydration-measure.ts \
- *     --fixture <fixture> --output <new-results> --participants 2 --iterations 3000 --mode timing
- * Repeat with --participants 32 and separately with --mode allocation. Allocation sampling
- * includes collected objects; its CPU/GC timings are diagnostic, never acceptance gates.
- * --baseline-dir replaces only files present beneath that root through the existing preload;
- * save src/config/sessions/session-actor-hydration.worker.ts there with its original relative path.
- * The fixture has 10,000 sessions and 64 active sessions per participant cohort. --snapshot writes
- * a post-window heap containing that cohort's hydrated states; raw snapshots stay local.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler, getHeapStatistics, serialize, writeHeapSnapshot } from "node:v8";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -49,7 +36,6 @@ const ownerSource = values["baseline-dir"]
   : fileURLToPath(
       new URL("../../src/config/sessions/session-actor-hydration.worker.ts", import.meta.url),
     );
-// A missing overlay must fail instead of silently measuring the current owner as baseline.
 const ownerSha256 = createHash("sha256").update(readFileSync(ownerSource)).digest("hex");
 mkdirSync(output);
 for (const directory of ["home", "tmp"]) {
@@ -150,12 +136,7 @@ try {
     globalThis.gc();
     const inspector = values.mode === "allocation" ? new Session() : undefined;
     if (inspector) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 512,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 512);
     }
     const gc = new GCProfiler();
     gc.start();

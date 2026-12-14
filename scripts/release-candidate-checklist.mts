@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Coordinates release-candidate validation runs and emits the publish command
-// only after required local, CI, npm, plugin, and E2E evidence is green.
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -33,7 +31,11 @@ import {
 import { readBoundedResponseText } from "./lib/bounded-response.mjs";
 import { resolveNpmJsonEntries } from "./lib/npm-json-output.mts";
 import { parsePluginReleaseSelection } from "./lib/plugin-npm-release.ts";
-import { gitIsAncestor, validateCandidateChangelog } from "./lib/release-candidate-changelog.mts";
+import {
+  gitIsAncestor,
+  inspectCandidateChangelogRange,
+  validateCandidateChangelog,
+} from "./lib/release-candidate-changelog.mts";
 import { releaseBranchForTag } from "./lib/release-context.mjs";
 import { retainedPublicationArtifactSource } from "./lib/release-evidence-identity.mjs";
 import { evaluateReleasePublishGates } from "./lib/release-publish-gates.mts";
@@ -98,6 +100,7 @@ type PreflightTarballs = Partial<Record<"corePackageTarballs" | "dependencyTarba
 type RequiredCandidateFlag = { flag: string; value: string; reason: string };
 const DEFAULT_REPO = "openclaw/openclaw";
 const DEFAULT_PROVIDER = "openai";
+const CANDIDATE_PARALLELS_PROVIDER = "openai";
 const DEFAULT_MODE = "both";
 const DEFAULT_NPM_DIST_TAG = "beta";
 const DEFAULT_PLUGIN_SCOPE = "all-publishable";
@@ -119,10 +122,6 @@ const RELEASE_CANDIDATE_STATE_VERSION = 2;
 const RELEASE_CANDIDATE_STATE_FILE = "release-candidate-state.json";
 const TRUSTED_TOOLING_SHA_ENV = "OPENCLAW_RELEASE_CANDIDATE_TRUSTED_TOOLING_SHA";
 const UPGRADE_SURVIVOR_CATALOG_PATH = "scripts/lib/upgrade-survivor-scenarios.json";
-// Release tooling (toolingSha and its publishWorkflowRef tag) is not candidate
-// identity: each run re-verifies the current tooling against trusted main, and
-// saved FRV/npm evidence is authenticated against its own producer run. Tooling
-// repaired mid-release can therefore resume the same state.
 const RELEASE_CANDIDATE_STATE_KEYS = [
   "repo",
   "tag",
@@ -180,7 +179,7 @@ Options:
   --windows-node-tag <tag>            Optional exact Windows Node tag for postpublish asset promotion.
   --skip-dispatch                    Require an admitted Full Release Validation run.
   --skip-local-generated-check        Do not run local generated release baseline checks.
-  --run-parallels                    Force candidate Parallels smoke; beta defaults to postpublish release:beta-smoke.
+  --run-parallels                    Force local Parallels smoke with an early host preflight; beta defaults to postpublish release:beta-smoke.
   --skip-parallels                   Force-skip candidate Parallels smoke; stable/full run by default.
   --parallels-registry-package-artifact <dir>
                                       Add a verified plugin npm preflight artifact directory. Repeatable.
@@ -351,7 +350,6 @@ export function parseArgs(argv: string[]) {
   if (!["beta", "stable", "full"].includes(options.releaseProfile)) {
     throw new Error("--release-profile must be beta, stable, or full");
   }
-  // Stable tags require the stable or full validation profile.
   if (!options.tag.includes("-beta.") && options.releaseProfile === "beta") {
     throw new Error("stable release candidates require --release-profile stable or full");
   }
@@ -381,8 +379,6 @@ export function parseArgs(argv: string[]) {
   if (options.pluginPublishScope === "all-publishable" && options.plugins.trim()) {
     throw new Error("--plugins is only valid with --plugin-publish-scope selected");
   }
-  // Apps can attach after npm and GitHub publication; only an explicitly selected
-  // Windows promotion needs a source tag and its immutable installer digests.
   if (options.windowsNodeTag && !WINDOWS_NODE_TAG_PATTERN.test(options.windowsNodeTag)) {
     throw new Error("--windows-node-tag must be an explicit version tag, not latest");
   }
@@ -473,7 +469,6 @@ export function resolveEarlyPluginSdkApiBases({
   );
 }
 
-// Every flag a rerun needs is reported together with one exact rerun command.
 function formatRequiredCandidateFlagsFailure(flags: RequiredCandidateFlag[], cause?: unknown) {
   const argv = stripLeadingPackageManagerSeparator(process.argv.slice(2));
   for (const { flag, value } of flags) {
@@ -743,8 +738,6 @@ export function buildReleaseCandidateState(
 }
 
 function canUpdateReleaseCandidateState(saved: JsonRecord, hasRetainedRequest: boolean) {
-  // The canonical helper can retain an accepted or uncertain dispatch before
-  // this coordinator receives its run ID. Empty IDs alone do not mean unbound.
   return (
     saved.phase === "validated" &&
     !saved.fullReleaseRunId &&
@@ -765,7 +758,6 @@ export function reconcileReleaseCandidateState(
     throw new Error("release candidate state has an unsupported schema");
   }
   const canUpdate = canUpdateReleaseCandidateState(saved, hasRetainedRequest);
-  // Once bound, historical state retains its original normal publication route.
   if (!canUpdate && (saved.publicationRoute ?? "normal") !== expected.publicationRoute) {
     throw new Error("release candidate state mismatch for publicationRoute");
   }
@@ -869,8 +861,6 @@ export async function githubApi(path: string, options: GithubApiOptions = {}): P
       (/API rate limit exceeded/iu.test(text) ||
         response.headers.get("x-ratelimit-remaining") === "0");
     if (primaryRateLimitExhausted && options.allowAnonymousFallback !== false) {
-      // Public release evidence remains readable without auth when one maintainer
-      // token is exhausted. Mutating gh commands keep their authenticated path.
       response = await Promise.race([request(""), timeoutPromise]);
       text = await readBoundedResponseText(response, `GitHub API ${path}`, maxBodyBytes, {
         signal: controller.signal,
@@ -972,9 +962,6 @@ function runFromTrustedTooling(
       workflowSha !== trustedToolingSha &&
       !gitIsAncestor(workflowSha, "refs/remotes/origin/main", targetRoot)
     ) {
-      // P runs admission, protected-tag creation, and publication with release
-      // credentials, so it must be reviewed trusted-main code (RELEASING.md,
-      // "Frozen qualification identity"). The candidate is selected separately.
       const candidateHead = run("git", ["rev-parse", "HEAD"], {
         capture: true,
         cwd: targetRoot,
@@ -1026,16 +1013,11 @@ function withReleaseToolingCheckout<T>(
       cwd: targetRoot,
     });
     worktreeAdded = true;
-    // The tooling worktree installs its own frozen graph: borrowing the target's
-    // node_modules would resolve workspace package links back into the target
-    // checkout and let candidate code run inside the trusted helper.
     run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"], {
       cwd: toolingRoot,
     });
     return useCheckout(toolingRoot);
   } finally {
-    // Remove the graph first, but retain checkout/.git until Git removes its
-    // worktree registration. Failed Git cleanup leaves a recoverable checkout.
     try {
       rmSync(join(toolingRoot, "node_modules"), { force: true, recursive: true });
     } catch (error) {
@@ -1124,7 +1106,6 @@ export function validateCandidateCheckout({
   return { status: "passed", targetSha, toolingSha, workflowRef };
 }
 
-/** Returns whether the remote release tag is already published at the target. */
 export function assertReleaseCandidateTag(tag: string, targetSha: string, cwd: string) {
   const ref = `refs/tags/${tag}`;
   const result = spawnSync(
@@ -1149,7 +1130,6 @@ export function assertReleaseCandidateTag(tag: string, targetSha: string, cwd: s
         return [name, sha];
       }),
   );
-  // Annotated tags advertise an object SHA and a separate peeled target.
   const tagSha = refs.get(`${ref}^{}`) ?? refs.get(ref);
   if (tagSha !== targetSha) {
     throw new Error(
@@ -1278,7 +1258,6 @@ export function requireRunIdFromDispatchOutput(output: string, workflowFile: str
   return runId;
 }
 
-/** The canonical helper alone owns admission, transport refs, and FRV dispatch. */
 function dispatchFullReleaseUsingHelper(
   options: ReturnType<typeof parseArgs>,
   targetSha: string,
@@ -1296,7 +1275,6 @@ function dispatchFullReleaseUsingHelper(
     targetSha,
     "--target-ref",
     targetContextRef,
-    // Existing records reconcile their original Q/ref, not today's default.
     ...(!retained
       ? [
           "--trusted-workflow-ref",
@@ -1389,7 +1367,6 @@ type RunInfo = Awaited<ReturnType<typeof runInfo>>;
 
 async function pendingDeployments(repo: string, runId: string) {
   try {
-    // Approval capability belongs to this caller, unlike public release evidence.
     return await githubApi(`repos/${repo}/actions/runs/${runId}/pending_deployments`, {
       allowAnonymousFallback: false,
     });
@@ -1465,8 +1442,6 @@ async function waitForSuccessfulRun(
       if (info.conclusion !== "success") {
         throw new Error(summarizeFailedRun(info));
       }
-      // Only these workflow paths can supply recovery candidates. The strict
-      // verifier below authenticates the exact recovery operation and producer.
       const workflowPath =
         typeof info.workflowPath === "string" ? info.workflowPath.split("@", 1)[0] : undefined;
       const isFullReleaseValidation = expected.workflowName === "Full Release Validation";
@@ -1710,6 +1685,8 @@ export function candidateParallelsArgs(
     "exec",
     "tsx",
     join(candidateRoot, "scripts/e2e/parallels/npm-update-smoke.ts"),
+    "--provider",
+    CANDIDATE_PARALLELS_PROVIDER,
     "--target-tarball",
     tarballPath,
     ...dependencyTarballPaths.flatMap((dependency) => ["--dependency-tarball", dependency]),
@@ -1722,6 +1699,42 @@ export function candidateParallelsArgs(
   ];
 }
 
+function candidateParallelsLoginPrefix() {
+  return [
+    'set -a; source "$HOME/.profile" >/dev/null 2>&1 || true; set +a;',
+    `export PATH=${shellQuote(dirname(process.execPath))}:"$PATH";`,
+  ];
+}
+
+function preflightCandidateParallels() {
+  const preflightPath = fileURLToPath(
+    new URL("./e2e/parallels/candidate-preflight.ts", import.meta.url),
+  );
+  const command = [
+    ...candidateParallelsLoginPrefix(),
+    "exec",
+    ...[
+      process.execPath,
+      "--import",
+      "./scripts/tsx.mjs",
+      preflightPath,
+      CANDIDATE_PARALLELS_PROVIDER,
+    ].map(shellQuote),
+  ].join(" ");
+  const result = spawnSync("bash", ["-lc", command], {
+    cwd: TOOLING_ROOT,
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  if (result.status !== 0) {
+    const reason =
+      result.stderr?.trim() || result.error?.message || `exit ${result.status ?? result.signal}`;
+    throw new Error(
+      `Candidate Parallels preflight failed: ${reason}. Run from a configured Parallels host with smoke credentials, or, if the local smoke has been explicitly waived, rerun with --skip-parallels. Required hosted validation is unchanged.`,
+    );
+  }
+}
+
 export function candidateParallelsShellCommand(
   tarballPath: string,
   timeoutBin: string,
@@ -1730,12 +1743,8 @@ export function candidateParallelsShellCommand(
   macosSnapshotHint = "",
   candidateRoot = process.cwd(),
 ) {
-  // Login shells can replace the candidate's supported Node with ambient host Node.
-  // Keep the invoking Node first so pnpm and npm use the validated runtime.
-  const nodeBinDir = dirname(process.execPath);
   return [
-    'set -a; source "$HOME/.profile" >/dev/null 2>&1 || true; set +a;',
-    `export PATH=${shellQuote(nodeBinDir)}:"$PATH";`,
+    ...candidateParallelsLoginPrefix(),
     "exec",
     shellQuote(timeoutBin),
     "--foreground",
@@ -1784,8 +1793,6 @@ function runParallelsIfNeeded(
     });
     return { status: "passed", command };
   };
-  // Q supplies the harness and its frozen dependencies; the supplied tarballs
-  // and persistent evidence stay bound to C, never the temporary Q checkout.
   return qualificationSha === candidateSha
     ? qualify(candidateRoot)
     : withReleaseToolingCheckout(candidateRoot, qualificationSha, qualify);
@@ -1847,7 +1854,6 @@ async function runTelegramIfNeeded(
   if (options.skipTelegram) {
     return { status: "skipped" };
   }
-  // The admitted beta coverage policy defers package Telegram until publication.
   if (fullValidationEvidence.coveragePolicy === "npm-beta-v1") {
     return { status: "deferred-postpublish" };
   }
@@ -1868,8 +1874,6 @@ async function runTelegramIfNeeded(
     if (waived) {
       return { status: "waived", providerMode: "mock-openai" };
     }
-    // Authentication proves package acceptance passed with Q's mock Telegram
-    // harness. Reuse only its exact qualified package, not a separately packed one.
     return { status: "covered-by-full-release-validation", providerMode: "mock-openai" };
   }
   const qualificationRef = fullValidationEvidence.run.headBranch;
@@ -1989,8 +1993,6 @@ async function main() {
   const tagPublished = assertReleaseCandidateTag(options.tag, targetSha, targetRoot);
   const toolingSha = gitRevParse("HEAD", TOOLING_ROOT);
   const latestTrustedToolingSha = fetchTrustedWorkflowSha(options.workflowRef, TOOLING_ROOT);
-  // The outer process pins a clean main commit before creating this tooling checkout.
-  // A newer main tip must not invalidate that immutable, still-trusted ancestor mid-run.
   const trustedToolingSha = validateTrustedToolingPin({
     toolingSha,
     pinnedToolingSha: process.env[TRUSTED_TOOLING_SHA_ENV] ?? latestTrustedToolingSha,
@@ -2005,7 +2007,9 @@ async function main() {
     toolingTrackedStatus: gitTrackedStatus(TOOLING_ROOT),
     workflowRef: options.workflowRef,
   });
-  // Publication may use repaired tooling while the prepared tarball retains its original producer.
+  if (!options.skipParallels) {
+    preflightCandidateParallels();
+  }
   const statePath = join(options.outputDir, RELEASE_CANDIDATE_STATE_FILE);
   const hasRetainedRequest = existsSync(join(options.outputDir, "frv-request.json"));
   if (options.workflowSha && !options.publishWorkflowRef) {
@@ -2014,9 +2018,6 @@ async function main() {
         `--workflow-sha ${options.workflowSha} does not match tooling checkout ${toolingSha}`,
       );
     }
-    // A resumed candidate reuses the tag it recorded for this tooling SHA; a
-    // repaired tooling SHA gets its own tag. The identity check below proves
-    // the selected tag resolves to this tooling SHA.
     const savedTag = savedPublishWorkflowRef(statePath, toolingSha);
     const ensured = savedTag
       ? { tag: savedTag, created: false }
@@ -2062,8 +2063,6 @@ async function main() {
   );
   options.fullReleaseRunId = candidateState.fullReleaseRunId;
   options.npmPreflightRunId = candidateState.npmPreflightRunId;
-  // Keep previously accepted IDs immutable, but do not persist a new npm ID
-  // until its workflow role and trusted source have passed validation below.
   candidateState.npmPreflightRunId =
     typeof savedState?.npmPreflightRunId === "string" ? savedState.npmPreflightRunId : "";
   if (!options.fullReleaseRunId && !options.skipDispatch) {
@@ -2085,7 +2084,7 @@ async function main() {
   if (androidVersionCheck) {
     console.log(androidVersionCheck.message);
   }
-  const { releaseNotesCheck, releaseNotesProvenance, releaseNotesText } =
+  const { releaseNotesCheck, releaseNotesProvenance, releaseNotesText, changelogPaths } =
     validateCandidateChangelog({
       rootDir: targetRoot,
       repository: options.repo,
@@ -2102,8 +2101,6 @@ async function main() {
         ),
       )
     : "";
-  // A new dispatch is gated by the local check; consuming existing evidence
-  // defers it until the SDK acknowledgement has been checked.
   const dispatchesValidation = !options.fullReleaseRunId && !options.skipDispatch;
   const validatesScenarioCatalog = dispatchesValidation && !hasRetainedRequest;
   if (validatesScenarioCatalog) {
@@ -2136,19 +2133,13 @@ async function main() {
     });
   }
 
-  // Full validation qualifies its own package producer; separate runs are not evidence.
   options.npmPreflightRunId ||= options.fullReleaseRunId;
   candidateState = updateReleaseCandidateState(statePath, candidateState, "waiting", {
     fullReleaseRunId: options.fullReleaseRunId,
   });
 
-  // The validation run continues in GitHub while trusted local tooling computes
-  // the review digest. Missing flags therefore surface together near dispatch
-  // instead of one per pass after every FRV lane has sealed.
   const requiredFlags: RequiredCandidateFlag[] = [];
   if (!options.publishWorkflowRef) {
-    // Publish preflight verifies npm evidence against the protected tooling tag,
-    // so an unpinned P can never complete the candidate.
     requiredFlags.push({
       flag: "--workflow-sha",
       value: toolingSha,
@@ -2333,7 +2324,6 @@ async function main() {
     );
   }
   localGeneratedCheck ??= runLocalGeneratedCheckIfNeeded(options);
-  // Consume retained hosted observations; publication never reruns local planning.
   const publicationAdmission = fullValidationEvidence.publicationAdmission;
   if (!publicationAdmission) {
     throw new Error("Full Release Validation publication admission is missing.");
@@ -2421,8 +2411,6 @@ async function main() {
     ...options,
     fullReleaseRunAttempt: fullRun.runAttempt,
   };
-  // FRV owns required publication qualification. Supplemental Q checks stay in
-  // candidate evidence, not the optional main/P publisher diagnostic input.
   const publicationSelection = publicationSelectionForChecklist(options);
   const publishPreflight = await runReleasePublishPreflight(
     {
@@ -2469,6 +2457,13 @@ async function main() {
   if (prepareCommand) {
     publishPreflight.command = prepareCommand;
   }
+  const candidateRange = inspectCandidateChangelogRange({
+    rootDir: targetRoot,
+    repository: options.repo,
+    recordedTarget: releaseNotesProvenance.target,
+    targetSha,
+    changelogPaths,
+  });
   const evidence = {
     version: 1,
     tag: options.tag,
@@ -2497,7 +2492,7 @@ async function main() {
       fullReleaseValidation: fullArtifactName,
     },
     releaseNotesCheck,
-    releaseNotesProvenance,
+    releaseNotesProvenance: { ...releaseNotesProvenance, candidateRange },
     androidVersionCheck,
     localGeneratedCheck,
     tarball: {
@@ -2541,11 +2536,14 @@ async function main() {
       }`,
       `- full release artifact: ${fullArtifactName}`,
       `- GitHub release notes: ${releaseNotesCheck.status} (${releaseNotesCheck.mode}, ${releaseNotesCheck.characters} characters, ${releaseNotesCheck.bytes} bytes)`,
-      `- changelog provenance: passed (${releaseNotesProvenance.base}..${releaseNotesProvenance.target})`,
+      `- changelog provenance: passed (${releaseNotesProvenance.base}..${releaseNotesProvenance.target}). ${candidateRange.summary}`,
       `- ${
         formatShippedBaselineExclusions(releaseNotesProvenance.shippedBaselines) ||
         "Shipped baseline exclusions: none"
       }`,
+      ...(releaseNotesProvenance.diagnostics ?? []).map(
+        (diagnostic) => "- Changelog warning: " + diagnostic,
+      ),
       `- local generated release checks: ${localGeneratedCheck.status}${
         localGeneratedCheck.reason ? ` (${localGeneratedCheck.reason})` : ""
       }`,
@@ -2582,6 +2580,7 @@ async function main() {
   );
   console.log(`release candidate evidence: ${evidencePath}`);
   console.log(`release candidate summary: ${evidenceMarkdownPath}`);
+  console.log(candidateRange.summary);
   console.log(publishPreflightTable);
   if (publishPreflight.failed) {
     throw new Error("Publish preflight failed; resolve the reported gates before publication.");

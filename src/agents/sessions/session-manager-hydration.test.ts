@@ -3,7 +3,7 @@ import path from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import * as configEnv from "../../config/config-env-vars.js";
+import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
@@ -77,8 +77,6 @@ it("shares physical text strings with active history across reloads without shar
       );
     }
     await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
-    // Value equality cannot distinguish physical string copies. Keep V8 diagnostics
-    // in a fresh Node isolate, including when the suite runs under Bun.
     const output = execNodeEvalSync(
       `
       import assert from "node:assert/strict";
@@ -245,7 +243,6 @@ it.each(["canonical", "shared"])(
         expect(detached.buildSessionContext()).toEqual(expectedBounded);
         detached.appendMessage(makeUserMessage("detached only", 20));
         expect(probes.flatMap((probe) => probe.mock.calls)).toEqual([]);
-        // Warm admission must use the requested lane, not the cold reader's reserved-lane fallback.
         const warm = openOpenClawAgentDatabase({ agentId: database.agentId, path: database.path });
         expect(warm.db.isOpen).toBe(true);
         probes.forEach((probe) => probe.mockClear());
@@ -639,7 +636,6 @@ it.each([
             await manager.appendMessageAsync(added);
             expectMessages(await SessionManager.openAsync(original), initial, added);
           } else {
-            // A boolean prevents a failed environment capture from printing process secrets.
             expect(JSON.stringify(manager.getSessionTarget()).includes(canary)).toBe(false);
             expect(manager.getSessionTarget()?.env?.OPENCLAW_SUPERVISOR_MODE).toBeUndefined();
             await manager.appendThinkingLevelChange("high");
@@ -760,16 +756,7 @@ it.each(["canonical", "custom"])(
       }
       env.OpenClaw_State_Dir = state.stateDir;
       env.OpenClaw_Supervisor_Mode = "external";
-      const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-      expect(withMockedPlatform("win32", () => cloneEnv(env)).OPENCLAW_STATE_DIR).toBe(
-        state.stateDir,
-      );
-      const clone = vi
-        .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
-        .mockImplementation((input) =>
-          // Only environment lookup uses Windows semantics; SQLite and paths use the actual host.
-          withMockedPlatform("win32", () => cloneEnv(input)),
-        );
+      const windowsEnv = withMockedPlatform("win32", () => cloneEnvWithPlatformSemantics(env));
       let transferred: unknown;
       const gate = pauseRead(
         layout === "canonical" ? historyLane.pool : WorkerTaskPool.prototype,
@@ -778,13 +765,13 @@ it.each(["canonical", "custom"])(
           transferred = request;
         },
       );
-      const inputTarget = { ...target, env };
+      const inputTarget = { ...target, env: windowsEnv };
       const pending = SessionManager.openAsync(inputTarget);
       const result = expect(pending).resolves.toBeInstanceOf(SessionManager);
       try {
         await gate.wait(result, "Hydration settled before the intercepted environment transfer");
-        env.OpenClaw_State_Dir = state.path("later-state");
-        env.OpenClaw_Supervisor_Mode = "changed-after-capture";
+        windowsEnv.OpenClaw_State_Dir = state.path("later-state");
+        windowsEnv.OpenClaw_Supervisor_Mode = "changed-after-capture";
         expect(process.platform).toBe(hostPlatform);
         gate.release();
         await result;
@@ -799,7 +786,6 @@ it.each(["canonical", "custom"])(
         expect(fs.existsSync(state.path("later-state"))).toBe(false);
       } finally {
         gate.release();
-        clone.mockRestore();
         gate.restore();
         await Promise.allSettled([pending]);
       }

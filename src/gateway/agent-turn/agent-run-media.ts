@@ -5,7 +5,6 @@ import { resolveChatSendCallerContext } from "../server-methods/gateway-client-i
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 
-/** Prepare input and assistant media while dispatch retains the run's authority. */
 export function dispatchAgentRunWithMedia(
   dispatch: Parameters<typeof dispatchAgentRunFromGateway>[0],
   params: Pick<
@@ -27,7 +26,6 @@ export function dispatchAgentRunWithMedia(
     ? resolveChatSendCallerContext(params.client)
     : undefined;
   const runContext = ingressOpts.runContext;
-  // Preserve the dispatch object's execution-identity binding.
   dispatch.loadMedia = async () => {
     const cfg = dispatch.commandRuntimeContext?.config ?? params.cfg;
     if (params.prepared.imageUnderstandingModel) {
@@ -45,6 +43,7 @@ export function dispatchAgentRunWithMedia(
         channel: runContext?.messageChannel ?? ingressOpts.messageChannel,
         chatType: params.sessionEntry?.chatType,
         activeModel: params.prepared.imageUnderstandingModel,
+        inputProvenance: ingressOpts.inputProvenance,
         execution: {
           signal: abortController.signal,
           assertCurrent: () => dispatch.assertCurrent?.(),
@@ -72,6 +71,9 @@ export function dispatchAgentRunWithMedia(
       requesterContext: {
         ...caller,
         SenderId: runContext?.senderId ?? caller?.SenderId,
+        SenderName: runContext?.senderName ?? caller?.SenderName,
+        SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
+        SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
         GroupChannel: runContext?.groupChannel ?? ingressOpts.groupChannel ?? caller?.GroupChannel,
         GroupSpace: runContext?.groupSpace ?? ingressOpts.groupSpace ?? caller?.GroupSpace,
         Provider: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Provider,

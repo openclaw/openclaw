@@ -138,7 +138,6 @@ function inlineLocalSchemaRefsWithDefs(
     }
     const resolved = tryResolveLocalRef(refValue, nextDefs, rootDocument);
     if (resolved === undefined) {
-      // Keep definition tables for any local pointer left in place, encoded or not.
       if (refValue.startsWith("#/") || parseLocalSchemaRefPointer(refValue)) {
         state.unresolvedLocalRefs = true;
       }
@@ -213,7 +212,6 @@ function inlineLocalSchemaRefsWithDefs(
   return result;
 }
 
-/** Inline local $ref pointers in the normalizer's already-bounded input. */
 export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): unknown {
   const state = { unresolvedLocalRefs: false, truncated: false };
   // SAFETY: Objects, including legacy array roots, can carry definition-table keys.
@@ -232,7 +230,6 @@ export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): u
   return inheritToolSchemaTruncation(schema, bounded, state.truncated);
 }
 
-/** Keep compact root definitions. Fall back for scopes or refs we must rewrite. */
 export function canPreserveRootSchemaRefs(schema: unknown): boolean {
   if (
     !isSchemaRecord(schema) ||
@@ -266,7 +263,6 @@ export function canPreserveRootSchemaRefs(schema: unknown): boolean {
       ) {
         return false;
       }
-      // Unused definitions must not keep an otherwise reference-free schema large.
       hasRefs ||= !inDefinitions;
     }
     for (const [key, value] of Object.entries(node)) {

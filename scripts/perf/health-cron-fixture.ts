@@ -1,4 +1,3 @@
-// Offline synthetic input for idle-gateway-measure.ts; never accepts existing state.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";

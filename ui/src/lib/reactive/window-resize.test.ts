@@ -1,10 +1,8 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { restoreMocksAndGlobals } from "../../test-helpers/mock-cleanup.ts";
 import { observeWindowResize } from "./window-resize.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 it("shares native delivery and independently releases duplicate registrations", () => {
   const add = vi.spyOn(window, "addEventListener");

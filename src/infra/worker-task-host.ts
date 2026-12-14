@@ -1,3 +1,4 @@
+import { isProxy } from "node:util/types";
 import { MessageChannel } from "node:worker_threads";
 import type { WorkerTaskHost } from "@openclaw/worker-runtime";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -42,7 +43,6 @@ import { liveWorkerTaskPools } from "./worker-task-pool-registry.js";
 import type { WorkerTaskPoolOwnerOptions } from "./worker-task-pool.types.js";
 import type { WorkerTaskContext } from "./worker-task-transport.js";
 
-// Diagnostics project a closed vocabulary, not arbitrary SDK task fields.
 const diagnosticTaskKinds = new Set([
   "prepare",
   "prepare-session",
@@ -51,6 +51,9 @@ const diagnosticTaskKinds = new Set([
   "session-cleanup",
   "session-memory-capture",
   "history-page",
+  "transcript-hydration",
+  "transcript-maintenance",
+  "compaction-preparation",
   "historical-eviction-candidates",
   "usage-cost",
   "model-context",
@@ -60,7 +63,32 @@ const diagnosticTaskKinds = new Set([
   "session-store-target",
   "session-target-inventory",
   "combined-store-topology",
+  "pluginState.lookup",
+  "pluginState.lookupMany",
+  "pluginState.entries",
+  "pluginState.entriesInKeyRange",
+  "pluginState.count",
 ]);
+
+const diagnosticUsageOperations = new Set([
+  "inventory",
+  "summary",
+  "sessions",
+  "overview",
+  "overview-sql",
+  "latency",
+  "logs",
+  "timeseries",
+  "refresh",
+]);
+
+function taskField(input: unknown, key: string): unknown {
+  if (input === null || typeof input !== "object" || isProxy(input)) {
+    return undefined;
+  }
+  const field = Object.getOwnPropertyDescriptor(input, key);
+  return field?.enumerable ? field.value : undefined;
+}
 
 const prepareResources = createLazyRuntimeModule(() => import("./temp-artifact-cleanup.js"));
 const admissions = resolveGlobalSingleton(
@@ -82,14 +110,18 @@ export function createWorkerTaskHost(
   workerClass?: WorkerPoolClass,
 ): WorkerTaskHost {
   const boundedHeap = workerClass && workerClass !== "writer" && workerClass !== "singleton";
+  const canHost = !owner.nativeResource && !owner.dedicated;
   const source = owner.retainedTransport
     ? (owner.nativeSource ?? captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }))
     : undefined;
   return {
     maxWorkers: workerClass ? resolveWorkerPoolSize(workerClass) : undefined,
     createMemoryBudget: (pool, url, maxWorkers) =>
-      createWorkerPoolMemoryBudget(pool, url, maxWorkers, !owner.nativeResource),
+      createWorkerPoolMemoryBudget(pool, url, maxWorkers, canHost),
     requiresReady: owner.retainedTransport,
+    isSharedWorker: isHostedWorkerEndpoint,
+    sharedReader: (worker) =>
+      isHostedWorkerEndpoint(worker) && worker.kind === "state-read" ? worker : undefined,
     createWorker(url, options) {
       const workerOptions = { execArgv: resolveRuntimeWorkerThreadExecArgv(url), ...options };
       if (workerOptions.env === undefined) {
@@ -104,8 +136,7 @@ export function createWorkerTaskHost(
           stackSizeMb: limits?.stackSizeMb,
         };
       }
-      // Lean: the first slot of a core kind is a logical endpoint of the shared host.
-      if (!owner.nativeResource && claimsSharedHostSlot(url)) {
+      if (canHost && claimsSharedHostSlot(url)) {
         const hosted = createHostedWorker(url, workerOptions, {
           ready: owner.retainedTransport === true,
         });
@@ -125,13 +156,10 @@ export function createWorkerTaskHost(
       return { worker: createCpuTrackedWorker(url, workerOptions) };
     },
     serviceNativeWorkers(workers) {
-      // The shared native source can advance sibling pools while this caller cannot run events.
       for (const { owner: admission } of admissions.values()) {
         admission.service();
       }
-      // This factory binds every native worker in the pool to the same captured source.
       workers.find((worker) => !isHostedWorkerEndpoint(worker))?.service();
-      // Hosted endpoints use their own ports, outside that source.
       for (const worker of workers) {
         if (isHostedWorkerEndpoint(worker)) {
           worker.service();
@@ -159,7 +187,6 @@ export function createWorkerTaskHost(
         };
         admissions.set(worker, admission);
       }
-      // The retained relay supplies current facts on demand; global snapshots grow with sessions.
       const selection = getDatabaseEngineSelection();
       const context: WorkerTaskContext = {
         collectWorkerMetrics: isWorkerGcObservationEnabled(),
@@ -192,30 +219,30 @@ export function createWorkerTaskHost(
         );
     },
     describeTask(url, input, diagnosticOperation) {
+      const worker = workerRequestKind(url);
       if (diagnosticOperation !== undefined) {
         const operation = diagnosticTaskKinds.has(diagnosticOperation)
           ? diagnosticOperation
           : classifyWorkerRequest(diagnosticOperation);
-        return `${workerRequestKind(url)}.${operation}`;
+        return `${worker}.${operation}`;
       }
-      // Inspect a data property only: diagnostics must not execute an input getter.
-      const kind: unknown =
-        input !== null && typeof input === "object"
-          ? Object.getOwnPropertyDescriptor(input, "kind")?.value
-          : undefined;
+      const kind = taskField(input, "kind");
+      if (worker === "sessionTranscript" && kind === "usage-cost") {
+        const usage = taskField(taskField(input, "operation"), "kind");
+        if (typeof usage === "string" && diagnosticUsageOperations.has(usage)) {
+          return `${worker}.${kind}.${usage}`;
+        }
+      }
       const operation = typeof kind === "string" && diagnosticTaskKinds.has(kind) ? kind : "task";
-      return `${workerRequestKind(url)}.${operation}`;
+      return `${worker}.${operation}`;
     },
     receiveMessage: receiveWorkerMemoryPort,
     observeResourceReply: () => recordWorkerMessage("resource", "from_worker"),
     captureWorkerStartObserver,
     workerStarted(worker, pool, cap, options, policyOwner) {
       if (isHostedWorkerEndpoint(worker)) {
-        // The physical host owns admission tracking and the worker census entry.
-        worker.pool = pool;
         return;
       }
-      // Read-only connections also retain admission references until their worker exits.
       trackSqliteDatabaseAdmissionWorker(worker);
       attributeWorkerToPool(worker, pool, workerClass, {
         floor: policyOwner.retainOneIdleWorker ? 1 : 0,
@@ -231,7 +258,6 @@ export function createWorkerTaskHost(
       }
       const admission = admissions.get(worker);
       if (admission) {
-        // Final facts still settle over this channel, but retirement cannot create a new file.
         admission.retiring = true;
       }
       markWorkerRetirement(worker, reason);

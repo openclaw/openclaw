@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "../registry/subagent-control.test-support.js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -8,7 +7,6 @@ import {
   patchSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import { createInternalAgentTurnFacade } from "../../../gateway/agent-turn/internal-facade.js";
-import { abortControlledSubagents } from "../../../gateway/server-methods/chat-abort-descendants.js";
 import {
   createChatAbortContext,
   invokeChatAbortHandler,
@@ -24,6 +22,7 @@ import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { abortControlledSubagents } from "../cancel-descendants.js";
 import { killSessionSubagentRuns } from "../registry/subagent-control-kill.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "../registry/subagent-registry-helpers.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -94,7 +93,6 @@ it.each([
       expectsCompletionMessage: true,
     });
     const entry = structuredClone(subagentRuns.get(runId)!);
-    // A live successful child can owe a wake before a parent turn accepts it.
     entry.execution = {
       ...entry.execution,
       status: "terminal",
@@ -220,7 +218,6 @@ it.each([
         await execute.promise;
       }
       if (options?.controllerInput?.abortSignal.aborted) {
-        // The stopped controller source owns the cancellation receipt, not this fixture's admission.
         return await realGatewayDispatch<T>(args[0], params, {
           controllerInput: options.controllerInput,
           expectFinal: true,
@@ -240,7 +237,6 @@ it.each([
   setSubagentAnnounceDeliveryDepsForTest({ dispatchGatewayMethodInProcess: dispatch });
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
-    // Explicit delivery resumes each durable wake; the sweeper never re-drives one.
     const resumeWakes = () => {
       for (const child of entries) {
         resumeSubagentRun(child.runId);
@@ -337,7 +333,6 @@ it.each([
       expect(subagentRuns.get(entry.runId)?.requesterSettleWake).toEqual(
         retained?.requesterSettleWake,
       );
-      // No Gateway turn accepted the failed attempt; restore revalidates fresh authority.
       fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
       resumeWakes();
       await fixture.settle();
@@ -441,7 +436,6 @@ it.each([
     });
     const dispatch: Dispatch = async <T>(...args: Parameters<Dispatch>): Promise<T> => {
       const [, params, options] = args;
-      // Production admission adopts a paused requester before execution starts.
       const runId = String(params?.idempotencyKey);
       expect(
         await adoptPausedSubagentRunForFollowUp({
@@ -489,8 +483,6 @@ it.each([
     );
 
     if (phase !== "pending") {
-      // A terminal child is skipped by tree cancellation; its yielded requester
-      // still owns the pending synthesis and must fence an already admitted wake.
       expect(await markSubagentRunTerminated({ runId: "nested", reason: "killed" })).toBe(1);
     }
     const completedNestedOutcome =
@@ -547,9 +539,6 @@ it.each([
       } else {
         expect(startedTurns).toEqual([]);
         if (phase === "pending" || phase === "admitted") {
-          // The retired Task ledger was keyed by the stable taskRunId. Native
-          // adoption moves custody to the admitted physical run before Stop.
-          // Stop publishes the terminal record before the completed obligation retires it.
           const cancelledRequester = requesterPublications.findLast(
             (entry) =>
               entry.runId === requesterExecutionRunId &&
@@ -570,8 +559,6 @@ it.each([
             status: "terminal",
             outcome: { status: "error", error: "killed" },
           });
-          // This fixture has no requester controller operation to confirm its kill.
-          // Exercise the dormant reconciliation owner before expecting row retirement.
           const clock = vi
             .spyOn(Date, "now")
             .mockReturnValue(Date.now() + PROVISIONAL_KILL_RECONCILIATION_MS);
@@ -595,8 +582,6 @@ it.each([
         }
       }
       if (phase === "requester replacement") {
-        // Turnover keeps the unspent results owed to the session's current turn instead
-        // of consuming them; that turn's runtime context carries them.
         expect(subagentRuns.get("nested")?.requesterSettleWake).toMatchObject({
           status: "pending",
         });

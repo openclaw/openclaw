@@ -134,7 +134,6 @@ it.each([
   { recommended: true, delayed: true },
   { recommended: false, delayed: false, verified: true },
   { recommended: true, delayed: false, cancel: true },
-  // The Gateway's own routing is not a choice: Start Chat must not pin it on the session.
   { recommended: true, delayed: false, runtimeSource: "implicit" as const },
 ])(
   "Model choice defaults to the first available recommendation or model (recommended: $recommended, delayed: $delayed, runtime: $runtimeSource)",
@@ -185,7 +184,7 @@ it.each([
     });
     await waitForSolid(() =>
       expect(page.querySelector(".model-setup-wizard")?.textContent).toContain(
-        "Example API key is ready",
+        "Example API key connected",
       ),
     );
     if (delayed) {

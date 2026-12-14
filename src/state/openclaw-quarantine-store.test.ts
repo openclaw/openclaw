@@ -222,7 +222,6 @@ it("validates a replaced quarantine store once while an admitted sibling remains
   const fixture = createFixture();
   fs.renameSync(fixture.storePath, `${fixture.storePath}.original`);
   fs.copyFileSync(`${fixture.storePath}.original`, fixture.storePath);
-  // Keep quarantine facts alive without adding generic catalog admission and its DDL refresh.
   await prepareSqliteDatabaseAdmissionAsync({ location: fixture.storePath, assertCurrent() {} });
   using sibling = nodeSqlite.openNodeSqliteDatabase(fixture.storePath);
   const statements = observeStore(fixture.storePath);

@@ -8,7 +8,7 @@ export function verifiedComment(
   existing?: boolean,
 ): boolean;
 export function labelsOf(item: unknown): string[];
-export function cheapProtection(item: unknown): string | null;
+export function cheapProtection(item: unknown, policy?: "response" | "stale"): string | null;
 export function admissionKey(item: unknown): string;
 export function freshTarget(
   github: unknown,

@@ -1,6 +1,5 @@
 import type { GatewayRequestHandler, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
-/** Authority belongs to each reader; only run's successful response may be shared. */
 export type GatewayPreparedRead = {
   shareable?: boolean;
   run: (respond: RespondFn) => Promise<void> | void;
@@ -44,7 +43,6 @@ export async function withPreparedGatewayRead(
   }
 }
 
-/** Direct internal callers and dispatcher readers use the same preparation and cleanup. */
 export function createPreparedReadHandler(
   prepareRead: GatewayReadPreparation,
   onReadError?: GatewayReadErrorHandler,

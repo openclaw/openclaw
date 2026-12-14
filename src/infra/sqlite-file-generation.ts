@@ -1,8 +1,17 @@
+import { createHash } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
 import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sameFileMutationFingerprint, type FileMutationFingerprint } from "./file-descriptor.js";
-import { hashPublishedFileSync, sameFileStatFingerprint } from "./sqlite-snapshot-file.js";
+import {
+  hashFileDescriptorSync,
+  sameFileMutationFingerprint,
+  type FileMutationFingerprint,
+} from "./file-descriptor.js";
+import {
+  hashPublishedFileSync,
+  sameFileStatFingerprint,
+  type SqliteFileContent,
+} from "./sqlite-snapshot-file.js";
 import { assertDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 
 export function readSqliteIntegrityFileIdentity(
@@ -46,8 +55,6 @@ export type SqliteFileGeneration = {
 };
 
 function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
-  // Nanosecond fields can still describe a coarse filesystem clock. A digest
-  // must start beyond the entire two-second timestamp quantum, including FAT.
   const cutoff = observedAtNs - 2_000_000_000n;
   return (
     typeof stat.dev === "bigint" &&
@@ -74,9 +81,42 @@ function timestampNs(nanoseconds: bigint | undefined, milliseconds: bigint | num
   );
 }
 
+const SQLITE_LOCK_BYTES_START = 0x4000_0000;
+const SQLITE_LOCK_BYTES_END = SQLITE_LOCK_BYTES_START + 512;
+
+function hashSqliteDatabaseDescriptorSync(fd: number): SqliteFileContent {
+  const size = fs.fstatSync(fd).size;
+  if (size <= SQLITE_LOCK_BYTES_START) {
+    return hashFileDescriptorSync(fd);
+  }
+  const lockEnd = Math.min(SQLITE_LOCK_BYTES_END, size);
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let position = 0;
+  for (;;) {
+    if (position >= SQLITE_LOCK_BYTES_START && position < lockEnd) {
+      hash.update(Buffer.alloc(lockEnd - position));
+      position = lockEnd;
+      continue;
+    }
+    const length =
+      position < SQLITE_LOCK_BYTES_START
+        ? Math.min(buffer.length, SQLITE_LOCK_BYTES_START - position)
+        : buffer.length;
+    const count = fs.readSync(fd, buffer, 0, length, position);
+    if (count === 0) {
+      return { sha256: hash.digest("hex"), sizeBytes: position };
+    }
+    hash.update(buffer.subarray(0, count));
+    position += count;
+  }
+}
+
 function fingerprintFile(
   pathname: string,
   verified: Map<string, SqliteFileFingerprint>,
+  database = false,
+  seed?: SqliteFileFingerprint,
 ): SqliteFileFingerprint {
   const observedAtNs = BigInt(Date.now()) * 1_000_000n;
   const fd = fs.openSync(pathname, "r");
@@ -85,7 +125,7 @@ function fingerprintFile(
     if (!before.isFile()) {
       throw new Error("SQLite generation target must be a regular file");
     }
-    const previous = verified.get(pathname);
+    const previous = verified.get(pathname) ?? seed;
     if (
       previous &&
       canRetainDigest(before, observedAtNs) &&
@@ -101,13 +141,16 @@ function fingerprintFile(
         return previous;
       }
     }
-    const { sha256 } = hashPublishedFileSync(fs.realpathSync.native(pathname), before);
+    const { sha256 } = hashPublishedFileSync(
+      fs.realpathSync.native(pathname),
+      before,
+      database ? hashSqliteDatabaseDescriptorSync : undefined,
+    );
     const after = fs.fstatSync(fd, { bigint: true });
     const current = fs.statSync(pathname, { bigint: true });
     if (!sameFileStatFingerprint(before, after) || !sameFileStatFingerprint(after, current)) {
       throw new Error(`SQLite generation target changed while hashing: ${pathname}`);
     }
-    // Retain native descriptor IDs when Windows pathname stats report unknown IDs.
     const fingerprint = {
       birthtimeNs: timestampNs(after.birthtimeNs, after.birthtimeMs),
       ctimeNs: timestampNs(after.ctimeNs, after.ctimeMs),
@@ -117,8 +160,6 @@ function fingerprintFile(
       sha256,
       size: after.size,
     };
-    // Fresh, imprecise, or drifting timestamps cannot seed digest reuse, even
-    // when hashing itself outlasted the timestamp quantum.
     if (
       canRetainDigest(before, observedAtNs) &&
       sameFileMutationFingerprint(before, after) &&
@@ -149,13 +190,21 @@ function readOptionalFile(
   }
 }
 
-/** One observation owns its digests; every read still checks the complete family. */
-export function createSqliteFileGenerationReader() {
-  const verified = new Map<string, SqliteFileFingerprint>();
+export function createSqliteFileGenerationReader(
+  verified = new Map<string, SqliteFileFingerprint>(),
+  prior?: SqliteFileFingerprint,
+) {
+  let seed = prior;
   return (pathname: string): SqliteFileGeneration => {
-    const database = fingerprintFile(pathname, verified);
+    let database = fingerprintFile(pathname, verified, true, seed);
     const journal = readOptionalFile(`${pathname}-journal`, verified);
     const wal = readOptionalFile(`${pathname}-wal`, verified);
+    if (seed && (journal || wal)) {
+      if (database === seed) {
+        database = fingerprintFile(pathname, verified, true);
+      }
+      seed = undefined;
+    }
     return {
       database,
       ...(journal ? { journal } : {}),
@@ -164,7 +213,6 @@ export function createSqliteFileGenerationReader() {
   };
 }
 
-/** Raw source reads require an isolated process or a drained database owner. */
 export function readStableSqliteFileGeneration(
   pathname: string,
   readGeneration = createSqliteFileGenerationReader(),
@@ -202,7 +250,6 @@ export function sameSqliteFileGeneration(
   return (
     sameFileFingerprint(left.database, right.database) &&
     sameOptionalFileFingerprint(left.journal, right.journal) &&
-    // SQLite can create/delete an empty WAL while opening a closed reader; it contains no frames.
     sameOptionalFileFingerprint(
       left.wal?.size === 0n ? undefined : left.wal,
       right.wal?.size === 0n ? undefined : right.wal,

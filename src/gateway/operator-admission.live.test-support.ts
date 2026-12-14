@@ -84,7 +84,6 @@ async function prepareLiveProducer(
   assert(c && fixture.kernel);
   const context = fixture.kernel.gatewayRequestContext;
   if (kind === "live-ingress") {
-    // Share the actual host binding builder; live rows deliberately register no recovery.
     const binding = await prepareAdmissionOperator(fixture, c, {
       credential: "principal",
       scopes: WRITER,
@@ -126,8 +125,6 @@ async function prepareLiveProducer(
       assert(auth.token, "The shared-bearer control belongs in the token pool");
       req.headers.authorization = `Bearer ${auth.token}`;
     } else {
-      // Real tunnel membership, host transport attribution, and HTTP auth; no
-      // caller-supplied profile or manufactured operator recovery snapshot.
       const peerKey = await prepareAdmissionOcidPeer(c);
       markGatewayIngressTransport(req, {
         kind: "openclaw-id-tunnel",
@@ -152,9 +149,9 @@ async function prepareLiveProducer(
         const runId = randomUUID();
         let retainedAuthority: AdmittedRunOperatorAuthority | undefined;
         let releaseRetained: (() => void) | undefined;
-        const prepare = operatorRun.prepareGatewayOperatorRunAuthority;
+        const prepare = operatorRun.prepareGatewayHttpOperatorRunAuthority;
         const observer = vi
-          .spyOn(operatorRun, "prepareGatewayOperatorRunAuthority")
+          .spyOn(operatorRun, "prepareGatewayHttpOperatorRunAuthority")
           .mockImplementation(async (input) => {
             const prepared = await prepare(input);
             const principal = input.client?.internal?.openclawIdPrincipal;
@@ -172,8 +169,6 @@ async function prepareLiveProducer(
             }
             return prepared;
           });
-        // The actual HTTP agent producer owns the predecessor. Its source is
-        // observed, never replaced, and retained before its finally releases it.
         const completion = runWithGatewayIndependentRootWorkAdmission(
           () =>
             withPluginRuntimeGatewayRequestScope(
@@ -188,7 +183,6 @@ async function prepareLiveProducer(
                   sessionKey: c.sessionKey,
                   runId,
                   messageChannel: "webchat",
-                  senderIsOwner: false,
                   requestAuth,
                   operatorScopes: resolveSharedSecretHttpOperatorScopes(req, requestAuth),
                   hasCurrentClientAuthority: requestAuth.hasCurrentClientAuthority,
@@ -199,8 +193,6 @@ async function prepareLiveProducer(
           "test:openai-compatible-admission",
           c.signal,
         );
-        // Preparation and the provider barrier observe failures while the
-        // producer remains pending behind its real first model request.
         void completion.catch(() => {});
         try {
           await c.wait(
@@ -247,27 +239,23 @@ async function prepareLiveProducer(
           observer.mockRestore();
         }
       }
-      // This is the OpenAI-compatible/tools HTTP adapter's production client
-      // factory, preserving the authenticated actor and access grant verbatim.
       const client = createSyntheticPluginRuntimeClient({
         authenticatedUserProfile: requestAuth.authenticatedUserProfile,
         operatorRoleActor: requestAuth.operatorRoleActor,
         openclawIdPrincipal: requestAuth.openclawIdPrincipal,
         operatorAccessAuthority: requestAuth.operatorAccessAuthority,
-        scopes: ["operator.admin"],
+        scopes:
+          kind === "http-bearer"
+            ? resolveSharedSecretHttpOperatorScopes(req, requestAuth)
+            : ["operator.admin"],
       });
-      const admitted = await operatorRun.prepareGatewayOperatorRunAuthority({
+      const admitted = await operatorRun.prepareGatewayHttpOperatorRunAuthority({
         client,
         context,
         hasCurrentClientAuthority: requestAuth.hasCurrentClientAuthority,
         sourceAuthority: requestAuth.operatorAccessAuthority,
       });
-      if (kind === "http-bearer") {
-        expect(requestAuth.operatorRoleActor).toEqual({ kind: "system" });
-        expect(admitted).toBeUndefined();
-      } else {
-        assert(admitted, "The host-authenticated HTTP member must yield live operator authority");
-      }
+      assert(admitted, "The host-authenticated HTTP principal must yield live operator authority");
       const authority = admitted?.authority;
       return {
         client: authority
@@ -312,7 +300,6 @@ async function prepareLiveProducer(
   };
 }
 
-/** Live-only sources retain accepted input in memory, then use the ordinary queue admission. */
 export async function runLiveAdmissionCase(
   kind: LiveAdmissionKind,
   scenario: Scenario,
@@ -404,7 +391,6 @@ export async function runLiveAdmissionCase(
             );
             assert(continuation?.operatorAuthority);
             try {
-              // Dispatch consumes the freshly admitted requester scope, not the old source.
               return await continuation.runWithRequester(() =>
                 dispatchGatewayMethodInProcess<{ runId: string }>("chat.send", sendParams),
               );
@@ -460,12 +446,10 @@ export async function runLiveAdmissionCase(
       (scenario === "before-start" &&
         !["http-bearer", "live-grant", "live-role", "live-remote-ingress"].includes(kind))
     ) {
-      // Physical custody can settle normally even when the next start is refused.
       await c.wait(controllerInput.settlement.promise.catch(() => undefined));
       const observer = await fixture.admin(c.signal);
       const history = await observer.request<History>("chat.history", { sessionKey: c.sessionKey });
       const refused = history.pendingInputs.items.find((input) => input.runId === c.queuedRunId);
-      // Admission promises retained cancellation, not a particular failure categorization.
       expect(refused).toMatchObject({ state: "cancelled" });
       expect(JSON.stringify(refused?.message)).toContain(c.queuedText);
       expect(c.queuedCalls).toBe(0);

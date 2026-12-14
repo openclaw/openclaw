@@ -11,6 +11,7 @@ import { expectUnused, expectCall, textMessage, clearMocks } from "./tui-handler
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
 } from "./tui-session-projection.js";
 import { getPendingSubmitAcceptedRunId, type TuiPendingSubmit } from "./tui-submit-state.js";
 import type { BtwEvent, ChatEvent, TuiHistoryLoadResult } from "./tui-types.js";
@@ -909,7 +910,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       error:
         "Authentication failed with an HTML 403 response from the provider. Re-authenticate and verify your provider account access.",
       expected:
-        "auth or provider access failed for openai. Run /auth openai to refresh credentials; if you already re-authed, switch models/providers because this account may still be blocked for inference.",
+        "auth or provider access failed for OpenAI. Run /auth openai to refresh credentials; if you already re-authed, switch models/providers because this account may still be blocked for inference.",
     },
     {
       name: "billing",
@@ -1042,6 +1043,37 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   });
 
   describe("session.message history reload", () => {
+    it("retains a requester command reply through history and retires it on disconnect", () => {
+      const h = createHarness({ activeChatRunId: "pair-run" });
+      const canonical = {
+        ...textMessage("Setup code: [login code redacted]"),
+        __openclaw: { id: "pair-reply", runId: h.runId, seq: 1 },
+      };
+      h.chat(h.runId, {
+        state: "final",
+        message: {
+          ...canonical,
+          content: [{ type: "text", text: "Setup code: synthetic-private-code" }],
+          openclawPrivateCommand: {
+            content: canonical.content,
+            text: "Setup code: [login code redacted]",
+          },
+        },
+      });
+      reduceTuiSessionProjection(h.state, {
+        type: "snapshotLoaded",
+        messages: [canonical],
+        scope: readTuiSessionProjectionScope(h.state),
+      });
+      expect(JSON.stringify(h.state.sessionProjection?.messages)).toContain(
+        "synthetic-private-code",
+      );
+      expect(retireTuiPrivateCommandDisplay(h.state).get(h.runId)).toBe(
+        "Setup code: [login code redacted]",
+      );
+      expect(JSON.stringify(h.state.sessionProjection)).not.toContain("synthetic-private-code");
+    });
+
     it.each([
       ["session-1", "execution-run", "execution-run"],
       [null, undefined, "persisted-run"],
@@ -1397,4 +1429,3 @@ describe("tui-event-handlers: streaming watchdog", () => {
     expect(h.log.dismissPendingSystem).toHaveBeenCalledWith("run-old");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,11 +1,3 @@
-// Compare rejected device-pairing updates against saved baseline source:
-// git show <base>:src/infra/device-pairing-store.ts > <baseline.ts>
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/paired-row-encoding-measure.ts
-//   --baseline-source <baseline.ts> --output <new-timing-dir>
-// Repeat with --allocation --output <new-allocation-dir> for sampled allocation separately.
-// Five alternating AB/BA pairs, 5,000 operations per arm (25,000 per side), 65 node records.
-// Both owners run against one real bound database; fixture setup stays outside measurement.
-// Source hooks preserve relative imports and never modify the checkout's owner module.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +8,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { PairedDevice } from "../../src/infra/device-pairing.types.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 const { values } = parseArgs({
   options: {
     "baseline-source": { type: "string" },
@@ -148,12 +141,7 @@ try {
       global.gc!();
       const profiler = new Session();
       if (allocation) {
-        profiler.connect();
-        await profiler.post("HeapProfiler.startSampling", {
-          samplingInterval: 4096,
-          includeObjectsCollectedByMajorGC: true,
-          includeObjectsCollectedByMinorGC: true,
-        });
+        await startCollectedHeapSampling(profiler, 4096);
       }
       const hostLoadBefore = loadavg();
       const cpu = process.threadCpuUsage();

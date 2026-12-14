@@ -1,9 +1,43 @@
+import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexProjectedContextRange } from "./context-engine-projection.js";
 
-/**
- * Locate the input, projected context, and current request inside the decorated turn
- * prompt. Ranges are omitted when hooks or decoration moved the projected prompt text.
- */
+export function bindCodexFrozenPrompt(
+  params: Pick<
+    EmbeddedRunAttemptParamsV2,
+    "prompt" | "skipPreparedUserTurnMessage" | "userTurnTranscriptRecorder"
+  >,
+) {
+  const projection = params.skipPreparedUserTurnMessage
+    ? undefined
+    : params.userTurnTranscriptRecorder?.getPersistedMessage?.()?.["__openclaw"]
+        ?.modelPromptProjection;
+  const frozen =
+    projection && typeof projection === "object" && "text" in projection
+      ? projection.text
+      : undefined;
+  return (
+    promptText: string,
+    promptBuild: { prompt: string; promptInputRange?: CodexProjectedContextRange },
+  ): {
+    prompt: string;
+    promptInputRange: CodexProjectedContextRange | undefined;
+    promptText: string;
+  } => {
+    const { prompt, promptInputRange } = promptBuild;
+    if (typeof frozen !== "string") {
+      return { prompt, promptInputRange, promptText };
+    }
+    const request = promptText.endsWith(params.prompt) ? params.prompt : params.prompt.trim();
+    const { start, end } = promptInputRange ?? { start: 0, end: prompt.length };
+    const requestStart = end - request.length;
+    return {
+      prompt: prompt.slice(0, requestStart) + frozen + prompt.slice(end),
+      promptInputRange: { start, end: requestStart + frozen.length },
+      promptText: promptText.slice(0, promptText.length - request.length) + frozen,
+    };
+  };
+}
+
 export function resolveCodexShiftedPromptRanges(params: {
   prompt: string;
   promptInputRange: { start: number; end: number } | undefined;
