@@ -108,7 +108,7 @@ describe("docs Markdown rendering", () => {
       .filter((token) => token.type === "heading_open" && token.meta?.anchorAlias)
       .map((token) => [token.attrGet("id"), token.meta?.anchorAlias]);
 
-    expect([...document.ids].sort()).toEqual([
+    expect(document.ids.toSorted((left, right) => left.localeCompare(right, "en"))).toEqual([
       "cache",
       "cache!",
       "gateway",
