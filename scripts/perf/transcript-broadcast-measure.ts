@@ -5492,6 +5492,14 @@ async function connectClient(index: number) {
         previousSeq = event.seq;
       }
       const payload = isRecord(event.payload) ? event.payload : undefined;
+      const decoded =
+        teamStressFanout || values["activity-summaries"] || sessionRowChurnSeconds
+          ? rowEvents.project(event)
+          : undefined;
+      if (decoded?.missingBaseline)
+        subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
+      const decodedPayload =
+        decoded && isRecord(decoded.event.payload) ? decoded.event.payload : payload;
       if (
         mixedAncestorVisibility &&
         measuring &&
@@ -5527,7 +5535,7 @@ async function connectClient(index: number) {
           observeTurnStartReceipt(turn, event, performance.now() - turn.startedAt);
         }
       }
-      teamStressFanout?.observe(index, event.event, payload);
+      if (!decoded?.missingBaseline) teamStressFanout?.observe(index, event.event, decodedPayload);
       if (
         index === 0 &&
         event.event === "chat" &&
@@ -5557,11 +5565,7 @@ async function connectClient(index: number) {
         sessionEventRuns.get(payload.sessionKey)?.resolve(payload.runId);
       }
       if (values["activity-summaries"] || sessionRowChurnSeconds) {
-        const decoded = rowEvents.project(event);
-        if (decoded.missingBaseline) {
-          subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
-        }
-        const facts = isRecord(decoded.event.payload) ? decoded.event.payload : undefined;
+        const facts = decodedPayload;
         const row = facts && isRecord(facts.session) ? facts.session : undefined;
         const summary = row && isRecord(row.activitySummary) ? row.activitySummary : undefined;
         if (summary && typeof facts?.sessionKey === "string" && keys.includes(facts.sessionKey)) {

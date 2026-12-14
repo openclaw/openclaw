@@ -174,6 +174,7 @@ export function createTeamStressFanoutReceipts(
   const sessionReceipts = new Map<string, Map<string, number[]>>();
   const optionalFrameWitnesses = new Map<string, number[]>();
   const requiredFrameWitnesses = new Set<string>();
+  const publicationSessions = new Map<string, string>();
   const hiddenFrameCandidates = new Map<string, Record<string, unknown>>();
   const bodyProjections = new Map<string, Map<string, number[]>>();
   const bodyFailures = new Map<string, string>();
@@ -249,7 +250,6 @@ export function createTeamStressFanoutReceipts(
           foregroundEvents.add(JSON.stringify([sessionKey, event]));
         const identity = JSON.stringify([
           sessionKey,
-          payload.sessionId ?? (isRecord(payload.session) ? payload.session.sessionId : undefined),
           event,
           payload.messageId,
           payload.messageSeq,
@@ -258,6 +258,14 @@ export function createTeamStressFanoutReceipts(
           payload.ts,
         ]);
         record(receipts, identity, client);
+        const incarnation =
+          payload.sessionId ?? (isRecord(payload.session) ? payload.session.sessionId : undefined);
+        if (typeof payload.messageId === "string" && nonempty(incarnation)) {
+          const prior = publicationSessions.get(identity);
+          if (prior !== undefined && prior !== incarnation)
+            bodyFailures.set(sessionKey, "conflicting session incarnations");
+          else publicationSessions.set(identity, incarnation);
+        }
         if (
           event === "sessions.changed" &&
           payload.phase === "message" &&
@@ -428,6 +436,7 @@ export function createTeamStressFanoutReceipts(
       sessionReceipts.clear();
       optionalFrameWitnesses.clear();
       requiredFrameWitnesses.clear();
+      publicationSessions.clear();
       hiddenFrameCandidates.clear();
       bodyProjections.clear();
       bodyFailures.clear();

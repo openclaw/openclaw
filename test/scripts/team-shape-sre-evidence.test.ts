@@ -29,6 +29,7 @@ import {
   nestedToolActivityContent,
 } from "../../src/sessions/nested-tool-activity.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -1394,4 +1395,69 @@ it("does not merge visible receipts from distinct session incarnations", () => {
     }
     expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
   }
+});
+
+it("rejects contradictory incarnations with only optional viewers", () => {
+  const receipts = createTeamStressFanoutReceipts(3, [], {
+    optionalRosterClient: () => true,
+    requiresBody: () => false,
+  });
+  receipts.trackForeground(["parent"], false);
+  for (const [client, sessionId] of [
+    [0, "session-a"],
+    [1, "session-b"],
+  ] as const)
+    receipts.observe(client, "session.message", {
+      sessionKey: "parent",
+      sessionId,
+      messageId: "one",
+      messageSeq: 1,
+      session: { sessionId, hasActiveRun: true },
+      message: { role: "toolResult", toolName: "read", toolCallId: "call", content: [] },
+    });
+  expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
+});
+
+it("groups legacy, full-row and delta-row events after the shared decoder", () => {
+  const receipts = createTeamStressFanoutReceipts(3, [], { requiresBody: () => true });
+  const decoders = Array.from({ length: 3 }, () => new GatewaySessionRowEvents());
+  receipts.trackForeground(["parent"], false);
+  for (const revision of [1, 2]) {
+    const row = {
+      key: "parent",
+      sessionId: "same-session",
+      hasActiveRun: true,
+      updatedAt: revision,
+    };
+    const fields = Object.keys(row).toSorted();
+    const message = { role: "assistant", content: "same body" };
+    const base = {
+      sessionKey: "parent",
+      messageId: String(revision),
+      messageSeq: revision,
+      message,
+    };
+    const payloads = [
+      { ...base, sessionId: row.sessionId, hasActiveRun: true, session: row },
+      {
+        ...base,
+        session: { key: "parent", version: revision, full: row },
+        sessionFieldRefs: [fields.indexOf("sessionId"), fields.indexOf("hasActiveRun")],
+      },
+      {
+        ...base,
+        session:
+          revision === 1
+            ? { key: "parent", version: 1, full: row }
+            : { key: "parent", version: 2, base: 1, set: { updatedAt: 2 }, remove: [] },
+        sessionFieldRefs: [fields.indexOf("sessionId"), fields.indexOf("hasActiveRun")],
+      },
+    ];
+    payloads.forEach((payload, client) => {
+      const decoded = decoders[client]!.project({ event: "session.message", payload });
+      expect(decoded.missingBaseline).toBe(false);
+      receipts.observe(client, decoded.event.event, decoded.event.payload);
+    });
+  }
+  expect(() => receipts.assertComplete()).not.toThrow();
 });
