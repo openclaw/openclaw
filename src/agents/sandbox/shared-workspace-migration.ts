@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -156,17 +157,18 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           isPathInside(requestedWorkspace, recordedWorkspace)) &&
           (recordedWorkspace !== requestedWorkspace ||
             runtime.entry.sessionKey !== params.scopeKey)));
-    if (!receipt && !relevant && (!target || backend === "podman")) {
+    if (!receipt && !relevant && !target) {
       continue;
     }
     let engine: SandboxContainerEngine;
     try {
       if (backend === "podman") {
-        if (!target || !receipt?.engineStore) {
+        if (!target || (receipt && !receipt.engineStore)) {
           throw new Error("The original Podman container store is not recorded.");
         }
         engine = bindPodmanSandboxEngine(target);
-        if ((await captureSharedWorkspaceEngineStore(engine)) !== receipt.engineStore) {
+        const store = await captureSharedWorkspaceEngineStore(engine);
+        if (receipt && store !== receipt.engineStore) {
           throw new Error("The original Podman container store changed.");
         }
       } else {
@@ -271,6 +273,22 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           shadowedTargets: [],
         }).map((mount) => mount.hostPath)
       : [requestedWorkspace];
+    const visibleSource = (source: string): string | undefined => {
+      const containing = namespace
+        ?.filter((mount) => mount.type === "bind" && isPathInside(mount.source, source))
+        .toSorted((a, b) => b.source.length - a.source.length)[0];
+      if (namespace && !containing) {
+        return undefined;
+      }
+      const local = containing
+        ? path.posix.join(containing.destination, path.posix.relative(containing.source, source))
+        : source;
+      try {
+        return getSandboxHostPathPolicyKey(fs.realpathSync(local));
+      } catch {
+        return undefined;
+      }
+    };
     const listed = await execContainer(engine, [
       "ps",
       "--all",
@@ -360,27 +378,33 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       // Browser images keep their image workdir, so inspect all mounts
       // rather than infer the legacy workspace from Config.WorkingDir.
       if (
-        !state.mounts.some(
-          (mount) =>
-            mount.type === "bind" &&
-            !(
-              layoutOwner?.entry.sessionKey === params.scopeKey &&
-              layoutOwner.entry.workspaceDir &&
-              getSandboxHostPathPolicyKey(
-                resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
-              ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
-              isPathInside(
-                getSandboxHostPathPolicyKey(requestedWorkspace),
-                getSandboxHostPathPolicyKey(mount.source),
-              )
-            ) &&
-            !intentionalSources.some(
+        !state.mounts.some((mount) => {
+          if (mount.type !== "bind") {
+            return false;
+          }
+          const source = visibleSource(mount.source);
+          const sourceKey = source ?? getSandboxHostPathPolicyKey(mount.source);
+          if (
+            layoutOwner?.entry.sessionKey === params.scopeKey &&
+            layoutOwner.entry.workspaceDir &&
+            getSandboxHostPathPolicyKey(
+              resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
+            ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
+            isPathInside(getSandboxHostPathPolicyKey(requestedWorkspace), sourceKey)
+          ) {
+            return false;
+          }
+          if (
+            intentionalSources.some(
               (intentional) =>
-                getSandboxHostPathPolicyKey(intentional.source) ===
-                  getSandboxHostPathPolicyKey(mount.source) &&
+                getSandboxHostPathPolicyKey(intentional.source) === sourceKey &&
                 intentional.destination === path.posix.normalize(mount.destination) &&
                 (!intentional.readOnly || !mount.writable),
-            ) &&
+            )
+          ) {
+            return false;
+          }
+          const overlaps =
             sources.some(
               (source) =>
                 isPathInside(
@@ -391,8 +415,17 @@ export async function assertLegacySharedWorkspaceRetired(params: {
                   getSandboxHostPathPolicyKey(source),
                   getSandboxHostPathPolicyKey(mount.source),
                 ),
-            ),
-        )
+            ) ||
+            (source !== undefined &&
+              (isPathInside(source, getSandboxHostPathPolicyKey(requestedWorkspace)) ||
+                isPathInside(getSandboxHostPathPolicyKey(requestedWorkspace), source)));
+          if (!overlaps && source === undefined) {
+            throw new Error(
+              `Cannot resolve legacy sandbox ${id} bind source ${mount.source} in its original engine filesystem. Preserve the runtime and finish recovery through its original Gateway before preparing ${requestedWorkspace}.`,
+            );
+          }
+          return overlaps;
+        })
       ) {
         continue;
       }

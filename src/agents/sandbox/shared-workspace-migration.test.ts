@@ -130,7 +130,9 @@ beforeEach(async () => {
                 runRoot: "/run/containers/storage",
                 graphDriverName: "overlay",
               })
-            : "migration-test-daemon";
+            : _engine.globalArgs?.includes("unix:///tmp/different-docker.sock")
+              ? "different-daemon"
+              : "migration-test-daemon";
       } else if (args[0] === "ps") {
         stdout =
           legacyExists && _engine.id === legacyBackend ? `${runtimeId}\tlegacy-shared\n` : "";
@@ -181,6 +183,53 @@ it("keeps unrelated roots usable without adopting an old Podman store", async ()
   });
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("inspects an older recorded Podman target when its registry path looks unrelated", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyBackend = "podman";
+  const target = { key: "recorded", globalArgs: ["--url", "unix:///tmp/recorded-podman.sock"] };
+  await updateRegistry({
+    containerName: "legacy-shared",
+    backendId: "podman",
+    backendTarget: target,
+    sessionKey: "shared",
+    workspaceDir: path.join(state.root, "other-root"),
+    image: "test-image",
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+  });
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "ps" && !engine.globalArgs?.includes(target.globalArgs[1]!)) {
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return await execute(engine, args, options);
+  });
+  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("detects a legacy bind through a configured-root symlink", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const alias = path.join(state.root, "old-root-alias");
+  await fs.symlink(root, alias);
+  mounts[0]!.Source = alias;
+  await registerLegacy("shared", "docker", false);
+  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
+  expect(legacyExists).toBe(true);
+});
+
+it("retains a legacy bind whose filesystem identity cannot be resolved", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  mounts[0]!.Source = path.join(state.root, "removed-old-alias");
+  await registerLegacy("shared", "docker", false);
+  await expect(prepare()).rejects.toThrow("Cannot resolve legacy sandbox");
+  expect(legacyExists).toBe(true);
 });
 
 async function confirmRecreation(browser = false) {
@@ -743,6 +792,30 @@ it("refuses a different physical generation after the operator preview", async (
   expect(legacyExists).toBe(true);
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
+
+it.each(["before", "after"] as const)(
+  "requires the original selected Docker daemon %s preview",
+  async (when) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy("shared", "docker", false);
+    const selectOther = () => vi.stubEnv("DOCKER_HOST", "unix:///tmp/different-docker.sock");
+    if (when === "before") {
+      selectOther();
+      await expect(confirmRecreation()).rejects.toThrow("Select the original Docker daemon");
+    } else {
+      const recovery = await prepareLegacySharedWorkspaceRecreation({
+        containerName: "legacy-shared",
+        browser: false,
+        assertCurrent: owner.assertCurrent,
+      });
+      selectOther();
+      await expect(recovery!.run()).rejects.toThrow("Select the original Docker daemon");
+    }
+    expect(legacyExists).toBe(true);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
 
 it("does not require legacy engine adoption for recorded sibling-layout generations", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

@@ -11,6 +11,7 @@ import {
 } from "./podman-runtime.js";
 import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
 import {
+  assertSharedWorkspaceDockerTargetSelected,
   bindSharedWorkspaceDockerTarget,
   captureSharedWorkspaceDockerTarget,
   captureSharedWorkspaceEngineStore,
@@ -73,6 +74,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
     await validateSandboxContainerEngineTarget(engine, target);
   } else {
     target = recordedTarget ?? (await captureSharedWorkspaceDockerTarget());
+    await assertSharedWorkspaceDockerTargetSelected(target);
     engine = bindSharedWorkspaceDockerTarget(target);
     await validateSharedWorkspaceEngineTarget(engine, target);
   }
@@ -91,14 +93,18 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
       ...(engineStore ? { store: engineStore } : {}),
       id: null,
       recoveryDirectory: null,
-      run: () =>
-        forgetAbsentLegacySharedWorkspaceRuntime({
+      run: async () => {
+        if (backend === "docker") {
+          await assertSharedWorkspaceDockerTargetSelected(target);
+        }
+        await forgetAbsentLegacySharedWorkspaceRuntime({
           runtime,
           engine,
           target,
           engineStore,
           assertCurrent: params.assertCurrent,
-        }),
+        });
+      },
     };
   }
   if (state.exists && !pending && state.sharedWorkspaceCutover) {
@@ -142,6 +148,9 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
     recoveryDirectory: migration.recoveryDirectory,
     run: async () => {
       params.assertCurrent();
+      if (backend === "docker") {
+        await assertSharedWorkspaceDockerTargetSelected(target);
+      }
       await retireLegacySharedWorkspaceRuntime({
         runtime,
         engine,

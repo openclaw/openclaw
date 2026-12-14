@@ -61,6 +61,16 @@ export async function captureSharedWorkspaceDockerTarget(): Promise<SandboxConta
   return target;
 }
 
+export async function assertSharedWorkspaceDockerTargetSelected(
+  target: SandboxContainerEngineTarget,
+): Promise<void> {
+  if ((await captureSharedWorkspaceDockerTarget()).key !== target.key) {
+    throw new Error(
+      "Select the original Docker daemon before confirming recovery; runtime retained.",
+    );
+  }
+}
+
 export async function validateSharedWorkspaceEngineTarget(
   engine: SandboxContainerEngine,
   target: SandboxContainerEngineTarget,
