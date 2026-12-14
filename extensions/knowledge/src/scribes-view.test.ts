@@ -799,15 +799,18 @@ it("counts only the scheduled turn in a shared chat even with a complete summary
 
 it("prefers the final scheduled reply over a successful summary even after another run", async () => {
   const runs = [{ ...childRun(), sessionKey: "s-review" }];
-  const { job, render } = reviewHistory(runs, {
+  const { job, render, invoke } = reviewHistory(runs, {
     "s-review": [{ ...scheduledReply(), ...statusLine("failed", "Source offline") }],
   });
+  invoke.mockResolvedValue({ items: [], nextBefore: null });
   const view = await render();
   expect(statusText(view)).toContain("Failing · Recent runs: 1 of 1 failed");
   expect(view.querySelector(".scribe-run")?.textContent).toContain("Source offline");
   runs.unshift(childRun(nextReview));
   job.state = { ...job.state, lastRunAtMs: nextReview };
-  expect(statusText(await render())).toMatch(/^On.*1 of 2 recent runs failed/);
+  expect(statusText(await render())).toMatch(
+    /^On.*No saves found for this run.*1 of 2 recent runs failed/,
+  );
 });
 
 it("ignores manual and unrelated automation replies in a former conversation", async () => {
