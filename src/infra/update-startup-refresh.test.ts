@@ -365,11 +365,11 @@ describe("interactive Dev update discovery", () => {
     },
   );
 
-  it("does not supersede an active stable package check with an availability-preserving manual refresh", async () => {
+  it("does not let an older background package check overwrite a fresh manual result", async () => {
     const cfg: OpenClawConfig = { update: { channel: "stable" } };
     vi.mocked(checkUpdateStatus).mockResolvedValue(packageStatus);
     vi.mocked(compareSemverStrings).mockReturnValue(-1);
-    vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "stable", version: "9.0.0" });
+    vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "latest", version: "9.0.0" });
     const telemetry = paused<Awaited<ReturnType<typeof checkTelemetryUpdate>>>({
       version: "9.0.0",
     });
@@ -377,7 +377,7 @@ describe("interactive Dev update discovery", () => {
     const background = runGatewayUpdateCheck({ cfg });
     await telemetry.during(background, async (resume) => {
       await refreshGatewayUpdateStatus(() => cfg);
-      resume({ version: "9.0.0" });
+      resume({ version: "8.0.0" });
       await background;
       expect(getUpdateAvailable()?.latestVersion).toBe("9.0.0");
       expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "9.0.0" });

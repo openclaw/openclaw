@@ -23,6 +23,7 @@ export type UpdateCheckLifecycle = UpdateCheckNotifications & {
     installStatus: StartupInstallStatus,
   ) => Promise<void>;
   isCurrent: () => boolean;
+  packageRefreshRevision: number;
   refreshes: WeakMap<OpenClawConfig, Promise<void>>;
   run: <T>(work: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   initialize: () => Promise<StartupInstallStatus>;
@@ -102,6 +103,7 @@ export function createGatewayUpdateLifecycle(
     ...notifications,
     signal,
     isCurrent: () => updateCheckLifecycle === lifecycle,
+    packageRefreshRevision: 0,
     refreshes: new WeakMap(),
     run,
     initialize,

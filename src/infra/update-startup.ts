@@ -265,6 +265,7 @@ async function runGatewayUpdateCheckOwned(
   if (updateCampaign.getState()?.state === "applying") {
     return;
   }
+  const packageRefreshRevision = lifecycle.packageRefreshRevision;
   const cfg = params.getConfig();
   const configChannel = normalizeUpdateChannel(cfg.update?.channel);
   const configuredSchedule = cfg.update?.auto?.schedule;
@@ -412,6 +413,7 @@ async function runGatewayUpdateCheckOwned(
   const isCurrent = () =>
     lifecycle.isCurrent() &&
     lifecycle.announceDevGitUpdate === announceDevGitUpdate &&
+    lifecycle.packageRefreshRevision === packageRefreshRevision &&
     normalizeUpdateChannel(params.getConfig().update?.channel) === configChannel &&
     lifecycle.installStatus?.status.installKind === initialized.status.installKind &&
     !params.signal.aborted &&
