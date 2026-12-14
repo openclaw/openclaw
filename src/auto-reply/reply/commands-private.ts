@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
   setChannelConversationBindingMaxAgeBySessionKeyAsync,
@@ -23,9 +24,11 @@ const PRIVATE_ON_REPLY =
   "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/session#private-dm-sessions";
 const PRIVATE_OFF_REPLY = "Private session closed and sealed.";
 const PRIVATE_OFF_FRESH_REPLY = `${PRIVATE_OFF_REPLY} Started a fresh normal session.`;
+const PRIVATE_OFF_RETURN_REPLY = `${PRIVATE_OFF_REPLY} This conversation is back on the session it used before /private on.`;
 const PRIVATE_STATUS_REPLY =
   "This session is private: OpenClaw won't save it to memory or let other sessions search it. Send /private off to leave it.";
 const RETURN_SESSION_KEY = "privateReturnSessionKey";
+const RETURN_BINDING = "privateReturnBinding";
 const NOT_PRIVATE_REPLY =
   "This session is not private. Send /private on to start a private session.";
 const SHARED_MAIN_REPLY =
@@ -111,7 +114,9 @@ async function startPrivateSession(
         boundBy: params.command.senderId,
         idleTimeoutMs: 0,
         maxAgeMs: 0,
-        [RETURN_SESSION_KEY]: params.sessionKey,
+        ...(previous
+          ? { [RETURN_BINDING]: returnBindingOf(previous) }
+          : { [RETURN_SESSION_KEY]: params.sessionKey }),
       },
     });
   } catch (error) {
@@ -134,13 +139,7 @@ async function startPrivateSession(
     });
     if (idle.length === 0 || maxAge.length === 0) {
       await (previous
-        ? bindings.bind({
-            targetSessionKey: previous.targetSessionKey,
-            targetKind: previous.targetKind,
-            placement: "current",
-            conversation,
-            ...(previous.metadata ? { metadata: previous.metadata } : {}),
-          })
+        ? restoreBinding(conversation, returnBindingOf(previous))
         : bindings.unbind({
             bindingId: binding.bindingId,
             scope: binding.conversation,
@@ -162,16 +161,21 @@ async function closePrivateSession(
 ): Promise<CommandHandlerResult> {
   const bindings = getSessionBindingService();
   const bound = await bindings.resolveByConversationAsync(conversation);
-  if (bound) {
-    try {
+  const returnBinding = readReturnBinding(bound?.metadata?.[RETURN_BINDING]);
+  try {
+    if (returnBinding) {
+      await restoreBinding(conversation, returnBinding);
+      return commandReply(PRIVATE_OFF_RETURN_REPLY);
+    }
+    if (bound) {
       await bindings.unbind({
         bindingId: bound.bindingId,
         scope: bound.conversation,
         reason: "private-off",
       });
-    } catch (error) {
-      return failedSwitch("off", formatErrorMessage(error), "This session is still private.");
     }
+  } catch (error) {
+    return failedSwitch("off", formatErrorMessage(error), "This session is still private.");
   }
   const returnSessionKey = bound?.metadata?.[RETURN_SESSION_KEY];
   if (typeof returnSessionKey !== "string") {
@@ -190,6 +194,31 @@ async function closePrivateSession(
       ? PRIVATE_OFF_FRESH_REPLY
       : `${PRIVATE_OFF_REPLY} A fresh normal session could not be started (${reset.error.message}); send /new to start one.`,
   );
+}
+
+type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind" | "metadata">;
+
+function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
+  return {
+    targetSessionKey: record.targetSessionKey,
+    targetKind: record.targetKind,
+    ...(record.metadata ? { metadata: record.metadata } : {}),
+  };
+}
+
+function readReturnBinding(value: unknown): ReturnBinding | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { targetSessionKey, targetKind, metadata } = value;
+  return typeof targetSessionKey === "string" &&
+    (targetKind === "session" || targetKind === "subagent")
+    ? { targetSessionKey, targetKind, ...(isRecord(metadata) ? { metadata } : {}) }
+    : undefined;
+}
+
+async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
+  await getSessionBindingService().bind({ ...binding, placement: "current", conversation });
 }
 
 function failedSwitch(mode: "on" | "off", reason: string, state: string): CommandHandlerResult {

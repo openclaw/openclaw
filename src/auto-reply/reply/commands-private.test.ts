@@ -262,6 +262,40 @@ it.each([
   },
 );
 
+it("returns a DM that was bound to another session to that session on /private off", async () => {
+  await withOpenClawTestState({ label: "private-command-return-binding" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    records.push({
+      bindingId: "binding-focus",
+      targetSessionKey: "agent:main:focus",
+      targetKind: "session",
+      conversation: { channel, accountId: "default", conversationId: "user-1" },
+      status: "active",
+      boundAt: 1,
+      metadata: { label: "focus" },
+    });
+    const on = params("/private on", cfg, { SessionKey: "agent:main:focus" });
+    expect((await handlePrivateCommand(on, true))?.reply?.text).toContain(
+      "Started a private session",
+    );
+    const privateKey = records[0]!.targetSessionKey;
+    const off = params("/private off", cfg, { SessionKey: privateKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Private session closed and sealed. This conversation is back on the session it used before /private on.",
+    );
+    expect(records).toEqual([
+      expect.objectContaining({
+        targetSessionKey: "agent:main:focus",
+        metadata: { label: "focus" },
+      }),
+    ]);
+    expect(resetMock).not.toHaveBeenCalled();
+  });
+});
+
 it("leaves private mode where the channel account can no longer bind the DM", async () => {
   await withOpenClawTestState({ label: "private-command-off-unbindable" }, async (state) => {
     const cfg = configWithWorkspace(state.workspaceDir);

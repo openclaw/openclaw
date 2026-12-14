@@ -241,9 +241,9 @@ On multi-user gateways, incognito threads are visible only to admin-scope connec
 
 ## Private DM sessions
 
-In a direct message, `/private on` starts a fresh private session and routes the DM to it. The agent still reads and uses existing memory, but OpenClaw's memory writers do not save anything from the private session, and other sessions cannot find or read it. `/private off` seals the private session for good and returns the DM to a fresh normal session. `/private status` (or `/private` with no argument) reports the current state, and `/status` marks a private session.
+In a direct message, `/private on` starts a fresh private session and routes the DM to it. The agent still reads and uses existing memory, but OpenClaw's memory writers do not save anything from the private session, and other sessions cannot find or read it. `/private off` seals the private session for good and returns the DM to a fresh normal session, or, if the DM was bound to another session before `/private on`, back to that session as it was. `/private status` (or `/private` with no argument) reports the current state, and `/status` marks a private session.
 
-- `/private on` leaves the normal session as it was, and `/private off` resets it the way `/new` does before the DM returns to it. If a switch fails, the DM stays where it was and the reply says so.
+- `/private on` leaves the normal session as it was, and `/private off` resets it the way `/new` does before the DM returns to it. A session the DM was bound to before is restored without a reset. If a switch fails, the DM stays where it was and the reply says so.
 - `/new` and `/reset` inside a private session keep it private.
 - The private flag is set when the session is created and is never cleared, by any command, RPC, or Doctor repair.
 - The DM stays in the private session until `/private off`: the binding has no idle or max-age expiry on channels that support per-binding lifetimes (Telegram, Discord, Matrix). Changing it with `/session idle` or `/session max-age` is an explicit opt-in to expiry. Feishu bindings follow the channel-wide binding lifetime, so there the DM returns to its normal session when that lifetime ends.
