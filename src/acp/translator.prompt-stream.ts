@@ -41,6 +41,7 @@ import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.j
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 const ACP_STEER_REPLY_POLL_MS = 250;
 const ACP_STEER_REPLY_POLLS = 10;
+const ACP_STEER_WAIT_TIMEOUT_MS = 10_000;
 
 type ChatSendAck = {
   runId?: unknown;
@@ -735,7 +736,11 @@ export class AcpTranslatorPromptStream {
     this.agentEvents.clearApprovalRelaysForPrompt(pending.sessionId, pending.idempotencyKey);
     this.pendingPrompts.delete(pending.sessionId);
     if (pending.replyRunId) {
-      this.steerFollowers.get(pending.replyRunId)?.delete(pending);
+      const followers = this.steerFollowers.get(pending.replyRunId);
+      followers?.delete(pending);
+      if (followers?.size === 0) {
+        this.steerFollowers.delete(pending.replyRunId);
+      }
     }
     if (this.messageSubscriptions.get(pending.sessionId) !== pending.messageSubscription) {
       void this.unsubscribeSessionMessages(pending.messageSubscription);
@@ -964,23 +969,54 @@ export class AcpTranslatorPromptStream {
 
   private async emitCommittedReplyRemainder(
     pending: AcpPendingPrompt,
-  ): Promise<string | undefined> {
+  ): Promise<{ steerTargetRunId?: string; unavailable?: string }> {
     const reply = await this.readCommittedReply(pending);
-    if (reply.steerTargetRunId) {
-      return reply.steerTargetRunId;
+    if (reply.steerTargetRunId || reply.unavailable) {
+      return reply;
     }
     const fullText = reply.outputText?.trimEnd() ?? "";
     const sent = await this.resolveSentReplyText(pending, fullText);
     if (
-      fullText.length <= sent.length ||
-      !fullText.startsWith(sent) ||
-      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending
+      fullText.length > sent.length &&
+      fullText.startsWith(sent) &&
+      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending
     ) {
-      return undefined;
+      pending.sentText = fullText;
+      await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
     }
-    pending.sentText = fullText;
-    await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
-    return undefined;
+    return {};
+  }
+
+  private async finishFollowerFromHistory(
+    pending: AcpPendingPrompt,
+    stopReason: StopReason,
+    requireReply: boolean,
+  ): Promise<void> {
+    const { unavailable } = await this.emitCommittedReplyRemainder(pending);
+    if (
+      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
+      (unavailable === "history-request-failed" && this.disconnects.activeContext)
+    ) {
+      return;
+    }
+    if (
+      unavailable &&
+      (requireReply || unavailable !== "reply-not-found") &&
+      this.claimPendingPrompt(pending)
+    ) {
+      await this.rejectUnrecoveredReply(pending, unavailable);
+      return;
+    }
+    await this.finishPrompt(pending.sessionId, pending, stopReason);
+  }
+
+  private async rejectUnrecoveredReply(
+    pending: AcpPendingPrompt,
+    unavailable: string,
+  ): Promise<void> {
+    const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;
+    await this.emitInterruption(pending, message);
+    await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
   }
 
   private async followSteerTarget(pending: AcpPendingPrompt, runId: string): Promise<void> {
@@ -994,10 +1030,13 @@ export class AcpTranslatorPromptStream {
         result = await this.gateway.request<AcpAgentWaitResult>(
           "agent.wait",
           { runId, timeoutMs: 0 },
-          { timeoutMs: null },
+          { timeoutMs: ACP_STEER_WAIT_TIMEOUT_MS, signal },
         );
       } catch (err) {
         this.log(`agent.wait failed for steered run ${runId}: ${String(err)}`);
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending) {
+          await this.finishFollowerFromHistory(pending, "end_turn", true);
+        }
         return;
       }
       if (
@@ -1025,8 +1064,13 @@ export class AcpTranslatorPromptStream {
   ): Promise<void> {
     const atTokenLimit = isTokenLimit(payload.stopReason);
     if (state === "final") {
-      if (payload.message === undefined || pending.replyRunId) {
-        const steerTargetRunId = await this.emitCommittedReplyRemainder(pending);
+      const stopReason = atTokenLimit ? "max_tokens" : "end_turn";
+      if (pending.replyRunId) {
+        await this.finishFollowerFromHistory(pending, stopReason, false);
+        return;
+      }
+      if (payload.message === undefined) {
+        const { steerTargetRunId } = await this.emitCommittedReplyRemainder(pending);
         if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
           return;
         }
@@ -1035,7 +1079,7 @@ export class AcpTranslatorPromptStream {
           return;
         }
       }
-      await this.finishPrompt(pending.sessionId, pending, atTokenLimit ? "max_tokens" : "end_turn");
+      await this.finishPrompt(pending.sessionId, pending, stopReason);
       return;
     }
     const interruption =
@@ -1102,9 +1146,7 @@ export class AcpTranslatorPromptStream {
         ? "reply-rewritten"
         : undefined);
     if (unavailable && !(cancelled && !disposition && unavailable === "reply-not-found")) {
-      const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;
-      await this.emitInterruption(pending, message);
-      await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
+      await this.rejectUnrecoveredReply(pending, unavailable);
       return;
     }
     const recoveredText = outputText?.slice(sentText.length);

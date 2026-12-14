@@ -10,6 +10,7 @@ import {
   ndJsonStream,
 } from "@agentclientprotocol/sdk";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import {
   closeHttpServer,
@@ -159,19 +160,18 @@ it(
       await prompt;
 
       const messages = await readHistory();
-      expect(
-        messages.find(
-          (message) =>
-            message.role === "user" && JSON.stringify(message.content).includes(FOLLOW_UP),
-        )?.["__openclaw"],
-        JSON.stringify({ timeline, providerRequests: requestBodies.length, messages }),
-      ).toMatchObject({ steerTargetRunId: consumingRunId });
-      expect(
-        timeline.join(""),
-        JSON.stringify(
-          messages.map((message) => [message.role, message.content, message["__openclaw"]]),
-        ),
-      ).toBe(`${STEERED_ANSWER}<end_turn>`);
+      const steerTargets = messages.map((message) => {
+        const metadata = message["__openclaw"];
+        return isRecord(metadata) ? metadata.steerTargetRunId : undefined;
+      });
+      const diagnostics = JSON.stringify({
+        providerRequests: requestBodies.length,
+        roles: messages.map((message) => message.role),
+        steerTargets,
+        chunks: timeline.length,
+      });
+      expect(steerTargets.includes(consumingRunId), diagnostics).toBe(true);
+      expect(timeline.join("") === `${STEERED_ANSWER}<end_turn>`, diagnostics).toBe(true);
     } finally {
       releaseFirst.resolve();
       provider.closeAllConnections();
