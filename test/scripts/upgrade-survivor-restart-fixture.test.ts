@@ -11,7 +11,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { readJson } from "./upgrade-survivor-io.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// Extracted functions omit the runner’s Darwin Bash 5.3 heredoc fallback.
 const testBashExecPath = process.platform === "darwin" ? "/bin/bash" : "bash";
 const version = "2026.10.5";
 const futureVersion = "2026.10.6-first-hop.0";
@@ -84,7 +83,6 @@ async function fixture() {
     packages,
   });
   const config = path.join(root, "config.json");
-  // The persisted index owns installs after migration; stale config must not grow the cohort.
   json(config, {
     plugins: { installs: { matrix: { source: "npm", resolvedName: "@openclaw/matrix" } } },
   });

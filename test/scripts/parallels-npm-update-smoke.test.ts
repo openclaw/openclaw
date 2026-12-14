@@ -73,8 +73,6 @@ function smokeOptions(
   };
 }
 
-// The command owner joins its leader but only bounds its process-group observation.
-// Foreign descendants have no ChildProcess handle; keep extinction tied to the test signal.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isProcessPresent(pid)) {
@@ -92,7 +90,6 @@ async function runAfterFixtureReady(
   label: string,
   signal: AbortSignal,
 ): Promise<number> {
-  // Hold only the initial deadline; the real kill-grace timers still exercise the owner.
   const deadlineReady = createDeferred();
   const realSetTimeout = globalThis.setTimeout;
   let commandSettled = false;
@@ -117,8 +114,6 @@ async function runAfterFixtureReady(
     }
     const hasReadyRecord = () =>
       existsSync(readyPath) && readFileSync(readyPath, "utf8").length > 0;
-    // Receipts and command exit use different transports. The fixture commits this
-    // record before sending readiness, so a late receipt cannot turn success into failure.
     const settled = command.then(
       () => {
         commandSettled = true;
@@ -143,7 +138,6 @@ async function runAfterFixtureReady(
 
 function processFixture(onTestFinished: TestContext["onTestFinished"], graceful: boolean) {
   let command: Promise<number> | undefined;
-  // Join the aborted body before releasing files still used by process cleanup.
   const dirs = useAutoCleanupTempDirTracker((removeDirs) => {
     onTestFinished(async () => {
       await command?.catch(() => {});

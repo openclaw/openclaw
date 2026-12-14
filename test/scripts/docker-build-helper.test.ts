@@ -58,8 +58,6 @@ import {
 const pendingChildCompletions = new Set<Promise<unknown>>();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Vitest starts afterEach without joining a timed-out body's async finally.
-    // Keep stop-policy scripts and child state until their native owners settle.
     await Promise.allSettled(pendingChildCompletions);
     cleanup();
   }),
@@ -201,7 +199,6 @@ const DOCKER_E2E_PACKAGE_HELPER_PATH = "scripts/lib/docker-e2e-package.sh";
 const DOCKER_E2E_IMAGE_HELPER_PATH = "scripts/lib/docker-e2e-image.sh";
 const OPENCLAW_E2E_INSTANCE_HELPER_PATH = "scripts/lib/openclaw-e2e-instance.sh";
 const DOCKER_PACKAGE_INSTALL_E2E_PATH = "scripts/e2e/docker-package-install.sh";
-// Preserve the published 2026.8.1 query; the systemd fixture tests use the current reader.
 const SURVIVOR_SERVICE_SHOW_ARGS = [
   "--user",
   "show",
@@ -260,7 +257,6 @@ type ContainerCleanupEvent = { command: string; args: string[]; content?: string
 
 function containerCleanupFixture(scenario: string) {
   const root = realpathSync(tempDirs.make("openclaw-container-cleanup-"));
-  // Extensionless command shims must not inherit an enclosing ESM package.
   writeFileSync(join(root, "package.json"), JSON.stringify({ type: "commonjs" }));
   const temp = join(root, "temp with spaces");
   const bin = join(root, "bin");
@@ -505,7 +501,6 @@ function prepareDockerSnippet(
     ["--noprofile", "--norc", "-c", script, ...args],
     {
       ...options,
-      // Snippets own their shell setup; inherited hooks must not run before or after them.
       env: { ...(options.env ?? process.env), BASH_ENV: "", ENV: "" },
     },
   ] as const;
@@ -567,7 +562,6 @@ function writeExecutables(directory: string, files: Record<string, string>): voi
 
 function doctorSwitchFixture(prefix: string, name?: string, selector = name) {
   const home = tempDirs.make(prefix);
-  // Native manager children do not inherit OpenClaw selectors.
   const serviceName = name ?? `${basename(home)}.service`;
   const binDir = join(home, "bin");
   const unitPath = join(home, ".config/systemd/user", serviceName);
@@ -588,7 +582,6 @@ function doctorSwitchFixture(prefix: string, name?: string, selector = name) {
   return {
     unitPath,
     invoke: (args: string[]) => spawnSync(join(binDir, "busctl"), args, { env, encoding: "utf8" }),
-    // Native busctl has a 5s production budget; cold Node shims need more under load.
     inspect: (requireLoaded = false) =>
       readSystemdServiceExecStart(env, {
         requireEffective: true,
@@ -614,8 +607,6 @@ function extractUpgradeSurvivorSupervisor(script: string): string {
   return source;
 }
 
-// These process tests isolate supervision from unit parsing (covered by the
-// systemd fixture suite), while exercising its real stop-policy subprocess call.
 function startUpgradeSurvivorSupervisor(
   workDir: string,
   command: string,
@@ -690,8 +681,6 @@ function waitForProcessExit(child: ChildProcess): Promise<number | null> {
   );
 }
 
-// The watchdog's escalation callback exits before reaping its foreign child.
-// Keep this exact-PID observation tied to the test lifetime, without another deadline.
 async function waitForForeignProcessExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isPidAlive(pid)) {
@@ -709,8 +698,6 @@ async function stopUpgradeSurvivorSupervisor(supervisor: ChildProcess, pidPath: 
       await waitForProcessExit(supervisor).catch(() => undefined);
     }
   } finally {
-    // Read the owned fixture's publication during cleanup even if readiness failed
-    // before the test learned the descendant PID.
     if (existsSync(pidPath)) {
       const pid = Number(readFileSync(pidPath, "utf8").trim());
       if (Number.isSafeInteger(pid) && pid > 1 && isPidAlive(pid)) {
@@ -829,8 +816,6 @@ exit 97
 `,
     });
     const run = (procStat?: string, settled = false) => {
-      // The synthetic /proc observation and manager custody describe the same
-      // state: a zombie has retired; unreadable/malformed state stays owned.
       writeFileSync(
         `${daemonLog}.runtime.json`,
         JSON.stringify({
@@ -856,7 +841,6 @@ exit 97
       ? [`${pid} (gateway (old) worker) Z ${procTail}`]
       : [undefined, `${pid} (gateway) Z`];
     for (const procStat of stats) {
-      // Missing stat data must wait rather than being mistaken for exit.
       expect(run(procStat, zombie), procStat ?? "unreadable").toBe(zombie ? 0 : 97);
       expect(
         readFileSync(fixtureEnv.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG, "utf8")
@@ -1085,8 +1069,6 @@ if (args[0] === "ps") {
 `,
     });
 
-    // exec preserves the shell PID used by RUN_ID; the fixed date supplies its
-    // other component without deriving expected labels from the cleanup filter.
     const result = spawnDockerSnippet(
       'node -e "$1" "$$-1700000000"\nexec /bin/bash "$2"',
       {
@@ -1359,7 +1341,6 @@ docker_build_run e2e-build -t demo-image .
         runner.kill(childSignal);
         expect(await withinTest(closed, signal)).toBe(expectedCode);
         expect(runner.signalCode).toBeNull();
-        // The timeout wrapper can exit before the Docker fixture finishes its trap.
         await waitForForeignProcessExit(buildPid, signal);
         expect(existsSync(join(workDir, "docker.term"))).toBe(true);
         expect(readFileSync(join(workDir, "docker-count"), "utf8").trim()).toBe("1");
@@ -2111,8 +2092,6 @@ docker_e2e_run_with_harness image true
         process.kill(-runner.pid!, "SIGKILL");
         await withinTest(exited, signal);
         const dockerPid = Number(readFileSync(dockerPidFile, "utf8"));
-        // A pre-fix detached launcher survives and can still start its producer.
-        // Release that pending start after host settlement to expose the race.
         try {
           process.kill(dockerPid, "SIGUSR1");
         } catch (error) {
@@ -2641,7 +2620,6 @@ process.on("SIGTERM", () => {
         lane === "published"
           ? source.slice(0, source.indexOf("phase storage-preflight"))
           : `source ${shellQuote(OPENCLAW_E2E_INSTANCE_HELPER_PATH)}\nsource ${shellQuote(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH)}`;
-      // The published stop proof must inspect this fixture's listener, not a host Gateway.
       const tcpProbeAdapter = `
 eval "$(declare -f openclaw_e2e_probe_tcp | sed '1s/openclaw_e2e_probe_tcp/fixture_probe_tcp/')"
 openclaw_e2e_probe_tcp() {
@@ -2709,7 +2687,6 @@ openclaw_e2e_probe_tcp 127.0.0.1 18789 400`,
           await fetch(url, { signal: AbortSignal.timeout(1_000) })
         ).json()) as { pid: number; managed: boolean };
         expect(initial.managed).toBe(true);
-        // Restart/replacement ownership is covered by upgrade-survivor-systemd.test.ts.
         expect(probeListener().status).toBe(0);
         expect(systemctl("stop", "openclaw-gateway.service").status).toBe(0);
         expect(probeListener().status).toBe(1);
@@ -3038,7 +3015,6 @@ process.exit(${code});
       expect(
         readDiagnosticJson(join(artifacts, "diagnostics", `process-${child.pid}-started.json`)),
       ).toMatchObject({ role: "post-core", event: "started", packageVersion: "2026.9.7" });
-      // The historical parent removes the handoff directory before attempting restart.
       rmSync(resultDir, { recursive: true });
       expect(existsSync(join(artifacts, "diagnostics", "post-core.json"))).toBe(true);
       expect(readDiagnosticJson(join(artifacts, "diagnostics", "post-core.json"))).toMatchObject({
@@ -3260,7 +3236,6 @@ exit "$lane_exit"
       const logFile = join(artifacts, "systemctl.log");
       const invocation = join(artifacts, "update-invoked");
       writeFileSync(pidFile, "12345\n");
-      // An earlier baseline restart must not count for the recovery invocation.
       writeFileSync(logFile, "--user restart openclaw-gateway.service\n");
       writeExecutables(bin, {
         systemctl: "#!/usr/bin/env bash\nexit 0\n",
@@ -3952,7 +3927,6 @@ exit 0
         expect(result.status, result.stdout + result.stderr).toBe(exitCode);
         const dockerArgs = readFileSync(join(workDir, "docker-args"), "utf8");
         const budgetEnv = "OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT";
-        // Docker keeps the last value when package arguments repeat an environment key.
         const effectiveBudget = dockerArgs
           .split("\n")
           .findLast((arg) => arg.startsWith(`${budgetEnv}=`));
@@ -4084,7 +4058,6 @@ setInterval(() => {}, 1_000);
         supervisor.kill("SIGTERM");
         expect(await withinTest(exited, signal)).toBe(0);
         expect(readFileSync(statePath, "utf8")).toBe("ready-graceful");
-        // The supervisor exits only after drainProcessGroup observes the group absent.
         expect(isPidAlive(descendantPid)).toBe(false);
       } finally {
         await fixture.stop();
@@ -4568,9 +4541,6 @@ process.exit(73);
     const isCopied = (file: string) =>
       copiedRoots.some((root) => file === root || file.startsWith(`${root}/`));
 
-    // Walk every source/import/spawn reachable from the bun smoke entrypoint.
-    // Anything outside the copied roots crashes the bun proof container at
-    // runtime on its /repo mount.
     const pending = ["scripts/e2e/bun-global-install-smoke.sh"];
     const visited = new Set<string>();
     while (pending.length > 0) {
@@ -4588,7 +4558,6 @@ process.exit(73);
       for (const match of body.matchAll(/source "\$[0-9A-Z_]+_LIB_DIR\/([^"]+)"/gu)) {
         requirements.push(join(dirname(file), match[1] ?? ""));
       }
-      // Type-only imports are erased at runtime, so they need no copied file.
       for (const match of body.matchAll(
         /(?:^|\n)(?:import|export)(\s+type\b)?[^;]*?from "(\.\.?\/[^"]+)"/gu,
       )) {
@@ -4628,7 +4597,6 @@ process.exit(73);
     const installIndex = dockerfile.indexOf("pnpm install --frozen-lockfile", stageStart);
     expect(installIndex).toBeGreaterThan(stageStart);
     const root = tempDirs.make("openclaw-docker-lifecycle-");
-    // Execute with the image's explicit file inputs, without the later full-source COPY.
     const copies = dockerfile.slice(stageStart, installIndex).matchAll(/^COPY (.+)$/gm);
     for (const [, instruction] of copies) {
       const paths = instruction!.trim().split(/\s+/);
@@ -4731,7 +4699,6 @@ done
   });
 
   it("reports the installed doctor switch unit through the systemd manager", async () => {
-    // Removal must not discover an operator's identically named system service.
     const { unitPath, inspect, runtime } = doctorSwitchFixture("openclaw-doctor-busctl-shim-");
     mkdirSync(dirname(unitPath), { recursive: true });
     writeFileSync(
@@ -4871,8 +4838,6 @@ bash "$ROOT_DIR/scripts/e2e/doctor-install-switch-docker.sh"
     expect(result.status, result.stderr).toBe(0);
     const args = readFileSync(join(workDir, "docker-run-args"), "utf8").split("\0");
     const mounts = args.flatMap((arg, index) => (arg === "-v" ? [args[index + 1]] : []));
-    // Service inspection uses /usr/local/bin, outside the target directory overlay.
-    // Both views must select one fixture while shared helpers stay trusted.
     expect(mounts.filter((mount) => mount?.includes(":/usr/local/bin/"))).toEqual(
       shimNames.map(
         (name) => `${targetRoot}/${contractPath}/shims/${name}:/usr/local/bin/${name}:ro`,

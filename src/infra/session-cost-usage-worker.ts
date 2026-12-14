@@ -40,7 +40,7 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
-  listBehindSessionUsageSourcesInDatabase,
+  readBehindSessionUsageSourcesPageInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
   type SessionUsageRowsWrite,
@@ -77,6 +77,7 @@ import {
   createUsageCostWorkerPriceResolver,
   createUsageCostTranscriptReader,
   scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
 } from "./session-cost-usage-worker-refresh.js";
 import { projectUsageCostSessionsInWorker } from "./session-cost-usage-worker-report.js";
 import type {
@@ -96,6 +97,11 @@ type ReadDatabase = <T>(
   read: () => T | Promise<T>,
 ) => Promise<T>;
 
+function usageHeapBudgetExceeded(): boolean {
+  const { used_heap_size, heap_size_limit } = getHeapStatistics();
+  return used_heap_size > Math.min(256 * 1024 * 1024, heap_size_limit / 2);
+}
+
 export async function executeUsageCostWorker(
   input: UsageCostWorkerInput,
   channel: WorkerTaskChannel,
@@ -104,8 +110,7 @@ export async function executeUsageCostWorker(
 ): Promise<UsageCostWorkerResult> {
   const checkProgress = () => {
     control.throwIfCancelled();
-    const { used_heap_size, heap_size_limit } = getHeapStatistics();
-    if (used_heap_size > Math.min(256 * 1024 * 1024, heap_size_limit / 2)) {
+    if (usageHeapBudgetExceeded()) {
       throw new UsageMemoryLimitError();
     }
   };
@@ -398,27 +403,34 @@ export async function executeUsageCostWorker(
     sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates, behind] = await readCacheOrEmpty<
-    readonly [
-      Set<string>,
-      Map<string, number> | undefined,
-      ReturnType<typeof listBehindSessionUsageSourcesInDatabase>,
-    ]
-  >(
-    (db) => [
-      listUsageCostQuarterGapsInDatabase(db, gapIds),
-      readSessionUsageSourceUpdatesInDatabase(db, gapIds),
-      operation.sessionFiles
-        ? { rebuild: new Set<string>(), tails: [] }
-        : listBehindSessionUsageSourcesInDatabase(db),
-    ],
-    () => [new Set<string>(), undefined, { rebuild: new Set<string>(), tails: [] }],
+  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty(
+    (db) =>
+      [
+        listUsageCostQuarterGapsInDatabase(db, gapIds),
+        readSessionUsageSourceUpdatesInDatabase(db, gapIds),
+      ] as const,
+    () => [new Set<string>(), undefined] as const,
   );
-  if (behind.tails.length > 0) {
-    await host("write-quarters", { quarters: [], usage: behind.tails }, []);
-  }
-  for (const key of behind.rebuild) {
-    quarterGaps.add(key);
+  const behindRebuild = new Set<string>();
+  if (!operation.sessionFiles) {
+    let after: number | undefined = 0;
+    while (after !== undefined) {
+      control.throwIfCancelled();
+      const cursor: number = after;
+      const page: ReturnType<typeof readBehindSessionUsageSourcesPageInDatabase> =
+        await readCacheOrEmpty<ReturnType<typeof readBehindSessionUsageSourcesPageInDatabase>>(
+          (db) => readBehindSessionUsageSourcesPageInDatabase(db, cursor, 50),
+          () => ({ rebuild: [], tails: [] }),
+        );
+      for (const key of page.rebuild) {
+        behindRebuild.add(key);
+        quarterGaps.add(key);
+      }
+      if (page.tails.length > 0) {
+        await host("write-quarters", { quarters: [], usage: page.tails });
+      }
+      after = page.next;
+    }
   }
   const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
   const maxFiles =
@@ -492,7 +504,7 @@ export async function executeUsageCostWorker(
   }
   const lagging = new Set(
     [...sourcesByPath].flatMap(([key, source]) =>
-      behind.rebuild.has(key) ||
+      behindRebuild.has(key) ||
       (source.kind === "sqlite" && sourceUpdates !== undefined && !sourceUpdates.has(key))
         ? [key]
         : [],
@@ -593,6 +605,7 @@ export async function executeUsageCostWorker(
   );
   const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
   let attemptedFiles = 0;
+  let replayBytes = 0;
   let pending: UsageCostWorkerHostEffects["write"]["input"] = [];
   let pendingRollups: Array<Parameters<ReturnType<typeof usageRefreshInputs>["retainRollup"]>[1]> =
     [];
@@ -641,6 +654,10 @@ export async function executeUsageCostWorker(
     if (old && !quarterGaps.has(filePath) && !recount) {
       continue;
     }
+    if (operation.background && attemptedFiles > 0 && usageHeapBudgetExceeded()) {
+      remaining.push(file);
+      continue;
+    }
     const row = await readMetadata(filePath);
     if (
       operation.sessionFiles &&
@@ -675,11 +692,18 @@ export async function executeUsageCostWorker(
     if ((!outdated || old) && !backfill && !recount) {
       continue;
     }
-    if (attemptedFiles > 0 && (attemptedFiles === maxFiles || performance.now() >= batchDeadline)) {
+    if (
+      attemptedFiles > 0 &&
+      (remaining.length > 0 ||
+        attemptedFiles === maxFiles ||
+        performance.now() >= batchDeadline ||
+        (operation.background && replayBytes + file.size > USAGE_REPLAY_BYTES))
+    ) {
       remaining.push(file);
       continue;
     }
     attemptedFiles++;
+    replayBytes += file.size;
     if (backfill && row && envelope) {
       const loaded = await loadRollupEntry(row, envelope);
       const derived =

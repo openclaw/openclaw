@@ -11,6 +11,7 @@ import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
   resolveGatewayServiceDescription,
+  resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
@@ -24,6 +25,7 @@ import {
   readEnvironmentValueSource,
   readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
+import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import { publishServiceFile } from "./service-stage.js";
 import {
   hasGatewayServiceLauncherOverride,
@@ -52,7 +54,12 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
+import {
+  assertNoSystemGatewayOwnership,
+  findSystemdGatewayScope,
+  resolveLegacySystemdInstallEnvironment,
+  resolveLegacySystemdInstallUnit,
+} from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -196,6 +203,41 @@ export async function refreshLegacySystemdServiceMetadata(
   );
 }
 
+async function assertSystemdInstallAllowed(env: GatewayServiceEnv) {
+  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  if (legacy && `${resolveSystemdServiceName(env)}.service` === legacy) {
+    await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined });
+  }
+  await assertNoSystemGatewayOwnership(env);
+}
+
+async function withSystemdInstall<T>(
+  args: GatewayServiceInstallArgs,
+  install: (selected: GatewayServiceInstallArgs) => Promise<T>,
+): Promise<T> {
+  const target = await withGatewayServiceInstallationRecovery(
+    async () => {
+      await assertSystemdAvailable(args.env);
+      const legacy = await resolveLegacySystemdInstallUnit(args.env);
+      if (!legacy) {
+        await assertSystemdInstallAllowed(args.env);
+      }
+      return legacy;
+    },
+    async () => false,
+  );
+  if (!target) {
+    return await install(args);
+  }
+  const env = { ...args.env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
+  return await withGatewayServiceOperationLock(env, async (assertCurrent) => {
+    const environment = await resolveLegacySystemdInstallEnvironment(target, env, args.environment);
+    await assertSystemdInstallAllowed(env);
+    assertCurrent();
+    return await install({ ...args, env, environment });
+  });
+}
+
 async function writeSystemdUnit(
   {
     env,
@@ -210,14 +252,6 @@ async function writeSystemdUnit(
   }: Omit<GatewayServiceInstallArgs, "stdout">,
   load?: (replacing: boolean, beforeAction?: (action: string) => void) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
-  await withGatewayServiceInstallationRecovery(
-    async () => {
-      await assertSystemdAvailable(env);
-      await assertNoSystemGatewayOwnership(env);
-    },
-    async () => false,
-  );
-
   const unitPath = resolveSystemdUnitPath(env);
   return await withSystemdDefinitionMutation(
     env,
@@ -268,7 +302,7 @@ async function writeSystemdUnit(
                       return;
                     }
                     const run = async (args: string[]) => {
-                      await assertNoSystemGatewayOwnership(env);
+                      await assertSystemdInstallAllowed(env);
                       const result = await execSystemctlUser(env, args);
                       if (result.code !== 0) {
                         throw new Error(
@@ -434,9 +468,9 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertNoSystemGatewayOwnership(env);
+        await assertSystemdInstallAllowed(env);
         await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertNoSystemGatewayOwnership(env);
+        await assertSystemdInstallAllowed(env);
       };
       if (definitionTransaction) {
         await publish();
@@ -538,23 +572,28 @@ function reportSystemdServicePublication(
   writeFormattedLines(stdout, lines);
 }
 
-export async function stageSystemdService({
-  stdout,
-  ...args
-}: GatewayServiceInstallArgs): Promise<{ unitPath: string }> {
-  const { unitPath, backedUp } = await writeSystemdUnit(args);
-  await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
-  reportSystemdServicePublication(stdout, "Staged systemd service", unitPath, backedUp);
-  return { unitPath };
+export async function stageSystemdService(
+  input: GatewayServiceInstallArgs,
+): Promise<{ unitPath: string }> {
+  return await withSystemdInstall(input, async (args) => {
+    const { unitPath, backedUp } = await writeSystemdUnit(args);
+    await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
+    reportSystemdServicePublication(args.stdout, "Staged systemd service", unitPath, backedUp);
+    return { unitPath };
+  });
 }
 
 export async function installSystemdService(
-  args: GatewayServiceInstallArgs,
+  input: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
+  return await withSystemdInstall(input, installSelectedSystemdService);
+}
+
+async function installSelectedSystemdService(args: GatewayServiceInstallArgs) {
   const load = async (replacing: boolean, beforeAction?: (action: string) => void) => {
     const { env, preserveAutoStart } = args;
     const unitName = `${resolveSystemdServiceName(env)}.service`;
-    await assertNoSystemGatewayOwnership(env);
+    await assertSystemdInstallAllowed(env);
     const runActivation = async (
       action: "daemon-reload" | "enable" | "restart",
       retryMissing = true,

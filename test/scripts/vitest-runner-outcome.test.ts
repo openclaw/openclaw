@@ -115,8 +115,6 @@ it("settles a single E2E runtime before shared assets and readers", async () => 
   expect(lifecycle.spawn).toHaveBeenCalledOnce();
 });
 
-// Both public dispatch paths must reserve assertion exit 1 for a settled runner.
-// The process/worker mocks inject infrastructure failures, not assertion results.
 describe.each(["direct", "delegated"])("Vitest %s terminal classification", (entry) => {
   const args =
     entry === "direct"
@@ -339,7 +337,6 @@ describe("delegated numeric admission and first-native precedence", () => {
 
 describe("native Bun terminal classification", () => {
   beforeEach(() => {
-    // Mocked child completions do not own the Vitest worker's live IPC channel.
     if (process.channel) {
       vi.spyOn(process.channel, "unref").mockImplementation(() => {});
     }
