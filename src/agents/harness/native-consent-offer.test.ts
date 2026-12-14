@@ -11,18 +11,18 @@ const written = vi.hoisted(() => ({
   active: undefined as OpenClawConfig | undefined,
 }));
 
-vi.mock("./gateway-approval-broker.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./gateway-approval-broker.js")>()),
+// mock-isolation: stands in for the Gateway approval transport; the test drives decisions.
+vi.mock("./gateway-approval-broker.js", () => ({
   createGatewayApprovalBroker: () => broker,
 }));
-vi.mock("../tools/gateway-caller-context.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../tools/gateway-caller-context.js")>()),
+// mock-isolation: no Gateway caller identity exists outside an admitted Gateway run.
+vi.mock("../tools/gateway-caller-context.js", () => ({
   createAdmittedGatewayToolCallerIdentity: () => undefined,
   withGatewayToolCallerIdentity: async (_identity: unknown, run: () => Promise<unknown>) =>
     await run(),
 }));
-vi.mock("../../config/mutate.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../config/mutate.js")>()),
+// mock-isolation: captures the config write instead of touching a real config file.
+vi.mock("../../config/mutate.js", () => ({
   mutateConfigFileWithRetry: async (params: { mutate: (draft: OpenClawConfig) => void }) => {
     const draft: OpenClawConfig = { agents: { entries: { main: { name: "Main" } } } };
     params.mutate(draft);
@@ -33,8 +33,8 @@ vi.mock("../../config/mutate.js", async (importOriginal) => ({
     }, 150);
   },
 }));
-vi.mock("../../config/runtime-snapshot.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../config/runtime-snapshot.js")>()),
+// mock-isolation: simulates the Gateway reloader applying the write after a delay.
+vi.mock("../../config/runtime-snapshot.js", () => ({
   readRuntimeConfig: () => written.active ?? { agents: { entries: { main: { name: "Main" } } } },
 }));
 
