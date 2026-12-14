@@ -210,6 +210,7 @@ describe("runEmbeddedAgent silent-error retry", () => {
   });
 
   it("stops after one provider policy refusal without a format failure", async () => {
+    useOpenAIPlatformAuthFixture();
     const refusal = makeAssistantMessageFixture({
       api: "openai-responses",
       ...openai,
