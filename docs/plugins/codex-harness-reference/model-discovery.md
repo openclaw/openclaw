@@ -137,10 +137,9 @@ response remains authoritative even if it contains no visible models; HTTP
 `401` and `403` return an empty catalog rather than exposing fallback models.
 
 <Note>
-The bundled harness is `@openai/codex` `0.177.3`, which exceeds the reported
-GPT-6.2 minimum version. On November 24, 2026, an unauthenticated `model/list`
-check with this version returned 11 visible entries and a default model. This
-check does not establish account access: authenticated catalogs can differ. Run `/codex models` after starting or
+The bundled harness is `@openai/codex` `0.177.4`, which exceeds the reported
+GPT-6.2 minimum version. An unauthenticated `model/list` check does not
+establish account access: authenticated catalogs can differ. Run `/codex models` after starting or
 upgrading the Gateway to see the picker for your account. OpenClaw does not
 change existing configured model selections on upgrade.
 </Note>
