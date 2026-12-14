@@ -1,4 +1,4 @@
-import { sql, type RawBuilder } from "kysely";
+import { expressionBuilder, sql, type RawBuilder, type SqlBool } from "kysely";
 import { INTERNAL_SESSION_EFFECTS_SEGMENT } from "../config/sessions/internal-session-key.js";
 import {
   parseSqliteSessionFileMarker,
@@ -208,7 +208,7 @@ function readVisibleOverviewKeys(
 ): Set<string> {
   const creatorIds = new Set(viewer.creatorIds);
   const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
-  const entry = sql<string>`n.entry_json`;
+  const entry = expressionBuilder<{ n: DB["session_nodes"] }, "n">().ref("n.entry_json");
   const rows = iterateStatement(
     db,
     /* kysely-allow-raw: visibility facts of the range's session rows, by primary key. */
@@ -332,24 +332,23 @@ function readUsageOverviewSqlInDatabase(
   const run = <T>(query: RawBuilder<T>) => runStatement(db, query);
   const restricted = params.viewer !== undefined || params.creatorKeys !== undefined;
   const usageFrom = params.includeUntimestamped ? UNTIMESTAMPED_USAGE_QUARTER : params.startMs;
-  const one = (query: RawBuilder<{ count: number }>) => run(query)[0]?.count ?? 0;
   const internal = internalKey();
-  const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
+  const windows = getNodeSqliteKysely<OverviewDatabase>(db)
+    .selectFrom("session_windows as w")
+    .where("w.transcript_updated_at", ">=", params.startMs)
+    .where(sql`NOT ${internal}`.$castTo<SqlBool>());
   const agentPrefix = `agent:${params.agentId}:`;
   const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
-  /* kysely-allow-raw: eligibility count over the usage discovery population. */
-  if (
-    one(
-      sql`SELECT count(*) AS count FROM ${windows} AND w.session_key LIKE 'agent:%' AND substr(w.session_key, 1, ${agentPrefix.length}) != ${agentPrefix}`,
-    ) > 0
-  ) {
+  const foreign = windows
+    .select("w.session_id")
+    .where("w.session_key", "like", "agent:%")
+    .where(sql`substr(w.session_key, 1, ${agentPrefix.length})`, "!=", agentPrefix)
+    .limit(1);
+  if (executeSqliteQuerySync(db, foreign).rows.length > 0) {
     return "foreign-keys";
   }
 
-  const windowRows = sql<{
-    session_id: string;
-    mtime_ms: number;
-  }>`SELECT w.session_id, w.transcript_updated_at AS mtime_ms FROM ${windows}`;
+  const windowRows = windows.select(["w.session_id", "w.transcript_updated_at as mtime_ms"]);
   const keptSources = readKeptUsageSourcesInDatabase(
     db,
     { startMs: usageFrom, endMs: params.endMs },
@@ -357,7 +356,7 @@ function readUsageOverviewSqlInDatabase(
   );
   const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
   const windowMtimes = new Map<string, number>();
-  for (const row of iterateStatement(db, windowRows)) {
+  for (const row of iterateSqliteQuerySync(db, windowRows)) {
     windowMtimes.set(row.session_id, row.mtime_ms);
   }
   const ids = new Set(windowMtimes.keys());
@@ -724,6 +723,10 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
   const rangeSources = restricted
     ? sql`SELECT DISTINCT source_id FROM pop WHERE state < 2 AND source_id IS NOT NULL`
     : sql`SELECT source_id FROM range_sources WHERE counted`;
+  const sourceId = expressionBuilder<
+    Pick<DB, "session_usage_sources">,
+    "session_usage_sources"
+  >().ref("source_id");
   const noRows = (names: readonly string[]) =>
     sql`SELECT ${sql.join(
       names.map(
@@ -937,7 +940,7 @@ UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`p
       : sql`
 UNION ALL SELECT ${columns({
           kind: "source",
-          k1: sql`${jsonOrderedArray(db, sql<string>`source_id`, [])}`,
+          k1: sql`${jsonOrderedArray(db, sourceId, [])}`,
         })}
   FROM (${restricted ? rangeSources : sql`SELECT source_id FROM range_sources WHERE NOT counted`})`
   }`;
