@@ -18,6 +18,7 @@ import {
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { splitArgsPreservingQuotes } from "./arg-split.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
   GATEWAY_SERVICE_KIND,
@@ -297,7 +298,7 @@ export function detectWindowsServiceExecutionMarker(args: string[], cwd?: string
     : null;
 }
 
-export function detectLauncherGatewayMarker(contents: string): Marker | null {
+export function detectLauncherGatewayMarker(contents: string, includeNode = false): Marker | null {
   const environment: Record<string, string> = {};
   for (const line of contents.split(/\r?\n/)) {
     const command = normalizeLowercaseStringOrEmpty(line);
@@ -308,7 +309,18 @@ export function detectLauncherGatewayMarker(contents: string): Marker | null {
       }
       continue;
     }
-    if (/^(?:#|;|'|rem\s)/.test(command) || !command.includes("gateway")) {
+    if (/^(?:#|;|'|rem\s)/.test(command)) {
+      continue;
+    }
+    if (includeNode && command.includes("node")) {
+      const marker = detectWindowsServiceExecutionMarker(
+        splitArgsPreservingQuotes(line, { escapeMode: "backslash-quote-only" }),
+      );
+      if (marker) {
+        return marker;
+      }
+    }
+    if (!command.includes("gateway")) {
       continue;
     }
     const marker = EXTRA_MARKERS.find((candidate) => command.includes(candidate));

@@ -259,7 +259,7 @@ async function scanWindowsStartupEntries(
       const command = await readStartupEntryCommand(pathname, {
         deadline,
         onLauncherContent: (content) => {
-          const hint = detectLauncherGatewayMarker(content);
+          const hint = detectLauncherGatewayMarker(content, includeNode);
           gateway ||= Boolean(hint);
           marker = hint ?? marker;
         },
@@ -589,7 +589,7 @@ async function scanGatewayServices(
               profileScope: "registered",
               deadline,
               onLauncherContent: (content) => {
-                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
+                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content, includeNode));
               },
             },
           );

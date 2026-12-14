@@ -737,6 +737,25 @@ describe("inventory projections", () => {
     ).resolves.toEqual([]);
   });
 
+  it("retains npm for a Node launcher in a custom multi-action task", async () => {
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+      task("Custom Worker", [action("C:/prepare.cmd", ""), action("C:/run.cmd", "")]),
+    ]);
+    vi.mocked(taskLayout.readScheduledTaskCommand).mockImplementation(async (_env, options) => {
+      options?.onLauncherContent?.(
+        '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
+        "C:/run.cmd",
+      );
+      throw new Error("multiple actions");
+    });
+    await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
+      true,
+    );
+    await expect(
+      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
+    ).resolves.toEqual([]);
+  });
+
   it("skips Scheduled Task queries unless deep mode is enabled", async () => {
     await expect(findExtraGatewayServices({})).resolves.toEqual({ services: [], errors: [] });
     expect(taskProbe.listScheduledTasks).not.toHaveBeenCalled();
