@@ -102,7 +102,7 @@ export async function settleAgentFallbackCycle(params: {
     (!deferredTerminal.error ||
       providerFailure?.rawError !== undefined ||
       failedRoute?.error !== undefined) &&
-    isDirectConversationContext(turn.sessionCtx)
+    isDirectConversationContext(turn.sessionCtx, turn.followupRun.run)
       ? appendProviderFailureDetail(deferredTerminal.error ?? originalErrorText, {
           provider:
             providerFailure?.provider ?? errorPayload?.failure?.provider ?? fallbackProvider,

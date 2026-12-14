@@ -375,7 +375,7 @@ export async function handleAgentExecutionError(params: {
     config: params.runtimeConfig,
   });
   const addProviderDetail = (text: string) =>
-    isDirectConversationContext(turn.sessionCtx)
+    isDirectConversationContext(turn.sessionCtx, turn.followupRun.run)
       ? appendProviderFailureDetail(text, failoverFacts)
       : text;
   const failoverReason = failoverFacts.reason;

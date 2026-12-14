@@ -33,8 +33,11 @@ export function isNonDirectConversationContext(ctx: ExternalFailureConversationC
   return chatType === "group" || chatType === "channel";
 }
 
-export function isDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
-  return normalizeLowercaseStringOrEmpty(ctx.ChatType) === "direct";
+export function isDirectConversationContext(
+  ctx: ExternalFailureConversationContext,
+  run?: Pick<FollowupRun["run"], "scheduledAutomation">,
+): boolean {
+  return !run?.scheduledAutomation && normalizeLowercaseStringOrEmpty(ctx.ChatType) === "direct";
 }
 
 function formatSharedRetryTime(
