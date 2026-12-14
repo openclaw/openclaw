@@ -187,7 +187,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
   const optionalEngine = async (resolve: () => Promise<SandboxContainerEngine>) => {
     const signal = probeSignal();
     try {
-      const engine = await racePromiseWithAbortSignal(resolve(), params.signal);
+      const engine = await racePromiseWithAbortSignal(resolve(), signal);
       await execContainer(
         engine,
         ["info", "--format", engine.id === "docker" ? "{{.ID}}" : "{{json .Store}}"],

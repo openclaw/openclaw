@@ -481,7 +481,7 @@ function generatedDirectory() {
   }).sandboxWorkspaceDir;
 }
 
-it.each(["caller", "deadline"] as const)(
+it.each(["caller", "deadline", "resolution"] as const)(
   "keeps admission blocked when an optional engine probe loses its %s",
   async (reason) => {
     using owner = acquireSandboxGatewayOwner(state.root);
@@ -490,15 +490,22 @@ it.each(["caller", "deadline"] as const)(
     const controller = new AbortController();
     const deadline = new AbortController();
     const timeout =
-      reason === "deadline"
+      reason !== "caller"
         ? vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal)
         : undefined;
     const execute = vi.mocked(execContainer).getMockImplementation()!;
     let seenInfo = 0;
     let pending: AbortSignal | undefined;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (engine.id === "docker" && args[0] === "info" && ++seenInfo === 2) {
+      if (
+        engine.id === "docker" &&
+        args[0] === "info" &&
+        ++seenInfo === (reason === "resolution" ? 1 : 2)
+      ) {
         pending = options?.signal;
+        if (reason === "resolution") {
+          return await new Promise(() => undefined);
+        }
         return await new Promise((_, reject) =>
           pending!.addEventListener("abort", () => reject(pending!.reason), { once: true }),
         );
