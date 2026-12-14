@@ -53,12 +53,15 @@ private actor VoiceWakeCommandBarrier {
         }
     }
 
-    func revise(_ words: [String], timed: Bool = false) {
+    func revise(_ words: [String], gap: TimeInterval? = nil) {
         self.words = words
         self.manager._test_handleRecognitionCallback(
             transcript: words.joined(separator: " "),
             segments: words.enumerated().map { index, word in
-                WakeWordSegment(text: word, start: timed ? Double(index) * 0.3 : 0, duration: timed ? 0.2 : 0)
+                WakeWordSegment(
+                    text: word,
+                    start: gap.map { Double(index) * (0.2 + $0) } ?? 0,
+                    duration: gap == nil ? 0 : 0.2)
             },
             errorText: nil,
             arrival: self.clock)
@@ -186,6 +189,8 @@ private actor VoiceWakeCommandBarrier {
             "/ Hey, computer / ask Claude to summarize my mail",
             "/ Claude.",
             "/ / / what is the weather",
+            "/ Claude.",
+            "/ / / / / / it is sunny",
         ] {
             speech.say(script)
             try await Task.sleep(for: .milliseconds(50))
@@ -197,7 +202,7 @@ private actor VoiceWakeCommandBarrier {
         #expect(manager._test_recognitionGeneration() == generation)
     }
 
-    @Test @MainActor func `revisions after an untimed command neither resend it nor swallow the next one`() async throws {
+    @Test @MainActor func `revised partials neither resend a command nor swallow the next one`() async throws {
         let manager = VoiceWakeManager._test_withoutRestartDelays()
         defer { manager.stop() }
         manager.triggerWords = ["claude"]
@@ -217,10 +222,12 @@ private actor VoiceWakeCommandBarrier {
         speech.say("/ Claude / lights off")
         speech.revise(
             ["Claude", "turn on", "the", "lights", "Claude", "play", "music", "Claude", "lights", "off"],
-            timed: true)
+            gap: 0.1)
+        speech.revise(["Claude"])
+        speech.revise(["Claude", "what", "time", "is", "it"], gap: 0.5)
         try await Task.sleep(for: .milliseconds(50))
 
-        #expect(deliveries == ["turn on the lights", "play music"])
+        #expect(deliveries == ["turn on the lights", "play music", "what time is it"])
     }
 
     @Test @MainActor func `failed Voice Wake delivery replaces the triggered status`() async throws {
