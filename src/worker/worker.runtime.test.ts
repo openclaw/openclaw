@@ -259,6 +259,15 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   readonly computerRequests: WorkerComputerParams[] = [];
   readonly applicationOrder: string[] = [];
 
+  sendTurnSteer(
+    event: "worker.turn.steer" | "worker.turn.steer.withdraw",
+    payload: { runEpoch: number; runId: string; steerIdentity: string; text?: string },
+  ): void {
+    for (const client of this.clients) {
+      this.send(client, { type: "event", event, payload });
+    }
+  }
+
   get messages() {
     return this.acceptedTranscriptRequests.flatMap((request) => request.messages);
   }
@@ -358,6 +367,14 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
         } else {
           reply("allow");
         }
+        return;
+      }
+      if (parsed.method === "worker.turn.steer.receipt" && isRecord(parsed.params)) {
+        this.methods.push(parsed.method);
+        this.applicationOrder.push(
+          `receipt:${String(parsed.params.steerIdentity)}:${String(parsed.params.state)}`,
+        );
+        this.reply(socket, parsed.id, { recorded: true });
         return;
       }
       if (this.handleExecApproval(parsed, (id, payload) => this.reply(socket, id, payload))) {
@@ -992,6 +1009,41 @@ it.for(["allow", "block"] as const)(
     }
   },
 );
+
+it("settles steering held by a blocked turn before its terminal", async (context) => {
+  const admission = createDeferred<(outcome: "allow" | "block") => void>();
+  const { gateway, launch } = await setup({ onTurnAdmission: admission.resolve });
+  const running = runWorkerDescriptor(launch);
+  const reply = await withinTest(admission.promise, context.signal);
+  const target = { runEpoch: launch.admission.ownerEpoch, runId: launch.assignment.runId };
+  gateway.sendTurnSteer("worker.turn.steer", { ...target, steerIdentity: "held", text: "held" });
+  gateway.sendTurnSteer("worker.turn.steer", {
+    ...target,
+    steerIdentity: "cancelled",
+    text: "cancelled",
+  });
+  gateway.sendTurnSteer("worker.turn.steer.withdraw", { ...target, steerIdentity: "cancelled" });
+  await waitForFast(() =>
+    expect(gateway.applicationOrder).toContain("receipt:cancelled:withdrawn"),
+  );
+  expect(gateway.applicationOrder.filter((entry) => entry.startsWith("receipt:"))).toEqual([
+    "receipt:cancelled:withdrawn",
+  ]);
+  reply("block");
+
+  expect(await running).toMatchObject({ status: "completed" });
+  expect(gateway.inferenceRequests).toEqual([]);
+  const order = gateway.applicationOrder;
+  const terminal = order.findIndex(
+    (entry) => entry.startsWith("live:lifecycle:") && entry !== "live:lifecycle:start",
+  );
+  expect(terminal).toBeGreaterThan(-1);
+  expect(order.filter((entry) => entry.startsWith("receipt:"))).toEqual([
+    "receipt:cancelled:withdrawn",
+    "receipt:held:refused",
+  ]);
+  expect(order.indexOf("receipt:held:refused")).toBeLessThan(terminal);
+});
 
 it.for(["accepted", "failed"] as const)(
   "pipelines initial input before its ACK (%s commit)",

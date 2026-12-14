@@ -3497,6 +3497,9 @@ CLI
       { echo '// OpenClaw launcher format: 4'; cat linked/dist/entry.js; } > "$prefix/openclaw-launcher.mjs"
       (cd "$project"; node --import tsx/esm --input-type=module -e '
         import {writeLauncher} from "./src/update/launcher.ts";
+        import {writeGitReleaseLauncher} from "./src/infra/git-release-launcher.ts";
+        import {rename} from "node:fs/promises";
+        await rename(await writeGitReleaseLauncher(process.env.HOME), process.env.HOME + "/git-launcher.mjs");
         await writeLauncher(process.env.HOME);
       ')
       mv openclaw-launcher.mjs resident.mjs
@@ -3565,7 +3568,7 @@ CLI
       test "$rc" != 0
       grep -Fq 'needs this checkout for rollback' rollback.log
       test "$(git -C linked rev-parse HEAD)" = "$original_head"
-      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      cp git-launcher.mjs "$prefix/openclaw-launcher.mjs"
       ln -sfn "$PWD/linked" "$GIT_DIR"
       ln -sfn "$release" "$slot"
       printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw"}' "$release" > "$prefix/releases/.trial"
@@ -3645,6 +3648,21 @@ CLI
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
       node -e 'const s=require("./status.json");s.service.command.workingDirectory=process.argv[1];s.service.command.programArguments[1]="./openclaw-launcher.mjs";s.service.layout={entrypoint:process.argv[1]+"/openclaw-launcher.mjs"};require("fs").writeFileSync("status.json",JSON.stringify(s))' "$prefix"
       printf '{"pending":true,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
+      cp status.json relative-status.json
+      node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1],entrypoint:process.argv[2]+"/dist/index.js"};require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release" "$slot"
+      cp "$prefix/releases/.trial" pending-before
+      for mode in legacy modern; do
+        if [[ "$mode" == modern ]]; then cp "$project/src/update/git-reinstall.ts" "$release/src/update/"; fi
+        if prepare_stopped_git_gateway node "$PWD/linked" > incompatible.log 2>&1; then
+          echo "$mode accepted incompatible pending trial"
+        else
+          grep -Fq "cannot activate this older pending update" incompatible.log || { cat incompatible.log; exit 1; }
+        fi
+        cmp pending-before "$prefix/releases/.trial"
+      done
+      rm "$release/src/update/git-reinstall.ts"
+      mv relative-status.json status.json
+      cp git-launcher.mjs "$prefix/openclaw-launcher.mjs"
       prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1
       grep -Fq 'next time it starts' queued.log
       node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1],entrypoint:process.argv[1]+"/dist/entry.js"};s.service.command.programArguments=["node",s.service.layout.entrypoint,"gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release"
@@ -3660,6 +3678,7 @@ CLI
       test ! -e maintenance
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("accepted incompatible pending trial");
     expect(result.stdout).toContain("[4/4] Verifying installation");
   });
 

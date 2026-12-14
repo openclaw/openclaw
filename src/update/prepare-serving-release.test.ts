@@ -385,6 +385,25 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
 });
 
 describe("preparing the selected Git release", () => {
+  it("records the checkout version after resolving a first local pin", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("GIT_COMMIT", "a".repeat(40));
+    const { checkout, sha } = await repository(false, ">=1", true);
+    openOpenClawStateDatabase({ env: process.env });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot: checkout,
+      runningVersion: servingVersion,
+      channel: "dev",
+      sha,
+      gitPin: { ref: sha, yes: true, json: true },
+      node,
+    });
+    expect(result.status).toBe("pending");
+    expect((await getUpdateRunAsync(runId))?.before.version).toBe(servingVersion);
+  });
+
   it("requires consent before preparing an older SHA on an untracked branch", async () => {
     const fixture = await selectedRelease();
     const newer = path.join(fixture.prefix, "releases", "newer", "openclaw");
