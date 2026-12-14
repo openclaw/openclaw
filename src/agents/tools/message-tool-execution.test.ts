@@ -530,13 +530,13 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
             createMockPluginRegistry([{ hookName: "before_tool_call", handler: change }]),
           );
           try {
-            const result = await tool.execute("changed-" + Object.keys(patch)[0], {
+            const adjusted = await tool.execute("changed-" + Object.keys(patch)[0], {
               ...args,
               run: true,
               message: "Keep the post unchanged.",
             });
             expect(change).toHaveBeenCalledOnce();
-            expect(result.details).toMatchObject({
+            expect(adjusted.details).toMatchObject({
               post: "confirmed",
               session: "not_started",
               notice: expect.stringMatching(/do not repeat/i),
