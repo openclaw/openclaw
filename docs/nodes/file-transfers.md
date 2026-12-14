@@ -209,6 +209,7 @@ with the same approved node ID:
               ask: "off",
               allowReadPaths: ["/workspace", "/workspace/**"],
               allowWritePaths: ["/workspace", "/workspace/**"],
+              denyPaths: ["/workspace/secrets/**"],
               followSymlinks: false,
             },
           },
@@ -219,9 +220,10 @@ with the same approved node ID:
 }
 ```
 
-The example grants read and write access to the whole node workspace, including
-hidden paths. Use a dedicated workspace with no unrelated private files. The
-root entry permits operations on the directory itself; `/**` covers its contents.
+The example grants read and write access to the whole node workspace, and adds
+`denyPaths: ["/workspace/secrets/**"]` to deny operations on that subtree. Use a
+dedicated workspace with no unrelated private files. The root entry permits
+operations on the directory itself; `/**` covers its contents.
 The grants cover these operations:
 
 | Operation                          | Required commands                                   | Paths covered by the example                                              |
@@ -242,6 +244,24 @@ OpenClaw creates and checks their ownership markers.
 node policy, access is denied. `ask` defaults to `off`, and `followSymlinks`
 defaults to `false`; both are explicit here. Memory and Skills need existing
 path grants, so do not use `ask: "always"` for this setup.
+
+Two more node-policy keys bound access. `denyPaths` is a list of exact or glob
+paths that always deny: a matching operation target returns `POLICY_DENIED` with
+`askable: false`, so it wins over `allowReadPaths`/`allowWritePaths`, over
+`ask: "always"`, and over standing grants or interactive approvals for that path.
+It denies matching targets only; it does not hide entries in a listing of an
+allowed parent directory. With the example above, `dir.list` on `/workspace` still
+returns the `secrets` entry and its metadata, while operations on paths inside it
+are denied. `dir.fetch` checks every entry, so an archive of a directory that
+contains a denied path is refused.
+
+`maxBytes` sets a per-node byte cap, rounded down to a whole number with a
+minimum of `1`; leave it unset for no per-node cap. It bounds `file.fetch`,
+`file.create`, and `dir.fetch`. For `file.fetch` and `file.create` it caps the
+file size; for `dir.fetch` it caps the compressed archive size, so a directory of
+highly compressible files can transfer under a cap smaller than any single file.
+An ordinary `file.write` is not subject to `maxBytes`; it enforces its own
+16 MB content limit. The gateway still applies its own workspace byte budget.
 
 The Gateway command allowlist, approved node command surface, and file-path
 policy are separate checks. A command deny or saved node command restriction
