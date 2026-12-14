@@ -237,7 +237,12 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     `openclaw.json`. For example, `{"low": "none"}` sends `none` for **low** on
     `mistral-small-latest`. On a model this
     plugin ships, a partial map changes only the levels it lists; other levels keep the
-    shipped effort. If you also list `compat.supportedReasoningEfforts`, the transport uses that list to clamp unmapped levels. Otherwise, on unbundled models, a level the map leaves out uses the effort of the next
+    shipped effort. For example, after upgrading, a DeepSeek V4.1 Flash map containing only
+    `{"off": "none"}` still sends `none` for **off**, but the model defaults to **high**.
+    Use `/think off` for the session or set
+    `agents.defaults.models["mistral/deepseek-v4-1-flash-1017"].params.thinking` to `"off"` for this model.
+
+    If you also list `compat.supportedReasoningEfforts`, the transport uses that list to clamp unmapped levels. Otherwise, on unbundled models, a level the map leaves out uses the effort of the next
     level up that the map lists (for **xhigh** and **max**, the next level down first). If the
     map lists no level above **off** and there is no accepted effort list, OpenClaw runs that model with thinking off. Set `compat.supportsReasoningEffort: false` to send no effort parameter
     for that model at all.

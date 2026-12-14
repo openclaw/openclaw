@@ -83,16 +83,6 @@ export function resolveMistralReasoningCompat(
   const bundled = model.id === undefined ? undefined : BUNDLED_REASONING_EFFORT_MAPS.get(model.id);
   const rowLevels = readEffortMap(model.thinkingLevelMap);
   const authored = readEffortMap(compat?.reasoningEffortMap);
-  const accepted = readSupportedReasoningEfforts(compat);
-  if (
-    !accepted &&
-    authored?.off === "none" &&
-    Object.keys(authored).length === 1 &&
-    bundled?.off === "none" &&
-    Object.entries(rowLevels ?? {}).every(([level, effort]) => effort === bundled[level])
-  ) {
-    return { supportsReasoningEffort: true, reasoningEffortMap: authored };
-  }
   if (rowLevels || authored) {
     const levels: Record<string, string> = { ...bundled, ...rowLevels, ...authored };
     if (compat?.adaptiveThinking === true && levels.adaptive === undefined) {
@@ -100,6 +90,7 @@ export function resolveMistralReasoningCompat(
     }
     return { supportsReasoningEffort: true, reasoningEffortMap: levels };
   }
+  const accepted = readSupportedReasoningEfforts(compat);
   if (accepted) {
     const levels = Object.entries(bundled ?? {}).filter(
       ([level, effort]) => accepted.includes(effort) && (level !== "off" || effort === "none"),

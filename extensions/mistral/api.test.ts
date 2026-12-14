@@ -411,26 +411,32 @@ describe("mistral reasoning_effort request shape", () => {
     expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
   });
 
-  it.each(["mistral-future-reasoner", "deepseek-v4-1-flash-1017"])(
-    "omits enabled levels for an Off-only map on %s",
+  it("omits enabled levels for a map that lists only off", () => {
+    const model = {
+      id: "mistral-future-reasoner",
+      reasoning: true,
+      compat: { reasoningEffortMap: { off: "none" } },
+    };
+    expect(normalizedModel(model)).toMatchObject({
+      thinkingLevelMap: {
+        minimal: null,
+        low: null,
+        medium: null,
+        high: null,
+        xhigh: null,
+        max: null,
+      },
+    });
+    expect(mistralRequestParams(model, "high")).not.toHaveProperty("reasoning_effort");
+    expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
+  });
+
+  it.each([MISTRAL_SMALL_LATEST_ID, MISTRAL_MEDIUM_3_5_ID, "deepseek-v4-1-flash-1017"])(
+    "keeps High available when only Off is mapped on %s",
     (id) => {
-      const model = {
-        id,
-        reasoning: true,
-        compat: { reasoningEffortMap: { off: "none" } },
-      };
-      expect(normalizedModel(model)).toMatchObject({
-        thinkingLevelMap: {
-          minimal: null,
-          low: null,
-          medium: null,
-          high: null,
-          xhigh: null,
-          max: null,
-        },
-      });
-      expect(mistralRequestParams(model, "high")).not.toHaveProperty("reasoning_effort");
+      const model = { id, reasoning: true, compat: { reasoningEffortMap: { off: "none" } } };
       expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
+      expect(mistralRequestParams(model, "high")).toMatchObject({ reasoning_effort: "high" });
     },
   );
 
