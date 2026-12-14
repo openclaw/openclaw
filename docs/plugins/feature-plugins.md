@@ -665,8 +665,8 @@ opened using both `sessionKey` and `agentId`.
 ## Render a file in Files
 
 A trusted native Control UI plugin can register a read-only renderer for an
-otherwise unsupported workspace file. Use the browser entry, not the Gateway
-runtime entry. A renderer is a packaged, self-contained browser script; the
+workspace file without a dedicated built-in preview. Use the browser entry,
+not the Gateway runtime entry. A renderer is a packaged, self-contained browser script; the
 Files pane runs it in OpenClaw’s document sandbox, not in the Control UI page.
 
 ```ts
@@ -691,9 +691,11 @@ Gateway credentials. Use locally packaged script dependencies and render file
 values as data, not executable code.
 
 A matching renderer takes precedence over a plugin’s plain-text result.
-Built-in previews keep priority. Strict embed mode, unavailable renderers, and
-over-budget files keep the existing fallback. **Download** still retrieves the
-original file.
+For a file with a generic text view, select **Render preview** to open the
+plugin view and **Source** to return to the text view. A more specific compound
+extension wins over a shorter match. Dedicated built-in viewers keep priority.
+Strict embed mode, unavailable renderers, and over-budget files keep the
+existing fallback. **Download** still retrieves the original file.
 
 ## Build and reload
 
