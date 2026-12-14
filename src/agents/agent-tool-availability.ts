@@ -78,10 +78,6 @@ export type HeldAgentToolCall = {
   refuse: (message?: string, details?: Record<string, unknown>) => GatedToolResult;
 };
 
-/**
- * Keeps a tool's definition, so every turn of a session shares one prompt prefix,
- * while this turn may not run it.
- */
 export function gateAgentToolExecution<T extends AnyAgentTool>(
   tool: T,
   message: string,
@@ -129,7 +125,6 @@ export async function executeAgentToolGate(
   return held ? held() : await tool.execute(...args);
 }
 
-/** Finalize owner-controlled affordances after filtering; never rebind or grant tools. */
 export function finalizeAgentToolAvailability<T extends ToolDefinition>(
   tools: readonly T[],
   options?: {
