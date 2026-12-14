@@ -75,32 +75,55 @@ async function captureExistingEntry(entry: string, before: BigIntStats) {
   if (!parentBefore.isDirectory()) {
     throw new CleanupPathIdentityError("Cleanup path parent is no longer a real directory.");
   }
-  const names = await fs.readdir(parent);
-  const requestedName = path.basename(entry);
-  let selectedName = requestedName;
-  // Literal spelling wins even when another hardlink shares its identity.
-  // A filesystem alias needs one unambiguous directory entry, not case folding.
-  if (!names.includes(requestedName)) {
-    const matches: string[] = [];
-    for (const name of names) {
-      if (sameEntry(before, await fs.lstat(path.join(parent, name), { bigint: true }))) {
-        matches.push(name);
-        if (matches.length > 1) {
-          break;
+  let selected = entry;
+  if (before.isDirectory()) {
+    // A known directory has no terminal link to preserve. Native realpath
+    // resolves its spelling without requiring read access to its parent.
+    try {
+      selected = await fs.realpath(entry);
+    } catch (error) {
+      throw new CleanupPathIdentityError(
+        "Cleanup path changed while resolving its directory entry.",
+        {
+          cause: error,
+        },
+      );
+    }
+  } else {
+    const names = await fs.readdir(parent);
+    const requestedName = path.basename(entry);
+    let selectedName = requestedName;
+    // Literal spelling wins even when another hardlink shares its identity.
+    // A filesystem alias needs one unambiguous directory entry, not case folding.
+    if (!names.includes(requestedName)) {
+      const matches: string[] = [];
+      for (const name of names) {
+        if (sameEntry(before, await fs.lstat(path.join(parent, name), { bigint: true }))) {
+          matches.push(name);
+          if (matches.length > 1) {
+            break;
+          }
         }
       }
+      if (matches.length !== 1) {
+        throw new CleanupPathIdentityError("Cleanup path has no unambiguous directory entry.");
+      }
+      selectedName = matches[0]!;
     }
-    if (matches.length !== 1) {
-      throw new CleanupPathIdentityError("Cleanup path has no unambiguous directory entry.");
-    }
-    selectedName = matches[0]!;
+    selected = path.join(parent, selectedName);
   }
-  const selected = path.join(parent, selectedName);
   const [parentAfter, originalAfter, selectedAfter] = await Promise.all([
     fs.lstat(parent, { bigint: true }),
     fs.lstat(entry, { bigint: true }),
     selected === entry ? Promise.resolve(before) : fs.lstat(selected, { bigint: true }),
-  ]);
+  ]).catch((error: unknown) => {
+    throw new CleanupPathIdentityError(
+      "Cleanup path changed while resolving its directory entry.",
+      {
+        cause: error,
+      },
+    );
+  });
   if (
     !sameEntry(parentBefore, parentAfter) ||
     !sameEntry(before, originalAfter) ||
@@ -108,7 +131,7 @@ async function captureExistingEntry(entry: string, before: BigIntStats) {
   ) {
     throw new CleanupPathIdentityError("Cleanup path changed while resolving its directory entry.");
   }
-  return { parent, entry: selected, stat: originalAfter };
+  return { parent: path.dirname(selected), entry: selected, stat: originalAfter };
 }
 
 async function inspectPath(

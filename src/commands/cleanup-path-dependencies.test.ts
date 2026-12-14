@@ -212,31 +212,69 @@ it("refuses a leaf replacement during directory-entry lookup", async () => {
   await expect(fs.readFile(retired, "utf8")).resolves.toBe("Original contents");
 });
 
-it("refuses a parent replacement even when a hardlink keeps the leaf identity", async () => {
-  const { state } = await fixture();
-  const file = path.join(state, "file");
-  const retired = `${state}-retired`;
-  await fs.writeFile(file, "Retained leaf contents");
-  const lstat = fs.lstat;
+it("rejects a directory replacement after native realpath without listing its parent", async () => {
+  const { external } = await fixture();
+  const directory = path.join(external, "workspace");
+  const retired = path.join(external, "retired");
+  await fs.mkdir(directory);
+  const realpath = fs.realpath;
   let replaced = false;
-  vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
-    const result = await lstat(target, options);
-    if (String(target) === state && !replaced) {
+  vi.spyOn(fs, "realpath").mockImplementation(async (target) => {
+    const result = await realpath(target);
+    if (String(target) === directory && !replaced) {
       replaced = true;
-      await fs.rename(state, retired);
-      await fs.mkdir(state);
-      await fs.link(path.join(retired, "file"), file);
+      await fs.rename(directory, retired);
+      await fs.mkdir(directory);
     }
     return result;
   });
+  const readdir = vi.spyOn(fs, "readdir");
 
-  await expect(captureCleanupPath(file)).rejects.toMatchObject({
+  await expect(collectCleanupPathDependencies([directory])).rejects.toMatchObject({
     cause: expect.objectContaining({
       message: "Cleanup path changed while resolving its directory entry.",
     }),
   });
-  await expect(fs.readFile(file, "utf8")).resolves.toBe("Retained leaf contents");
+  expect(replaced).toBe(true);
+  expect(readdir).not.toHaveBeenCalled();
 });
+
+it.each(["hardlink", "missing child"] as const)(
+  "refuses a parent replacement with %s",
+  async (kind) => {
+    const { state } = await fixture();
+    const file = path.join(state, "file");
+    const retired = `${state}-retired`;
+    await fs.writeFile(file, "Retained leaf contents");
+    const lstat = fs.lstat;
+    let replaced = false;
+    let leafReads = 0;
+    vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+      if (kind === "missing child" && String(target) === file && ++leafReads === 2) {
+        replaced = true;
+        await fs.rename(state, retired);
+        await fs.mkdir(state);
+      }
+      const result = await lstat(target, options);
+      if (kind === "hardlink" && String(target) === state && !replaced) {
+        replaced = true;
+        await fs.rename(state, retired);
+        await fs.mkdir(state);
+        await fs.link(path.join(retired, "file"), file);
+      }
+      return result;
+    });
+
+    await expect(captureCleanupPath(file)).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: "Cleanup path changed while resolving its directory entry.",
+      }),
+    });
+    await expect(fs.readFile(path.join(retired, "file"), "utf8")).resolves.toBe(
+      "Retained leaf contents",
+    );
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps each input's intermediate links when an external tail cannot be inspected",
