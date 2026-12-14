@@ -394,8 +394,6 @@ it("clears the provisional label after a remembered lookup error and retries wit
     await fixture.write(previewDraft);
     await fixture.containing("session picker-target", previewDraft);
     await fixture.releaseStartup();
-    // After fallback the header/footer must agree with the send target, not
-    // retain the stale provisional label.
     const rows = await fixture.containing("local ready");
     expect(rows.join("\n")).toContain("session main");
     expect(rows.join("\n")).not.toContain("session picker-target");
@@ -571,17 +569,14 @@ it.for([
   },
 );
 it("starts normally when the pre-render state read throws", async () => {
-  // Future schemas must fail inside the rendered UI, not reject before tui.start().
   const stateDir = tempDirs.make("openclaw-tui-future-state-");
   await seedRememberedSession(stateDir);
-  // Make the seeded DB unreadable to the current schema owner before any query runs.
   const dbPath = path.join(stateDir, "state", "openclaw.sqlite");
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA user_version = 999");
   db.close();
   const fixture = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_RESTORE_DELAY_MS: "10000" });
   await withFixture(fixture, async () => {
-    // The failed read must leave the default label visible.
     const rows = await fixture.rows(
       (frame) =>
         frame.some((row) => row.includes("session main")) &&

@@ -83,7 +83,6 @@ function readPlanError({ errorMessage, status, code }: ProviderFailoverErrorCont
   if (code === "google_plan_region_unsupported") {
     return { kind: "region" } satisfies PlanError;
   }
-  // API keys get 402 too (prepaid credit used up), so a refusal counts only when it names the plan.
   if (
     (httpStatus === 402 || httpStatus === 403) &&
     /AI Ultra|one\.google\.com/i.test(errorMessage)

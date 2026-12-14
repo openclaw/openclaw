@@ -1,7 +1,6 @@
 import { hasNonzeroUsage, type NormalizedUsage } from "../agents/usage.js";
 import type { CronRunTelemetry } from "./types.js";
 
-/** Project the execution owner's aggregate usage without recording it a second time. */
 export function projectCronRunUsage(usage: NormalizedUsage | undefined): CronRunTelemetry["usage"] {
   if (!hasNonzeroUsage(usage)) {
     return undefined;

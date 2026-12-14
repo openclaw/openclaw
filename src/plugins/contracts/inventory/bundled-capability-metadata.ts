@@ -1,4 +1,3 @@
-// Bundled capability metadata inventory lists capability metadata used by plugin contracts.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,9 +14,6 @@ import {
 } from "../../manifest.js";
 import { resolveLoaderPackageRoot } from "../../sdk-alias.js";
 import { normalizeContractStringValues } from "../shared.js";
-
-// Build/test inventory only.
-// Runtime code should prefer manifest/runtime registry queries instead of these snapshots.
 
 export type BundledPluginContractSnapshot = {
   pluginId: string;
@@ -122,7 +118,6 @@ function normalizeSetupProviderEnvVars(setup: PluginManifest["setup"]): Record<s
   );
 }
 
-// Raw manifests and loaded registry records keep their own ID and environment normalization.
 export function buildBundledPluginContractSnapshot(
   manifest: Pick<PluginManifest, "id" | "cliBackends" | "providers" | "contracts">,
   ids: (values: readonly string[] | undefined) => string[],

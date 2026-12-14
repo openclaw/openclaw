@@ -11,14 +11,12 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
 
-/** Exact provider endpoint whose optional local process should be leased. */
 export type ProviderLocalServiceTarget = {
   providerId: string;
   baseUrl: string;
   headers?: HeadersInit;
   service?: ModelProviderLocalServiceConfig & { providerName?: string };
   reconcile?: ProviderLocalServiceReconciler | undefined;
-  /** Reports readiness waits only; reconciliation and request work stay outside. */
   onReadinessWait?: (waiting: boolean) => void;
   /**
    * A chat-open preload: its health checks follow no redirect and leave the health URL's origin
@@ -28,13 +26,11 @@ export type ProviderLocalServiceTarget = {
   forChatPreload?: boolean;
 };
 
-/** Configured provider endpoint whose host-owned local service may be leased. */
 export type ConfiguredProviderLocalServiceTarget = Omit<
   ProviderLocalServiceTarget,
   "service" | "forChatPreload"
 >;
 
-/** Lease returned for a started or already-running local provider service. */
 export type ProviderLocalServiceLease = { release: () => void };
 
 export function configuredLocalService(
@@ -44,7 +40,6 @@ export function configuredLocalService(
   return service && provider.name ? { ...service, providerName: provider.name } : service;
 }
 
-/** Host-injected acquisition hook that cannot supply process configuration. */
 export type AcquireConfiguredProviderLocalService = (
   target: ConfiguredProviderLocalServiceTarget,
   signal?: AbortSignal | null,

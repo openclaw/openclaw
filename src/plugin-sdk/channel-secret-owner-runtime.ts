@@ -1,4 +1,3 @@
-/** Private bundled-channel seam for degraded secret-owner availability checks. */
 export {
   assertSecretOwnerAvailable,
   isSecretOwnerAvailable,

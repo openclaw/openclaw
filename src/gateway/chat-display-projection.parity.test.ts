@@ -80,7 +80,6 @@ it("shows the same rows live, in deltas, and in history for one transcript", () 
   const visibleIds = ["m1", "m2", "m3", "m4", "m8", "m12", "m14"];
   expect(history).toMatchObject(visibleIds.map((id) => ({ [META]: { id } })));
   expect(delta).toEqual(history);
-  // One live event cannot see the hidden wake before it; history and deltas mark the resumed row.
   expect(history[4]).toMatchObject({ [META]: { continuation: { source: "subagent" } } });
   expect(live.toSpliced(4, 1)).toEqual(history.toSpliced(4, 1));
   expect(live[4]).toEqual({ ...history[4], [META]: { id: "m8", seq: 8 } });

@@ -1,20 +1,12 @@
-/**
- * Shared body-stream cleanup for guarded fetch consumers (`fetchWithSsrFGuard`
- * callers that re-wrap streaming responses).
- */
 import { runWithMainThreadTask } from "../main-thread-stall.js";
 import { runBestEffortCleanup } from "../non-fatal-cleanup.js";
 
-// Catches wrapper bodies abandoned without cancel/consume so guarded dispatchers
-// (and caller resources hooked into `cleanup`) do not leak with the stream.
 const guardedBodyCleanupRegistry = new FinalizationRegistry<{ finalize: () => Promise<void> }>(
   (held) => {
     void held.finalize().catch(() => undefined);
   },
 );
 
-// Keep the listener and its detach callback outside the stream's closure scope.
-// The finalizer retains detach, which must never retain the stream or controller.
 function attachBodyAbort(
   signal: AbortSignal,
   controllerRef: WeakRef<ReadableStreamDefaultController<Uint8Array>>,
@@ -44,7 +36,6 @@ type BodyStreamOptions = {
   task?: string;
   refreshTimeout?: () => void;
   signal?: AbortSignal;
-  /** Adds request-owner diagnostics before releasing the failed body's resources. */
   mapError?: (error: unknown) => Promise<unknown>;
 };
 
@@ -69,8 +60,6 @@ function wrapBodyStream(
     finalized = true;
     detachAbort();
     guardedBodyCleanupRegistry.unregister(cleanupRegistrationToken);
-    // Start cancellation before cleanup so its reason reaches the reader, but
-    // let request cleanup abort a retained capture tee before awaiting settlement.
     const [cancellation, readerRelease, cleanup] = await Promise.allSettled([
       cancelReader(),
       (async () => reader.releaseLock())(),
@@ -88,7 +77,6 @@ function wrapBodyStream(
   };
   const cancel = async (reason: unknown) => await finalize(async () => await reader.cancel(reason));
   const wrappedBody = new ReadableStream<Uint8Array>(
-    // Keep controller-owning continuations out of the finalizer's closure scope.
     (() => {
       let onError: (error: unknown) => Promise<void>;
       let onChunk: (chunk: ReadableStreamReadResult<Uint8Array>) => Promise<void> | undefined;
@@ -99,8 +87,6 @@ function wrapBodyStream(
               return;
             }
             const failure = params.mapError ? await params.mapError(error) : error;
-            // The SDK response contract exposes release failures; guarded streams
-            // report the source failure immediately and release resources best-effort.
             if (errorSource === "release") {
               await finalize();
             }
@@ -144,12 +130,10 @@ function wrapBodyStream(
   return wrappedBody;
 }
 
-/** Wraps a guarded body with best-effort cleanup and explicit cancellation errors. */
 export function wrapGuardedBodyStream(params: BodyStreamOptions): ReadableStream<Uint8Array> {
   return wrapBodyStream(params, "cancellation");
 }
 
-/** Preserves post-header request cancellation around runtime fetch body streams. */
 export function responseWithAbortSignal(
   response: Response,
   signal?: AbortSignal,
@@ -175,7 +159,6 @@ function preserveResponseMetadata(
   target: Response,
   headers?: Headers,
 ): Response {
-  // Abort wrappers retain the original header guard; release wrappers keep native header copies.
   if (headers) {
     Object.defineProperty(target, "headers", { value: headers });
   }
@@ -195,10 +178,8 @@ function preserveResponseMetadata(
 
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
-/** Keeps request ownership through body completion, failure, or cancellation. */
 export function responseWithRelease(response: Response, release: () => Promise<void>): Response {
   if (!response.body || NULL_BODY_STATUSES.has(response.status)) {
-    // There is no body stream to carry a release failure back to the caller.
     void runBestEffortCleanup({
       cleanup: release,
       onError(error) {

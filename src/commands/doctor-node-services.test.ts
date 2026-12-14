@@ -98,7 +98,6 @@ beforeEach(async () => {
     vi.stubEnv(key, undefined);
   }
   mockSystemAccountHome();
-  // Private SQLite creation belongs to the host OS, before the launchd simulation.
   await seedCompletedRuntimePinMigration(process.env);
   const hostPlatform = process.platform;
   mockProcessPlatform("darwin");

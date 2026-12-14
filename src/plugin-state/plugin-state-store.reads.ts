@@ -51,12 +51,10 @@ export function decodePluginStateLookups(
   path: string,
 ): Array<Result<unknown, PluginStateStoreError>> {
   return keys.map((key): Result<unknown, PluginStateStoreError> => {
-    // Match node:sqlite text binding, including lone UTF-16 surrogates.
     const raw = valueJson(toUSVString(key));
     try {
       return ok(raw === undefined ? undefined : parseStoredJson(raw, "lookup", path));
     } catch (error) {
-      // Let ordered readers stop before a later corrupt value, just as with lookup.
       if (error instanceof PluginStateStoreError && error.code === "PLUGIN_STATE_CORRUPT") {
         return err(error);
       }
@@ -79,7 +77,6 @@ export function listPluginStateEntries(
     try {
       entries.push(rowToEntry(row, "entries", store.path));
     } catch (error) {
-      // Finish the SQL read so a later step failure still precedes JSON errors.
       decodeFailure = { error };
     }
   }
@@ -135,7 +132,6 @@ const pluginStateBatchQuery = createSqliteQueryCache((db: EngineConnection) =>
     (parameter) =>
       getPluginStateKysely(db)
         .selectFrom(sqliteStringSetEntries(parameter((value) => value.entriesJson)).as("requested"))
-        // Keep requested keys outermost so each row seeks the complete primary key.
         .crossJoin("plugin_state_entries")
         .where(
           "plugin_id",

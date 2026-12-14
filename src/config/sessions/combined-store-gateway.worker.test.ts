@@ -168,7 +168,6 @@ it("sends only the captured state root for physical path observations", async ({
   );
   expect(observed.inventory).toBeUndefined();
 
-  // Raw routing still expands the caller's home and returns its complete environment.
   const raw = await prepareSessionStoreCandidatesInWorker({ config: cfg, agentIds: ["main"], env });
   expect(raw.inventory?.paths.get("main")?.configured).toBe(storePath);
   expect(raw.inventory?.env).toEqual(env);
@@ -389,7 +388,6 @@ it("refuses physical context replacement even when the original file is restored
   await closeOpenClawAgentDatabasesAsync();
   const replacement = state.statePath("replacement.sqlite");
   const retained = state.statePath("retained.sqlite");
-  // Identical valid bytes must not let a replacement physical database inherit the read.
   fs.copyFileSync(databasePath, replacement);
   let replaced = false;
   let restored = false;

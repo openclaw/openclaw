@@ -105,11 +105,7 @@ export async function captureCheckpoint<T>(
   use: (
     facts: Pick<
       RepositoryGitHubPublicationRow,
-      | "checkpoint_ref"
-      | "checkpoint_digest"
-      | "source_head_commit"
-      | "source_index_tree"
-      | "workspace_tree"
+      "checkpoint_ref" | "checkpoint_digest" | "source_head_commit" | "workspace_tree"
     >,
     prepared: {
       snapshot: GitHubRepositoryPublicationSnapshot;
@@ -146,7 +142,6 @@ export async function captureCheckpoint<T>(
           "GitHub publication requires a fresh snapshot from the repository disk; a stored mirror cannot be used.",
         );
       }
-      // Every recovery path can recover this identity from the durable request alone.
       const requestRef = (requestId: string) =>
         workerWorkspaceResultRef(
           "publication-" +
@@ -220,7 +215,6 @@ export async function captureCheckpoint<T>(
           checkpoint_ref: checkpointRef,
           checkpoint_digest: payload.publicationDigest,
           source_head_commit: snapshot.baseCommit,
-          source_index_tree: snapshot.baseTree,
           workspace_tree: snapshot.workspaceTree,
         },
         {

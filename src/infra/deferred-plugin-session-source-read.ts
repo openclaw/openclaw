@@ -32,7 +32,6 @@ export function databaseIdentity(
       `The imported session database is missing or no longer a regular file: ${sqlitePath}. Run ${formatCliCommand("openclaw doctor --session-sqlite recover --session-sqlite-all-agents")} against the same state/config before retrying repair.`,
     );
   }
-  // Device numbers can change after a VM reboot; durable receipts bind file creation instead.
   return kind === "physical"
     ? databaseFileIdentityKey(file)
     : `inode:${file.ino}:birthtime:${readDatabaseIdentityBirthtime(file)}`;
@@ -55,7 +54,6 @@ export function readDeferredPluginSessionImportReceipt(
   return receipt?.removedSource ? undefined : receipt;
 }
 
-/** Archive retirement ends active source custody, not the canonical import's no-replay evidence. */
 export function readDeferredPluginSessionImportBindingReceipt(
   params: Pick<SessionImportSource, "target" | "sqlitePath" | "env"> & {
     database?: EngineConnection;
@@ -71,7 +69,6 @@ export function readDeferredPluginSessionImportBindingReceipt(
     : withExistingOpenClawStateDatabaseReadOnly(({ db }) => read(db), { env: params.env });
 }
 
-/** Cleanup consumes the same receipt and manifest custody as Doctor, including unresolved sources. */
 export function readDeferredPluginSessionArtifactPaths(
   params: Pick<SessionImportSource, "target" | "sqlitePath" | "env">,
 ): Set<string> {

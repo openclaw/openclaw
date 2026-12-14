@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  GatewayErrorDetailCodes,
   missingScopeErrorShape,
   type SessionsPatchManyParams,
   type SessionsPatchParams,
@@ -37,6 +38,8 @@ import { sessionMutationForbiddenError } from "../session-mutation-authorization
 import { sessionObserverScopeKey } from "../session-observer-model.js";
 import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { prepareSessionRowSharing, withReadySessionRows } from "../session-row-prepared-read.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import {
   authorizeIncognitoSessionTarget,
@@ -133,7 +136,6 @@ function createSessionPatchHandler(
         return;
       }
       if (archive.caller) {
-        // Do not carry private controls into events, hooks or metadata projections.
         delete patch.requestArchiveUndo;
         delete patch.archiveUndoToken;
       }
@@ -178,8 +180,6 @@ function createSessionPatchHandler(
           ...target,
           commitGuard: createCommitGuard(target.key.trim(), () => {
             assertCurrent();
-            // Each Archive checks the receipt issuer immediately before its drain starts.
-            // Once started it settles under ordinary Archive guards; Undo never detaches.
             if (archive.caller?.token) {
               archive.caller.assertCurrent();
             }
@@ -208,6 +208,46 @@ function createSessionPatchHandler(
       }
       const outcome = executed.outcomes[0]!;
       if (!outcome.ok) {
+        const conflict = outcome.archivedLabelConflict;
+        const projection = conflict && getSessionRowProjection(context);
+        if (conflict && projection) {
+          const { targetAgentId: agentId, storePath } = executed.preparedByIndex[0]!;
+          const queries = conflict.keys.map((key) => ({ key, agentId, storePath }));
+          const ready = await withReadySessionRows(
+            projection,
+            () => queries,
+            () => true,
+            { metadataOnly: true },
+          ).catch(() => false);
+          if (
+            ready &&
+            !signal?.aborted &&
+            !client?.invalidated &&
+            !client?.connectionSignal?.aborted &&
+            getSessionRowProjection(context) === projection
+          ) {
+            const sharing = prepareSessionRowSharing(projection.getPolicyConfig(), client);
+            if (
+              queries.some((query) => {
+                const current = projection.sharingTargetState(query);
+                return (
+                  current.status === "ready" &&
+                  current.target.canonicalKey === query.key &&
+                  !current.target.entry.incognito &&
+                  current.target.entry.archivedAt !== undefined &&
+                  current.target.entry.label === conflict.label &&
+                  sharing.canReadTarget(current.target)
+                );
+              })
+            ) {
+              respond(false, undefined, {
+                ...outcome.error,
+                details: { code: GatewayErrorDetailCodes.ARCHIVED_SESSION_LABEL_IN_USE },
+              });
+              return;
+            }
+          }
+        }
         respond(false, undefined, outcome.error);
         return;
       }
@@ -233,7 +273,6 @@ function createSessionPatchHandler(
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
       if (!usesLegacySessionPins(client)) {
-        // This shared metadata patch did not read the requester's sidebar.
         delete result.entry.pinnedAt;
       }
       respond(
@@ -514,8 +553,6 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               {
                 owner,
                 assignedBy,
-                // Re-assigning the current owner keeps when they became owner; spawned
-                // children compare it with their creation to detect a re-owned parent.
                 ...(target.entry.owner?.actor.type === owner.type &&
                 target.entry.owner.actor.id === owner.id
                   ? { assignedAt: target.entry.owner.assignedAt }

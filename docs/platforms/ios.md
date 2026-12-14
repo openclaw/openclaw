@@ -34,6 +34,8 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Assistant reasoning is visible only with `/reasoning on` and the local **Show reasoning & tool activity** setting enabled. `/reasoning off` hides it after history reload and relaunch. Tool activity follows the local setting independently.
 - Sessions has **Active**, **Snoozed**, **Automations**, and **Archived** scopes. **All Sessions** includes the current agent’s existing main conversation alongside other chats; **Home** remains its permanent sidebar shortcut. Snoozed sessions stay out of the active sidebar and Overview until they wake. To archive the open chat, choose **Chat actions** (•••) → **Archive**. The app returns to the main chat. Find the archived chat in **Sessions → Archived**.
 - Agent narration appears inline as each segment finishes, including after reconnect. Narration, tool activity, and the reply stay grouped in one response. Compact-width layouts hide the assistant avatar to leave more room for text; regular-width layouts keep a single top-aligned avatar. Completed standalone bubbles use sender-side tails where the avatar is hidden, and accessible reply containers retain the assistant’s name. Completed chat turns keep all assistant text and media visible in place on iPhone and iPad. Contiguous tool activity and reasoning fold into separate **Worked** disclosures between the visible parts. Collapsed headings list operation kinds and failed, blocked, skipped, or unknown outcomes; expanding a section also shows its total tool-call count. Tap one to inspect that stretch of work; loading older history keeps expanded sections open. Active or unanswered work stays expanded.
+- The keyboard closes when Chat accepts a message to send or queue, without waiting for a reply. It stays open if Chat rejects the message, if you have already started another draft, or if sending a message from history brings back an unfinished draft. To dismiss it while writing, drag down through the conversation. The keyboard starts following your finger at the top of the composer. Drag back up before lifting your finger to keep typing.
+- Chat shows site icons next to ordinary web links. Your iPhone requests icons from the Gateway, not from the linked sites. The Gateway shares the hostname, not the full link, when it requests an icon from the site. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the chain-link icon. It also stays in place when a site icon is unavailable.
 - Chat accepts images from the photo picker, camera, Files, paste, and the iOS share sheet. Chat images open inline or full screen. The app reserves space before images load and shares a bounded local cache of thumbnails, intermediate images, and originals across the transcript, albums, and viewer. Reopening a cached photo shows its last downloaded version, including after an app restart. While connected, the app checks for changes in the background: changed photos update in place and removed photos disappear. Short-lived media URLs are not saved. On iPhone, attachments you send sit above your message bubble, aligned to the right, as in the Control UI: one image at its own size, several as square tiles, other files as cards. Photos you sent show from the phone's copy while sending and from the Gateway's thumbnail afterward, including after a relaunch; opened full screen, each one sharpens to the original you sent. The full-screen bar shows a sent photo's file name only when it has one you chose, not a name the app made up when you picked it. A message with only attachments has no bubble. While a message is on its way it is dimmed and shows no time, and an attachment that is uploading shows a ring; when the Gateway confirms it, the time appears in the space kept for it. A message waiting behind a reply or for the connection says **Queued**; one that could not be sent says **Not sent** (tap to try again; touch and hold for Edit or Delete). The composer shows no sending line.
 - The full-screen image viewer shows an available preview while the original loads, or a loading indicator when there is no preview yet. Tap **Comment** beside the thumbnails to send a message with the image you are viewing. Sending returns you to chat and leaves any existing chat draft alone.
 - Choose **+ → File** to attach audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP archives, and Office documents from Files. Removable chips show filenames and sizes. Files use the Gateway’s advertised attachment size limits and preserve their original bytes through the durable outbox. On a compatible HTTPS connection, videos upload before the message is posted. The default video and combined message limit is 40 MB, or less if the operator set a smaller media limit. Other attachments must still fit in the message, counting images after resizing. On older Gateways the file limit caps the combined attachments; attachments already in an oversized draft stay in the composer when Send rejects their combined size. For older Gateways that do not advertise limits, native chat caps non-image files and the combined attachment budget at 19,464,192 bytes (the decoded budget for a 25 MiB frame), and processed images at 5 MB after resizing. Image source reads have a separate 64 MiB cap to bound resize-input memory; a larger source photo within that cap can be sent when its resized JPEG fits the image and batch budgets. Empty or unreadable files show **Could not attach**; oversized files show **Too large to send**. Sent uploads remain visible after history refresh; sent photos load as thumbnails, while downloading other inbound uploads from native history is not supported yet. Recorded voice notes keep their separate recording flow.
@@ -45,6 +47,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Renders completed Mermaid code fences as inline diagrams, with source/copy controls and a full-screen zoomable preview. Diagram rendering uses bundled assets and works offline.
 - Press and hold any message for its actions: **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen** (assistant replies), and **Open Full Message** for a shortened reply. A held reply shows its opening lines above the menu, not a shrunken copy of the whole reply. **Select Text** opens the message in a native text view to select any span. Under a reply there is only its time, and its reactions when it has some. Code fences show a copy button that copies the raw code.
 - Press and hold an earlier message you sent and choose **Rewind to Here** to edit and resend it. Rewind restores that message’s text and images together. If you edit the text while waiting, the conversation still rewinds, but your draft stays in the composer. Adding an image without editing the text does not cancel the restore.
+- On iPhone, swipe right across the Usage report to open the sidebar, just as in Chat. In a right-to-left layout, swipe left. With Reduce Motion on, use the sidebar button.
 - **Settings** in the sidebar opens native app settings. **Advanced** opens the Dashboard settings with full Gateway access.
 - Speaks assistant messages on demand: press and hold a reply and choose **Listen**. The app plays supported Gateway `tts.speak` clips with the configured TTS provider and falls back to on-device speech when Gateway audio is unavailable or unplayable. Playback stops on session switch or backgrounding.
 
@@ -146,7 +149,14 @@ scanner offers **Open Settings**; allow **Camera** for OpenClaw, then return to
 the scanner. Screen Time or device-management restrictions must be changed by
 the person who manages those restrictions.
 
-The **Permissions** page shows notification, camera, microphone, speech, location,
+**Notifications** turns OpenClaw alerts on or off for this iPhone. Turning it on
+asks for iOS permission when needed; if iOS has denied it, the switch opens iOS
+Settings. Turning it off stops alerts on this iPhone and keeps the iOS
+permission. The same page holds **Live Activities** and **Open iOS Settings**
+for sounds, badges, and banners. **Open Notifications** in **Approvals** opens
+this page.
+
+The **Permissions** page shows camera, microphone, speech, location,
 contacts, calendars, reminders, and photo access. Permission requests use native
 iOS prompts; Precise Location shows the system's current state and links to iOS
 Settings. **Voice & Talk** contains this device's Voice Wake, Talk,
@@ -177,7 +187,6 @@ navigation chrome:
 | Skill Workshop      | `/skills/workshop`        |
 | Instances           | `/settings/devices`       |
 | Dreaming            | `/settings/memory/dreams` |
-| Usage               | `/usage`                  |
 
 These pages require the same connected `operator.admin` session as Settings.
 Without that access, they show the native Gateway connection guidance. Instances
@@ -455,11 +464,15 @@ creation has a token or password auth path.
 4. The official app connects automatically. If **Pending approval** shows a
    request, review its role and scopes before approving it.
 
-   **Settings → Gateway** shows whether the saved operator connection has
-   **Full** or **Limited** access. Plaintext LAN `ws://` setup is automatically
-   limited for bearer-token safety. If it is limited, configure `wss://` or
-   Tailscale Serve, scan a new full-access code from Control UI or `openclaw qr`,
-   then reconnect to enable settings and upgrades.
+   If **Settings → Gateway** says your role limits access, ask an administrator
+   to change your [role](/gateway/operator-scopes), then reconnect. Pairing
+   again cannot change your role.
+
+   If the device has limited access, choose **Upgrade access** and pair again
+   with a full-access code from Control UI or `openclaw qr`. Plaintext LAN
+   `ws://` setup limits device access, so configure `wss://` or Tailscale Serve
+   first. If the app lists both options and you already used a full-access
+   code, ask an administrator to check your role.
 
    Full-access connections also prepare the **OpenClaw Share** extension
    automatically, so sharing a photo or link does not require a second device
@@ -789,6 +802,13 @@ Direct watchOS node commands:
 | ------------- | ------------------------------ | ------------------------------------------------------- |
 | Device        | `device.info`, `device.status` | Watch identity, battery, thermal, storage, and network. |
 | Notifications | `system.notify`                | While the app is active; requires watch permission.     |
+
+## Agent finished alerts
+
+In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent finished**. It is off by default. If your Gateway does not support completion alerts, Settings shows an update notice and keeps your previous choice.
+After the iPhone registers with the Gateway, a reply to a chat you start on that iPhone can alert you while you are away. The Gateway skips the alert if that device is already showing the chat or no longer has access. Approval alerts are separate.
+
+The alert contains generic text and the identifiers needed to find the conversation, not the prompt, response, or chat name. Tap it to open the chat if it is still available on the connected Gateway. The app does not switch Gateways. If the Gateway has not confirmed a change, tap **Retry** next to **Agent finished**. Turning off **Allow Notifications** also revokes completion alerts without registering the iPhone again. If disconnected, reconnect to finish that change. The app keeps your choice for when you turn Notifications back on. After a Gateway restart, reconnect the app to register again.
 
 ## Relay-backed push for official builds
 

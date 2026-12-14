@@ -60,7 +60,6 @@ export async function isWarmWorktreeClean(
   );
 }
 
-/** One consumable slot shares the template registry's custody and crash/idle cleanup. */
 export async function takeWarmWorktree(
   env: NodeJS.ProcessEnv,
   request: WorktreeWarmPoolRequest,
@@ -82,8 +81,6 @@ export async function takeWarmWorktree(
   ) {
     return undefined;
   }
-  // Unpublication is atomic with exclusive reader admission. A preparing slot
-  // is never consumable, even if another request observed it before this claim.
   const retained = await retainWorktreeTemplate(
     env,
     record,

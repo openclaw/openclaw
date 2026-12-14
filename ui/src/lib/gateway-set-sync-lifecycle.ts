@@ -48,7 +48,6 @@ export function createGatewaySetSyncLifecycle(
       return;
     }
     scheduled = true;
-    // A same-turn reattach may sync twice; consumers deduplicate the current set.
     globalThis.queueMicrotask(sync);
   }
 
@@ -94,7 +93,6 @@ export function createGatewaySetSyncLifecycle(
         acknowledged: false,
       };
       request = attempt;
-      // Navigation and reconnects retire the whole attempt, including its callbacks.
       const isCurrent = () => attached && request === attempt;
       retry.cancel();
       void client
@@ -127,7 +125,6 @@ export function createGatewaySetSyncLifecycle(
       }
       attached = true;
       options.onAttach?.();
-      // Active consumers own registrations; detached sets skip queued work.
       stopSnapshots = gateway.subscribe(options.onSnapshot ?? schedule);
       stopEvents = options.onEvent ? gateway.subscribeEvents(options.onEvent) : null;
       if (typeof document !== "undefined") {

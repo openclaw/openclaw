@@ -36,8 +36,6 @@ export function insertMeetingTranscriptSnapshots(params: {
   runOpenClawStateWriteTransaction(
     ({ db: database }) => {
       const db = migrationDb(database);
-      // Run-wide metadata is stored once here; per-source receipts below keep
-      // only their selector so large migrations remain linear in session count.
       recordLegacyMigrationRun(database, {
         runId: params.runId,
         startedAt: params.now,

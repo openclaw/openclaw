@@ -133,7 +133,6 @@ it.each([false, true])(
     expect(harness.request).toHaveBeenCalledOnce();
     expect(harness.retired).toEqual([]);
 
-    // A populated acknowledgment queued before the clear cannot detach it.
     if (!acknowledged) {
       harness.acknowledge(0);
     }
@@ -160,7 +159,6 @@ it.each(["membership", "hello", "client", "unavailable"] as const)(
     await flushSync();
     const firstSignal = harness.request.mock.calls[0]?.[2]?.signal;
 
-    // Same-signature snapshots and visibility events must keep this attempt.
     harness.setSnapshot({ ...harness.gateway.snapshot });
     document.dispatchEvent(new Event("visibilitychange"));
     await flushSync();

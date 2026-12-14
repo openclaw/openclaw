@@ -19,6 +19,8 @@ const SESSION_READ_METHODS: ReadonlySet<string> = new Set([
   "mentions.list",
   "models.list",
   "openclawId.status",
+  "plugins.controlUi.list",
+  "plugins.controlUi.report",
   "progressCard.get",
   "projects.list",
   "projects.checkoutOptions",
@@ -97,13 +99,10 @@ const SESSION_WRITE_METHODS: ReadonlySet<string> = new Set([
   "worktrees.restore",
 ]);
 
-/** Admission only: reads retain sharing policy; mutation owners must bind the caller's own row. */
 export function resolveSessionMethodScope(
   method: string,
   params?: unknown,
 ): SessionOperatorScope | undefined {
-  // Discovery has no params; runtime admission and handlers still require a
-  // session-bound request without operator-only provider/model overrides.
   if (method === "talk.catalog") {
     return params === undefined ||
       (isRecord(params) &&
@@ -139,14 +138,9 @@ export function resolveSessionMethodScope(
   if (method === "talk.session.appendAudio" || method === "talk.session.close") {
     return "operator.sessions.write";
   }
-  // Selecting a device filesystem requires the broader operator capability. A
-  // projectGitUrl reaches the handler, which opens only registered projects for
-  // callers that may not clone with the Gateway's GitHub identity.
   if (method === "sessions.create" && isRecord(params) && params.deviceFolder !== undefined) {
     return undefined;
   }
-  // Session readers can invoke only stored named queries. The closed RPC schema
-  // rejects overrides; the Gateway checks the definition and live grant at delivery.
   if (
     SESSION_READ_METHODS.has(method) ||
     (method === "board.data.read" &&
@@ -212,7 +206,6 @@ const SESSIONS_DELETE_WRITE_SCOPE_FIELDS: ReadonlySet<string> = new Set([
   "archivedOnly",
 ]);
 
-/** Browser-safe session mutation policy for methods without protocol validation. */
 export function resolveBaseSessionMutationRequiredScope(
   method: string,
   params?: unknown,

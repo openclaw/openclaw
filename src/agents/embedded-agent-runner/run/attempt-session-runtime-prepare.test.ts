@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, nextEventLoopTurn } from "../../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -16,6 +16,10 @@ import {
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
 import * as processExec from "../../../process/exec.js";
+import {
+  prepareModelPromptProjection,
+  projectRecordedModelPrompt,
+} from "../../../sessions/user-turn-transcript.message.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import {
@@ -31,7 +35,9 @@ import {
   clearNativeGitHubTokenCache,
   refreshNativeGitHubConfiguration,
 } from "../../github-read-identity.js";
+import { selectSwitchView, withContextHandoff } from "../../harness/context-handoff.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
@@ -39,6 +45,7 @@ import {
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
 import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
   createToolSearchTools,
@@ -116,6 +123,7 @@ vi.mock("./attempt-transcript-helpers.js", () => ({
 
 import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import { persistSessionSystemPrompt } from "../session-prompt-state.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../session-prompt-update.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import {
   buildRuntimeContextCustomMessage,
@@ -140,7 +148,7 @@ function createCheckpointWriter(entries: SessionEntry[], prefix: string) {
   };
 }
 
-function createHistoryFixture(messages?: ReturnType<typeof buildSystemUpdateMessage>[]) {
+function createHistoryFixture(messages?: AgentMessage[]) {
   const fixture = createFixture();
   const entries: SessionEntry[] = [];
   const appendCustomEntryAsync = createCheckpointWriter(entries, "marker");
@@ -332,6 +340,30 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
+  it("starts one prompt preparation per unchanged session turn while history is pending", async () => {
+    const fixture = createFixture();
+    const prepareHistory = mocks.prepareSessionManager.getMockImplementation()!;
+    const preparePrompt = fixture.input.prepareSystemPrompt;
+    let promptStarts = 0;
+    const promptStartsAtHistoryCompletion: number[] = [];
+    fixture.input.prepareSystemPrompt = (...args) => {
+      promptStarts++;
+      return preparePrompt(...args);
+    };
+    mocks.prepareSessionManager.mockImplementation(async (input) => {
+      const prepared = await prepareHistory(input);
+      await nextEventLoopTurn();
+      promptStartsAtHistoryCompletion.push(promptStarts);
+      return prepared;
+    });
+    for (const runId of ["first-turn", "follow-up-turn"]) {
+      fixture.input.attempt.runId = runId;
+      await fixture.prepare();
+    }
+    expect(promptStartsAtHistoryCompletion).toEqual([1, 2]);
+    expect(promptStarts).toBe(2);
+  });
+
   it.each(["direct", "search", "code-mode"] as const)(
     "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
     async (surface) => {
@@ -534,7 +566,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const configured = await render("user", true);
       expect(configured.publicationSchema).not.toHaveProperty("properties.workspacePath");
       const rebound = await render("event");
-      // A sandbox-only change retains the definition admitted by the config-triggered re-pin.
       expect(rebound).toEqual(configured);
       config = baseConfig;
       setRuntimeConfigSnapshot(config);
@@ -577,7 +608,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       });
       const searchDescription = (list: { name: string; description: string }[]) =>
         list.find((tool) => tool.name === "tool_search")!.description;
-      // The MCP directory lives in the system prompt; tool_search stays the bare definition.
       const description = searchDescription(controls);
       expect(searchDescription(tools)).toBe(description);
       const usage = (tool: string) => [{ toolId: `mcp:granola:${tool}`, score: 4, updatedAt: 1 }];
@@ -595,7 +625,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const runtime = await fixture.prepare();
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const sent = searchDescription(pinTools(tools));
-      // A fixed listing never admits a tool a later turn builds.
       expect(
         pinTools([...tools, createStubTool("late")]).some(
           (t: { name: string }) => t.name === "late",
@@ -616,7 +645,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       Object.assign(fixture.activeSession, { agent: { state: { messages: [] } } });
       await runtime.prepareSystemPromptUpdate!("unchanged");
       expect(refreshTools).not.toHaveBeenCalled();
-      // Committed compaction refreshes the snapshot; tools re-pin before the next request.
       Object.assign(fixture.sessionManager, {
         [sessionManagerReadTranscriptBranch]: () => [{ type: "compaction", id: "compacted" }],
         getBoundaryCount: () => 1,
@@ -701,7 +729,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       );
       admitted.commit?.();
       await fixture.persist(userTurn);
-      // An inter-session turn renders without the task-suggestion grant.
       const sendTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const next = await sendTurn.prepareSystemPromptUpdate!("## Tooling\n- exec");
       expect(next.systemPrompt).toBe(admitted.systemPrompt);
@@ -735,7 +762,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       [Symbol.dispose]: () => {},
     }));
     for (const profile of ["alice", "bob", undefined]) {
-      // The series follows the session's selected human; the turn's sender class does not key it.
       fixture.input.attempt.sessionUserProfileId = profile;
       fixture.input.attempt.bootstrapUserProfileId = profile;
       const runtime = await fixture.prepare();
@@ -879,6 +905,136 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
+  it.each(["cachePrewarm", "cachedReply"] as const)(
+    "preserves quoted update headings when a pinned %s reads earlier notes",
+    async (kind) => {
+      const notes = `Pasted notes\n\n${SYSTEM_PROMPT_UPDATE_HEADER}\n\nKeep the April renewal.`;
+      const row = expectDefined(
+        prepareModelPromptProjection(
+          { role: "user", content: "Summarize the attached notes", timestamp: 1 },
+          notes,
+        ),
+        "projected notes",
+      );
+      const fixture = createHistoryFixture([row]);
+      fixture.entries.push({
+        type: "custom",
+        customType: "openclaw.system-prompt",
+        id: "switch",
+        parentId: null,
+        data: { restart: true },
+        timestamp: new Date(3).toISOString(),
+      });
+      fixture.input.attempt.sessionForkRequest = {
+        ownOutputLimit: true,
+        [kind]: true,
+        pin: { prefix: "Pinned", tools: [] },
+      };
+      const ping = await fixture.prepare();
+      const messages = ping.agentSession.activeSession.messages;
+      expect(projectRecordedModelPrompt(messages[0]!)).toMatchObject({ content: notes });
+      expect(await ping.prepareSystemPromptUpdate!("ignored")).toMatchObject({
+        restart: false,
+        systemPrompt: "Pinned",
+      });
+      expect(fixture.entries).toHaveLength(1);
+    },
+  );
+
+  it("keeps the stored user text for an unreadable projection after the last restart", async () => {
+    const fixture = createHistoryFixture([]);
+    const first = await fixture.prepare();
+    const initial = await first.prepareSystemPromptUpdate!("## Policy\nA");
+    initial.commit?.();
+    await fixture.persist(first);
+    const row = {
+      role: "user" as const,
+      content: "Continue",
+      timestamp: Date.now(),
+      __openclaw: { modelPromptProjection: { version: 99 } },
+    };
+    fixture.agentState.messages.push(row);
+    const retry = await fixture.prepare();
+    expect(retry.agentSession.activeSession.messages).toEqual([row]);
+    fixture.input.attempt.modelId = "other-model";
+    const switched = await fixture.prepare();
+    expect(switched.agentSession.activeSession.messages).toEqual([row]);
+    await expect(switched.prepareSystemPromptUpdate!("## Policy\nB")).rejects.toThrow(
+      "Unsupported or invalid user-turn model prompt projection",
+    );
+  });
+
+  it("sizes the same bounded prefix at a switch and on a pinned prewarm after a retry", async () => {
+    const context = buildSystemUpdateMessage("Retained facts", "runtime-context", false);
+    const fixture = createHistoryFixture([]);
+    const first = await fixture.prepare();
+    const initial = await first.prepareSystemPromptUpdate!("## Policy\nA");
+    initial.commit?.();
+    await fixture.persist(first);
+    const changed = await first.prepareSystemPromptUpdate!(
+      "## Policy\n" + "B".repeat(70_000),
+      true,
+    );
+    changed.commit?.();
+    const update = expectDefined(changed.update, "policy update");
+    fixture.recordUpdate(update);
+    const goal = { role: "user" as const, content: "Original goal", timestamp: 1 };
+    const previous = makeAssistantMessageFixture({
+      provider: "previous",
+      model: "model",
+      timestamp: 2,
+      content: [{ type: "text", text: "a".repeat(70_000) }],
+    });
+    fixture.agentState.messages.push(goal, update, context, previous);
+    await fixture.persist(first);
+    const retry = await fixture.prepare();
+    expect(retry.agentSession.activeSession.messages).toEqual([goal, update, context, previous]);
+    fixture.input.attempt.modelId = "other-model";
+    const switched = await fixture.prepare();
+    const history = switched.agentSession.activeSession.messages;
+    expect(history).toEqual([goal, context, previous]);
+    expect(switched.state.prePromptMessageCount).toBe(3);
+    const select = (messages: AgentMessage[]) =>
+      selectSwitchView({
+        messages,
+        pendingStart: messages.length,
+        route: "next/other-model",
+        maxBytes: 64_000,
+        now: 5,
+        cacheLifetimeMs: () => undefined,
+        pointer: () => ({ sessionKey: "test", historyTool: false }),
+        entryId: () => undefined,
+      });
+    const view = expectDefined(select(history), "bounded switch");
+    expect(view.messages.slice(1)).toEqual([goal, context]);
+    const answer = withContextHandoff(
+      makeAssistantMessageFixture({
+        provider: "next",
+        model: "other-model",
+        timestamp: 4,
+        content: [{ type: "text", text: "Done" }],
+      }),
+      expectDefined(view.record, "served handoff"),
+    );
+    const current = buildSystemUpdateMessage("Current", "prompt-update", false);
+    const tail: AgentMessage[] = [
+      { role: "user", content: "Continue", timestamp: 3 },
+      current,
+      answer,
+    ];
+    fixture.agentState.messages = [goal, context, previous, ...tail];
+    fixture.input.attempt.sessionForkRequest = {
+      ownOutputLimit: true,
+      cachePrewarm: true,
+      pin: { prefix: "Pinned", tools: [] },
+    };
+    const ping = await fixture.prepare();
+    expect(select(ping.agentSession.activeSession.messages)?.messages).toEqual([
+      ...view.messages,
+      ...tail,
+    ]);
+  });
+
   it("keeps permission admission retryable and restores a fresh rendering of the pinned policy", async () => {
     const runtimeContext = buildRuntimeContextCustomMessage("Retained turn facts")!;
     const fixture = createHistoryFixture([
@@ -894,7 +1050,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(first.update?.content).toBe(permissionNotice);
     expect(agentState.messages).toEqual([runtimeContext]);
 
-    // Failed replay admission never calls the returned projection's commit.
     const retry = await prepare(prompt);
     expect(retry.update?.content).toBe(permissionNotice);
     expectDefined(retry.commit, "in-history prompt commit")();

@@ -49,7 +49,6 @@ async function prepareIdentityFacts(
   };
   return {
     ...result,
-    // Attribution is a display snapshot; profile edits apply to the next page.
     assertCurrent: context.admission.assertCurrent,
     readProfile(id: string) {
       const profile = result.profiles.get(id);
@@ -106,7 +105,6 @@ function projectSourceParticipant(
   };
 }
 
-/** Prepare one sender cohort off-thread; synchronous projection never opens profile storage. */
 export async function prepareSessionCatalogSourceParticipantProjector(
   identities: readonly TranscriptSenderIdentity[],
 ) {
@@ -205,7 +203,6 @@ export function createSessionCatalogSourceActorProjector(
   };
 }
 
-/** Prepare portable creator claims at the profile reader before synchronous page disclosure. */
 export async function prepareSessionCatalogSourceActorProjector(
   params: CatalogSourceIdentity & { actors: readonly (StoredSessionActor | undefined)[] },
 ) {
@@ -231,7 +228,6 @@ export async function prepareSessionCatalogSourceActorProjector(
   };
 }
 
-/** Link only the selected page's portable claims; these display facts never grant access. */
 export async function prepareSessionCatalogGitHubLinker(params: {
   participants: readonly SessionParticipant[];
   owners?: readonly string[];
@@ -360,7 +356,6 @@ export function createSessionCatalogGitHubLinker() {
   };
 }
 
-/** Expand local human selection into a portable query target, never an authentication claim. */
 export async function resolveSessionCatalogProfileRelation(
   query: SessionCatalogProfileRelation | undefined,
   authenticatedProfileId?: string,
@@ -385,13 +380,10 @@ export async function resolveSessionCatalogProfileRelation(
   return { relationship, target: { type: "github-account", id: String(account.accountId) } };
 }
 
-// Session Share turns this closed code into a client-side-filter fallback. Node transports
-// flatten thrown errors to text, so callers must branch on `code`, never on the message.
 function unresolvedRelationError(message: string) {
   return Object.assign(new Error(message), { code: "PROFILE_RELATION_UNRESOLVED" as const });
 }
 
-/** Resolve only the supplied target in the source's existing identity catalog. */
 export async function prepareSessionCatalogRelationIdentity(
   query: SessionCatalogSourceProfileRelation,
   options: { env?: NodeJS.ProcessEnv } = {},

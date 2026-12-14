@@ -36,9 +36,10 @@ struct ChatSessionSidebarModelTests {
         #expect(sections[0].nodes[0].children.isEmpty)
         let roots = sections[1].nodes
         #expect(roots.map(\.id) == ["child"])
-        #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in true }).map(\.depth) == [0, 1])
-        #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in false }).map(\.id) == ["child"])
-
+        #expect(sections[1].outline.map(\.depth) == [0, 1])
+        let recent = ChatSessionSidebarModel.recentRoots(in: sections, limit: 1)
+        #expect(recent.map(\.id) == ["child"])
+        #expect(recent.first?.children.map(\.id) == ["grandchild"])
     }
 
     private func mixedRoster() throws -> [OpenClawChatSessionEntry] {

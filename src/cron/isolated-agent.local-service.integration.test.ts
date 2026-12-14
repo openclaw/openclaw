@@ -51,7 +51,6 @@ it("starts a cold local service through the model request instead of using a fal
       apiKey: "synthetic-local-key",
     };
     try {
-      // The stopped port is real. Retain its negative preflight cache entry.
       expect(
         await preflightCronModelProvider({
           cfg: { models: { providers: { local } } },

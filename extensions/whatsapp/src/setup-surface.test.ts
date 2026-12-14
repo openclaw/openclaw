@@ -302,7 +302,6 @@ describe("whatsapp setup wizard", () => {
       expectWhatsAppLoginFollowup(harness);
     }
   });
-  // A client links the phone itself after setup, so whose phone it is is the only question.
   it.each([
     {
       name: "personal phone admits only the linked number",

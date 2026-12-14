@@ -7,6 +7,7 @@ export async function waitForAgentRunApproval<T>(
     sessionId?: string;
     approvalId: string;
     toolCallId?: string;
+    waiting?: { command: string; host: string };
   },
   wait: () => Promise<T>,
 ): Promise<T> {
@@ -18,7 +19,12 @@ export async function waitForAgentRunApproval<T>(
         sessionKey: params.sessionKey,
         sessionId: params.sessionId,
         stream: "lifecycle",
-        data: { phase, approvalId: params.approvalId, toolCallId: params.toolCallId },
+        data: {
+          phase,
+          approvalId: params.approvalId,
+          toolCallId: params.toolCallId,
+          ...(phase === "waiting-approval" ? params.waiting : {}),
+        },
       });
     }
   };
@@ -47,8 +53,6 @@ export function observeAgentRunApprovalWait(params: {
   let unsubscribe = () => {};
   const state: AgentRunApprovalWait = {
     pending: false,
-    // Include an open interval so each exec/wait can take its own baseline;
-    // time spent parked before that call never becomes execution credit.
     get pausedMs() {
       return completedPausedMs + (state.pending ? performance.now() - pausedAtMs : 0);
     },
@@ -60,7 +64,6 @@ export function observeAgentRunApprovalWait(params: {
   if (!params.runId) {
     return state;
   }
-  // Lifecycle facts pause scheduling only; the original admitted run retains all authority.
   unsubscribe = onAgentEventForRun(params.runId, (event) => {
     if (
       event.stream !== "lifecycle" ||

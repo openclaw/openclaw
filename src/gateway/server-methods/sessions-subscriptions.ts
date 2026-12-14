@@ -117,8 +117,6 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       if (includeMessageBodies !== undefined) {
         client.includeSessionMessageBodies = includeMessageBodies;
       }
-      // Subscribe before projecting the snapshot so mutations during the read
-      // become live events; the UI queues one trailing refresh when needed.
       context.subscribeSessionEvents(connId);
     }
     if (!connId || Object.keys(listParams).length === 0) {
@@ -285,16 +283,13 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
         mark?.("retainedReadAdmission");
         sessionMutationAuthorization?.assertCurrent();
         read = await retainSessionScopedRead(options, canonicalKey, requestedAgentId, {
-          // Activity and labels may change while approvals load without revoking access.
           allowMetadataChanges: true,
           requireMaterialized:
             readGatewayRequestMutationAuthority(options).sessionScope === "operator.sessions.read",
-          // Its creator observes the first turn; delivery still filters every event by visibility.
           allowStartableMain: true,
         });
         options.sessionMutationCommitGuard?.();
         const includeApprovals = Boolean(connId) && params.includeApprovals === true;
-        // Provisional observers deliver events while the snapshot is prepared, then roll back on failure.
         const rollback = connId
           ? context.subscribeSessionMessageEvents(connId, subscriptionKey, {
               ...(includeApprovals ? { includeApprovals: true } : {}),
@@ -334,7 +329,6 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             };
             try {
               const { handleChatHistoryRequest } = await import("./chat-history-handler.js");
-              // The provisional observer covers every event after this snapshot begins.
               await handleChatHistoryRequest({
                 ...options,
                 method: "chat.startup",
@@ -347,13 +341,11 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
                 },
               });
             } catch {
-              // History failure alone does not reject a still-authorized observer.
               context.logGateway.debug(
                 "initial chat history read failed during subscription admission",
               );
             }
           }
-          // Retain disclosure authority through history I/O and publish before releasing it.
           read?.assertCurrent();
           sessionMutationAuthorization?.assertCurrent();
           if (includeApprovals) {

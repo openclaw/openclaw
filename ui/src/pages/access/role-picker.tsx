@@ -4,7 +4,6 @@ import { roleText } from "./access-text.ts";
 import { grantableRoles, roleOptions } from "./people-roles.ts";
 import type { Role } from "./types.ts";
 
-// The Control UI picker owns listbox navigation, dismissal, and focus restoration.
 export function RolePicker(props: {
   role: MemberRole;
   roles: Role[];

@@ -52,7 +52,6 @@ const providerId = "background-reload-fixture";
 const { createOpenClawTestState } = loadHost(
   path.join(repository, "src/test-utils/openclaw-test-state.ts"),
 ) as typeof import("../test-utils/openclaw-test-state.js");
-// Native SDK and config reads must share their module-local host bindings.
 function loadNativeHost(source: string): unknown {
   const loaded = tryNativeRequireModule(path.join(repository, source), {
     aliasMap: preparePluginLoaderAliases({
@@ -160,8 +159,6 @@ function loadMemory(host: RegistryHost, config: OpenClawConfig) {
   return { record, instance, runtime };
 }
 
-// Watch notifications, startup catch-up and session deltas enter Memory Core's
-// background sync owner, not the public sync() used by search and CLI.
 function observeBackgroundSync(
   prototype: MemoryManagerInternals,
   onSync: (
@@ -241,7 +238,6 @@ it("retires live watchers and starts successor indexing without a search or turn
     const memory = loadMemory(initial, config);
     instances.push(memory.instance);
     const { manager, raw, prototype } = await openManager(memory, config);
-    // Drain cold indexing before measuring watcher retirement's fixed budget.
     await manager.sync?.({ reason: "startup-settled" });
     closeInitial = async () => {
       await prototype.close?.call(raw);
@@ -288,7 +284,6 @@ it("retires live watchers and starts successor indexing without a search or turn
     await expect(current.instance.dispose()).resolves.toEqual({ errors: [] });
     expect(subscriptions.every((subscription) => subscription.signal.aborted)).toBe(true);
   } finally {
-    // Also release the original manager when the pre-fix retirement assertion fails.
     await closeInitial?.();
     for (const instance of instances.toReversed()) {
       await instance.dispose();
@@ -317,14 +312,11 @@ it("restarts memory watchers after reload waits for active indexing past its sto
   const memory = loadMemory(host, config);
   const index = host.registry.services.find(({ id }) => id === "memory-core-index");
   assert(index);
-  // The service lifecycle fixture exercises Memory Core's index, without unrelated sidecars.
   host.registry.services = [index];
   let services: PluginServicesHandle | undefined;
   try {
     const initiallyWatching = watch.nextSubscription();
     services = await startPluginServices({ registry: host.registry, config });
-    // A cold service start leaves untouched indexes closed. First use opens and
-    // watches this one, which makes the reload below responsible for restoring it.
     const { manager } = await openManager(memory, config);
     await withinTest(initiallyWatching, signal);
     await manager.sync?.({ reason: "startup-settled" });
@@ -364,7 +356,6 @@ it("retires Memory Core while session startup discovery is in flight", async ({ 
   publishConfig(config);
   const memory = loadMemory(registryHost(), config);
   try {
-    // A transient manager exposes the shared prototype without scheduling startup work.
     const probe = await openManager(memory, config, "main", "cli");
     const discovery = probe.prototype;
     await probe.manager.close?.();
@@ -535,7 +526,6 @@ it.for([false, true])(
       }
       expect(current.instance === memory.instance).toBe(!replaceMemory);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      // Fake timers do not carry Node's async-resource context on their own.
       const timeout = globalThis.setTimeout;
       vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) =>
         timeout(AsyncLocalStorage.bind(callback), delay, ...args),
@@ -595,7 +585,6 @@ it.for([false, true])(
     } catch (error) {
       errors.push(error);
     } finally {
-      // Convert synchronous cleanup throws into rejections so every owner still retires.
       const closed = await Promise.allSettled(
         [...managers].map(async (manager) => await manager.close?.()),
       );
@@ -709,7 +698,6 @@ it("cancels held detached maintenance embeddings during strict memory-core repla
     maintenance = rawMaintenance;
     await withinTest(heldReqStarted.promise, signal);
 
-    // Verify the held HTTP response/socket is still open before strict reload begins.
     expect(heldResAborted).toBe(false);
     expect(heldResponse?.writableEnded).toBe(false);
     expect(heldResponse?.destroyed).toBe(false);
@@ -724,7 +712,6 @@ it("cancels held detached maintenance embeddings during strict memory-core repla
     expect((await maintenanceOutcome).status).toBe("rejected");
     expect(internals.dirty).toBe(true);
 
-    // Successor manager indexes the pending file cleanly once the embedder responds again.
     holdRequests = false;
     const successor = await openManager(memory, config);
     await successor.manager.sync?.({ reason: "successor-verify", force: true });

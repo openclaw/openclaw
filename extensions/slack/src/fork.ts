@@ -20,8 +20,6 @@ export const prepareSlackFork: PrepareFork = async (params) => {
   const parent = source.parentConversationId;
   const target = parent ? parseSlackTarget(parent, { defaultKind: "channel" }) : undefined;
   const installation = captureSlackWorkspaceInstallation(params.accountId);
-  // replyToMode=all synthesizes a thread id for top-level posts. A native command
-  // has no authenticated source message in a thread; neither may choose a sibling.
   if (
     !params.isGroup ||
     !threadTs ||
@@ -75,9 +73,7 @@ export const prepareSlackFork: PrepareFork = async (params) => {
   };
   assertCurrent();
   const read = createSlackReadClient(readToken, {}, undefined, assertCurrent);
-  // No SDK or transport retry can replay an ambiguous native root creation.
   const write = createSlackWriteClient(writeToken, { rejectRateLimitedCalls: true }, assertCurrent);
-  // Slack API methods are already bound to their WebClient.
   const { postMessage: postRoot } = write.chat;
   try {
     const info = await write.conversations.info({ channel: channelId });
@@ -197,7 +193,6 @@ export const prepareSlackFork: PrepareFork = async (params) => {
             url = permalink.permalink;
           } catch {
             assertCurrent();
-            // The known root and committed binding survive a failed link lookup.
           }
           return {
             binding,

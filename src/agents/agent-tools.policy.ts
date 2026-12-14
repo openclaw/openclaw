@@ -1,8 +1,3 @@
-/**
- * Resolves sandbox tool policies for agents, providers, sub-agents, and group
- * sessions. Keeps runtime tool filtering tied to canonical config, session
- * provenance, and inherited sub-agent capabilities.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeUniqueSingleOrTrimmedStringList,
@@ -34,6 +29,7 @@ import {
   resolveAgentConfig,
   resolveSessionAgentIds,
 } from "./agent-scope.js";
+import { canDelegateToolAllowlist } from "./delegated-tool-policy.js";
 import {
   resolveProviderToolPolicy,
   resolveProviderToolPolicyEntry,
@@ -56,19 +52,12 @@ import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 export { resolveProviderToolPolicy };
 
-/**
- * Default hard denies for hidden sub-agents regardless of depth. Visible spawned
- * sessions are interactive and skip these defaults.
- */
 const SUBAGENT_TOOL_DENY_ALWAYS = [
-  // System admin - dangerous from subagent
   "gateway",
   "agents_list",
   "openclaw",
-  // Status/scheduling - main agent coordinates
   "session_status",
   "progress_card",
-  // Direct user/session sends - subagents communicate through announce chain
   "message",
   "sessions_send",
   "conversations_list",
@@ -76,10 +65,6 @@ const SUBAGENT_TOOL_DENY_ALWAYS = [
   "conversations_turn",
 ];
 
-/**
- * Tools that only make sense for orchestrator sub-agents that can spawn children.
- * Visible spawned sessions keep them; spawn admission still enforces depth and child caps.
- */
 const SUBAGENT_TOOL_DENY_LEAF = [
   "subagents",
   "sessions_list",
@@ -103,8 +88,6 @@ export function resolveSubagentToolPolicyForSession(
   });
   const allow = configured?.allow;
   const alsoAllow = configured?.alsoAllow;
-  // Operator-configured sub-agent policy applies to every spawned session; the
-  // built-in defaults only constrain hidden delegated workers.
   const visibleSpawn = isVisibleSpawnedSession(sessionKey, { cfg, store });
   const leaf =
     !visibleSpawn && resolveStoredSubagentCapabilities(sessionKey, { cfg, store }).role === "leaf";
@@ -166,15 +149,11 @@ export function resolveConfiguredToolPolicies(params: {
   return policies;
 }
 
-// The channel owns any topic or sender scope encoded in the id; scoped sessions
-// inherit the policies of every parent conversation it reports.
 function resolveScopedGroupIds(channel: string, kind: "group" | "channel", rawId: string) {
   const resolved = resolveSessionConversation({ channel, kind, rawId });
   return normalizeUniqueSingleOrTrimmedStringList([
     rawId,
     resolved?.id,
-    // Parents are ordered narrowest first (topic before group); the first matching
-    // policy wins, so the base conversation must come last.
     ...(resolved?.parentConversationCandidates ?? []),
     resolved?.baseConversationId,
   ]);
@@ -220,7 +199,6 @@ function resolveGroupContextFromSessionKey(sessionKey?: string | null): {
   };
 }
 
-/** Validate caller-supplied group ids against server-derived session context. */
 export function resolveTrustedGroupId(params: {
   groupId?: string | null;
   sessionKey?: string | null;
@@ -247,12 +225,10 @@ function profileAllowsGatewayManagementActions(profile?: string, alsoAllow?: str
   if (!policy?.allow || policy.allow.includes("*")) {
     return true;
   }
-  // Limited profiles expose maintenance only, unless they explicitly grant the gateway tool.
   const allow = normalizeUniqueSingleOrTrimmedStringList(alsoAllow);
   return allow.length > 0 && createToolPolicyMatcher({ allow })("gateway");
 }
 
-/** Detect removed implicit grants for migration warnings only. */
 function detectImplicitProfileGrants(params: {
   globalTools?: OpenClawConfig["tools"];
   agentTools?: AgentToolsConfig;
@@ -290,8 +266,6 @@ export function resolveEffectiveToolPolicy(params: {
     : (explicitAgentId ?? parseAgentSessionKey(params.sessionKey)?.agentId);
   const agentConfig =
     params.config && agentId ? resolveAgentConfig(params.config, agentId) : undefined;
-  // Shipped pre-roster SDK inputs allowed this raw defaults shape. Runtime-loaded
-  // configs materialize main, but direct SDK callers still need its deny policy.
   const implicitDefaultTools = params.config
     ? (params.config.agents?.defaults as { tools?: AgentToolsConfig } | undefined)?.tools
     : undefined;
@@ -337,8 +311,6 @@ export function resolveEffectiveToolPolicy(params: {
     ? `${agentToolsPath}.byProvider[${JSON.stringify(agentProviderEntry.key)}]`
     : undefined;
   const providerProfilePath = agentProviderPolicy?.profile ? agentProviderPath : providerPath;
-  // A new agent list shadows the inherited list. Omit the append recipe when
-  // it would silently discard inherited grants, or conflict with tools.allow.
   const profileAlsoAllowPath =
     !agentTools?.allow && (agentTools?.alsoAllow || !globalTools?.alsoAllow?.length)
       ? `${agentToolsPath}.alsoAllow`
@@ -354,8 +326,6 @@ export function resolveEffectiveToolPolicy(params: {
       kind: "profile",
       path: providerProfilePath ? `${providerProfilePath}.profile` : undefined,
       profile: agentProviderPolicy?.profile ?? providerPolicy?.profile,
-      // Provider-specific repairs need to preserve both inherited provider
-      // settings and the base profile; leave those to the detailed sources.
     },
     global: { kind: "config", path: "tools" },
     globalProvider: { kind: "config", path: providerPath },
@@ -387,6 +357,7 @@ export function resolveEffectiveToolPolicy(params: {
 
   const effectivePolicy = {
     agentId,
+    delegateToolAllowlist: canDelegateToolAllowlist(agentConfig?.subagents),
     sources,
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),
@@ -395,7 +366,6 @@ export function resolveEffectiveToolPolicy(params: {
     agentProviderPolicy: pickSandboxToolPolicy(agentProviderPolicy),
     profile,
     providerProfile: agentProviderPolicy?.profile ?? providerPolicy?.profile,
-    // alsoAllow is applied at the profile stage to avoid early filtering.
     profileAlsoAllow: explicitProfileAlsoAllow
       ? uniqueStrings(explicitProfileAlsoAllow)
       : undefined,
@@ -409,8 +379,6 @@ export function resolveEffectiveToolPolicy(params: {
       effectivePolicy.providerProfileAlsoAllow,
     );
 
-  // Recommend removed implicit grants only when adding them to the profile
-  // can work: every other static policy layer must permit the tool.
   if (profile) {
     const implicitGrants = detectImplicitProfileGrants({
       globalTools,
@@ -477,7 +445,6 @@ function scheduledAccountStatus(
   }
 }
 
-/** Tool-building callers must stop before exposing a surface with unavailable authority. */
 export function resolveGroupToolPolicy(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
@@ -487,7 +454,6 @@ export function resolveGroupToolPolicy(params: {
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
-  /** Scheduled authority must not fall back from a removed named account. */
   requireConfiguredAccount?: boolean;
   senderPolicyMode?: "always" | "never";
   senderId?: string | null;
@@ -500,8 +466,6 @@ export function resolveGroupToolPolicy(params: {
   }
   const sessionContext = resolveGroupContextFromSessionKey(params.sessionKey);
   const spawnedContext = resolveGroupContextFromSessionKey(params.spawnedBy);
-  // Keep server-derived ids first so a caller cannot use a trusted parent
-  // candidate to skip a more-specific session group policy.
   const channelRaw = sessionContext.channel ?? spawnedContext.channel ?? params.messageProvider;
   const channel = normalizeMessageChannel(channelRaw);
   const admittedGroupId = params.groupId?.trim();
@@ -524,7 +488,6 @@ export function resolveGroupToolPolicy(params: {
   try {
     plugin = getLoadedChannelPlugin(channel);
   } catch {
-    // Plugin lookup failure leaves the canonical config policy fallback in charge.
     plugin = null;
   }
   if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {

@@ -135,7 +135,6 @@ export function runtimeManagedRun(input: SpawnInput, stdout = ""): ManagedRun {
   };
 }
 
-// Register under the caller's describe so the original approval fixtures and cleanup own these cases.
 export function registerGatewayApprovalEventCases({
   configurePlanBackedCommand,
   runGatewayAllowlist,
@@ -250,15 +249,24 @@ export function registerGatewayApprovalEventCases({
       unsubscribe();
     }
 
-    expect(events).toEqual(
-      ["waiting-approval", "approval-resolved"].map((phase) => ({
+    expect(events).toEqual([
+      {
         sessionKey: "agent:main:main",
         sessionId: "session-inline",
-        phase,
+        phase: "waiting-approval",
         approvalId: approvalRouteFixture.id,
         toolCallId: "tool-inline",
-      })),
-    );
+        command: "pwd",
+        host: "gateway",
+      },
+      {
+        sessionKey: "agent:main:main",
+        sessionId: "session-inline",
+        phase: "approval-resolved",
+        approvalId: approvalRouteFixture.id,
+        toolCallId: "tool-inline",
+      },
+    ]);
   });
 
   it("keeps webchat diagnostics approvals as direct pasteable followups", async () => {

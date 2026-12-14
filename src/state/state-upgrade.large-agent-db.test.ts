@@ -71,7 +71,6 @@ describe("startup canonical ownership", () => {
       const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-current-agent-"));
       dirs.push(seedDir);
       const seedPath = path.join(seedDir, "agents", "main", "agent", "openclaw-agent.sqlite");
-      // Publish genuine deletion custody before Doctor discovers the agent.
       openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: seedDir } });
       fs.mkdirSync(path.dirname(seedPath), { recursive: true });
       {
@@ -91,7 +90,6 @@ describe("startup canonical ownership", () => {
         doctorOnlyStateMigrations: true,
       });
       throwIfDoctorStateMigrationRefused(prepared.stepReceipts);
-      // Session rows and content-completion metadata must also be canonical-current.
       await noteSessionTranscriptHealth({
         cfg: {},
         env: { OPENCLAW_STATE_DIR: seedDir },
@@ -112,7 +110,6 @@ describe("startup canonical ownership", () => {
     {
       using state = new DatabaseSync(statePath);
       state.exec(getOpenClawStatePredecessorSchema(41));
-      // The shared catalog is v41; the registered agent database is already current.
       state.exec(`PRAGMA user_version = 41;
         INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
           VALUES ('primary', 'global', 41, 1, 1);
@@ -188,7 +185,6 @@ describe("startup canonical ownership", () => {
         dev: agentIdentity.dev,
         ino: agentIdentity.ino,
       });
-      // The first Doctor pass may refresh optimizer pages, not user data.
       expect(snapshotLogical(agentPath)).toEqual(originalAgent);
       expect(fs.statSync(statePath)).toMatchObject({
         dev: stateIdentity.dev,
@@ -198,7 +194,6 @@ describe("startup canonical ownership", () => {
       expect(
         fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
       ).toEqual([]);
-      // The existing clean-close owner may publish its validated seal, not an upgrade copy.
       expect(
         readSqliteCleanCloseSeal(agentPath, fs.statSync(agentPath, { bigint: true })),
       ).toBeDefined();
@@ -274,7 +269,6 @@ describe("startup canonical ownership", () => {
       await closeOpenClawStateDatabaseAsync();
       retireSqliteDatabaseAdmissionForPath(agentPath);
       {
-        // Model the prior release's file: one version behind, closed with its own seal.
         using agent = new DatabaseSync(agentPath);
         agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
           UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
@@ -282,7 +276,6 @@ describe("startup canonical ownership", () => {
       }
       if (source !== "unsealed") {
         const current = sqliteDatabaseSealSchemaFor("agent")!.identity;
-        // A changed integrity policy means the prior full check no longer counts.
         const identity = {
           ...current,
           schema: "prior",
@@ -302,11 +295,9 @@ describe("startup canonical ownership", () => {
           identity,
         });
         if (source === "wal") {
-          // Frames the seal does not cover: the prior process did not checkpoint cleanly.
           fs.writeFileSync(`${agentPath}-wal`, "uncheckpointed");
         }
       } else {
-        // No seal: the prior process did not close cleanly.
         fs.unlinkSync(`${agentPath}.seal`);
       }
       const log = { info: vi.fn(), warn: vi.fn() };
@@ -323,12 +314,10 @@ describe("startup canonical ownership", () => {
         await lock?.release();
       }
       const expected = source === "sealed" ? { verifiedAt: seal.verifiedAt } : undefined;
-      // Startup's background verifier runs only without this receipt.
       openOpenClawAgentDatabase(options);
       expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
       closeOpenClawAgentDatabasesForTest();
       if (source === "sealed") {
-        // The new seal keeps the original time and the existing stored shape.
         const payload = JSON.parse(
           JSON.parse(fs.readFileSync(`${agentPath}.seal`, "utf8")).payload,
         );
@@ -348,7 +337,6 @@ describe("startup canonical ownership", () => {
         expect(payload.verifiedAt).toBe(seal.verifiedAt);
       }
       retireSqliteDatabaseAdmissionForPath(agentPath);
-      // The next process reuses the clean-close seal only when the source had one.
       const restarted = openOpenClawAgentDatabase(options);
       expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
       const refusal = readSqliteDatabaseCleanCloseRefusal(restarted.db);

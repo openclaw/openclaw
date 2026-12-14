@@ -1,4 +1,3 @@
-/** Canonical owner-module barrel for gateway protocol schemas. */
 export * from "./schema/primitives.js";
 export * from "./schema/agent.js";
 export * from "./schema/agents-files.js";

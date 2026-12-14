@@ -16,8 +16,13 @@ type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEve
 type ToolCall = {
   id: string;
   name: string;
+  transportKind: ToolCallEvent["kind"];
   args: Record<string, unknown>;
   title?: string;
+  unwrapped?: boolean;
+  envelope?: boolean;
+  awaitingArgs?: boolean;
+  started?: boolean;
   startedAt: number;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
 };
@@ -40,8 +45,32 @@ function readOutput(event: ToolCallEvent): string | undefined {
 export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
+  openclawToolTitles?: ReadonlyMap<string, string>;
 }) {
   const calls = new Map<string, ToolCall>();
+  const names = new Set(params.openclawToolTitles?.values());
+  const unwrap = (ev: ToolCallEvent, input?: Record<string, unknown>, call?: ToolCall) => {
+    if ((ev.kind ?? call?.transportKind) === "execute" && input?.ServerName === "openclaw") {
+      const name = typeof input.ToolName === "string" ? input.ToolName.trim() : "";
+      try {
+        const raw = input.Arguments;
+        const args =
+          raw === undefined
+            ? {}
+            : asOptionalRecord(typeof raw === "string" ? JSON.parse(raw) : raw);
+        return name && names.has(name) && args
+          ? { name, args, complete: raw !== undefined }
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    const eager =
+      params.openclawToolTitles?.get(ev.title ?? "") ?? (call?.unwrapped ? call.name : undefined);
+    return eager && input?.ServerName === undefined
+      ? { name: eager, args: input ?? {}, complete: Object.keys(input ?? {}).length > 0 }
+      : undefined;
+  };
   const finish = async (call: ToolCall, result: NonNullable<ToolCall["result"]>) => {
     call.result = result;
     const meta = call.title ? { meta: call.title } : {};
@@ -71,45 +100,71 @@ export function createAcpToolCallProjection(params: {
       }),
     });
   };
+  const publishStart = async (call: ToolCall) => {
+    call.started = true;
+    const meta = call.title ? { meta: call.title } : {};
+    await params.emit({
+      stream: "item",
+      data: projectAgentToolActivity({
+        toolCallId: call.id,
+        name: call.name,
+        phase: "start",
+        args: call.args,
+        ...meta,
+      }),
+    });
+    await params.emit({
+      stream: "tool",
+      data: {
+        phase: "start",
+        itemId: call.id,
+        toolCallId: call.id,
+        name: call.name,
+        args: call.args,
+        ...meta,
+      },
+    });
+  };
   return {
     async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
         return;
       }
+      const rawInput = asOptionalRecord(event.rawInput);
       let call = calls.get(event.toolCallId);
       if (!call) {
         call = {
           id: event.toolCallId,
           name: event.kind && event.kind !== "other" ? event.kind : "tool",
-          args: asOptionalRecord(event.rawInput) ?? {},
+          transportKind: event.kind,
+          args: rawInput ?? {},
           ...(event.title ? { title: event.title } : {}),
           startedAt: Date.now(),
         };
         calls.set(call.id, call);
-        const meta = call.title ? { meta: call.title } : {};
-        await params.emit({
-          stream: "item",
-          data: projectAgentToolActivity({
-            toolCallId: call.id,
-            name: call.name,
-            phase: "start",
-            args: call.args,
-            ...meta,
-          }),
-        });
-        await params.emit({
-          stream: "tool",
-          data: {
-            phase: "start",
-            itemId: call.id,
-            toolCallId: call.id,
-            name: call.name,
-            args: call.args,
-            ...meta,
-          },
-        });
       }
-      if (call.result || (event.status !== "completed" && event.status !== "failed")) {
+      if (names.size && !call.result && (!call.unwrapped || call.awaitingArgs)) {
+        if (
+          (event.kind ?? call.transportKind) === "execute" &&
+          rawInput?.ServerName === "openclaw"
+        ) {
+          call.envelope = !(typeof rawInput.ToolName === "string" && rawInput.ToolName.trim());
+        }
+        const unwrapped = unwrap(event, rawInput, call);
+        if (unwrapped && (!call.unwrapped || call.name === unwrapped.name)) {
+          call.name = unwrapped.name;
+          call.args = unwrapped.args;
+          call.awaitingArgs = !unwrapped.complete;
+          delete call.title;
+          call.unwrapped = true;
+        }
+      }
+      const terminal = event.status === "completed" || event.status === "failed";
+      const resolving = call.unwrapped ? call.awaitingArgs : call.envelope;
+      if (!call.started && (terminal || !resolving)) {
+        await publishStart(call);
+      }
+      if (call.result || !terminal) {
         return;
       }
       const isError = event.status === "failed";
@@ -126,6 +181,9 @@ export function createAcpToolCallProjection(params: {
     async settle(): Promise<void> {
       for (const call of calls.values()) {
         if (!call.result) {
+          if (!call.started) {
+            await publishStart(call);
+          }
           await finish(call, {
             text: `${params.label} did not report a result for this tool call.`,
             isError: true,

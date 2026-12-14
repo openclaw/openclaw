@@ -368,7 +368,6 @@ describe("board gateway runtime boundaries", () => {
     const { invoke } = createHarness();
     await invoke("board.widget.put", { ...htmlWidget("counter"), sessionKey });
     const clippedCodeUnits = 500 - "[dashboard] ".length - " on widget counter".length - 1;
-    // JSON's opening quote places the emoji across the legacy slice boundary.
     const payload = `${"x".repeat(clippedCodeUnits - 2)}😀tail`;
     await invoke("board.event", { sessionKey, widget: "counter", payload });
     const unicodeNotice = peekSystemEvents(`agent:main:${sessionKey}`)[0] ?? "";

@@ -363,7 +363,6 @@ it("new records with shared annotation evidence serialize without YAML aliases a
       evidence: f.evidence,
     })),
   };
-  // Identity candidates are annotations on a saved page, not save_page input.
   await f.annotate(page.id, { identity });
   expect(
     (
@@ -517,7 +516,6 @@ it("entity annotations link a claim by ID without changing its assertion, and re
     connected.connections.some((c: any) => c.id === claim.id),
     "The subject page now lists the claim",
   ).toBeTruthy();
-  // Exact replay returns the same receipt; a stale revision conflicts.
   expect((await f.service.annotate(input, f.owner)).revision).toBe(linked!.revision);
   await expect(
     f.service.annotate({ ...input, requestId: randomUUID(), entities: [sam.id] }, f.owner),

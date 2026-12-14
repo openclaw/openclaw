@@ -2,9 +2,7 @@ import { Type, type Static } from "typebox";
 import { text, id, Envelope, Evidence } from "./model.js";
 import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
-/** Largest conversation excerpt one remember call retains; one attachment chunk. */
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
-/** Most claims one remember call may save. */
 const REMEMBER_ITEMS_MAX = 20;
 
 const excerptGuidance = "Use one continuous passage from the source.";

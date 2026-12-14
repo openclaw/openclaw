@@ -1,4 +1,3 @@
-/** Interactive, explicit consent flow for one final update failure report. */
 import { isCancel } from "@clack/prompts";
 import { confirm, select } from "../../commands/configure.shared.js";
 import { resolveStateDir } from "../../config/paths.js";
@@ -33,7 +32,6 @@ function renderSubmissionResult(
   return [result.message];
 }
 
-/** Offers report as a distinct interactive action; callers retain triage ownership. */
 export async function runInteractiveUpdateFailureAction(
   params: ({ attemptId: string } | { run: UpdateRunRecord }) & {
     env: NodeJS.ProcessEnv;
@@ -90,7 +88,6 @@ export async function runInteractiveUpdateFailureAction(
         params.runtime.log("Update failure report cancelled.");
         return "handled";
       }
-      // A lost upload response must not retain an earlier browser-retry choice.
       browserAvailable = false;
       const submitted = await submitUpdateFailureReport(
         prepared,

@@ -204,7 +204,6 @@ describePosix("native merge outcome with real Git and supervised lock recovery",
     expectExit(f.run(), 1);
     expect(f.state().pr.state).toBe("OPEN");
     f.advance();
-    // The drained failure released the process lock; the outcome record still blocks a repeat.
     expect(f.recover()).toBe(false);
     const second = f.run();
     expect(f.state().mutations, "one mutation across lock release").toBe(1);

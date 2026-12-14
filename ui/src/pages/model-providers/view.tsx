@@ -40,7 +40,6 @@ import { hasVerifiedProvider, isProviderUsable, renderMutationMessage } from "./
 import type { ModelProvidersViewProps } from "./view-types.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
-// The page header reads subtitles.modelProviders from the route subtitle catalog.
 registerRouteSubtitlesEnglish();
 
 function AddProvider(props: ModelProvidersViewProps) {
@@ -100,7 +99,6 @@ function AddProvider(props: ModelProvidersViewProps) {
                 <button
                   class="btn primary"
                   disabled={disabled() || !props.addProviderId || !props.addProviderKey.trim()}
-                  // With no usable model yet, saving also makes this key the agent's model.
                   onClick={() => props.onAddProvider(props.modelRequired)}
                 >
                   {props.busy["check:add"]
@@ -142,7 +140,6 @@ function renderProviderNoticeRow(text: string, detail?: string) {
 }
 
 export function ModelProviders(props: ModelProvidersViewProps) {
-  // A provider counts once the agent can use it; its other credential owners count with it.
   const connected = createMemo(() => {
     const ids = new Set<string>();
     for (const card of props.cards.filter(isProviderUsable)) {
@@ -152,13 +149,10 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     }
     return ids;
   });
-  // Keep the last known section order while provider data reloads.
   const first = createMemo<boolean | undefined>((previous) =>
     props.providerDetailsReady === false || props.loading ? previous : connected().size === 0,
   );
   const available = (model: { available?: boolean }) => model.available !== false;
-  // A provider with credentials can list models, so its listing errors (shown in the defaults
-  // heading, with Retry) matter; before that the defaults are empty controls.
   const providerSetUp = () =>
     props.cards.some((card) => isProviderUsable(card) || card.profiles.length > 0);
   const savedDefaults = () => {
@@ -175,14 +169,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       props.fastModeOverridden
     );
   };
-  // A decision model works without a chat model, so its choices alone keep the defaults reachable.
   const hasDefaults = () =>
     savedDefaults() ||
     props.configuredModels.some(available) ||
     providerSetUp() ||
     props.decisionModels.length > 0;
-  // A new user's first action is the catalog; unset defaults wait below it. Saved defaults and
-  // returning users keep them on top, where data arriving later never pushes them down.
   const defaultsBelow = () => first() === true && !savedDefaults();
   const defaultsOnTop = () => first() === false || savedDefaults();
   const defaults = () => (
@@ -194,8 +185,6 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         canMutate={props.defaultsMutationBlockedReason === null && !props.configBusy}
         mutationBlockedReason={props.defaultsMutationBlockedReason}
         message={props.messages.defaults}
-        // Before any provider or default is set up, providers can't list models and the
-        // catalog is the call to action; a listing failure isn't news then.
         catalogDiscoveryError={
           !props.defaultModels.primary && !providerSetUp() ? null : props.catalogDiscoveryError
         }
@@ -245,6 +234,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         </div>
       </Show>
       {props.installedAgents}
+      {props.modelPull}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
     </>
   );
@@ -290,9 +280,6 @@ export function ModelProviders(props: ModelProvidersViewProps) {
 
 function ProviderAccess(props: ModelProvidersViewProps) {
   const targetId = createSettingsTargetId();
-  // Local draft: typing filters here without a page update. Only a different
-  // deep-linked provider from the route re-derives it; the memo drops equal
-  // values from page revalidation.
   const routeQuery = createMemo(() => props.providerQuery ?? "");
   const [search, setSearch] = createSignal(() => routeQuery());
   const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
@@ -303,7 +290,6 @@ function ProviderAccess(props: ModelProvidersViewProps) {
       ),
     ),
   );
-  // Usable providers lead; the rest sit below in a quieter group.
   const groups = createMemo(() => {
     const ranked = matchingCards().toSorted((a, b) => a.displayName.localeCompare(b.displayName));
     return {
@@ -313,15 +299,12 @@ function ProviderAccess(props: ModelProvidersViewProps) {
   });
   const connected = () => groups().connected;
   const unconnected = () => groups().unconnected;
-  // The last refresh time lives in the refresh tooltip instead of the header row.
   const refreshTooltip = () =>
     props.updatedAt && !props.refreshing
       ? t("modelProviders.updated", {
           time: formatTimeMs(props.updatedAt, { hour: "numeric", minute: "2-digit" }),
         })
       : undefined;
-  // A short list reads at a glance; the filter earns its row on a long one. Once shown (or seeded
-  // by a link) it stays, so clearing the field never removes it mid-typing.
   const filterable = createMemo<boolean>(
     (shown) => shown === true || props.cards.length > 6 || Boolean(search()),
   );

@@ -98,9 +98,11 @@ function updatedLabel(entry: SecretStoreEntry): string {
 }
 
 function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry }) {
+  const hostsAction = () => props.entry.kind === "secret" && props.view.state.canEditAllowedHosts();
   return (
     <Show
       when={
+        hostsAction() ||
         props.view.state.canCall("secrets.store.set") ||
         props.view.state.canCall("secrets.store.delete")
       }
@@ -119,13 +121,16 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
           ...(props.view.state.canCall("secrets.store.set")
             ? [{ id: "edit", label: t("secretsStore.edit") }]
             : []),
+          ...(hostsAction() ? [{ id: "hosts", label: t("secretsStore.editAllowedHosts") }] : []),
           ...(props.view.state.canCall("secrets.store.delete")
             ? [{ id: "delete", label: t("common.delete"), variant: "danger" as const }]
             : []),
         ]}
         onSelect={(item) => {
-          if (item.id === "edit" && props.view.state.canCall("secrets.store.set")) {
-            const entry = props.entry;
+          const entry = props.entry;
+          if (item.id === "hosts" && entry.kind === "secret") {
+            props.view.state.act((state) => state.openAllowedHosts(entry));
+          } else if (item.id === "edit" && props.view.state.canCall("secrets.store.set")) {
             props.view.state.act((state) => state.openEntry(entry));
           } else if (item.id === "delete" && props.view.state.canCall("secrets.store.delete")) {
             props.view.onRemove(props.entry);
@@ -139,7 +144,6 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
 function SecretsTable(props: SecretsStoreViewProps) {
   const timestamp = createMemo(
     () => {
-      // Refresh the system timezone with the inventory.
       props.read();
       return new Intl.DateTimeFormat(getLocale(), { dateStyle: "medium", timeStyle: "short" });
     },
@@ -273,6 +277,7 @@ function SecretsTable(props: SecretsStoreViewProps) {
 function SecretDialog(props: {
   view: SecretsStoreViewProps;
   bulk?: boolean;
+  hosts?: boolean;
   initialFocus: () => HTMLElement;
   children: SolidJSX.Element;
 }) {
@@ -280,10 +285,16 @@ function SecretDialog(props: {
     t(
       props.bulk
         ? "secretsStore.bulk"
-        : props.view.state.dialogMode === "edit"
-          ? "secretsStore.editDialogTitle"
-          : "secretsStore.addDialogTitle",
+        : props.hosts
+          ? "secretsStore.editAllowedHosts"
+          : props.view.state.dialogMode === "edit"
+            ? "secretsStore.editDialogTitle"
+            : "secretsStore.addDialogTitle",
     );
+  const showHostsRecovery = () =>
+    props.hosts &&
+    !props.view.busy &&
+    (props.view.state.formError || !props.view.state.hostsEditCurrent);
   const close = () => {
     const bulk = props.bulk;
     props.view.state.act((state) => state.closeDialog(bulk));
@@ -292,7 +303,11 @@ function SecretDialog(props: {
     <openclaw-modal-dialog
       prop:initialFocus={props.initialFocus}
       label={title()}
-      description={props.bulk ? undefined : t("secretsStore.hint")}
+      description={
+        props.bulk
+          ? undefined
+          : t(props.hosts ? "secretsStore.allowedHostsEditHint" : "secretsStore.hint")
+      }
       onModal-cancel={close}
     >
       <form
@@ -306,9 +321,24 @@ function SecretDialog(props: {
         <DialogHeader title={title()} closeDisabled={props.view.busy} onClose={close} />
         <div class="oc-dialog__body">
           {props.children}
-          <Show when={props.view.state.formError}>
+          <Show when={props.view.state.formError || showHostsRecovery()}>
             <InlineAlert tone="danger" role="alert">
               {props.view.state.formError}
+              <Show when={showHostsRecovery()}>
+                {" "}
+                <Show
+                  when={props.view.state.hostsInventoryReady}
+                  fallback={<AllowedHostsReadRecovery state={props.view.state} />}
+                >
+                  {t(
+                    props.view.state.hostsEditCurrent
+                      ? "secretsStore.allowedHostsUnchanged"
+                      : props.view.state.hostsEditEntry
+                        ? "secretsStore.allowedHostsStale"
+                        : "secretsStore.allowedHostsGone",
+                  )}
+                </Show>
+              </Show>
             </InlineAlert>
           </Show>
         </div>
@@ -321,6 +351,8 @@ function SecretDialog(props: {
             type="submit"
             disabled={
               props.view.busy ||
+              (props.hosts &&
+                (!props.view.state.canEditAllowedHosts() || !props.view.state.hostsEditCurrent)) ||
               Boolean(
                 props.bulk &&
                 (!props.view.bulkEntryCount || props.view.bulkInvalidNames.length > 0),
@@ -338,7 +370,7 @@ function SecretDialog(props: {
 function EntryDialog(props: SecretsStoreViewProps) {
   let nameInput!: HTMLInputElement;
   return (
-    <Show when={props.state.dialogMode}>
+    <Show when={props.state.dialogMode === "add" || props.state.dialogMode === "edit"}>
       <SecretDialog view={props} initialFocus={() => nameInput}>
         <label class="secrets-store-field">
           <span>{t("secretsStore.name")}</span>
@@ -407,6 +439,46 @@ function EntryDialog(props: SecretsStoreViewProps) {
         </Show>
       </SecretDialog>
     </Show>
+  );
+}
+
+function AllowedHostsDialog(props: SecretsStoreViewProps) {
+  let hostsInput!: HTMLTextAreaElement;
+  return (
+    <Show when={props.state.dialogMode === "hosts"}>
+      <SecretDialog view={props} hosts initialFocus={() => hostsInput}>
+        <p>
+          <code>{props.state.hostsEdit?.name}</code>
+          {" · "}
+          {t("secretsStore.protectedSecret")}
+        </p>
+        <TextAreaField
+          view={props}
+          field="hosts"
+          onInputRef={(element) => {
+            hostsInput = element;
+          }}
+        />
+      </SecretDialog>
+    </Show>
+  );
+}
+
+function AllowedHostsReadRecovery(props: { state: SecretsPageState }) {
+  return (
+    <>
+      <span>{t("secretsStore.allowedHostsNeedsInventory")}</span>{" "}
+      <Show when={props.state.canCall("secrets.store.list")}>
+        <button
+          class="btn btn--sm"
+          type="button"
+          disabled={props.state.store.loading || props.state.store.busy}
+          onClick={() => props.state.reload()}
+        >
+          {t("secretsStore.retryInventory")}
+        </button>
+      </Show>
+    </>
   );
 }
 
@@ -512,6 +584,7 @@ export function SecretsStore(props: SecretsStoreViewProps) {
         </SettingsSection>
       </SettingsPage>
       <EntryDialog {...props} />
+      <AllowedHostsDialog {...props} />
       <BulkDialog {...props} />
     </>
   );

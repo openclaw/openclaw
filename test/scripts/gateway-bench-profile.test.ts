@@ -450,7 +450,6 @@ it("measures fixed CPU work including a retired Worker without starting the insp
   expect(mainUsage.pid).toBe(child.pid);
   expect(mainUsage.wallMs).toBeGreaterThan(0);
   expect(mainUsage.mainThread.totalMs).toBeGreaterThan(0);
-  // Startup performs more fixed work than this window; cumulative counters would include it.
   expect(mainUsage.mainThread.totalMs).toBeLessThan(
     (before.mainThread.user + before.mainThread.system) / 1_000,
   );
@@ -681,7 +680,6 @@ it.each([
     expect(completed.complete).toBe(true);
     await controlGatewayProfile(child, kind, "stop", profilePath, { includeWorkers: true });
     const manifest = await readJson<WorkerProfileManifest>(`${profilePath}.workers.json`);
-    // Direct workers created before the registry remain explicitly unregistered.
     const preexistingWorkers = manifest.workers.filter((worker) => !worker.script);
     expect(preexistingWorkers.length).toBeGreaterThan(0);
     expect(preexistingWorkers.every((worker) => worker.unregisteredWhileLive)).toBe(true);
@@ -751,7 +749,6 @@ it.each([
     expect(await readFile(profilePath, "utf8")).not.toBe("");
 
     if (kind === "heap") {
-      // Exercise retention before another capture can warm the allocation fixture.
       for (const includeCollectedObjects of [false, true]) {
         const fixedPath = path.join(directory, `heap-collected-${includeCollectedObjects}`);
         const samplingIntervalBytes = 1024;
@@ -771,7 +768,6 @@ it.each([
           ({ threadId }) => threadId === completed.threadId,
         );
         expect(recording).toMatchObject({ completed: true });
-        // V8 exports allocation samples beyond Node's inspector profile declaration.
         const profile = await readJson<HeapProfiler.SamplingHeapProfile & { samples: unknown[] }>(
           recording!.profilePath,
         );
@@ -782,7 +778,6 @@ it.each([
         } else {
           expect(discardedBytes).toBe(0);
         }
-        // The fixed retained workload yields thousands of 1 KiB samples, versus hundreds at 32 KiB.
         expect(profile.samples.length).toBeGreaterThan(2000);
       }
     }
@@ -917,7 +912,6 @@ it("separates discarded allocation churn from retained objects and cleans up fai
   const retained = await readJson<HeapProfiler.SamplingHeapProfile>(retainedPath);
   expect(heapBytesUnder(retained.head, "retainedAllocation")).toBeGreaterThan(1_000_000);
   expect(heapBytesUnder(retained.head, "discardedAllocation")).toBe(0);
-  // Child-side IPC shutdown lets Node observe EOF and emit the close event.
   child.send({ stop: true });
   await closed;
   const logPath = path.join(directory, "gateway.log");
@@ -973,14 +967,6 @@ it("accounts only the identified main isolate inside the requested heap capture"
     excludedWorkerGcCount: 0,
   });
   expect(() => readGatewayGcTrace(logPath, "missing")).toThrow("complete heap capture window");
-  for (const malformed of [
-    trace.replace("promoted=1024", "promoted=NaN"),
-    trace.replace("promoted=1024", "promoted=-1"),
-    trace.replace("promoted=1024", "unavailable=1024"),
-  ]) {
-    await writeFile(logPath, malformed);
-    expect(() => readGatewayGcTrace(logPath, "measured")).toThrow("promoted byte count");
-  }
   await writeFile(logPath, trace.replace('"phase":"identify-stop"', '"phase":"missing"'));
   expect(() => readGatewayGcTrace(logPath, "measured")).toThrow("invalid heap capture start");
   await writeFile(

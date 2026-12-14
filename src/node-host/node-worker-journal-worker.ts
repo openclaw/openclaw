@@ -23,7 +23,6 @@ type JournalScope = {
   }): Promise<OpenClawStateWorkerOperations[Key]["output"]>;
 };
 
-/** Host custody lasts through delivery and native transaction settlement. */
 export class NodeWorkerJournalWorker {
   private readonly pending = new Set<Promise<unknown>>();
   private readonly trackPending = createPendingPromiseTracker(this.pending);
@@ -58,7 +57,6 @@ export class NodeWorkerJournalWorker {
       }
       return this.runAdmitted((scope) => scope.execute(prepared), authority, undefined, true);
     }
-    // Orderly shutdown seals mutations, but durable receipts remain queryable.
     if (
       prepared.type === "nodeWorker.turn.get" ||
       prepared.type === "nodeWorker.launch.nonterminalCount"

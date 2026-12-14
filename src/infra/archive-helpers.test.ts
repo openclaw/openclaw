@@ -1,4 +1,3 @@
-// Tests archive helper behavior for filesystem packaging.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

@@ -91,7 +91,6 @@ describe("waitForGatewayActiveWork", () => {
       const settings = { mode: "followup", debounceMs: 500 } as const;
       try {
         expect(enqueueFollowupRun(key, run, settings, "message-id", runFollowup, false)).toBe(true);
-        // Unscheduled backlog is dormant; the scheduled debounce below owns work.
         expect((await waitForGatewayActiveWork(0)).drained).toBe(true);
         scheduleFollowupDrain(key, runFollowup);
         expect((await waitForGatewayActiveWork(0)).drained).toBe(false);
@@ -115,7 +114,6 @@ describe("waitForGatewayActiveWork", () => {
         } else {
           expect(notifyCancellation).not.toHaveBeenCalled();
           expect(execute).toHaveBeenCalledOnce();
-          // Retained dedupe expiry is housekeeping, not runnable work.
           const duplicate = createQueueTestRun({ prompt: "queued work", messageId: key });
           duplicate.run.sessionKey = key;
           expect(enqueueFollowupRun(key, duplicate, settings, "message-id", runFollowup)).toBe(
