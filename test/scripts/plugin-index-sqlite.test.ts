@@ -151,21 +151,54 @@ describe("plugin index SQLite E2E helpers", () => {
     expect(() => index.readPluginInstallIndex(options)).toThrow(/exceeded 1048576 bytes/u);
   });
 
-  it.each(["receipts", "roots"])("retains the summary byte cap for required %s", async (field) => {
-    const index = await loadPluginIndex();
+  it("keeps projected plugin fields out of the 64-byte schema v12 receipt budget", async () => {
+    const index = await loadPluginIndex({ OPENCLAW_PLUGIN_INDEX_JSON_MAX_BYTES: "64" });
+    const installRecords = { demo: { source: "npm" } };
+    const plugins = [{ pluginId: "demo", enabled: true }];
     index.writePluginInstallIndexForE2E(
-      {
-        installRecords: { demo: { future: field === "receipts" ? "é".repeat(600_000) : "kept" } },
-        plugins: [
-          { pluginId: "demo", rootDir: field === "roots" ? "x".repeat(1024 * 1024) : "/demo" },
-        ],
-      },
-      options,
+      { installRecords, plugins },
+      { ...options, storageMode: "pre-v13" },
     );
+    withSqlite(root, (db) => db.exec("PRAGMA user_version = 12"));
+
+    expect(index.readPluginInstallIndex(options)).toMatchObject({ installRecords, plugins });
     expect(() => index.readPluginInstallIndex({ ...options, summary: true })).toThrow(
-      "plugin index summary exceeded 1048576 bytes",
+      "plugin index summary exceeded 64 bytes",
     );
+    expect(index.readPluginInstallRecords(options)).toEqual(installRecords);
   });
+
+  it.each([
+    [12, "pre-v13"],
+    [13, "current"],
+  ] as const)(
+    "keeps separate summary and receipt caps in schema v%s",
+    async (schema, storageMode) => {
+      const index = await loadPluginIndex();
+      const installRecords = { demo: { future: "kept" } };
+      const plugins = Array.from({ length: 4096 }, (_, i) => ({
+        pluginId: "plugin-" + i,
+        rootDir: "/plugins/" + i + "/" + "x".repeat(256),
+      }));
+      const writerOptions = { ...options, storageMode };
+      index.writePluginInstallIndexForE2E({ installRecords, plugins }, writerOptions);
+      withSqlite(root, (db) => db.exec("PRAGMA user_version = " + schema));
+
+      const readSummary = () => index.readPluginInstallIndex({ ...options, summary: true });
+      expect(() => index.readPluginInstallIndex(options)).toThrow(/exceeded 1048576 bytes/u);
+      expect(readSummary).toThrow("plugin index summary exceeded 1048576 bytes");
+      expect(index.readPluginInstallRecords(options)).toEqual(installRecords);
+
+      index.writePluginInstallIndexForE2E(
+        { installRecords: { demo: { future: "é".repeat(600_000) } } },
+        writerOptions,
+      );
+      expect(readSummary).toThrow("plugin index summary exceeded 1048576 bytes");
+      expect(() => index.readPluginInstallRecords(options)).toThrow(
+        "plugin index install_records_json exceeded 1048576 bytes",
+      );
+    },
+  );
 
   it.each([
     { mode: "current", schemaVersion: 0, options: {}, current: true },
