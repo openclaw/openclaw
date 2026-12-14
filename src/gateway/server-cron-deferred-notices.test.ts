@@ -304,6 +304,7 @@ it.each([
   "automatic retry",
   "automatic retry after reset",
   "manual retry after reset",
+  "queued retry after reset",
   "force delete",
   "empty scratch",
   "continuation",
@@ -315,6 +316,11 @@ it.each([
   const unread = mode.startsWith("unread");
   const automaticRetry = mode.startsWith("automatic retry");
   const afterReset = mode.endsWith("after reset");
+  const resetConversation = () =>
+    replaceSessionEntrySync(
+      { sessionKey: SESSION },
+      { sessionId: "replacement", updatedAt: 2, lifecycleRevision: "new-chat" },
+    );
   let failures = mode === "unread repeated retry" ? 2 : unread ? 1 : 0;
   let targetUnavailable = false;
   const start = Date.parse("2030-01-02T09:00:00Z");
@@ -410,11 +416,19 @@ it.each([
     } else {
       await cron.run(job.id, "due");
     }
-    if (afterReset) {
-      replaceSessionEntrySync(
-        { sessionKey: SESSION },
-        { sessionId: "replacement", updatedAt: 2, lifecycleRevision: "new-chat" },
-      );
+    if (mode === "queued retry after reset") {
+      const queue = await import("../cron/service/run-queue.js");
+      const drain = queue.drainCronRunQueue;
+      using hold = vi.spyOn(queue, "drainCronRunQueue").mockImplementationOnce(async (state) => {
+        expect(cron.getJob(job.id)?.state.queuedAtMs).toBe(now);
+        resetConversation();
+        await drain(state);
+      });
+      await cron.run(job.id, "force");
+      expect(hold).toHaveBeenCalled();
+      expect(turns.pop()).toEqual([]);
+    } else if (afterReset) {
+      resetConversation();
     }
     if (automaticRetry) {
       const retryAt = cron.getJob(job.id)?.state.nextRunAtMs;
@@ -425,7 +439,7 @@ it.each([
       expect(turns.pop()).toEqual([]);
     }
     if (afterReset) {
-      if (!automaticRetry) {
+      if (mode === "manual retry after reset") {
         now += 60_000;
         await cron.run(job.id, "force");
         expect(turns.pop()).toEqual([]);

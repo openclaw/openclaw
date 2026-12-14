@@ -305,9 +305,13 @@ export function createGatewayCronTargetResolver(
   ) => {
     const key = jobKey(job.id);
     const store = inbox(key);
-    const isDue = (atMs: number) => atMs <= (job.state.runningAtMs ?? -1);
+    const paused = !incoming && !isJobEnabled(job);
     const retryThrough =
-      !incoming && !isJobEnabled(job) ? job.state.unreadNoticeThroughMs : undefined;
+      job.state.oneShotEnded && job.state.lastRunStatus === "error"
+        ? job.state.unreadNoticeThroughMs
+        : undefined;
+    const isDue = (atMs: number) =>
+      atMs <= (job.state.runningAtMs ?? -1) && (!paused || atMs <= (retryThrough ?? -1));
     const isParked = (notice: Notice) =>
       notice.overflowForJobCreatedAtMs === job.createdAtMs && automationEndsAfterSuccess(job);
     const restore = async () => {
@@ -720,10 +724,8 @@ export function createGatewayCronTargetResolver(
             continue;
           }
           if (
-            retryThrough !== undefined &&
-            (value.notBeforeRunAtMs > retryThrough ||
-              value.overflowForJobCreatedAtMs !== undefined ||
-              value.custody.kind !== "scheduled")
+            paused &&
+            (value.overflowForJobCreatedAtMs !== undefined || value.custody.kind !== "scheduled")
           ) {
             continue;
           }
@@ -1029,12 +1031,7 @@ export function createGatewayCronTargetResolver(
       }
     },
     restoreDeferredSessionEvents: async (job: CronStoredJob, onOverflow?: () => void) =>
-      canReceiveDeferredSessionEvents(job) &&
-      job.state.runningAtMs !== undefined &&
-      (isJobEnabled(job) ||
-        (job.state.oneShotEnded &&
-          job.state.lastRunStatus === "error" &&
-          job.state.unreadNoticeThroughMs !== undefined))
+      canReceiveDeferredSessionEvents(job) && job.state.runningAtMs !== undefined
         ? restoreAndEnqueueNotices(job, undefined, onOverflow)
         : undefined,
     async releaseDeferredSessionEvents() {

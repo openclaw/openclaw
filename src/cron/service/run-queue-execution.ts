@@ -345,7 +345,6 @@ export async function launchCronRun(
     [
       {
         ...result,
-        hasNoticeOverflow: options.hasNoticeOverflow ?? result.hasNoticeOverflow,
         unreadNoticeThroughMs: activeJobMarker?.unreadNoticeThroughMs,
         jobId: entry.job.id,
         job: admittedJob,

@@ -53,7 +53,6 @@ async function requestManualCronRun(
     }
     const [requested] = await commitCronRunRequests(state, [preflight.job], {
       ...tracking,
-      hasNoticeOverflow: retainedNoticeIds?.size ? true : undefined,
       mode,
       source: "manual",
     });
