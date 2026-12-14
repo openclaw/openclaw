@@ -2,6 +2,7 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import { BrowserActionError, BrowserError } from "./errors.js";
 import { withPageDocumentRead } from "./pw-document-policy.js";
 import {
   filterBrowserObservations,
@@ -15,6 +16,7 @@ import type {
 import { ensurePageState, getPageForTargetId } from "./pw-session.js";
 import { withSnapshotFrameGuard } from "./pw-snapshot-page.js";
 import { awaitActionWithAbort } from "./pw-tools-core.interactions.navigation.js";
+import { toAIFriendlyError } from "./pw-tools-core.shared.js";
 
 export async function getPageTextViaPlaywright(
   opts: CurrentDocumentPolicy & {
@@ -60,20 +62,36 @@ export async function getPageTextViaPlaywright(
                 }
               }
             }
-            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
-            const text = await locator.innerText({
-              timeout: Math.max(1, deadline - performance.now()),
-              signal,
-            });
-            assertCurrent();
-            return text;
+            try {
+              // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
+              const text = await locator.innerText({
+                timeout: Math.max(1, deadline - performance.now()),
+                signal,
+              });
+              assertCurrent();
+              return text;
+            } catch (err) {
+              if (opts.signal?.aborted || err instanceof BrowserError) {
+                throw err;
+              }
+              // The local deadline aborts the signal, which can reject innerText with AbortError
+              // before withTimeout's own rejection wins the microtask race.
+              if (signal.aborted) {
+                throw new BrowserActionError(
+                  `Page text extraction timed out after ${timeout}ms`,
+                  500,
+                  { cause: err },
+                );
+              }
+              throw toAIFriendlyError(err, opts.selector ?? "body");
+            }
           },
         }),
     );
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = new Error(`Page text extraction timed out after ${timeout}ms`);
+      const error = new BrowserActionError(`Page text extraction timed out after ${timeout}ms`);
       controller.abort(error);
       return error;
     },
