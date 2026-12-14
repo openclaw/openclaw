@@ -30,7 +30,7 @@ import { resolvePollMaxSelections } from "../../polls.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
-import { assertOutboundHandoffCurrent, rejectUnsupportedTextPost } from "./deliver-handoff.js";
+import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import {
   createChannelActionContext,
   type MessageActionInput,
@@ -192,9 +192,6 @@ export async function executeGatewayAction(
   }
   if (executionMode !== "gateway" && !supportsCanonicalGatewayDelivery) {
     return null;
-  }
-  if (ctx.input.beforeTextSend) {
-    rejectUnsupportedTextPost();
   }
   const conversationReadOrigin = normalizeConversationReadInvocationOrigin(
     ctx.input.conversationReadOrigin,

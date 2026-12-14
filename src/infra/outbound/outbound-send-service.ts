@@ -32,6 +32,7 @@ import type { NormalizedOutboundPayload } from "./deliver.js";
 import {
   createChannelActionContext,
   messageActionRequesterMediaContext,
+  requiresCoreMessageSend,
   type ResolvedActionContext,
 } from "./message-action-contracts.js";
 import { collectActionMediaSourceHints } from "./message-action-params.js";
@@ -167,9 +168,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     params.bestEffort === false || params.ctx.input.requireQueuePersistence
       ? "required"
       : "best_effort";
-  const requiresCoreDelivery =
-    params.ctx.input.forceCoreDelivery === true ||
-    params.ctx.input.requireQueuePersistence === true;
+  const requiresCoreDelivery = requiresCoreMessageSend(params.ctx.input);
   const channelPlugin = params.ctx.channelPlugin;
   const prepareSendPayload =
     !requiresCoreDelivery && channelPlugin.outbound

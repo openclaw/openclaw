@@ -104,7 +104,7 @@ describe("runMessageAction core send routing", () => {
   );
 
   it.each(["local", "gateway"] as const)(
-    "rejects %s plugin routes before a run post",
+    "refuses an unplannable run before invoking a %s custom send",
     async (mode) => {
       const handleAction = vi.fn();
       const sendText = vi.fn();
@@ -138,6 +138,78 @@ describe("runMessageAction core send routing", () => {
       expect(sendText).not.toHaveBeenCalled();
     },
   );
+
+  it.each([true, false])(
+    "routes opted-in posts through core text, not a custom send (dispatch callback: %s)",
+    async (dispatch) => {
+      const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
+      const handleAction = vi.fn(async (ctx: { onPlatformSendDispatch?: () => Promise<void> }) => {
+        if (dispatch) {
+          await ctx.onPlatformSendDispatch?.();
+        }
+        return {
+          content: [{ type: "text" as const, text: "sent" }],
+          details: { ok: true, messageId: "custom" },
+        };
+      });
+      registerTestChatPlugin(
+        { deliveryMode: "direct", chunker: (text) => [text], sendText },
+        {
+          actions: {
+            describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
+            supportsAction: ({ action }) => action === "send",
+            handleAction,
+          },
+        },
+      );
+      const params = { message: "agenda", accountId: "default" };
+      await expect(runMessageAction({ params: { ...params } })).resolves.toMatchObject({
+        handledBy: "plugin",
+      });
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(sendText).not.toHaveBeenCalled();
+      const beforeTextSend = { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() };
+      await expect(runMessageAction({ params, beforeTextSend })).resolves.toMatchObject({
+        handledBy: "core",
+        deliveredText: "agenda",
+      });
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(sendText).toHaveBeenCalledOnce();
+      expect(sendText.mock.calls[0]?.[0]).toMatchObject({
+        text: "agenda",
+        requireExactTarget: true,
+      });
+    },
+  );
+
+  it("uses the direct adapter rather than forwarding a run to a custom Gateway action", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
+    const handleAction = vi.fn();
+    const request = vi.fn();
+    const prepareSendPayload = vi.fn();
+    registerTestChatPlugin(
+      { deliveryMode: "direct", chunker: (text) => [text], sendText },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }),
+          resolveExecutionMode: () => "gateway",
+          prepareSendPayload,
+          handleAction,
+        },
+      },
+    );
+    await expect(
+      runMessageAction({
+        params: { message: "agenda", accountId: "default" },
+        gateway: { request, clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+        beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
+      }),
+    ).resolves.toMatchObject({ handledBy: "core", deliveredText: "agenda" });
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(prepareSendPayload).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
+  });
 
   it("lets the send owner prepare direct text but rejects a split run before posting", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));

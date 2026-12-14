@@ -25,7 +25,6 @@ import type { MessageActionAuthorization } from "../../gateway/message-action-tu
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { GatewayClientMode, GatewayClientName } from "../../utils/message-channel.js";
 import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
-import { rejectUnsupportedTextPost } from "./deliver-handoff.js";
 import type { ConversationDeliveryTarget } from "./delivery-completion.js";
 import type { MessageBroadcastAccountPlan } from "./message-account-selection.js";
 import type { MessageActionDeniedError } from "./message-action-denial.js";
@@ -274,6 +273,14 @@ export function resolveMessageActionMessageId(payload: unknown): string | undefi
   );
 }
 
+export function requiresCoreMessageSend(input: MessageActionInput): boolean {
+  return (
+    input.beforeTextSend !== undefined ||
+    input.forceCoreDelivery === true ||
+    input.requireQueuePersistence === true
+  );
+}
+
 export type ResolvedActionContext = {
   cfg: OpenClawConfig;
   params: Record<string, unknown>;
@@ -323,9 +330,7 @@ export function createChannelActionContext(params: {
     toolContext: params.ctx.input.toolContext,
     dryRun: params.ctx.dryRun,
     deliveryRetryOwner: params.ctx.input.actionOrigin === "message-tool" ? "caller" : undefined,
-    onPlatformSendDispatch: params.ctx.input.beforeTextSend
-      ? rejectUnsupportedTextPost
-      : params.ctx.input.onPlatformSendDispatch,
+    onPlatformSendDispatch: params.ctx.input.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
     ...(params.action === "send" ? { skipQueue: params.ctx.input.skipQueue } : {}),
   };

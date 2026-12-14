@@ -79,7 +79,8 @@ Send-capable plugins declare what they can render through message capabilities:
 A plugin can also return `singleLiteralText: true` from `describeMessageTool`
 for an account that posts the core planner's single plain-text unit verbatim,
 without splitting or rewriting it inside the transport. For these posts the
-text adapter receives `requireExactTarget: true`. Do not follow redirects or
+host uses the core text adapter directly with `requireExactTarget: true`, not a
+custom `send` action or its payload preparation. Do not follow redirects or
 forward the request to another recipient. If the service explicitly confirms
 creation at that exact destination but issues no message ID, the adapter can
 return an empty message ID, no platform IDs, and `target.acknowledgedWithoutId: true`

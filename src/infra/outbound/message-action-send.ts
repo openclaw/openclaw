@@ -49,6 +49,7 @@ import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
+  requiresCoreMessageSend,
   type MessageActionInput,
   type MessageActionResult,
   type ResolvedActionContext,
@@ -570,8 +571,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
     });
 
-  const requiresCoreDelivery =
-    input.forceCoreDelivery === true || input.requireQueuePersistence === true;
+  const requiresCoreDelivery = requiresCoreMessageSend(input);
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&
