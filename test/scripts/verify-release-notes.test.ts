@@ -929,114 +929,61 @@ process.exitCode = errors.length ? 1 : 0;
     expect(record).not.toContain("155121");
   });
 
-  it.each([
-    "carrier",
-    "merge",
-    "live issue",
-    "unstructured miss",
-    "inactive",
-    "wrong reporter",
-    "reopened",
-    "wrong merge",
-    "unlinked PR",
-  ])("uses pinned GitHub evidence for #217632: %s", (mode) => {
-    const repository = "https://api.github.com/repos/openclaw/openclaw";
-    const merge = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
-    const carrier = "70749eaee8f4cb9c6b7de83952fa63a72ceeac9f";
-    const hash = mode === "merge" ? merge : carrier;
-    const mergedAt = "2026-12-10T19:56:05Z";
-    const closure = {
-      id: 38935547974,
-      event: "closed",
-      created_at: "2026-12-10T19:56:07Z",
-      actor: { login: "merger" },
-    };
-    const event = {
-      ...closure,
-      issue: {
-        number: 217632,
-        repository_url: repository,
-        state: "closed",
-        title: "Report",
-        user: { login: mode === "wrong reporter" ? "another-reporter" : "RizulChauhan" },
-      },
-    };
-    const timeline = [
-      [closure],
-      [
-        {
-          ...closure,
-          event: "referenced",
-          commit_id: mode === "wrong merge" ? carrier : merge,
-          commit_url: repository + "/commits/" + merge,
-        },
-        {
-          event: "cross-referenced",
-          source: {
-            issue: {
-              number: mode === "unlinked PR" ? 217675 : 217674,
-              repository_url: repository,
-              pull_request: { merged_at: mergedAt },
-            },
-          },
-        },
-        ...(mode === "reopened" ? [{ event: "reopened" }] : []),
-      ],
-    ];
-    const requests: string[][] = [];
-    const nodes = new Map<number, object>([
-      [
-        217674,
-        { __typename: "PullRequest", number: 217674, mergedAt, mergeCommit: { oid: merge } },
-      ],
-    ]);
-    if (mode === "live issue") {
-      nodes.set(217632, { __typename: "Issue", number: 217632 });
-    }
-    const recover = () =>
-      recoverIssue217632(
-        { nodes, notFound: new Set(mode === "unstructured miss" ? [] : [217632]) },
-        {
-          target: hash,
-          targetTimestamp: Date.parse(
-            mode === "merge" ? "2026-12-10T19:56:04Z" : "2026-12-12T02:50:11Z",
-          ),
-          activeCommits: [
-            { hash: mode === "inactive" ? "unproven" : hash, pullRequests: [217674] },
-          ],
-        },
-        (args: string[]) => {
-          requests.push(args);
-          return args[0]?.includes("/events/") ? event : timeline;
-        },
-      );
-    if (["live issue", "unstructured miss", "inactive"].includes(mode)) {
-      expect(recover()).toBeUndefined();
-      expect(requests).toEqual([]);
-    } else if (mode === "carrier" || mode === "merge") {
-      expect(recover()).toMatchObject({
-        recordedThanks: ["RizulChauhan"],
-        historicalProvenance: {
-          number: 217632,
-          pullRequest: 217674,
-          mergeCommit: merge,
-          coveredCommit: hash,
-        },
-      });
-      expect(requests).toEqual([
-        ["repos/openclaw/openclaw/issues/events/38935547974", "--hostname", "github.com"],
+  it.each(["carrier", "merge", "live", "unstructured", "other issue", "inactive", "conflict"])(
+    "bounds the audited #217632 record: %s",
+    (mode) => {
+      const merge = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
+      const carrier = "70749eaee8f4cb9c6b7de83952fa63a72ceeac9f";
+      const hash = mode === "merge" ? merge : carrier;
+      const nodes = new Map<number, object>([
         [
-          "repos/openclaw/openclaw/issues/217632/timeline",
-          "--hostname",
-          "github.com",
-          "--paginate",
-          "--slurp",
+          217674,
+          {
+            __typename: "PullRequest",
+            number: 217674,
+            mergedAt: "2026-12-10T19:56:05Z",
+            mergeCommit: { oid: mode === "conflict" ? carrier : merge },
+          },
         ],
       ]);
-    } else {
-      expect(recover).toThrow("do not verify reporter credit for #217632");
-    }
-  });
+      if (mode === "live") {
+        nodes.set(217632, { __typename: "Issue", number: 217632 });
+      }
+      const recover = () =>
+        recoverIssue217632(
+          {
+            nodes,
+            notFound: new Set(
+              mode === "unstructured" ? [] : [mode === "other issue" ? 217631 : 217632],
+            ),
+          },
+          {
+            target: hash,
+            targetTimestamp: Date.parse(
+              mode === "merge" ? "2026-12-10T19:56:04Z" : "2026-12-12T02:50:11Z",
+            ),
+            activeCommits: [
+              { hash: mode === "inactive" ? "unproven" : hash, pullRequests: [217674] },
+            ],
+          },
+        );
+      if (mode === "carrier" || mode === "merge") {
+        expect(recover()).toMatchObject({
+          recordedThanks: ["RizulChauhan"],
+          historicalProvenance: {
+            number: 217632,
+            pullRequest: 217674,
+            mergeCommit: merge,
+            coveredCommit: hash,
+          },
+        });
+      } else if (mode === "conflict") {
+        expect(recover).toThrow("could not verify the in-range closing PR #217674");
+      } else {
+        expect(recover()).toBeUndefined();
+      }
+    },
+  );
 
   it.each([
     "source",

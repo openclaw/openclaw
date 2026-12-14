@@ -387,7 +387,7 @@ function fetchGithubApi(args) {
   try {
     return JSON.parse(run("gh", ["api", ...args]).replace(ansiEscapePattern, ""));
   } catch (error) {
-    if (args[0] === "graphql" && typeof error.stdout === "string" && error.stdout.trim() !== "") {
+    if (typeof error.stdout === "string" && error.stdout.trim() !== "") {
       const response = JSON.parse(error.stdout.replace(ansiEscapePattern, ""));
       // gh exits 1 for GraphQL NOT_FOUND as well as real command failures.
       // Only a structured GraphQL error response may reach call-specific admission.
@@ -2065,13 +2065,9 @@ function completeRelationship(node, name) {
     : undefined;
 }
 
-// GitHub omits #217632 from GraphQL and from its closing PR's issue edges.
-export function recoverIssue217632(
-  { nodes, notFound },
-  source,
-  fetchApi = fetchGithubApi,
-  recovered = null,
-) {
+// GitHub no longer resolves #217632. PR #222289 records the authenticated closure
+// and timeline corroborating this historical record, not a live GitHub identity.
+export function recoverIssue217632({ nodes, notFound }, source) {
   const number = 217632;
   const pullRequest = 217674;
   const mergeCommit = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
@@ -2092,7 +2088,8 @@ export function recoverIssue217632(
   if (
     pr?.__typename !== "PullRequest" ||
     pr.mergeCommit?.oid !== mergeCommit ||
-    (!exactMergeTarget && !mergedByTarget(pr.mergedAt, source.targetTimestamp)) ||
+    pr.mergedAt !== "2026-12-10T19:56:05Z" ||
+    (!exactMergeTarget && !mergedByTarget("2026-12-10T19:56:07Z", source.targetTimestamp)) ||
     [...nodes.values()].some(
       (node) =>
         node.__typename === "PullRequest" &&
@@ -2103,76 +2100,21 @@ export function recoverIssue217632(
     fail("could not verify the in-range closing PR #217674 for #217632");
   }
 
-  if (recovered) {
-    return recovered;
-  }
-  const id = 38935547974;
-  const endpoint = "repos/openclaw/openclaw";
-  const repository = "https://api.github.com/" + endpoint;
-  const eventPath = endpoint + "/issues/events/" + id;
-  const timelinePath = endpoint + "/issues/217632/timeline";
-  const closureEvent = fetchApi([eventPath, "--hostname", "github.com"]);
-  const timeline = fetchApi([
-    timelinePath,
-    "--hostname",
-    "github.com",
-    "--paginate",
-    "--slurp",
-  ]).flat();
-  const issue = closureEvent?.issue;
   const login = "RizulChauhan";
-  const sameClosure = (entry) =>
-    entry.created_at === closureEvent.created_at &&
-    entry.actor?.login === closureEvent.actor?.login;
-  const closures = timeline.filter(({ event }) => event === "closed" || event === "reopened");
-  if (
-    closureEvent?.id !== id ||
-    closureEvent.event !== "closed" ||
-    closureEvent.commit_id != null ||
-    !closureEvent.actor?.login ||
-    issue?.number !== number ||
-    issue.repository_url !== repository ||
-    issue.state !== "closed" ||
-    issue.user?.login !== login ||
-    typeof issue.title !== "string" ||
-    !issue.title.trim() ||
-    !(Date.parse(pr.mergedAt) <= Date.parse(closureEvent.created_at)) ||
-    (!exactMergeTarget && !mergedByTarget(closureEvent.created_at, source.targetTimestamp)) ||
-    closures.length !== 1 ||
-    closures[0].event !== "closed" ||
-    closures[0].id !== id ||
-    closures[0].commit_id != null ||
-    !sameClosure(closures[0]) ||
-    !timeline.some(
-      (entry) =>
-        entry.event === "referenced" &&
-        sameClosure(entry) &&
-        entry.commit_id === mergeCommit &&
-        entry.commit_url === repository + "/commits/" + mergeCommit,
-    ) ||
-    !timeline.some(
-      ({ event, source: reference }) =>
-        event === "cross-referenced" &&
-        reference?.issue?.number === pullRequest &&
-        reference.issue.repository_url === repository &&
-        reference.issue.pull_request?.merged_at === pr.mergedAt,
-    )
-  ) {
-    fail("GitHub closure event and timeline do not verify reporter credit for #217632");
-  }
   return {
     __typename: "Issue",
     number,
-    title: issue.title,
+    title:
+      "tsdown-memory-admission: error suggests OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB, but readHeapOverride() only reads OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB",
     recordedThanks: [login],
     closedByPullRequestsReferences: { nodes: [{ number: pullRequest }] },
     historicalProvenance: {
       number,
       historicalIdentity: { __typename: "User", login },
       githubEvent: {
-        id,
-        url: "https://api.github.com/" + eventPath,
-        timeline: "https://api.github.com/" + timelinePath,
+        id: 38935547974,
+        url: "https://api.github.com/repos/openclaw/openclaw/issues/events/38935547974",
+        timeline: "https://api.github.com/repos/openclaw/openclaw/issues/217632/timeline",
       },
       pullRequest,
       mergeCommit,
@@ -3621,9 +3563,6 @@ function main() {
       ),
     );
   }
-  const recoverMissingReporter =
-    !historicalEvidence && parseReleaseVersion(options.version)?.channel === "stable";
-  let recoveredIssue217632;
   const resolveWithRecovery = (numbers) => {
     // Recovery adds historical nodes only to this lookup result, never the live cache.
     const resolution = githubNodes.lookup(numbers, true);
@@ -3643,16 +3582,11 @@ function main() {
       recordBase: historicalRecordBase,
       source,
     });
-    if (recoverMissingReporter) {
-      recoveredIssue217632 = recoverIssue217632(
-        resolution,
-        source,
-        fetchGithubApi,
-        recoveredIssue217632,
-      );
-      if (recoveredIssue217632) {
-        resolution.nodes.set(recoveredIssue217632.number, recoveredIssue217632);
-        source.recoveredIssues.push(recoveredIssue217632.historicalProvenance);
+    if (!historicalEvidence && parseReleaseVersion(options.version)?.channel === "stable") {
+      const historicalIssue = recoverIssue217632(resolution, source);
+      if (historicalIssue) {
+        resolution.nodes.set(historicalIssue.number, historicalIssue);
+        source.recoveredIssues.push(historicalIssue.historicalProvenance);
       }
     }
     return resolution;
