@@ -82,6 +82,13 @@ do not yield expecting one.
   above. `agentId` defaults to the requesting agent; model selection follows a
   visible `sessions_spawn`. `group` selects a sidebar category, not execution parentage. The tool
   does not accept creator identity, role, key, parent, fork, spawn, or adoption fields.
+- Select a registered project with `projectId` instead of `cwd`. Use
+  `worktree: true` for a [managed checkout](/concepts/managed-worktrees), with optional
+  `worktreeName` and `worktreeBaseRef` (both require `worktree: true`).
+  Existing project access and workspace permissions still apply. Idle creation
+  waits for preparation; with a `message`, creation can return an admitted run
+  before preparation finishes. Work waits for the prepared checkout, and setup
+  failures remain inspectable in that session.
 - The result identifies the new `sessionKey` and `sessionId`. `runStarted` reports
   whether the first turn started; `runId` is present when available. If creation
   succeeds but startup fails, `runError` reports the failure and the session remains

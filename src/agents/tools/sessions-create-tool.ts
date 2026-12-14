@@ -24,10 +24,22 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
-      for (const key of ["label", "agentId", "cwd", "group", "model"]) {
+      for (const key of [
+        "label",
+        "agentId",
+        "cwd",
+        "group",
+        "model",
+        "projectId",
+        "worktreeName",
+        "worktreeBaseRef",
+      ]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
         }
+      }
+      if (params.worktree !== undefined && typeof params.worktree !== "boolean") {
+        throw new ToolInputError("worktree must be a boolean");
       }
       const { message: _message, ...destination } = params;
       const caller = getGatewayToolCallerIdentity();
