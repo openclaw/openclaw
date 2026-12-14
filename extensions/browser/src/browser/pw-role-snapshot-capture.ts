@@ -99,8 +99,8 @@ export async function snapshotRoleViaPlaywright(opts: {
         const sensitive = new SensitiveSnapshotValues();
         const raw = await page.ariaSnapshot({ mode: "ai", timeout: ariaSnapshotTimeout });
         assertCurrent();
-        // A password can lack a ref or appear only as a button name after reveal.
-        // Observe these inputs independently of how Playwright serialized them.
+        // AI mode can omit refs for accessible zero-size fields or merge
+        // their value into a name. A name alone cannot identify a secret.
         const marker = SNAPSHOT_FIELD_POLICY.passwordMarker;
         const scopes = [
           page,
@@ -109,25 +109,49 @@ export async function snapshotRoleViaPlaywright(opts: {
         await Promise.all(
           scopes.map(async (frame) => {
             const values = await frame
-              .locator(`input[type="password" i]:visible, input[${marker}]:visible`)
-              .evaluateAll((inputs, attribute) => {
+              .locator(
+                `input[type="password" i], input[${marker}], input[autocomplete], textarea[autocomplete]`,
+              )
+              .evaluateAll((inputs, policy) => {
                 const found: (string | null)[] = [];
+                const autocomplete = new RegExp(policy.autocompletePattern, "i");
                 for (const input of inputs) {
                   try {
-                    if (!Element.prototype.hasAttribute.call(input, attribute)) {
-                      Element.prototype.setAttribute.call(input, attribute, "");
+                    if (
+                      !Element.prototype.checkVisibility.call(input, { visibilityProperty: true })
+                    ) {
+                      continue;
                     }
-                    const value = Reflect.get(HTMLInputElement.prototype, "value", input);
+                    const marked = Element.prototype.hasAttribute.call(
+                      input,
+                      policy.passwordMarker,
+                    );
+                    const type = Element.prototype.getAttribute.call(input, "type");
+                    if (!marked && type?.toLowerCase() === "password") {
+                      Element.prototype.setAttribute.call(input, policy.passwordMarker, "");
+                    } else if (
+                      !marked &&
+                      !autocomplete.test(
+                        Element.prototype.getAttribute.call(input, "autocomplete") ?? "",
+                      )
+                    ) {
+                      continue;
+                    }
+                    const prototype =
+                      input instanceof HTMLTextAreaElement
+                        ? HTMLTextAreaElement.prototype
+                        : HTMLInputElement.prototype;
+                    const value = Reflect.get(prototype, "value", input);
                     found.push(typeof value === "string" ? value : null);
                   } catch {
-                    // An unreadable password must not prevent inspection of its siblings.
+                    // An unreadable field must not prevent inspection of its siblings.
                     found.push(null);
                   }
                 }
                 return found;
-              }, marker);
+              }, SNAPSHOT_FIELD_POLICY);
             for (const value of values) {
-              sensitive.addPassword(value);
+              sensitive.addObservedValue(value);
             }
           }),
         );

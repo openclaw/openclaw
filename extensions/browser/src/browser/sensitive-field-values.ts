@@ -85,37 +85,42 @@ export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotField.
 
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
-  private missingPassword = false;
+  private missingValue = false;
 
   addField(node: SnapshotValueNode, field: FieldDescriptor | null) {
     const rendered = node.value;
     const live = field?.value;
-    if (node.role?.toLowerCase() === "button" && !rendered && live === undefined) {
-      // An unresolved native button can carry a password solely in its caption.
+    if (
+      !rendered &&
+      live === undefined &&
+      node.name &&
+      !VALUE_FIELD_ROLES.has(node.role?.toLowerCase() ?? "")
+    ) {
+      // An unresolved native control can carry a password solely in its caption.
       if (!field) {
         this.add(node.name);
       } else if (field.type === "password") {
-        this.missingPassword = true;
+        this.missingValue = true;
       }
     }
     // Chromium's bullets cannot identify plaintext copies in other labels.
     if (!live && /^[•●]+$/u.test(String(rendered))) {
-      this.missingPassword = true;
+      this.missingValue = true;
     }
     this.add(live);
     this.add(rendered);
   }
 
-  addPassword(value: string | null) {
+  addObservedValue(value: string | null) {
     if (value === null) {
-      this.missingPassword = true;
+      this.missingValue = true;
     } else {
       this.add(value);
     }
   }
 
   get needsRedaction() {
-    return this.missingPassword || this.values.size > 0;
+    return this.missingValue || this.values.size > 0;
   }
 
   add(value: SnapshotValueNode["value"]) {
@@ -149,7 +154,7 @@ export class SensitiveSnapshotValues {
     if (!text || !this.needsRedaction) {
       return text;
     }
-    if (this.missingPassword) {
+    if (this.missingValue) {
       return REDACTED_FIELD_VALUE;
     }
     const normalized = normalizeSnapshotText(text);
@@ -206,7 +211,12 @@ export function findSnapshotFields<
   const fields: T[] = [];
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    if (isFieldCandidate(node.role?.trim().toLowerCase() ?? "", node.value)) {
+    // MCP omits AX name sources. A named element can be a marked input
+    // even if the page overrides its native role. Text nodes cannot be inputs.
+    const role = node.role?.trim().toLowerCase() ?? "";
+    const caption =
+      node.name && role !== "statictext" && role !== "inlinetextbox" && role !== "rootwebarea";
+    if (caption || isFieldCandidate(role, node.value)) {
       fields.push(node);
     }
     for (const child of node.children?.toReversed() ?? []) {
@@ -336,7 +346,8 @@ export async function collectSensitiveAXFields(
       .filter((node) => {
         const role = axValue(node.role).toLowerCase();
         return node.backendDOMNodeId
-          ? isFieldCandidate(role, axValue(node.value))
+          ? isFieldCandidate(role, axValue(node.value)) ||
+              node.name?.sources?.some((source) => source.attribute === "value")
           : VALUE_FIELD_ROLES.has(role);
       })
       .map(async (node) => {
@@ -345,6 +356,10 @@ export async function collectSensitiveAXFields(
           : null;
         if (!field || isSensitiveFieldDescriptor(field)) {
           const value = axValue(node.value);
+          // A button caption can originate from the input value even when
+          // its role or accessible name was overridden.
+          const caption = node.name?.sources?.find((source) => source.attribute === "value");
+          sensitive.add(axValue(caption?.value));
           sensitive.addField({ role: axValue(node.role), name: axValue(node.name), value }, field);
           if (!value && !field?.value) {
             return;

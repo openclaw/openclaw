@@ -260,9 +260,14 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           input.removeAttribute("role");
           input.setAttribute("type", "button");
         });
-        const caption = await capture();
-        expect(JSON.stringify(caption)).not.toContain("SECRET-PIN");
-        expect(JSON.stringify(caption)).toContain("visible@example.test");
+        for (const role of ["button", "link"]) {
+          await page
+            .locator("input[type=button]")
+            .evaluate((input, nextRole) => input.setAttribute("role", nextRole), role);
+          const caption = await capture();
+          expect(JSON.stringify(caption)).not.toContain("SECRET-PIN");
+          expect(JSON.stringify(caption)).toContain("visible@example.test");
+        }
 
         await page.setContent(
           `<input id="bad" value="stale">

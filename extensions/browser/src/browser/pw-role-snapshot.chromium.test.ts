@@ -502,12 +502,17 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             input.removeAttribute("aria-label");
             Element.prototype.setAttribute.call(input, "type", "button");
           });
-          for (const result of [
-            await capture(),
-            await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} }),
-          ]) {
-            expect(JSON.stringify(result)).not.toContain("SECRET-PIN");
-            expect(JSON.stringify(result)).toContain("visible@example.test");
+          for (const role of ["button", "link"]) {
+            await page.locator("input[type=button]").evaluate((input, nextRole) => {
+              Element.prototype.setAttribute.call(input, "role", nextRole);
+            }, role);
+            for (const result of [
+              await capture(),
+              await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} }),
+            ]) {
+              expect(JSON.stringify(result)).not.toContain("SECRET-PIN");
+              expect(JSON.stringify(result)).toContain("visible@example.test");
+            }
           }
         }
       });
@@ -555,6 +560,33 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           await session.detach();
         }
       });
+    }, 30_000);
+
+    it("distinguishes ordinary labels from merged values without actionable refs", async () => {
+      await withSnapshotPage(
+        `<input aria-label="Email" style="pointer-events:none"><button>Email us</button>
+         <input autocomplete="one-time-code" aria-label="654321" value="654321" style="pointer-events:none">
+         <button>Copy 654321</button>
+         <input type=password style="width:0;height:0;padding:0;border:0">`,
+        async ({ page, target }) => {
+          const capture = () =>
+            snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, refsMode: "aria" });
+          const initial = await capture();
+          expect(initial.snapshot).toContain('- textbox "Email"\n');
+          expect(initial.snapshot).toContain('button "Email us"');
+          expect(JSON.stringify(initial)).not.toContain("654321");
+          await page.locator("input[type=password]").evaluate((input) => {
+            if (input instanceof HTMLInputElement) {
+              input.removeAttribute("style");
+              input.value = "SECRET-PIN";
+              input.type = "text";
+            }
+          });
+          const revealed = await capture();
+          expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
+          expect(revealed.snapshot).toContain('button "Email us"');
+        },
+      );
     }, 30_000);
 
     it("only compares passwords from frames rendered in the AI snapshot", async () => {

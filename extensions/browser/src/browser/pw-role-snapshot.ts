@@ -388,7 +388,7 @@ export async function redactAiSnapshotFieldValues(
         return;
       }
       sensitive.add(field?.value);
-      if (field?.value === undefined && !values.length) {
+      if (field && field.value === undefined && !values.length) {
         sensitive.add(decodeSnapshotName(nameToken));
       }
       for (const { index, head } of values) {
