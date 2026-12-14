@@ -343,6 +343,11 @@ export type SessionSideForkParams = Omit<
   tools: readonly string[];
   /** Tools the fork may run when the requester's tool policy allows them. */
   optionalTools?: readonly string[];
+  /**
+   * `latest-turn` forks on the model that served the session's latest turn (plugin forks). By
+   * default the fork runs on `provider`/`model`, the caller's current selection.
+   */
+  forkModel?: "latest-turn";
   requester?: SessionForkRequester;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;

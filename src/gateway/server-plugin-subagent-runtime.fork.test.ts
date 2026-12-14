@@ -141,6 +141,7 @@ describe("plugin session forks", () => {
           owner: `plugin:${PLUGIN_ID}`,
           prompt: "Review the current work",
           tools: [],
+          forkModel: "latest-turn",
           isNewSession: false,
         });
         expect(params.opts).not.toHaveProperty("onBlockReply");

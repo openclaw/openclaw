@@ -329,6 +329,7 @@ export function createGatewaySubagentRuntime(
                     owner: `plugin:${pluginId}`,
                     prompt: params.message,
                     tools: [],
+                    forkModel: "latest-turn",
                     cfg,
                     agentId,
                     agentDir: resolveAgentDir(cfg, agentId),
