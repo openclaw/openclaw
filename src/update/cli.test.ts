@@ -856,6 +856,7 @@ it.each(["rpc-fallback", "refused", "identity-refused", "failed", "rolled-back"]
       );
       expect(createRun).not.toHaveBeenCalled();
       expect(prepared).toEqual([]);
+      expect(sent).toHaveLength(1);
     } else if (outcome === "rpc-fallback" || outcome === "refused") {
       await expect(update).rejects.toThrow(
         outcome === "rpc-fallback" ? "lookup failed" : "refused for the test",
