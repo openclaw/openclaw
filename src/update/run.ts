@@ -24,6 +24,7 @@ import {
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
+import type { UpdateFailureFact } from "../infra/update-failure-facts.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
@@ -64,6 +65,7 @@ import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
+  findLiveSiblingManagedGatewayForSlot,
   ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
@@ -149,6 +151,7 @@ export async function prepareUpdate(params: {
     reason: string,
     message: string,
     output?: string,
+    failureFacts?: readonly UpdateFailureFact[],
   ): Promise<UpdateRunOutcome> => {
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
@@ -160,7 +163,17 @@ export async function prepareUpdate(params: {
           : "failed",
       reason,
       nextAction: message,
-      ...(detail ? { diagnostics: { failure: { step: "outcome", detail } } } : {}),
+      ...(detail || failureFacts?.length
+        ? {
+            diagnostics: {
+              failure: {
+                step: "outcome",
+                ...(detail ? { detail } : {}),
+                ...(failureFacts?.length ? { failureFacts: [...failureFacts] } : {}),
+              },
+            },
+          }
+        : {}),
     });
     return { status: "failed", reason, message, record };
   };
@@ -342,6 +355,31 @@ export async function prepareUpdate(params: {
             "This package-to-Git switch does not match the serving installation. Run the update from the selected installation without a package tag or Git SHA.",
           );
         }
+      }
+      const checkSharedSlotSibling = async (): Promise<UpdateRunOutcome | undefined> => {
+        if (!serving.selection) {
+          return undefined;
+        }
+        const conflict = await findLiveSiblingManagedGatewayForSlot({
+          slot: serving.selection.slot,
+          resolvedRoot: serving.root,
+          prefix,
+          env,
+          timeoutMs: Math.min(10_000, remainingMs()),
+        });
+        if (!conflict) {
+          return undefined;
+        }
+        return await fail(
+          "runtime-artifact-publication",
+          `${conflict.message} ${conflict.nextAction}`,
+          undefined,
+          conflict.failureFacts,
+        );
+      };
+      const siblingConflictBeforeStage = await checkSharedSlotSibling();
+      if (siblingConflictBeforeStage) {
+        return siblingConflictBeforeStage;
       }
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
@@ -646,6 +684,10 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving);
+      const siblingConflictBeforeTrial = await checkSharedSlotSibling();
+      if (siblingConflictBeforeTrial) {
+        return siblingConflictBeforeTrial;
+      }
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(

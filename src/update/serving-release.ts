@@ -1,6 +1,21 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { normalizeWindowsTaskIdentity } from "../daemon/constants.js";
+import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
+import {
+  describeManagedGatewayBinding,
+  discoverManagedGatewayBindings,
+  readManagedGatewayBindingState,
+  type ManagedGatewayBinding,
+} from "../daemon/managed-gateway-bindings.js";
+import { resolveStartupEntryPaths, resolveTaskName } from "../daemon/schtasks-layout.js";
+import {
+  gatewayServiceCommandOverlapsPhysicalInstallation,
+  summarizeGatewayServiceLayout,
+} from "../daemon/service-layout.js";
+import { isGatewayServiceStateLive } from "../daemon/service-runtime.js";
+import { resolveSystemdServiceName } from "../daemon/systemd-service-files.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -8,7 +23,10 @@ import {
   capturePackageReleaseSlot,
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
+import { isPathInside } from "../infra/path-guards.js";
+import type { UpdateFailureFact } from "../infra/update-failure-facts.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -133,4 +151,152 @@ export async function verifyServingRelease(release: ServingRelease): Promise<voi
       "The selected release changed during preparation. Its selection was left unchanged.",
     );
   }
+}
+
+export type LiveSiblingManagedGatewayConflict = {
+  description: string;
+  message: string;
+  nextAction: string;
+  failureFacts: readonly UpdateFailureFact[];
+};
+
+function normalizeComparisonPath(value: string): string {
+  if (process.platform === "win32") {
+    const resolved = /^[a-zA-Z]:[/\\]/.test(value)
+      ? path.win32.resolve(value)
+      : path.resolve(value);
+    return resolved.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  }
+  return path.resolve(value);
+}
+
+function pathMatchesRoot(root: string, candidate: string): boolean {
+  if (process.platform === "win32") {
+    const base = normalizeComparisonPath(root);
+    const target = normalizeComparisonPath(candidate);
+    return target === base || target.startsWith(`${base}/`);
+  }
+  return isPathInside(path.resolve(root), path.resolve(candidate));
+}
+
+function sameComparisonPath(left: string, right: string): boolean {
+  return normalizeComparisonPath(left) === normalizeComparisonPath(right);
+}
+
+function isSelectedManagedGatewayBinding(
+  binding: ManagedGatewayBinding,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (process.platform === "win32") {
+    if (binding.windowsStartupEntry) {
+      let selectedEntries: string[];
+      try {
+        selectedEntries = resolveStartupEntryPaths(env);
+      } catch {
+        return false;
+      }
+      const actual = path.win32.normalize(binding.windowsStartupEntry).toLowerCase();
+      return selectedEntries.some((entry) => path.win32.normalize(entry).toLowerCase() === actual);
+    }
+    return (
+      normalizeWindowsTaskIdentity(resolveTaskName(binding.env)) ===
+      normalizeWindowsTaskIdentity(resolveTaskName(env))
+    );
+  }
+  if (process.platform === "darwin") {
+    const actual =
+      binding.env.OPENCLAW_LAUNCHD_LABEL?.trim() || resolveLaunchAgentLabel(binding.env);
+    return actual === resolveLaunchAgentLabel(env);
+  }
+  const actual =
+    binding.systemdReadTarget?.unitName ?? `${resolveSystemdServiceName(binding.env)}.service`;
+  return actual === `${resolveSystemdServiceName(env)}.service`;
+}
+
+async function managedGatewayOverlapsSlot(params: {
+  slot: string;
+  resolvedRoot?: string;
+  launcher: string;
+  launcherReal?: string;
+  command: Parameters<typeof summarizeGatewayServiceLayout>[0];
+}): Promise<boolean> {
+  if (!params.command) {
+    return false;
+  }
+  const layout = await summarizeGatewayServiceLayout(params.command);
+  const candidates = [layout?.entrypoint, layout?.entrypointReal].filter((entry): entry is string =>
+    Boolean(entry),
+  );
+  for (const entry of candidates) {
+    if (
+      pathMatchesRoot(params.slot, entry) ||
+      (params.resolvedRoot && pathMatchesRoot(params.resolvedRoot, entry)) ||
+      sameComparisonPath(params.launcher, entry) ||
+      (params.launcherReal && sameComparisonPath(params.launcherReal, entry))
+    ) {
+      return true;
+    }
+  }
+  const roots = [params.slot, params.resolvedRoot].filter((root): root is string => Boolean(root));
+  for (const root of new Set(roots)) {
+    if ((await gatewayServiceCommandOverlapsPhysicalInstallation(root, params.command)) === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function findLiveSiblingManagedGatewayForSlot(params: {
+  slot: string;
+  resolvedRoot?: string;
+  prefix: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}): Promise<LiveSiblingManagedGatewayConflict | undefined> {
+  const bindings = await discoverManagedGatewayBindings(params.env);
+  if (bindings.length === 0) {
+    return undefined;
+  }
+  const launcher = path.join(params.prefix, "openclaw-launcher.mjs");
+  const launcherReal = await fs.realpath(launcher).catch(() => undefined);
+  for (const binding of bindings) {
+    if (isSelectedManagedGatewayBinding(binding, params.env)) {
+      continue;
+    }
+    const state = await readManagedGatewayBindingState(binding, {
+      timeoutMs: params.timeoutMs,
+    }).catch((error: unknown) => {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      return undefined;
+    });
+    if (!state || !isGatewayServiceStateLive(state)) {
+      continue;
+    }
+    const overlaps = await managedGatewayOverlapsSlot({
+      slot: params.slot,
+      resolvedRoot: params.resolvedRoot,
+      launcher,
+      launcherReal,
+      command: state.command,
+    });
+    if (!overlaps) {
+      continue;
+    }
+    const description = describeManagedGatewayBinding(binding, state);
+    const message = `${description} still uses this installation.`;
+    const nextAction = "Stop that Gateway, retry the update, then start it again.";
+    return {
+      description,
+      message,
+      nextAction,
+      failureFacts: [message, nextAction].map((detail) => ({
+        check: "shared-install-gateway",
+        code: "runtime-artifact-publication",
+        message: detail,
+      })),
+    };
+  }
+  return undefined;
 }

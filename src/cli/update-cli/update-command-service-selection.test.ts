@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "../../commands/test-runtime-config-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
+import * as managedGatewayBindings from "../../daemon/managed-gateway-bindings.js";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import * as service from "../../daemon/service.js";
 import {
@@ -12,13 +13,16 @@ import {
 import * as supervision from "../../infra/gateway-supervision.js";
 import { writePackageRoot } from "../../infra/package-update-steps.test-support.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../../infra/update-control-plane-sentinel.js";
+import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { resolvePrefix, switchLink } from "../../update/store.js";
 import * as shared from "./shared.js";
 import {
   prepareUpdateCommand,
   resolveUpdateCommandAdmissionEnv,
   resolveUpdateCommandAdmissionRoot,
 } from "./update-command-run.js";
+import { previewUpdateCommand } from "./update-command-schema.js";
 import { withServiceHome } from "./update-command-service-home.test-support.js";
 import { maybeStopManagedServiceBeforeMutableUpdate } from "./update-command-service-maintenance.js";
 import { resolveManagedServicePackageUpdatePlan } from "./update-command-service-plan.js";
@@ -218,5 +222,138 @@ it.each(cases)(
       }
       expect(native.stop).not.toHaveBeenCalled();
       await expect(fs.stat(recordedState)).rejects.toMatchObject({ code: "ENOENT" });
+    }),
+);
+
+it.each([
+  { label: "live sibling via slot junction", target: "slot", running: true, blocked: true },
+  { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
+  { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
+] as const)(
+  "dry-run preview reports Windows live sibling sharing prepared-release slot ($label)",
+  ({ target, running, blocked }) =>
+    withServiceHome(async (home) => {
+      mockProcessPlatform("win32");
+      const prefix = resolvePrefix();
+      const servingRoot = path.join(prefix, "releases", "serving", "openclaw");
+      await writePackageRoot(servingRoot, "2026.11.20");
+      await fs.mkdir(path.join(servingRoot, "dist"), { recursive: true });
+      await fs.writeFile(path.join(servingRoot, "dist", "index.js"), "");
+      const slot = path.join(prefix, "openclaw");
+      await switchLink(path.relative(prefix, servingRoot), prefix);
+      const resolvedServing = await fs.realpath(servingRoot);
+
+      const selectedBinding = {
+        scope: "system" as const,
+        env: { USERPROFILE: home, OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway" },
+      };
+      const siblingBinding = {
+        scope: "system" as const,
+        env: {
+          USERPROFILE: home,
+          OPENCLAW_PROFILE: "sibling",
+          OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
+        },
+      };
+      vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
+        selectedBinding,
+        siblingBinding,
+      ]);
+      const siblingEntrypoint =
+        target === "resolved"
+          ? path.join(resolvedServing, "dist", "index.js")
+          : path.join(slot, "dist", "index.js");
+      vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
+        async (binding) => {
+          const isSibling = binding.env.OPENCLAW_PROFILE === "sibling";
+          return {
+            env: binding.env,
+            loaded: true,
+            running: isSibling ? running : true,
+            command: {
+              programArguments: [
+                process.execPath,
+                isSibling ? siblingEntrypoint : path.join(slot, "dist", "index.js"),
+                "gateway",
+                "--port",
+                isSibling ? "18790" : "18789",
+              ],
+              environment: binding.env,
+            },
+            runtime: {
+              status: isSibling ? (running ? "running" : "stopped") : "running",
+            },
+          };
+        },
+      );
+      const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+
+      await previewUpdateCommand({
+        runId: "preview-sibling-test",
+        opts: { dryRun: true, json: true },
+        updateStepTimeoutMs: 10_000,
+        target: {
+          root: slot,
+          mode: "npm",
+          updateInstallKind: "package",
+          switchToGit: false,
+          switchToPackage: false,
+          channel: "beta",
+          storedChannel: "beta",
+          tag: "beta",
+          explicitTag: false,
+          currentVersion: "2026.11.20",
+          targetVersion: "2026.11.21",
+          packageAlreadyCurrent: false,
+          downgradeRisk: false,
+          previewFrontend: path.join(home, "npm", "openclaw"),
+        } as unknown as Parameters<typeof previewUpdateCommand>[0]["target"],
+        prepared: {
+          shouldRestart: true,
+          installKind: "package",
+          requestedChannel: undefined,
+          controlPlaneUpdateSentinelMeta: undefined,
+          packageActivationNotes: [],
+          nodeSecurityWarning: undefined,
+        },
+        preflight: {
+          packageSchemaPreflight: { incompatible: [], indeterminate: [] },
+          preflightNotes: [],
+          preflightFailures: [],
+          service: undefined,
+          gitPin: undefined,
+          releaseVersion: undefined,
+        },
+      });
+
+      expect(writeJson).toHaveBeenCalledOnce();
+      const preview = writeJson.mock.calls[0]?.[0] as {
+        failures?: Array<{ reason: string; message: string; failureFacts?: unknown[] }>;
+        notes: string[];
+      };
+      if (blocked) {
+        expect(preview.failures).toEqual([
+          expect.objectContaining({
+            reason: "runtime-artifact-publication",
+            message: expect.stringContaining('Scheduled Task "OpenClaw Gateway (sibling)"'),
+            failureFacts: expect.arrayContaining([
+              expect.objectContaining({
+                check: "shared-install-gateway",
+                code: "runtime-artifact-publication",
+                message: expect.stringContaining('Scheduled Task "OpenClaw Gateway (sibling)"'),
+              }),
+            ]),
+          }),
+        ]);
+        expect(preview.notes).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining(
+              'Would refuse update: Scheduled Task "OpenClaw Gateway (sibling)"',
+            ),
+          ]),
+        );
+      } else {
+        expect(preview.failures).toBeUndefined();
+      }
     }),
 );

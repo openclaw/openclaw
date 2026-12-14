@@ -11,6 +11,7 @@ import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/regist
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
+import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
@@ -37,6 +38,8 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { findLiveSiblingManagedGatewayForSlot } from "../../update/serving-release.js";
+import { resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -132,6 +135,30 @@ export async function previewUpdateCommand(params: {
           failureFacts: admission.failureFacts,
         });
         preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
+      }
+    }
+    if (!target.packageAlreadyCurrent && preflight.preflightFailures.length === 0) {
+      const previewEnv = preflight.service?.serviceEnv ?? opts.run?.env ?? process.env;
+      const prefix = resolvePrefix(previewEnv);
+      const slot = path.join(prefix, "openclaw");
+      const selectedSlot = readPackageReleaseSlotSync(slot);
+      if (selectedSlot) {
+        const conflict = await findLiveSiblingManagedGatewayForSlot({
+          slot,
+          resolvedRoot: selectedSlot.releaseRoot,
+          prefix,
+          env: previewEnv,
+          timeoutMs: Math.min(10_000, params.updateStepTimeoutMs),
+        });
+        if (conflict) {
+          const message = `${conflict.message} ${conflict.nextAction}`;
+          preflight.preflightFailures.push({
+            reason: "runtime-artifact-publication",
+            message,
+            failureFacts: conflict.failureFacts,
+          });
+          preflight.preflightNotes.push(`Would refuse update: ${message}`);
+        }
       }
     }
     const mode = target.mode;
