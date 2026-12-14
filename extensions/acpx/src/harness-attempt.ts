@@ -1044,20 +1044,20 @@ export async function runAcpHarnessAttempt(params: {
       const noticeWanted = mediaOmitted && noticeFits();
       let noticeIndex = historyIndex;
       if (serializedReplay) {
-        const wholeTurns = (text: string | undefined) => {
-          if (text === undefined) {
+        const wholeTurns = (replay: string | undefined) => {
+          if (replay === undefined) {
             return 0;
           }
           let kept = 0;
-          let end = text.length;
+          let end = replay.length;
           for (let index = serializedReplay.turns.length - 1; index >= 0; index -= 1) {
             const turnText = serializedReplay.turns[index]?.text ?? "";
             const start = end - turnText.length;
-            if (start < 0 || !text.startsWith(turnText, start)) {
+            if (start < 0 || !replay.startsWith(turnText, start)) {
               break;
             }
             kept += 1;
-            if (start > 0 && !text.startsWith(PART_SEPARATOR, start - PART_SEPARATOR.length)) {
+            if (start > 0 && !replay.startsWith(PART_SEPARATOR, start - PART_SEPARATOR.length)) {
               break;
             }
             end = start - PART_SEPARATOR.length;
