@@ -18,9 +18,9 @@ import type {
   LlmCompleteResult,
 } from "./runtime-llm.types.js";
 import {
-  captureSessionActionModelTarget,
-  type CapturedSessionActionModelTarget,
-} from "./session-action-model-target.js";
+  captureSessionActionModelScope,
+  type CapturedSessionActionModelScope,
+} from "./session-action-model-scope.js";
 
 type CompletionOperatorSource = {
   agentBinding?: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string };
@@ -49,7 +49,7 @@ export function bindLlmOperatorAuthority(
   ) => Promise<LlmCompleteResult>,
 ): (
   params: LlmCompleteParams,
-  target?: CapturedSessionActionModelTarget,
+  target?: CapturedSessionActionModelScope,
 ) => Promise<LlmCompleteResult> {
   return (input, capturedTarget) => {
     const params = { ...input };
@@ -66,12 +66,12 @@ export function bindLlmOperatorAuthority(
       const caller = getGatewayToolCallerIdentity();
       const action =
         !borrowed && !caller
-          ? (capturedTarget ?? captureSessionActionModelTarget(hostCaller?.id))
+          ? (capturedTarget ?? captureSessionActionModelScope(hostCaller?.id))
           : undefined;
       const requestedAgentId = normalizeOptionalString(params.agentId);
       const selected =
-        requestedAgentId && action?.agentId === normalizeAgentId(requestedAgentId)
-          ? action
+        requestedAgentId && action?.target?.agentId === normalizeAgentId(requestedAgentId)
+          ? action.target
           : undefined;
       const target = borrowed?.target ?? caller ?? selected;
       const agentBinding = target
@@ -83,7 +83,9 @@ export function bindLlmOperatorAuthority(
         : undefined;
       withOperatorAuthorization(() => {
         if (action && !action.active) {
-          throw new Error("Plugin LLM completion cannot use a settled session action.");
+          throw new Error(
+            "Plugin LLM completion cannot use a settled session action. Start the completion before the session-action handler returns.",
+          );
         }
         borrowed?.assertCurrent();
         if (

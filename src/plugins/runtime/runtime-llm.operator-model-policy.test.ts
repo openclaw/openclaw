@@ -41,7 +41,7 @@ import type {
   LlmCompleteParams,
   LlmIsolatedAgentRuntimeCompleteParams,
 } from "./runtime-llm.types.js";
-import { withSessionActionModelTarget } from "./session-action-model-target.js";
+import { withSessionActionModelScope } from "./session-action-model-scope.js";
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn<typeof CompletionRuntime.acquireSimpleCompletionModelForAgent>(),
@@ -754,8 +754,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   const llm = createRuntimeLlmFacade(() => cfg);
   const target = {
     pluginId: "knowledge",
-    agentId: "work",
-    sessionKey: "agent:work:main",
+    target: { agentId: "work", sessionKey: "agent:work:main" },
     assertCurrent: vi.fn(),
     captureOperator: async () => {
       target.assertCurrent();
@@ -770,8 +769,12 @@ it("binds an authorized session action through the lazy SDK without enabling ove
     agents = ["work"],
     after?: Promise<void>,
     signal?: AbortSignal,
+    hasTarget = true,
   ) => {
     const deviceRequest = captureGatewayDeviceRevocation({}, {}, () => true);
+    const releaseEarlier = hasTarget
+      ? undefined
+      : retainGatewayDeviceRevocation(deviceRequest.isCurrent);
     return withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => true,
@@ -791,14 +794,20 @@ it("binds an authorized session action through the lazy SDK without enabling ove
       },
       async () => {
         let modelResult!: ReturnType<typeof llm.complete>;
-        await withSessionActionModelTarget(target, () => {
-          const start = () => llm.complete({ agentId, messages: [] });
-          modelResult = after ? after.then(start) : start();
-        });
+        await withSessionActionModelScope(
+          { ...target, target: hasTarget ? target.target : undefined },
+          () => {
+            const start = () => llm.complete({ agentId, messages: [] });
+            modelResult = after ? after.then(start) : start();
+          },
+        );
         deviceRequest.release();
         return modelResult;
       },
-    ).finally(deviceRequest.release);
+    ).finally(() => {
+      deviceRequest.release();
+      releaseEarlier?.();
+    });
   };
   expect((await run("work")).agentId).toBe("work");
   expect((await run(" Work ")).agentId).toBe("work");
@@ -814,7 +823,11 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   await expectDenied(late);
   await expectDenied(run(undefined, ["main"], settled.promise));
   await expectDenied(run("main", ["main"], settled.promise));
-  expect(mocks.acquire).toHaveBeenCalledTimes(4);
+  expect((await run(undefined, ["main"], undefined, undefined, false)).agentId).toBe("main");
+  await expectDenied(run("main", ["main"], undefined, undefined, false));
+  await expectDenied(run(undefined, ["main"], settled.promise, undefined, false));
+  await expectDenied(run("main", ["main"], settled.promise, undefined, false));
+  expect(mocks.acquire).toHaveBeenCalledTimes(5);
   mocks.acquire.mockImplementation(async ({ signal }) => {
     signal?.throwIfAborted();
     return preparedModel();
@@ -823,5 +836,5 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   const stopping = run("work", ["work"], undefined, stopped.signal);
   stopped.abort(new Error("Stopped model work"));
   await expect(stopping).rejects.toThrow("Stopped model work");
-  expect(mocks.complete).toHaveBeenCalledTimes(4);
+  expect(mocks.complete).toHaveBeenCalledTimes(5);
 });

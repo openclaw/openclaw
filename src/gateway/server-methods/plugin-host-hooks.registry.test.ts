@@ -10,7 +10,7 @@ import {
   disposePluginRegistryInstances,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { captureSessionActionModelTarget } from "../../plugins/runtime/session-action-model-target.js";
+import { captureSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import * as profiles from "../../state/user-profile-list.js";
 import {
@@ -30,16 +30,19 @@ describe("plugin host hook registry ownership", () => {
   });
 
   it.each([
-    ["plugins.uiDescriptors", WRITE_SCOPE],
-    ["plugins.sessionAction", WRITE_SCOPE],
-    ["plugins.sessionAction", READ_SCOPE],
+    ["plugins.uiDescriptors", WRITE_SCOPE, true],
+    ["plugins.sessionAction", WRITE_SCOPE, true],
+    ["plugins.sessionAction", READ_SCOPE, true],
+    ["plugins.sessionAction", WRITE_SCOPE, false],
   ] as const)(
-    "%s with %s selects the registry attached to the admitted request",
-    async (method, scope) => {
+    "%s with %s selects the registry attached to the admitted request (target: %s)",
+    async (method, scope, hasTarget) => {
       const pluginId = "local-host-hooks";
       const getRuntimeConfig = vi.fn(() => ({ agents: { entries: { main: {} } } }));
       let shared = false,
         granted = true;
+      const settled = Promise.withResolvers<void>();
+      let activeAfterSettlement: Promise<boolean | undefined> | undefined;
       const fixture = (label: string, requiredScope: OperatorScope) => {
         const { config, registry } = createPluginRegistryFixture();
         registerTestPlugin({
@@ -52,8 +55,14 @@ describe("plugin host hook registry ownership", () => {
               id: "describe",
               requiredScopes: [requiredScope],
               handler: async ({ client }) => {
-                const target = captureSessionActionModelTarget(pluginId);
-                expect(target?.agentId).toBe(scope === WRITE_SCOPE ? "main" : undefined);
+                const target = captureSessionActionModelScope(pluginId);
+                expect(target?.active).toBe(true);
+                expect(target?.target?.agentId).toBe(
+                  scope === WRITE_SCOPE && hasTarget ? "main" : undefined,
+                );
+                activeAfterSettlement = settled.promise.then(
+                  () => captureSessionActionModelScope(pluginId)?.active,
+                );
                 getRuntimeConfig.mockClear();
                 client?.assertCurrent?.();
                 expect(getRuntimeConfig).not.toHaveBeenCalled();
@@ -107,7 +116,11 @@ describe("plugin host hook registry ownership", () => {
             method,
             params:
               method === "plugins.sessionAction"
-                ? { pluginId, actionId: "describe", agentId: "main", sessionKey: "agent:main:main" }
+                ? {
+                    pluginId,
+                    actionId: "describe",
+                    ...(hasTarget ? { agentId: "main", sessionKey: "agent:main:main" } : {}),
+                  }
                 : {},
           },
           methodRegistry,
@@ -118,6 +131,10 @@ describe("plugin host hook registry ownership", () => {
           context,
         });
         expect(respond.mock.calls).toHaveLength(1);
+        settled.resolve();
+        if (method === "plugins.sessionAction") {
+          expect(await activeAfterSettlement).toBe(false);
+        }
         expect(respond.mock.calls[0]?.slice(0, 2)).toMatchObject([
           true,
           method === "plugins.sessionAction"

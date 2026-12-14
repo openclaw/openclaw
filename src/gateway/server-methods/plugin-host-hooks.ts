@@ -17,7 +17,7 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
-import { withSessionActionModelTarget } from "../../plugins/runtime/session-action-model-target.js";
+import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
@@ -203,22 +203,22 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             agentId &&
             sessionKey &&
             authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
-              ? {
-                  agentId,
-                  sessionKey,
-                  pluginId,
-                  captureOperator: async () => {
-                    action.client.assertCurrent();
-                    return captureAmbientGatewayOperatorAuthority({
-                      missingBindingError: () =>
-                        new Error("Plugin model completion requires its current Gateway binding."),
-                      retainInherited: true,
-                    });
-                  },
-                }
+              ? { agentId, sessionKey }
               : undefined;
-          const result = await withSessionActionModelTarget(target, () =>
-            registration.action.handler(action),
+          const result = await withSessionActionModelScope(
+            {
+              pluginId,
+              target,
+              captureOperator: async () => {
+                action.client.assertCurrent();
+                return captureAmbientGatewayOperatorAuthority({
+                  missingBindingError: () =>
+                    new Error("Plugin model completion requires its current Gateway binding."),
+                  retainInherited: true,
+                });
+              },
+            },
+            () => registration.action.handler(action),
           );
           handlerMs += performance.now() - handlerStartedAt;
           handlerStartedAt = undefined;
