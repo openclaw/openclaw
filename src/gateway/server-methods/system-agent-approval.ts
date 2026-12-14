@@ -329,7 +329,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       const operationDescription =
         configReview === undefined
           ? (proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation))
-          : escapeApprovalReviewText(configReview.description);
+          : escapeApprovalReviewText(configReview.description).replace(/\n/g, "\\u{A}");
       const description = approvalReason
         ? `${operationDescription}\n\n${approvalReason}`
         : operationDescription;

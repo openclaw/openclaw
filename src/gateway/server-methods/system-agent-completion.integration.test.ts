@@ -272,6 +272,7 @@ it.for([
   "path-identity unset-deny",
   "path-identity unset-safe-allow",
   "path-identity unset-safe-deny",
+  "path-identity unset-control-allow",
   "path-identity get-opaque",
   "path-identity schema-opaque",
   "path-identity get-provider",
@@ -345,12 +346,15 @@ it.for([
         const pathSecret = "opaque-read-identity";
         const pathUnset = pathKind?.startsWith("unset-") ?? false;
         const pathHiddenUnset = pathKind === "unset-allow" || pathKind === "unset-deny";
+        const pathControlUnset = pathKind === "unset-control-allow";
         const pathDenied = pathKind?.endsWith("deny") ?? false;
         const pathProtectedRead = pathKind?.endsWith("opaque") || pathKind?.endsWith("provider");
         const pathTarget = pathUnset
           ? pathHiddenUnset
             ? "secrets.providers.vault"
-            : "mcp.servers.docs.env.SAFE_LABEL"
+            : pathControlUnset
+              ? `mcp.servers[${JSON.stringify("docs\u202Ecopy")}]`
+              : "mcp.servers.docs.env.SAFE_LABEL"
           : pathKind?.endsWith("opaque")
             ? `gateway.auth.token[${JSON.stringify(pathSecret)}]`
             : pathKind?.endsWith("provider")
@@ -767,6 +771,9 @@ it.for([
           config.mcp = {
             servers: {
               docs: { enabled: false, command: "/usr/bin/true", env: { SAFE_LABEL: "present" } },
+              ...(pathControlUnset
+                ? { ["docs\u202Ecopy"]: { enabled: false, command: "/usr/bin/true" } }
+                : {}),
             },
           };
         }
@@ -1285,7 +1292,10 @@ it.for([
                         );
                         expect(evidence[0]?.request.description).not.toContain(pathTarget);
                       } else {
-                        expect(evidence[0]?.request.description).toContain(pathTarget);
+                        expect(evidence[0]?.request.description).toContain(
+                          escapeApprovalReviewText(pathTarget),
+                        );
+                        expect(evidence[0]?.request.description).not.toContain("\u202E");
                       }
                       await manager.resolve(
                         record.id,

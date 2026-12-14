@@ -500,10 +500,10 @@ describe("configuration approval evidence", () => {
         kind: "config-unset",
         path: "mcp.servers.docs.env.SAFE_LABEL",
       }),
-    ).toBeUndefined();
+    ).toEqual({ description: "remove config mcp.servers.docs.env.SAFE_LABEL" });
     expect(
       describeSystemAgentConfigApproval({ kind: "config-unset", path: "gateway.port" }),
-    ).toBeUndefined();
+    ).toEqual({ description: "remove config gateway.port" });
   });
 
   it("shows safe reference identity without resolving it", () => {
@@ -565,6 +565,13 @@ describe("configuration approval evidence", () => {
       expect(JSON.stringify(review)).not.toContain("synthetic-argv-secret");
       expect(JSON.stringify(review)).not.toContain("literal-secret");
     }
+    const consecutive = ["${ORDINARY}", "${FLAG}", "synthetic-argv-secret", "visible-argument"];
+    expect(isSystemAgentSensitiveConfigValueImpl(path, consecutive)).toBe(true);
+    expect(configSet(path, consecutive)).toHaveProperty(
+      "description",
+      expect.stringContaining("visible-argument"),
+    );
+    expect(JSON.stringify(configSet(path, consecutive))).not.toContain("synthetic-argv-secret");
     const ordinary = ["--path=${DIRECTORY}", "visible-argument"];
     expect(configSet(path, ordinary)).toEqual({
       description: `set config ${path} to ${JSON.stringify(ordinary)}`,

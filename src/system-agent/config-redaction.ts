@@ -305,7 +305,6 @@ function redactConfigArgv(argv: readonly string[]): string[] {
       redacted[index] = "<redacted>";
       if (index + 1 < redacted.length) {
         redacted[index + 1] = "<redacted>";
-        consumesNext = true;
       }
     }
   }
@@ -431,7 +430,7 @@ export function describeSystemAgentConfigApproval(
       return contextualArgsConfigPathKind(parts) === "entry" ||
         hasSensitiveConfigPathData(parts, resolveSystemAgentConfigRedactionMetadata())
         ? { unavailable: true }
-        : undefined;
+        : { description: `remove config ${operation.path}` };
     } catch {
       return { unavailable: true };
     }
