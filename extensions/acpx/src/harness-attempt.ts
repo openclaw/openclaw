@@ -62,7 +62,12 @@ import {
   isNativeAgyLaunch,
   prepareAgyContainedLaunch,
 } from "./agy-contained.js";
-import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
+import {
+  compactedSinceLastRequest,
+  lastRecordedRequestId,
+  retryRequestId,
+  sendAcpCompact,
+} from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 import {
@@ -499,7 +504,11 @@ export async function runAcpHarnessAttempt(params: {
     }
     const joined = joinedText().trimEnd();
     const notice = AGY_NOTICE.exec(joined);
-    return notice ? joined.slice(0, notice.index).trimEnd() : joined;
+    if (!notice) {
+      return joined;
+    }
+    const visible = joined.slice(0, notice.index).trimEnd();
+    return isSilentReplyText(visible) ? "" : visible;
   };
   const finishSegment = () => {
     if (isSilentReplyText(segmentText)) {
@@ -858,7 +867,7 @@ export async function runAcpHarnessAttempt(params: {
         ? previousEntry.message.usage?.contextUsage
         : undefined;
     const sameNativeContext =
-      Boolean(lastRequestId) && lastRequestId === prepared.status.lastRequestId;
+      Boolean(lastRequestId) && !compactedSinceLastRequest(prepared.status.lastRequestId);
     const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
     const promptTokenRoom = windowTokens - occupiedTokens - inputImages.length * IMAGE_BLOCK_TOKENS;
     const promptByteRoom = Math.min(
@@ -1371,6 +1380,10 @@ export async function runAcpHarnessAttempt(params: {
         return undefined;
       }
       text = text.slice(0, notice.index).trimEnd();
+      if (isSilentReplyText(text)) {
+        sawSilentSegment = true;
+        text = "";
+      }
       if (!backend) {
         return {
           retry: false,
@@ -1413,7 +1426,7 @@ export async function runAcpHarnessAttempt(params: {
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
       turn.text = AGY_RETRY_PROMPT;
-      turn.requestId = `${requestId}:retry`;
+      turn.requestId = retryRequestId(requestId);
       delete turn.attachments;
       outcome = await consumeAcpTurnStream(stream);
       assertActive();
@@ -1472,7 +1485,22 @@ export async function runAcpHarnessAttempt(params: {
       }
       return undefined;
     });
-    const usage = finalStatus?.usage?.perRequest?.[requestId];
+    const [firstUsage, retryUsage] = [requestId, retryRequestId(requestId)].map(
+      (id) => finalStatus?.usage?.perRequest?.[id],
+    );
+    const addUsage = (a: number | undefined, b: number | undefined) =>
+      a === undefined || b === undefined ? (a ?? b) : a + b;
+    const usage =
+      firstUsage && retryUsage
+        ? {
+            inputTokens: addUsage(firstUsage.inputTokens, retryUsage.inputTokens),
+            outputTokens: addUsage(firstUsage.outputTokens, retryUsage.outputTokens),
+            cachedReadTokens: addUsage(firstUsage.cachedReadTokens, retryUsage.cachedReadTokens),
+            cachedWriteTokens: addUsage(firstUsage.cachedWriteTokens, retryUsage.cachedWriteTokens),
+            thoughtTokens: addUsage(firstUsage.thoughtTokens, retryUsage.thoughtTokens),
+            totalTokens: addUsage(firstUsage.totalTokens, retryUsage.totalTokens),
+          }
+        : (firstUsage ?? retryUsage);
     assertActive();
     const inputTokens = usage?.inputTokens ?? 0;
     const outputTokens = usage?.outputTokens ?? 0;

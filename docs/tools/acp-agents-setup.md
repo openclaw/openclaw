@@ -221,8 +221,8 @@ Antigravity reports Google backend failures as reply text, such as
 turn normally. When the agent identifies itself as Antigravity over ACP,
 OpenClaw keeps these notices out of the chat. After a temporary failure (HTTP
 429, a 5xx status, or a 404 partway through a turn) OpenClaw waits briefly and
-sends `continue` once in the same Antigravity conversation. Antigravity keeps
-the earlier tool results, so tools do not run again. If the retry also fails,
+sends `continue` once in the same Antigravity conversation, which still holds
+the earlier tool results. If the retry also fails,
 or the failure is not temporary, the turn fails with the provider error, and a
 configured fallback model can answer instead. A `⚠ Verification Required`
 notice fails the turn with steps to verify the Google account.
