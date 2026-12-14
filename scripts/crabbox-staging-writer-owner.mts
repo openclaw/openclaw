@@ -128,7 +128,9 @@ async function ownWriter() {
     });
     if (process.connected) {
       process.send(outcome, () => {});
-      void finalizeGroup(root, outcome.signal ?? undefined);
+      if (outcome.code !== 0 || outcome.signal) {
+        void finalizeGroup(root, outcome.signal ?? undefined);
+      }
     }
   }
   while (
@@ -144,7 +146,7 @@ async function ownWriter() {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
   }
   attestClosure(generation);
-  const error = await group;
+  const error = child ? await finalizeGroup(child) : undefined;
   if (error !== undefined) {
     console.error("[crabbox] child cleanup failed: " + error);
     return writerOwnerStatus.groupFailed;

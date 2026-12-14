@@ -323,7 +323,7 @@ async function main() {
       });
       await require("node:events").once(peer, "message");
     }
-    const child = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], { detached: escaped, stdio: escaped || drainInterrupt ? ["ignore", "ignore", "inherit", "ipc"] : "ignore" });
+    const child = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], { detached: escaped && !process.env.OPENCLAW_FAKE_CRABBOX_SAME_GROUP, stdio: escaped || drainInterrupt ? ["ignore", "ignore", "inherit", "ipc"] : "ignore" });
     if (process.env.OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER === "1") {
       const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
       // Keep the kernel owner waiting while the leaf independently reopens.
@@ -822,7 +822,11 @@ type WrapperCleanupProof =
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped"; outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" | "failed" }
+  | {
+      kind: "escaped";
+      outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" | "failed";
+      sameGroup?: boolean;
+    }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -1086,6 +1090,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         OPENCLAW_FAKE_CRABBOX_SYNC_PLAN_READY_PATH:
           proof.kind === "preparation" ? preparationPath : "",
         OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH: proof.kind === "escaped" ? releasePath : "",
+        OPENCLAW_FAKE_CRABBOX_SAME_GROUP: proof.kind === "escaped" && proof.sameGroup ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER: interruptedWriter ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_SIGNAL_EXIT: signalExit ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_WRITER_EXIT: failedWriter ? "23" : "0",
@@ -7023,6 +7028,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
     ...(process.platform === "linux"
       ? [
           { kind: "escaped" as const, outcome: "late" as const },
+          { kind: "escaped" as const, outcome: "late" as const, sameGroup: true },
           { kind: "drainInterrupt" as const },
           { kind: "escaped" as const, outcome: "signalExit" as const },
           { kind: "escaped" as const, outcome: "ownerExit" as const },
