@@ -7,15 +7,71 @@ import { redactRegisteredSecretValues } from "../logging/secret-redaction-regist
 import type { JsonSchemaValidationError } from "../plugins/schema-validator.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
-import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
+import {
+  isAgentToolExecutionAvailable,
+  resolveAgentToolExecutionSchema,
+} from "./agent-tool-availability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
 import { ToolInputError } from "./tool-input-error.js";
 import { compactToolInputHint } from "./tool-schema-hints.js";
 import type { UnknownToolErrorOptions } from "./tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchToolContext } from "./tool-search-types.js";
+import { readAutomationsInRunCapability } from "./tools/automations-in-run-capability.js";
 
 function tokenizeLookupValue(input: string): Set<string> {
   return new Set(normalizeStringEntries(input.toLowerCase().split(/[^a-z0-9]+/u)));
+}
+
+/**
+ * Finds the single catalog entry whose bound tool declares `needle` as an
+ * in-run action it can execute right now, so the unknown-id recovery can
+ * explain that `needle` is an action of that tool rather than a callable
+ * tool id.
+ *
+ * Availability comes only from the bound tool's own run context (the same
+ * invocation guard and pacing fact its executor checks), never from the
+ * schema's `action` enum shape or a separate run scan: schema visibility is
+ * stable across turns while execution is grant-dependent, so an action listed
+ * in a schema (e.g. `status` under a management-only grant) may still be
+ * refused. Tools that do not declare the capability — including every MCP and
+ * client entry — are not action owners, and neither are entries whose
+ * execution is gated for this turn.
+ *
+ * A failed call that explicitly named a different job (`jobId` or its `id`
+ * alias) is not recoverable as an in-run call: the bound tool's scope check
+ * refuses other jobs, so the hint would only lead to a second refusal. The
+ * bound tool answers this through its own selector and self-scope rule
+ * (`isCurrentJobCall`), reusing the same logic `assertCronSelfRemoveScope`
+ * applies — Tool Search passes the raw input and does not define Automations
+ * targeting rules. Ownership is ambiguous when more than one distinct tool
+ * declares the same action; in that case no single owner is named.
+ */
+function findInRunActionOwner(
+  needle: string,
+  entries: readonly ToolSearchCatalogEntry[],
+  failedCallInput: unknown,
+  lookupPurpose?: "execution" | "inspection",
+): ToolSearchCatalogEntry | undefined {
+  const owners = entries.filter((entry) => {
+    const capability = readAutomationsInRunCapability(entry.tool);
+    if (!capability || !isAgentToolExecutionAvailable(entry.tool)) {
+      return false;
+    }
+    if (!capability.isCurrentJobCall(failedCallInput)) {
+      return false;
+    }
+    // Inspection (tool_describe) only needs the action to be visible in the
+    // bound tool's contract; write retries need it to be live for this run.
+    // A `record_result` that was already accepted is no longer executable but
+    // is still an action of this tool — inspection should point to the schema.
+    const actions =
+      lookupPurpose === "inspection"
+        ? capability.readVisibleActions()
+        : capability.readAvailableActions();
+    return actions.has(needle);
+  });
+  const distinctIds = new Set(owners.map((entry) => entry.id));
+  return distinctIds.size === 1 ? owners[0] : undefined;
 }
 
 function scoreUnknownToolSuggestion(
@@ -67,6 +123,40 @@ export function formatUnknownToolIdError(
     const quotedLocation = JSON.stringify(skill.location);
     const location = quotedLocation.length <= 1_024 ? quotedLocation : "its listed location";
     return `This id names a skill, not a callable tool. Load its complete instructions from ${location} using the skill-loading guidance in your system prompt.`;
+  }
+  // A scheduled automation run exposes in-run commands (`record_result`,
+  // `scratch_get`, ...) as actions on the bound `automations` tool. When a
+  // model mistakes one for a standalone tool id, name the owning tool and the
+  // corrected call shape so it can recover instead of failing the run with a
+  // bare "Unknown tool id". The call stays invalid — we never auto-route an
+  // unknown id into a state-changing action. Only the bound tool's own run
+  // context decides which actions are offered, and the retry deliberately
+  // names no job selector: omitting one targets the running job, while a call
+  // that explicitly named a different job falls through to generic discovery.
+  const actionOwner = findInRunActionOwner(
+    needle,
+    entries,
+    options.failedCallInput,
+    options.lookupPurpose,
+  );
+  if (actionOwner) {
+    const ownerName = actionOwner.name;
+    if (options.lookupPurpose === "inspection") {
+      // Schema inspection (tool_describe) — do not encourage execution.
+      // Point the model to the owning tool's schema instead.
+      const recoveryText =
+        options.recoverySurface === "catalog"
+          ? `It is an action of the "${ownerName}" tool; use catalog.search on ${ownerName} for its input schema.`
+          : `It is an action of the "${ownerName}" tool; use tool_describe with id ${JSON.stringify(actionOwner.id)} for its input schema, or use tool_search to find a tool.`;
+      return `Unknown tool id: ${needle}. ${recoveryText}`;
+    }
+    const selectorNote =
+      "Move every argument you already had into args (a flattened call like id plus outcome/summary must become args.outcome and args.summary), add args.action, and omit all job selectors (jobId, id, job_id): without any the call targets the job running now.";
+    const recoveryText =
+      options.recoverySurface === "catalog"
+        ? `It is an action of the "${ownerName}" tool; call ${ownerName} with args.action ${JSON.stringify(needle)} and your existing arguments moved inside args, and use catalog.search on ${ownerName} for its full input schema. ${selectorNote}`
+        : `It is an action of the "${ownerName}" tool; retry dispatch_action with id ${JSON.stringify(actionOwner.id)}, move your existing arguments into args and add args.action ${JSON.stringify(needle)}, or use tool_search to find a tool. ${selectorNote}`;
+    return `Unknown tool id: ${needle}. ${recoveryText}`;
   }
   const nameCounts = new Map<string, number>();
   for (const entry of entries) {

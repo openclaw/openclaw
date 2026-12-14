@@ -60,7 +60,13 @@ export function hasMeaningfulAutomationResult(runId: string | undefined): boolea
   );
 }
 
-export function recordCronNextCheckProposal(runId: string, jobId: string, delayMs: number): void {
+/**
+ * The single `next_check` availability decision: the run must still have an
+ * execution owner and its job must have pacing (or a one-shot continuation)
+ * enabled right now. Both the writer and the read-only companion call this, so
+ * the advice and the write cannot disagree about the pacing flag.
+ */
+function assertCronNextCheckProposalAvailable(runId: string, jobId: string) {
   const context = getAgentRunContext(runId);
   const cronRun = context?.cronRunsByJobId?.get(jobId);
   if (!cronRun || !hasAgentRunContextExecutionOwner(runId)) {
@@ -69,7 +75,26 @@ export function recordCronNextCheckProposal(runId: string, jobId: string, delayM
   if (!cronRun.nextCheckEnabled) {
     throw new Error("cron next_check requires pacing or a one-shot session continuation");
   }
-  cronRun.nextCheckMs = delayMs;
+  return cronRun;
+}
+
+export function recordCronNextCheckProposal(runId: string, jobId: string, delayMs: number): void {
+  assertCronNextCheckProposalAvailable(runId, jobId).nextCheckMs = delayMs;
+}
+
+/**
+ * Read-only companion to `recordCronNextCheckProposal`: reports whether a
+ * `next_check` proposal from this run would be accepted, reading the same run
+ * context, execution-owner check and live pacing flag the writer reads.
+ * Recovery calls this so it does not keep a second pacing decision.
+ */
+export function isCronNextCheckProposalAvailable(runId: string, jobId: string): boolean {
+  try {
+    assertCronNextCheckProposalAvailable(runId, jobId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function createAutomationRunGuard(runId: string, jobId: string): () => void {

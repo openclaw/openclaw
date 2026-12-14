@@ -303,6 +303,9 @@ export class ToolSearchRuntime {
     catalog.describeCount += 1;
     const entry = findToolSearchCatalogEntry(catalog, id, {
       ...options,
+      // Schema inspection (tool_describe) must not produce execution retry
+      // hints that send the model toward dispatching state-changing actions.
+      lookupPurpose: "inspection",
       codeModeSkills: this.ctx.codeModeSkills,
     });
     if (options?.parentToolCallId && entryTaintsDiscovery(entry)) {
@@ -485,7 +488,11 @@ export class ToolSearchRuntime {
     const entry = findToolSearchCatalogEntry(
       resolveCatalog(this.ctx),
       id,
-      { ...options, codeModeSkills: this.ctx.codeModeSkills },
+      {
+        ...options,
+        failedCallInput: input,
+        codeModeSkills: this.ctx.codeModeSkills,
+      },
       match,
     );
     return runScheduledToolSearchCall({

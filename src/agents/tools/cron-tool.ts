@@ -27,6 +27,7 @@ import {
 } from "../cron-creator-authority-context.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
+import { bindAutomationsInRunCapability } from "./automations-in-run-capability.js";
 import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationAction } from "./automations-tool-name.js";
 import {
   type AnyAgentTool,
@@ -125,12 +126,57 @@ function assertCronSelfRemoveScope(
     action,
   );
   if (invocationAction || ["get", "remove", "runs"].includes(action)) {
-    const id = readToolStringParam(params, "jobId") ?? readToolStringParam(params, "id");
-    if (id === selfRemoveOnlyJobId || (invocationAction && !id)) {
+    if (isCronSelfRemoveCallTargetingCurrentJob(params, selfRemoveOnlyJobId, invocationAction)) {
       return;
     }
   }
   throw new Error(CRON_SELF_REMOVE_SCOPE_ERROR);
+}
+
+/**
+ * The executor's job-selector predicate (`assertCronSelfRemoveScope`). Reads
+ * `jobId` then its `id` alias — the canonical precedence main uses — and
+ * returns whether the call targets the bound job: an explicit selector must
+ * name this job, and an omitted selector targets the current job for in-run
+ * actions. Management actions (`get`, `remove`, `runs`) require an explicit
+ * match (no omitted-selector shortcut). This intentionally does NOT read
+ * `job_id` or use `every` — execution is a compatibility contract, not a
+ * conservative hint, so its selector precedence stays exactly as main.
+ */
+function isCronSelfRemoveCallTargetingCurrentJob(
+  params: Record<string, unknown>,
+  selfRemoveOnlyJobId: string,
+  allowOmittedSelector: boolean,
+): boolean {
+  const id = readToolStringParam(params, "jobId") ?? readToolStringParam(params, "id");
+  return id === selfRemoveOnlyJobId || (allowOmittedSelector && !id);
+}
+
+/**
+ * The recovery-side job-selector predicate (`isCurrentJobCall`). Unlike the
+ * executor predicate, this uses `every`: every selector that is present
+ * (`jobId`, `id`, `job_id`) must name the bound job. This closes the mismatch
+ * where `{jobId: "current", job_id: "other"}` was treated as targeting the
+ * current job because only `jobId` was read — `job_id: "other"` would then be
+ * forwarded on retry and affect another job. Recovery is a conservative "should
+ * we offer a hint" decision, so withholding the hint on any conflicting
+ * selector is safe; execution is a compatibility contract that keeps main's
+ * canonical precedence.
+ */
+function isRecoverySafeCallForCurrentJob(
+  params: Record<string, unknown>,
+  selfRemoveOnlyJobId: string,
+  allowOmittedSelector: boolean,
+): boolean {
+  const selectors = [
+    readToolStringParam(params, "jobId"),
+    readToolStringParam(params, "id"),
+    readToolStringParam(params, "job_id"),
+  ].filter((v): v is string => v !== undefined);
+  if (selectors.length === 0) {
+    return allowOmittedSelector;
+  }
+  return selectors.every((s) => s === selfRemoveOnlyJobId);
 }
 
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
@@ -722,5 +768,29 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       return await executePlannedCronMutation(executeAction, slot?.release);
     },
   };
-  return setToolTerminalPresentation(tool, formatCronTerminalPresentation);
+  const presented = setToolTerminalPresentation(tool, formatCronTerminalPresentation);
+  const selfRemoveOnlyJobId = readCronSelfRemoveOnlyJobId(opts);
+  // Declare this tool's own in-run action availability (the same fact the
+  // executor guards check) so unknown-id recovery never infers it from schema
+  // visibility. Only a tool bound to a running job declares the capability.
+  // `isCurrentJobCall` uses the recovery-side predicate
+  // (`isRecoverySafeCallForCurrentJob`), which is stricter than the executor's
+  // (`isCronSelfRemoveCallTargetingCurrentJob`): recovery withholds the hint on
+  // any conflicting selector pair, while execution keeps main's canonical
+  // `jobId ?? id` precedence. See both predicates above.
+  return selfRemoveOnlyJobId
+    ? bindAutomationsInRunCapability(presented, {
+        jobId: selfRemoveOnlyJobId,
+        readAvailableActions: automation.readAvailableInRunActions,
+        readVisibleActions: automation.readVisibleInRunActions,
+        isCurrentJobCall: (input) =>
+          input !== null && typeof input === "object" && !Array.isArray(input)
+            ? isRecoverySafeCallForCurrentJob(
+                input as Record<string, unknown>,
+                selfRemoveOnlyJobId,
+                true,
+              )
+            : true,
+      })
+    : presented;
 }
