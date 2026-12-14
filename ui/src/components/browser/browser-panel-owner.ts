@@ -253,7 +253,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (recovery && panel.closeRecovery === recovery) {
           panel.setState("errorText", null);
         }
-        const uncertain = !snapshot.running && pendingCloses.some((request) => !request.confirmed);
+        const uncertain = !snapshot.running && hasUnconfirmedClose();
         panel.setState("running", uncertain ? null : snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active) {
@@ -813,8 +813,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
 
+  function hasUnconfirmedClose(): boolean {
+    return pendingCloses.some((close) => !close.confirmed);
+  }
+
   function canDismissAfterClose(): boolean {
-    return pendingCloses.length === 0 && !panel.closeRecovery;
+    return !hasUnconfirmedClose() && !panel.closeRecovery;
   }
 
   function invalidateViewOperations(): void {

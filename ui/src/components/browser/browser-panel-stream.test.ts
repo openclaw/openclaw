@@ -463,6 +463,21 @@ describe("Browser panel streaming", () => {
     expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
   });
 
+  it("allows dismissal after both closes confirm while an older list is pending", async () => {
+    const list = createDeferred<unknown>();
+    const lists = [both, list.promise, { running: true, tabs: [] }];
+    const { controller } = setup(async ({ path }) =>
+      path === "/tabs" ? lists.shift() : undefined,
+    );
+    await start(controller);
+    const first = controller.closeTab("tab-b");
+    await flush();
+    const dismiss = await controller.closeTab("tab-a");
+    list.resolve(remaining);
+    await first;
+    expect(dismiss).toBe(true);
+  });
+
   it("keeps an unconfirmed close when the last sibling closes but its list fails", async () => {
     const lists = [both, remaining];
     const { controller } = setupFailedClose(({ path }) => {
