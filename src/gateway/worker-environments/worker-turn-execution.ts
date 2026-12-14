@@ -754,7 +754,6 @@ export async function executeWorkerTurn(
           },
         });
       } catch (error) {
-        // The supervisor can reject capacity after receiving the launch RPC but before starting work.
         if (error instanceof WorkerRunnerCapacityError) {
           turn.releaseUnstartedProbe?.();
         }
