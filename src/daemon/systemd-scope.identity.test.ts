@@ -188,6 +188,20 @@ it.each(selectionCases)(
   },
 );
 
+it("keeps a canonical user service independent of an inactive legacy system service", async () => {
+  files = [userPath("openclaw-gateway-work"), systemPath("openclaw-work")];
+  vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+    programArguments: ["/usr/bin/node", import.meta.filename, "gateway"],
+    environment: { HOME, OPENCLAW_PROFILE: "work", OPENCLAW_STATE_DIR: "/var/lib/separate" },
+  });
+  await expect(
+    findSystemdGatewayInstallation(
+      { HOME, OPENCLAW_PROFILE: "work" },
+      { requireExclusiveState: true },
+    ),
+  ).resolves.toMatchObject({ kind: "user", user: { unitName: "openclaw-gateway-work.service" } });
+});
+
 it("keeps the selected user unit but checks its current system name before writes", async () => {
   const legacy = "openclaw-work";
   const current = "openclaw-gateway-work";
@@ -283,8 +297,8 @@ it("keeps the selected user unit but checks its current system name before write
   await expect(findSystemdGatewayInstallation(env, ownership)).rejects.toMatchObject({
     reason: "systemd-competing-managers",
   });
-  files = [userPath(legacy), systemPath(current)];
-  marker(`${current}@gateway`);
+  const instance = systemPath(`${current}@gateway`);
+  files = [userPath(legacy), systemPath(current), instance];
   read.mockResolvedValueOnce({ ...separate, foreignServiceAccount: "other" });
   await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
     kind: "dueling",
@@ -295,7 +309,7 @@ it("keeps the selected user unit but checks its current system name before write
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     reason: "systemd-competing-managers",
   });
-  files = [userPath(legacy)];
+  files = [userPath(legacy), instance];
   check.mockResolvedValueOnce();
   systemctl.mockResolvedValueOnce(nativeExit("", "permission denied", 1));
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow("same database");

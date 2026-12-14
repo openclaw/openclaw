@@ -72,7 +72,7 @@ export async function collectServiceFiles(params: {
     try {
       contents = await fs.readFile(fullPath);
     } catch {
-      if (params.includeEntry || params.isPotentialName(name)) {
+      if (params.isPotentialName(name)) {
         params.errors?.push({ source: fullPath, message: "Service path could not be inspected." });
       }
       continue;

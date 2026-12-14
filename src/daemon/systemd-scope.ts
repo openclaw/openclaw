@@ -691,36 +691,29 @@ async function systemdUnitsShareInstallation(
   return true;
 }
 
-type SystemdPeerCheck = (target: SystemdServiceReadTarget) => Promise<boolean>;
-
 async function findMarkerOwnedSystemSystemdUnit(
   env: GatewayServiceEnv,
   options: SystemdDiscoveryOptions | undefined,
-  candidates: string[],
-  accept?: SystemdPeerCheck,
-  requiredDirs?: readonly string[],
+  discoverCustom: boolean,
 ): Promise<SystemdServiceReadTarget | null> {
   const now = getServiceInspectionClock();
   const deadline =
     options?.timeoutMs && options.timeoutMs > 0 ? now() + options.timeoutMs : undefined;
-  const allowedNames = new Set(candidates);
+  const allowedNames = new Set(resolveInstalledSystemdServiceNameCandidates(env));
   const explicitUnit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
   const matchesIdentity = (label: string) =>
     systemdUnitMatchesIdentity(label, allowedNames, explicitUnit);
   const matchesDefault = (candidate: GatewayServiceEnv) =>
     !isNamedProfile(candidate) &&
     isDefaultInstallIdentity(candidate, undefined, undefined, options?.checkDeadline);
-  const allowCustom = !accept && !explicitUnit && matchesDefault(env);
+  const allowCustom = discoverCustom && !explicitUnit && matchesDefault(env);
   const custom = new Map<string, SystemdServiceReadTarget>();
 
   const { findSystemGatewayServices } = await import("./inspect.js");
   const services = await findSystemGatewayServices(
     allowCustom ? undefined : matchesIdentity,
     options?.checkDeadline,
-    requiredDirs,
-  ).catch(() => {
-    throw unverifiedGatewayState();
-  });
+  );
   for (const svc of services) {
     options?.checkDeadline?.();
     if (
@@ -738,7 +731,7 @@ async function findMarkerOwnedSystemSystemdUnit(
         unitName: resolveSystemdTemplateInstanceName(svc.label, env),
         unitPath,
       };
-      if (matchesIdentity(svc.label) && (!accept || (await accept(target)))) {
+      if (matchesIdentity(svc.label)) {
         return target;
       }
       if (allowCustom && !custom.has(target.unitName)) {
@@ -755,10 +748,7 @@ async function findMarkerOwnedSystemSystemdUnit(
       );
     }
     const command = await readSystemdGatewayCommand(env, target, {
-      checkDeadline: options?.checkDeadline,
-      requireLoaded: options?.requireLoaded,
-      loadForInspection: options?.loadForInspection,
-      onAccountMismatch: options?.onAccountMismatch,
+      ...options,
       timeoutMs: remaining ?? options?.timeoutMs,
     });
     if (!command || !matchesDefault(command.environment)) {
@@ -784,16 +774,11 @@ export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
   options?: SystemdDiscoveryOptions,
-  accept?: SystemdPeerCheck,
+  discoverCustom = true,
 ): Promise<SystemdServiceReadTarget | null> {
   const candidates = resolveInstalledSystemdServiceNameCandidates(env);
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
-  const requiredDirs =
-    accept && options?.requireExclusiveState
-      ? resolveSystemdUnitLoadDirectories(env, resolveDaemonHomeDir(env)).systemDirs
-      : undefined;
-  const directories =
-    scope === "user" ? [undefined] : (requiredDirs ?? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS);
+  const directories = scope === "system" ? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS : [undefined];
   for (const name of names) {
     const unitName = `${name}.service`;
     for (const dir of directories) {
@@ -806,9 +791,6 @@ export async function findSystemdGatewayScope(
         await fs.access(unitPath);
       } catch (error) {
         if (!hasErrnoCode(error, "ENOENT")) {
-          if (requiredDirs) {
-            throw unverifiedGatewayState();
-          }
           throw error;
         }
         continue;
@@ -823,43 +805,59 @@ export async function findSystemdGatewayScope(
       ) {
         continue;
       }
-      const target = {
+      return {
         scope,
         unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
         unitPath,
       };
-      if (!accept || (await accept(target))) {
-        return target;
-      }
-      break;
     }
   }
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return null;
   }
   options?.checkDeadline?.();
-  return await findMarkerOwnedSystemSystemdUnit(env, options, candidates, accept, requiredDirs);
+  return await findMarkerOwnedSystemSystemdUnit(env, options, discoverCustom);
 }
 
 async function findCompetingSystemGateway(
   env: GatewayServiceEnv,
   user: SystemdServiceReadTarget,
-  options: SystemdDiscoveryOptions | undefined,
+  options: SystemdDiscoveryOptions,
   deadline: number | undefined,
   seen = new Set<string>(),
-) {
-  const peer =
-    systemdGatewayOwnershipUnits(env, user.unitName).length > 1
-      ? { ...env, OPENCLAW_SYSTEMD_UNIT: undefined }
-      : env;
-  return findSystemdGatewayScope(peer, "system", options, async (system) => {
-    if (seen.has(system.unitName)) {
-      return false;
+): Promise<SystemdServiceReadTarget | null> {
+  const candidates = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
+  const names = systemdInstalledNameProbes([
+    ...candidates,
+    ...candidates.map((name) => `${name}@gateway`),
+  ]);
+  const { systemDirs } = resolveSystemdUnitLoadDirectories(env, resolveDaemonHomeDir(env));
+  for (const name of names) {
+    for (const dir of systemDirs) {
+      options.checkDeadline?.();
+      const unitPath = path.posix.join(dir, `${name}.service`);
+      try {
+        await fs.access(unitPath);
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT")) {
+          continue;
+        }
+        throw unverifiedGatewayState();
+      }
+      const unitName = resolveSystemdTemplateInstanceName(`${name}.service`, env);
+      if (seen.has(unitName)) {
+        break;
+      }
+      const system: SystemdServiceReadTarget = { scope: "system", unitName, unitPath };
+      const competing = await systemdUnitsShareInstallation(env, user, system, options, deadline);
+      seen.add(unitName);
+      if (competing) {
+        return system;
+      }
+      break;
     }
-    const competing = await systemdUnitsShareInstallation(env, user, system, options, deadline);
-    seen.add(system.unitName);
-    return competing;
-  });
+  }
+  return null;
 }
 
 export async function findSystemdGatewayInstallation(
@@ -873,12 +871,31 @@ export async function findSystemdGatewayInstallation(
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
       const user = await findSystemdGatewayScope(env, "user");
-      if (user) {
+      if (
+        user &&
+        options?.requireExclusiveState &&
+        systemdGatewayOwnershipUnits(env, user.unitName).length > 1
+      ) {
         const system = await findCompetingSystemGateway(env, user, options, deadline);
         return system ? { kind: "dueling", user, system } : { kind: "user", user };
       }
-      const system = await findSystemdGatewayScope(env, "system", options);
-      return system ? { kind: "system", system } : { kind: "none" };
+      const ordinary = options?.requireExclusiveState
+        ? { ...options, requireExclusiveState: false }
+        : options;
+      const system = await findSystemdGatewayScope(env, "system", ordinary, !user);
+      if (user) {
+        if (
+          system &&
+          (await systemdUnitsShareInstallation(env, user, system, ordinary, deadline))
+        ) {
+          return { kind: "dueling", user, system };
+        }
+        return { kind: "user", user };
+      }
+      if (system) {
+        return { kind: "system", system };
+      }
+      return { kind: "none" };
     },
   );
 }
@@ -892,7 +909,7 @@ export async function findInstalledSystemdGatewayScope(
     if (user) {
       return user;
     }
-    return await findSystemdGatewayScope(env, "system", options);
+    return await findSystemdGatewayScope(env, "system", options, true);
   });
 }
 
