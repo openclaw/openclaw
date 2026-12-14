@@ -16,6 +16,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { InvalidWorktreeBaseRefError } from "./base-ref.js";
 import {
   createWorktreeCapacityStatfs,
@@ -23,6 +24,7 @@ import {
 } from "./capacity.test-support.js";
 import { gitIdentity, isWorktreeAdd } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
+import { readPendingWorktrees } from "./pending-slots.js";
 import * as worktreeRegistry from "./registry.js";
 import {
   getRegistryWorktreeProvisionedPaths,
@@ -156,6 +158,88 @@ describe("ManagedWorktreeService", () => {
       }),
     ).resolves.toBe(false);
     await expect(fs.stat(created.path)).resolves.toBeDefined();
+  });
+
+  it.skipIf(process.platform !== "linux").each(["ls-remote", "fetch"] as const)(
+    "recovers after %s times out with a transport child still running",
+    async (operation) => {
+      const remote = await addRemote(root, repo);
+      const cached = await git(repo, "rev-parse", "HEAD");
+      const proposed = await git(remote, ...gitIdentity, "commit-tree", "HEAD^{tree}", "-m", "new");
+      await git(remote, "update-ref", "refs/heads/main", proposed);
+
+      const helper = path.join(root, "upload-pack");
+      const childPid = path.join(root, "transport.pid");
+      const attempts = path.join(root, "transport-attempts");
+      await fs.writeFile(
+        helper,
+        `#!/bin/sh
+n=0
+if [ -e "$3" ]; then read -r n < "$3"; fi
+n=$((n+1))
+echo "$n" > "$3"
+if [ "$n" = ${operation === "fetch" ? 2 : 1} ]; then
+  sh -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 60' sh "$2" &
+  wait
+fi
+exec git-upload-pack "$1"
+`,
+        { mode: 0o700 },
+      );
+      vi.stubEnv("GIT_ALLOW_PROTOCOL", "file:ext");
+      const endpoint = [helper, remote, childPid, attempts].map((arg) =>
+        arg.replace(/[% ]/gu, "%$&"),
+      );
+      await git(repo, "remote", "set-url", "origin", `ext::${endpoint.join(" ")}`);
+      const run = commandRunner.runCommandWithTimeout;
+      vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) =>
+        run(
+          argv,
+          argv.includes(operation) && typeof options !== "number"
+            ? { ...options, timeoutMs: 5_000 }
+            : options,
+        ),
+      );
+
+      try {
+        const first = await service.create({ repoRoot: repo, name: "first" });
+        const pid = Number(await fs.readFile(childPid, "utf8"));
+        expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+        expect(existsSync(`/proc/${pid}`)).toBe(false);
+        expect(await readPendingWorktrees(env)).toEqual([]);
+        expect(await git(first.path, "rev-parse", "HEAD")).toBe(
+          operation === "fetch" ? cached : proposed,
+        );
+        const second = await service.create({ repoRoot: repo, name: "second" });
+        expect(await git(second.path, "rev-parse", "HEAD")).toBe(proposed);
+      } finally {
+        const pid = await fs.readFile(childPid, "utf8").then(Number, () => undefined);
+        killPidIfAlive(pid);
+        vi.unstubAllEnvs();
+      }
+    },
+    25_000,
+  );
+
+  it("can retry the same worktree after unconfirmed base-refresh cleanup", async () => {
+    await addRemote(root, repo);
+    const run = commandRunner.runCommandWithTimeout;
+    const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    command.mockImplementation(async (...args) => {
+      const result = await run(...args);
+      return args[0].includes("--symref") ? { ...result, cleanup: "uncertain" } : result;
+    });
+    const params = {
+      repoRoot: repo,
+      name: "retry-refresh",
+      ownerKind: "session" as const,
+      ownerId: "agent:main:retry-refresh",
+    };
+    await expect(service.create(params)).rejects.toMatchObject({
+      code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
+    });
+    command.mockRestore();
+    await expect(service.create(params)).resolves.toMatchObject({ name: params.name });
   });
 
   it("creates a worktree from the origin branch when only remotes share its name", async () => {
