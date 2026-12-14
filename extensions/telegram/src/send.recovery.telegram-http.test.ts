@@ -811,7 +811,10 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expectMethods("sendVenue");
   });
 
-  it("tracks a declined middle photo caption page", async () => {
+  it.each([false, true])("tracks a declined middle photo caption page (rich %s)", async (rich) => {
+    if (rich) {
+      rejections.push("", "Bad Request: RICH_MESSAGE_CONTENT_REQUIRED");
+    }
     const pages = ["a".repeat(4000), "b".repeat(4000), "c".repeat(4000)];
     const text = pages.join("");
     const original = bot.api.sendMessage.bind(bot.api);
@@ -825,13 +828,13 @@ describe("Telegram send recovery conformance over HTTP", () => {
     });
     const error = await sendMessageTelegram("123", text, {
       ...photoOptions(),
-      textLimit: 4000,
-      cfg: configWith({ richMessages: false }),
+      textLimit: rich ? 32768 : 4000,
+      cfg: configWith({ richMessages: rich }),
       retry: { attempts: 1 },
     }).catch((e: unknown) => e);
     expect(attempts).toEqual(pages);
-    expectMethods("sendPhoto", "sendMessage", "sendMessage");
-    expect(fieldValues("text", 1)).toEqual([pages[0], pages[2]]);
+    expectMethods("sendPhoto", ...(rich ? ["sendRichMessage"] : []), "sendMessage", "sendMessage");
+    expect(fieldValues("text", rich ? 2 : 1)).toEqual([pages[0], pages[2]]);
     expect(error).toMatchObject({
       deliveryResult: {
         visibleReplySent: true,
