@@ -18,7 +18,7 @@ import {
   writeRestartSentinel,
 } from "../../infra/restart-sentinel.js";
 import { requestGatewayRestartWithSignalAdmission } from "../../infra/restart.js";
-import { hasPendingUpdateActivation } from "../../update/restart.js";
+import { prepareUpdateRestartAdmission } from "../../update/restart.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
   parseRestartRequestParams,
@@ -155,7 +155,7 @@ export const restartHandlers: GatewayRequestHandlers = {
         await clearRestartSentinelIfRevision(revision);
       }
     };
-    const pendingActivation = await hasPendingUpdateActivation();
+    const pendingActivation = await prepareUpdateRestartAdmission(reason);
     assertOwnerCurrent();
     readGatewayRequestMutationAuthority(options).assertCurrent();
     const result = scheduleSafeGatewayRestart({

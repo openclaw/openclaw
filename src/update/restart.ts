@@ -7,6 +7,16 @@ export function schedulePreparedUpdateRestart(
   return scheduleGatewayRestart({ ...options, deferAutonomousWork: true });
 }
 
-export async function hasPendingUpdateActivation(): Promise<boolean> {
-  return (await readTrial())?.phase === "pending";
+export async function prepareUpdateRestartAdmission(reason?: string): Promise<boolean> {
+  if (reason !== "update.run") {
+    return false;
+  }
+  try {
+    return (await readTrial())?.phase === "pending";
+  } catch (cause) {
+    throw new Error(
+      "Cannot verify prepared update activation. Run openclaw update status before retrying the update.",
+      { cause },
+    );
+  }
 }
