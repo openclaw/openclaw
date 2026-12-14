@@ -27,7 +27,10 @@ import {
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
 import { logWarn } from "../logger.js";
-import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  getInProcessGatewayRequestContext,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
@@ -76,8 +79,9 @@ export function prepareExecExitNotification(
   if (!owner) {
     return undefined;
   }
+  const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
-    operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+    operatorAuthority,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
@@ -86,6 +90,7 @@ export function prepareExecExitNotification(
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
       }
+      bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
     },
     (error: unknown) => {
@@ -356,6 +361,7 @@ export async function captureOwedRequesterTarget(
     assertCurrent,
   });
   assertAuthorized = authorized.assertCurrent;
+  bindGatewayContextResolver(target, context.resolveGatewayContext);
   return { target, release: authorized.release };
 }
 
