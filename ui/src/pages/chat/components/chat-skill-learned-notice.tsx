@@ -22,7 +22,6 @@ import { normalizeAgentId } from "../../../lib/sessions/session-key.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-/** One review's changes, with Workshop links and one whole-review Undo operation. */
 export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNotice }) {
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
@@ -32,7 +31,6 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
         {(notice) => {
           const [undoStatus, setUndoStatus] = createSignal<SkillsWorkshopUndoResult["status"]>();
           const [attempt, setAttempt] = createSignal<{ result: Promise<void> }>();
-          // A pending outcome must not hold the co-written Undoing affordance.
           const outcome = createMemo(() => attempt()?.result.then(() => null), {
             loadingValue: undefined,
           });
@@ -80,7 +78,6 @@ export function ChatSkillLearnedNotice(props: { notice?: SkillWorkshopChangeNoti
               return;
             }
             const result = runUndo();
-            // The keyed notice may retire before its error slot observes this attempt.
             void result.catch(() => {});
             setAttempt({ result });
           };

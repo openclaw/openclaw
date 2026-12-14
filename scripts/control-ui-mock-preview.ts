@@ -11,14 +11,11 @@ import type {
 } from "../packages/gateway-protocol/src/schema/session-processes.js";
 import type { ControlUiMockGateway } from "../ui/src/test-helpers/control-ui-e2e.ts";
 
-// Serialized into the preview page; runtime dependencies must stay inside this function.
 function installControlUiPreview(newAgentWelcome: string, processSessionKey: string): void {
   const previewWindow = window as Window & {
     __OPENCLAW_NATIVE_CONTROL_AUTH__?: { gatewayUrl: string };
     openclawControlUiE2eGateway?: ControlUiMockGateway;
   };
-  // The WebSocket mock does not intercept HTTP. Select this origin before
-  // application startup can send synthetic resources to the operator Gateway.
   const gatewayUrl = new URL(window.location.origin);
   gatewayUrl.protocol = gatewayUrl.protocol === "https:" ? "wss:" : "ws:";
   gatewayUrl.pathname = "/__openclaw_mock_gateway__";
@@ -29,8 +26,6 @@ function installControlUiPreview(newAgentWelcome: string, processSessionKey: str
     throw new Error("Preview Gateway must be installed before its request handlers");
   }
 
-  // Same synthetic examples as session-details-background-work.e2e.test.ts.
-  // This page-local fixture never starts, polls, or kills an operating-system process.
   const processSession = gateway.getSessionRow(processSessionKey);
   const now = Date.now();
   const processes: SessionProcessSummary[] = [
@@ -134,7 +129,6 @@ function installControlUiPreview(newAgentWelcome: string, processSessionKey: str
     const message = typeof input.message === "string" ? input.message.trim() : "";
     window.setTimeout(() => {
       respond({ runId, status: "started" });
-      // The client must observe admission before the final event for this run.
       window.setTimeout(
         () =>
           emit("chat", {

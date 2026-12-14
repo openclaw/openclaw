@@ -62,7 +62,6 @@ suite.define(() => {
       await composer.press("Enter");
       await rows.filter({ hasText: "A: review" }).waitFor();
       await queueMessages(page, ["B: read this instruction first"]);
-      // Hold the browser's real Blob decoder after offline admission has stored every byte.
       const attachmentRead = await page.evaluateHandle(() => {
         const NativeFileReader = FileReader;
         const pending: Array<() => void> = [];
@@ -151,7 +150,6 @@ suite.define(() => {
         const target = rows.filter({ hasText: QUEUED[1] });
         const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
         try {
-          // Let the handle write its own drag payload before the row accepts the drop.
           await handle.dispatchEvent("dragstart", { dataTransfer });
           await target.dispatchEvent("dragover", { dataTransfer });
           expect(await target.getAttribute("class")).toContain("chat-queue__item--drop-target");
@@ -163,7 +161,6 @@ suite.define(() => {
       }
 
       await expect.poll(queueText).toEqual([QUEUED[2], QUEUED[1]]);
-      // The attempted send is hidden from this tray but still owns the first delivery slot.
       expect(await storedQueueOrder(page)).toEqual([QUEUED[0], QUEUED[2], QUEUED[1]]);
       if (interaction === "keyboard") {
         await page.keyboard.press("ArrowUp");

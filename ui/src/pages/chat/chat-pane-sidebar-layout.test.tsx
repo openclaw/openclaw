@@ -44,7 +44,7 @@ function createContainer() {
 }
 
 function resolveBoard(layout: SidebarLayout = { columns: [] }, view = board(), paneWidth = 1_400) {
-  return resolveSidebarLayoutForBoard({ board: view, layout, paneWidth });
+  return resolveSidebarLayoutForBoard({ board: view, layout, paneWidth: () => paneWidth });
 }
 
 async function settledRegion(container: HTMLElement) {
@@ -245,7 +245,7 @@ describe("chat pane sidebar layout", () => {
     "keeps the selected %s after the native launcher closes and the owner refreshes",
     async (slot) => {
       const { pane, state } = createMountedPanes([]);
-      getPaneTestRuntime(pane).mergedChrome = false;
+      getPaneTestRuntime(pane).viewport = { mergedChrome: false };
       state.updateSidebarLayout(openSlot({ columns: [] }, "workspace"));
       const [layout, setLayout] = createSignal(state.sidebarLayout);
       const mounted = mountSolid(() => {
@@ -286,7 +286,6 @@ describe("chat pane sidebar layout", () => {
       );
       expect(option).toBeDefined();
       option!.click();
-      // The user action must open the panel; a later owner update must not manufacture success.
       expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(true);
       await draw();
       expect(mounted.container.querySelector(".side-panel-launcher")).toBeNull();
@@ -314,7 +313,6 @@ describe("chat pane sidebar layout", () => {
     const checkbox = detail.querySelector("input")!;
     checkbox.checked = true;
 
-    // Native JSX content stays with its parent Solid owner when the DOM provider changes.
     container.setContext({} as ApplicationContext);
     await region.updateComplete;
     expect(container.querySelector("[data-detail]")).toBe(detail);
@@ -475,7 +473,7 @@ describe("chat pane sidebar layout", () => {
 
   it("routes container expansion and docking without changing the selected tab", () => {
     const { pane, state } = createMountedPanes([]);
-    getPaneTestRuntime(pane).mergedChrome = false;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: false };
     state.updateSidebarLayout(openSlot({ columns: [] }, "detail"));
     const selectedPanel = state.sidebarLayout.columns[0]?.activePanelId;
     const controls = () => pane.render().layout!.region.callbacks;

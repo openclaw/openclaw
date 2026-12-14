@@ -138,7 +138,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
       page,
       request,
       patches: () => request.mock.calls.filter(([method]) => method === "config.patch"),
-      /** Another client writes the file; this page hears of it as it would from config.changed. */
       changeElsewhere: async (config: Record<string, unknown>, hash: string) => {
         file = configSnapshot(config, hash);
         await source.runtimeConfig.refresh();
@@ -150,7 +149,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
     };
   }
 
-  /** A real form edit, so the page records it through its own onConfigPatch. */
   async function choose(page: HTMLElement, group: string, label: string) {
     const select = page.querySelector<HTMLSelectElement>(`select[aria-label="${group}"]`);
     expect(select, `Missing ${group} select`).not.toBeNull();
@@ -170,7 +168,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
     editChannelField(source.channels, source.runtimeConfig.state, "telegram", { path, value });
   }
 
-  /** The message of what this channel's Save reported, without its buttons. */
   const alertText = (page: HTMLElement) => {
     const notice = page.querySelector(".channels-detail__feedback .settings-save-indicator");
     return notice?.querySelector("span")?.textContent ?? null;
@@ -178,7 +175,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 
   it("writes nothing over fields changed elsewhere, then lets the newer values win", async () => {
     const { page, source, patches, changeElsewhere } = await openTelegram();
-    // Another page's failure never shows in this channel's dialog.
     source.runtimeConfig.state.lastError = "Another page failed";
     await choose(page, "DM policy", "Pairing");
     edit(source, "allowFrom", ["111"]);
@@ -299,4 +295,38 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
       expect(patches()).toHaveLength(1);
     },
   );
+});
+
+describe("ChannelsPage channel links", () => {
+  it("opens the detail a ?channel= link names, on arrival and while the page is open", async () => {
+    const source = createContext(createGateway(["operator.admin", "operator.read"]));
+    source.channels.state.channelsSnapshot = channelSnapshot({
+      channelOrder: ["telegram", "discord"],
+      channelLabels: { telegram: "Telegram", discord: "Discord" },
+    });
+    const { router } = source;
+    await router.navigateLocation(
+      { pathname: "/channels", search: "?channel=telegram", hash: "" },
+      source.context,
+    );
+    const page = mountPage(source.context);
+    await settle();
+    expect(text(page, ".channels-detail .oc-dialog__title, .channels-detail h2")).toContain(
+      "Telegram",
+    );
+    findButton(page, ".channels-detail .oc-dialog__close").click();
+    await settle();
+    expect(page.querySelector(".channels-detail")).toBeNull();
+    await router.navigateLocation(
+      { pathname: "/channels", search: "?channel=telegram", hash: "#channels.telegram.token" },
+      source.context,
+    );
+    await settle();
+    expect(text(page, ".channels-detail .oc-dialog__title, .channels-detail h2")).toContain(
+      "Telegram",
+    );
+    await router.navigateLocation({ pathname: "/channels", search: "", hash: "" }, source.context);
+    await settle();
+    expect(page.querySelector(".channels-detail")).toBeNull();
+  });
 });

@@ -117,8 +117,6 @@ async function removeDirectoryIfOwned(
   directoryPath: string,
   expectedIdentity: BigIntStats,
 ): Promise<boolean> {
-  // This is a cooperative same-user fence, not hostile local-user isolation;
-  // SECURITY.md treats co-equal host mutation as inside the operator boundary.
   const currentIdentity = await fs.lstat(directoryPath, { bigint: true }).catch(() => undefined);
   if (
     !currentIdentity ||
@@ -250,7 +248,6 @@ export async function publishPreparedBackupArchive(params: {
   let publicationFailure: { error: unknown } | undefined;
   try {
     try {
-      // A cancelled operation retires prepared bytes through this same owner.
       resolveCommandProcessSignal()?.throwIfAborted();
       const publication = await publishFileExclusive({
         sourcePath: prepared.archivePath,

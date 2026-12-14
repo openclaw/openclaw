@@ -1,4 +1,3 @@
-// Assistant visible text helpers strip hidden reasoning and control marker text.
 import {
   createPlainTextToolCallBraceProbe,
   projectPlainTextToolCallBlocks,
@@ -55,7 +54,6 @@ const invisibleTextFilter: TextFilter = {
       (input) => {
         if (!visible) {
           const appended = trailingHighSurrogate + (input.delta ?? input.text);
-          // A split supplementary character cannot permanently establish visibility yet.
           trailingHighSurrogate = /[\uD800-\uDBFF]$/.test(appended) ? appended.slice(-1) : "";
           visible = Boolean(
             stripInvisibleAssistantText(trailingHighSurrogate ? appended.slice(0, -1) : appended),
@@ -74,36 +72,29 @@ const invisibleTextFilter: TextFilter = {
 
 const profileFilters = new Map<string, readonly TextFilter[]>();
 
-// Normalize the carried tail and the incoming delta together, so whitespace runs
-// spanning many appends collapse into one char instead of pushing the opening ``<``
-// out of the bounded tail. ``shape`` and the optional ``requires`` marker are latched
-// independently: the canonical MiniMax transform needs its marker anywhere in the
-// accumulated text, so the invocation shape may arrive first. A bare mention alone
-// satisfies neither shape nor marker (when required) and stays off the re-scan.
-// One char after a shape match is required to confirm a delta-split word boundary.
 function createBoundedTagProjector(
   transform: (text: string) => string,
-  shape: RegExp,
-  requires?: RegExp,
+  tagPattern: RegExp,
+  requiredMarker?: RegExp,
 ): TextProjector {
   let tail = "";
-  let markerSeen = !requires;
-  let shapeSeen = false;
+  let markerSeen = !requiredMarker;
+  let tagBoundarySeen = false;
   let active = false;
   return createConditionalTextProjector(transform, (input) => {
     if (active) {
       return true;
     }
     const joined = (tail + (input.delta ?? input.text)).toLowerCase().replace(/\s+/g, " ");
-    if (requires?.test(joined)) {
+    if (requiredMarker?.test(joined)) {
       markerSeen = true;
     }
-    const match = shape.exec(joined);
+    const match = tagPattern.exec(joined);
     if (match && match.index + match[0].length < joined.length) {
-      shapeSeen = true;
+      tagBoundarySeen = true;
     }
     tail = joined.slice(-32);
-    active = markerSeen && shapeSeen;
+    active = markerSeen && tagBoundarySeen;
     return active;
   });
 }
@@ -135,7 +126,6 @@ export function assistantVisibleTextFilters(
   const reasoning = reasoningTagTextFilter({
     mode: preserve ? "preserve" : "strict",
     scope: profile === "final-answer-delivery" ? "leading" : "all",
-    // An unfinished stream cannot use terminal malformed-output recovery.
     recoverUnclosed: !streaming,
   });
   if (preserve) {
@@ -176,12 +166,6 @@ export function assistantVisibleTextFilters(
   return filters;
 }
 
-// Activation is a necessary condition only; the canonical parsers still own
-// syntax, code protection, and later corrections once a marker has appeared.
-// The canonical transform also removes completed <invoke> blocks whenever the
-// ``minimax:tool_call`` marker occurs, even without an exact envelope token, so
-// activation needs that marker plus an invocation/tag shape. A bare mention alone
-// has no such shape and stays off the whole-reply re-scan.
 const encodedMinimaxOpen = escapeRegExp("<]minimax[>[<tool_call>");
 const minimaxShape = new RegExp(`<invoke\\b|<\\/?minimax:tool_call|${encodedMinimaxOpen}`);
 const minimaxRequires = new RegExp(`minimax:tool_call|${encodedMinimaxOpen}`);
@@ -245,7 +229,6 @@ export const assistantTraceTextFilter: TextFilter = {
             }
             return true;
           });
-          // The canonical transform owns code protection and corrections after activation.
           if (active) {
             return true;
           }
@@ -303,18 +286,11 @@ export const plainToolCallTextFilter: TextFilter = {
   create: createPlainToolCallTextProjector,
 };
 
-/** Channel previews share the call grammar, but cannot expose its provisional tail. */
 export const plainToolCallPreviewTextFilter: TextFilter = {
   transform: plainToolCallTransform,
   create: () => createPlainToolCallTextProjector(true),
 };
 
-/**
- * Settlement of a plain-text tool-call candidate at the end of visible text. Streaming may
- * publish that tail and retract it later through a replacement, but block replies
- * (already-delivered chat messages) cannot be retracted, so their drain waits until the
- * candidate settles.
- */
 export function hasUnsettledPlainTextToolCall(text: string): boolean {
   if (!text) {
     return false;
@@ -333,18 +309,10 @@ export function sanitizeAssistantVisibleTextWithProfile(
   return applyTextFilters(text, assistantVisibleTextFilters(profile, streaming));
 }
 
-/**
- * Canonical user-visible assistant text sanitizer for delivery and history
- * extraction paths. Keeps prose, removes internal scaffolding.
- */
 export function sanitizeAssistantVisibleText(text: string): string {
   return sanitizeAssistantVisibleTextWithProfile(text, "delivery");
 }
 
-/**
- * Backwards-compatible trim wrapper.
- * Prefer sanitizeAssistantVisibleTextWithProfile for new call sites.
- */
 export function sanitizeAssistantVisibleTextWithOptions(
   text: string,
   options?: { trim?: "none" | "both" },

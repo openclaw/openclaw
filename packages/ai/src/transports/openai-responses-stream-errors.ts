@@ -5,19 +5,13 @@ import type { AssistantMessage } from "../types.js";
 const OUTPUT_IDENTITY_ERROR_CODE = "responses_output_identity_conflict";
 
 function outputType(type: string) {
-  return type === "reasoning" ||
-    type === "message" ||
-    type === "function_call" ||
-    type === "compaction"
-    ? type
-    : "other";
+  return type === "reasoning" || type === "message" || type === "function_call" ? type : "other";
 }
 
 export function isResponsesProviderTool(item: { type: string }): boolean {
   return outputType(item.type) === "other";
 }
 
-/** Inspect the admitted request, including payload-hook changes and transport retries. */
 export function hasOnlyResponsesFunctionTools(
   request: Record<string, unknown> | undefined,
 ): boolean {
@@ -61,7 +55,6 @@ export class ResponsesOutputIdentityError extends Error {
   }
 }
 
-/** Resume only a response that could not have completed tools or exposed visible output. */
 export function resolveResponsesOutputIdentityRetry(
   message: Pick<AssistantMessage, "errorCode"> &
     Partial<Pick<AssistantMessage, "stopReason" | "errorBody" | "content">>,

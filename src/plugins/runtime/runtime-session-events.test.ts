@@ -71,6 +71,7 @@ describe("plugin session-event boundary", () => {
       scheduledAutomation: { assertCurrent: vi.fn() },
       onAdopted: vi.fn(),
       occurrences: [{ id: "forged" }],
+      sourceTurnId: "plugin-event:forged",
       deliver: false,
     };
     const receipt = { id: "host-receipt" };
@@ -81,6 +82,13 @@ describe("plugin session-event boundary", () => {
       expectedTarget: target,
       source: "plugin",
     });
+  });
+
+  it("rejects internal presentation for an unbound event", () => {
+    expect(() =>
+      system().enqueueSessionEvent("Check result", { ...address, presentation: "internal" }),
+    ).toThrow("captured existing session");
+    expect(host.enqueue).not.toHaveBeenCalled();
   });
 
   it("redeems handles across runtime copies and rejects copied handles", async () => {

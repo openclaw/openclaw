@@ -25,7 +25,6 @@ import {
 
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-sdk-replay-");
 
-/** Persist through the real writer so SDK reads exercise worker selection and admission. */
 async function fixture(name: string) {
   const scope = {
     agentId: "main",
@@ -100,7 +99,6 @@ describe("canonical transcript replay groups", () => {
       });
       parentId = carrier.id;
     }
-    // A large unrelated tail must not consume the point-selected replay budget.
     await appendSessionTranscriptMessageByIdentity({
       ...scope,
       parentId,
@@ -136,7 +134,6 @@ describe("canonical transcript replay groups", () => {
     } finally {
       observation.restore();
     }
-    // The inherited write-lock path must use its prepared worker, not reacquire the lock.
     await withSessionTranscriptWriteLock(scope, async () => {
       await expect(
         readSessionTranscriptReplayGroups({ ...scope, entryIds: [user!.messageId] }),
@@ -210,7 +207,6 @@ describe("canonical transcript replay groups", () => {
         timestamp: new Date(1000).toISOString(),
       });
       const databaseOptions = toDatabaseOptions(resolveSqliteTranscriptReadScope(scope));
-      // Establish the branch fixture through the native projection writer; the SDK read stays off-thread.
       runOpenClawAgentWriteTransaction(
         (database) => reconcileSessionTranscriptIndexInTransaction(database.db, scope.sessionId),
         databaseOptions,
@@ -233,7 +229,7 @@ describe("canonical transcript replay groups", () => {
     },
   );
 
-  it("fences users and carriers before the admitted row and rejects a stale receipt", async () => {
+  it("fences users after the admitted turn, still reads that turn by ID, and rejects a stale receipt", async () => {
     const scope = await fixture("fence");
     const prior = await appendSessionTranscriptMessageByIdentity({
       ...scope,
@@ -261,6 +257,10 @@ describe("canonical transcript replay groups", () => {
       display: false,
       timestamp: new Date(2000).toISOString(),
     });
+    const later = await appendSessionTranscriptMessageByIdentity({
+      ...scope,
+      message: { role: "user", content: "later" },
+    });
     if (!admitted?.anchor) {
       throw new Error("Expected a real admitted anchor");
     }
@@ -268,14 +268,20 @@ describe("canonical transcript replay groups", () => {
     const read = () =>
       readSessionTranscriptReplayGroups({
         ...scope,
-        entryIds: [prior!.messageId, admitted.messageId],
+        entryIds: [prior!.messageId, admitted.messageId, later!.messageId],
       });
     const result = await runWithSessionTranscriptReadFence(receipt, read);
-    expect(result).toHaveLength(1);
-    expect(result[0]).toMatchObject({
-      entryId: prior!.messageId,
-      carriers: [{ role: "custom", content: "prior facts" }],
-    });
+    expect(result).toEqual([
+      expect.objectContaining({
+        entryId: prior!.messageId,
+        carriers: [expect.objectContaining({ role: "custom", content: "prior facts" })],
+      }),
+      expect.objectContaining({
+        entryId: admitted.messageId,
+        message: expect.objectContaining({ role: "user", content: "current" }),
+        carriers: [expect.objectContaining({ role: "custom", content: "current facts" })],
+      }),
+    ]);
     await expect(
       runWithSessionTranscriptReadFence({ ...receipt, generation: "stale" }, read),
     ).rejects.toThrow("admission generation changed");

@@ -8,13 +8,17 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
-import { initializeSessionReadContext } from "./server-methods/sessions-read-cache.test-support.js";
+import {
+  initializeSessionReadContext,
+  listSessions,
+} from "./server-methods/sessions-read-cache.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { roleClient, rolePolicyConfig, sharingPolicyClient } from "./session-sharing.test-utils.js";
 import { writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   expectNoSessionQueueCleanup,
+  getGatewayConfigModule,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -124,6 +128,55 @@ test.each(["sessions.patch", "sessions.patchMany"] as const)(
     }
   },
 );
+
+test("sessions.patch hints at archived label conflicts only for visible sessions", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const client = roleClient("view", "rename-requester");
+  const cfg = { ...(await getGatewayConfigModule()).getRuntimeConfig(), ...rolePolicyConfig() };
+  const key = "agent:main:rename-requester";
+  const createdActor = {
+    type: "human",
+    source: "profile",
+    id: client.authenticatedUserProfile!.profileId,
+  } as const;
+  await writeSessionStore({
+    entries: {
+      [key]: sessionStoreEntry("rename-requester", { createdActor }),
+      "agent:main:archived": sessionStoreEntry("archived", {
+        label: "Archived name",
+        archivedAt: Date.now(),
+        createdActor,
+      }),
+      "agent:main:active": sessionStoreEntry("active", { label: "Active name" }),
+      "agent:main:draft": sessionStoreEntry("draft", {
+        label: "Private name",
+        archivedAt: Date.now(),
+        visibility: "draft",
+        createdActor: { ...createdActor, id: "other-profile" },
+      }),
+    },
+  });
+  const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+  const archived = await listSessions({
+    client,
+    context,
+    request: { agentId: "main", archived: true },
+  });
+  expect(archived.sessions.map((row) => row.label)).toEqual(["Archived name"]);
+
+  for (const label of ["Active name", "Private name", "Archived name"]) {
+    expect(await request("sessions.patch", client, context, [key], { label })).toEqual([
+      false,
+      undefined,
+      {
+        code: "INVALID_REQUEST",
+        message: `label already in use: ${label}`,
+        ...(label === "Archived name" && { details: { code: "ARCHIVED_SESSION_LABEL_IN_USE" } }),
+      },
+    ]);
+  }
+  expect(loadSessionEntry({ sessionKey: key, storePath })?.label).toBeUndefined();
+});
 
 test("archiving a non-default agent ignores the compatibility owner's ownerless run", async () => {
   const { storePath } = await createSessionStoreDir();

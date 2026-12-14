@@ -36,7 +36,7 @@ export type AgentSchemaInspectionInput = {
   inspectOwnership?: boolean;
   requireStartupMigrationReadiness?: boolean;
   allowClosedWal?: boolean;
-  /** Read the source only when that changes none of its bytes; otherwise return no result. */
+  snapshotAfterClosedWalFailure?: boolean;
   preserveSourceArtifacts?: boolean;
   deferRuntimeIntegrity?: boolean;
   startupIntegrityVerification?: { verifiedAt: number };
@@ -46,7 +46,6 @@ export type AgentSchemaInspectionInput = {
 export type AgentSchemaInspection = {
   version: number;
   minReader?: number;
-  /** Exact current shape without repair; not an integrity verdict or writable admission. */
   readReady?: true;
   integrityGateOutcome?: "cached" | "healthy";
   preparationPending?: true;
@@ -57,7 +56,6 @@ export type AgentSchemaInspection = {
   emptyStore?: boolean;
 };
 
-/** Only schema/default index metadata may survive a turn-less first run. */
 function isEmptyAgentStore(
   database: DatabaseSync,
   input: AgentSchemaInspectionInput,
@@ -115,7 +113,6 @@ function isEmptyAgentStore(
   return true;
 }
 
-/** All facts belong to the caller's single read transaction or private snapshot. */
 export function inspectAgentDatabaseSchema(
   database: DatabaseSync,
   input: AgentSchemaInspectionInput,
@@ -157,8 +154,6 @@ export function inspectAgentDatabaseSchema(
       return { ...inspection, ...(writerAppVersion ? { writerAppVersion } : {}) };
     }
     if (input.inspectOwnership) {
-      // Preserve ownership even when shape validation fails: the parent must
-      // apply its existing isolation decision before reporting schema defects.
       inspection.agentSchemaMeta = metadata;
     }
     if (input.requireStartupMigrationReadiness) {
@@ -169,7 +164,6 @@ export function inspectAgentDatabaseSchema(
       if (input.startupIntegrityVerification !== undefined && !migrationPending) {
         inspection.integrityGateOutcome = "cached";
       } else if (input.deferRuntimeIntegrity && !migrationPending) {
-        // The pending Gateway owner claims the live lease and validates before writes.
         inspection.preparationPending = true;
       } else {
         assertSqliteIntegrity(
@@ -221,17 +215,12 @@ export function inspectAgentDatabaseSchema(
         ...(checkingShape ? { reason: formatErrorMessage(error) } : {}),
       };
     }
-    // Preserve the observed version even when shape validation fails, so Doctor
-    // can still report a pending migration alongside the unreadable shape.
     return { ...inspection, reason: formatErrorMessage(error) };
   } finally {
     clearNodeSqliteKyselyCacheForDatabase(database);
   }
 }
 
-/** Validate one consolidated agent copy using this release's exact maintenance reader.
- * This never discovers, registers, migrates, or opens an ordinary runtime store.
- */
 export async function preflightOpenClawAgentDatabasePath(
   databasePath: string,
   agentId: string,
@@ -249,8 +238,6 @@ export async function preflightOpenClawAgentDatabasePath(
   let foundVersion: number | null = null;
   let status: "indeterminate" | "incompatible" = "indeterminate";
   try {
-    // The maintenance owner normalizes IDs. An explicit proof must never fall
-    // back to main or silently bless a different, normalized input identity.
     if (!isValidAgentId(agentId) || agentId !== agentId.trim().toLowerCase()) {
       throw new Error("Agent preflight requires an explicit canonical agent ID.");
     }
@@ -270,8 +257,6 @@ export async function preflightOpenClawAgentDatabasePath(
     foundVersion = readSqliteUserVersion(database);
     status = "incompatible";
     assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname: resolvedPath });
-    // Maintenance-compatible storage can still require a retired-schema repair
-    // before runtime admission. A read-only proof must never bless that repair.
     assertOpenClawAgentCurrentRuntimeSchema(database, { agentId, pathname: resolvedPath });
     return { ...base, foundVersion, status: "exact" as const };
   } catch (error) {

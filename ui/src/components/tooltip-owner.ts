@@ -24,9 +24,7 @@ export interface TooltipPolicyProps {
   hoverDismissDelay?: number;
   delay?: number;
   describe?: boolean;
-  /** The described control can differ from the wrapper that owns hover geometry. */
   descriptionTarget?: () => Element | null;
-  /** Read-only cards must not block nearby actions when their surface overlaps them. */
   pointerThrough?: boolean;
   autoSize?: boolean;
   disabled?: boolean;
@@ -44,7 +42,6 @@ export interface TooltipPolicyOptions {
   preview: (anchor: HTMLElement | SVGElement, content: string) => void;
 }
 
-/** Synchronous interaction authority, available before the lazy renderer loads. */
 export class TooltipOwner {
   static readonly #activeByDocument = new WeakMap<Document, TooltipOwner>();
   static readonly #pendingByDocument = new WeakMap<Document, TooltipOwner>();
@@ -58,7 +55,6 @@ export class TooltipOwner {
     ) {
       return false;
     }
-    // Cancel loading intent without giving an invisible tooltip keyboard authority.
     const pending = TooltipOwner.#pendingByDocument.get(ownerDocument);
     if (pending) {
       pending.#close();
@@ -67,7 +63,6 @@ export class TooltipOwner {
     if (!active) {
       return false;
     }
-    // Block native dialog cancellation and later listeners on this capture target.
     event.preventDefault();
     event.stopImmediatePropagation();
     const focused = active.#focusedInteractionElement();
@@ -77,7 +72,6 @@ export class TooltipOwner {
       !containsComposed(active.#triggerElement ?? undefined, focused)
         ? active.#resolveDescribedElement()
         : null;
-    // Hiding an overlapping popup can expose its trigger under a stationary pointer.
     active.#suppressHoverUntilLeave = active.#triggerHovered || active.#contentHovered;
     const accepted = active.#close();
     if (!accepted) {
@@ -140,7 +134,6 @@ export class TooltipOwner {
       ? "bottom-start"
       : placement;
   }
-  /** Edge rails declare one hint side for every control, including adapted titles. */
   #inheritedPlacement(): OverlayPlacement | undefined {
     for (const node of composedAncestors(this.#triggerElement)) {
       const side = node instanceof HTMLElement ? node.dataset.tooltipPlacement : undefined;
@@ -152,7 +145,6 @@ export class TooltipOwner {
   }
   refresh() {
     this.#attachTrigger();
-    // Only caller-owned description resolvers can change targets inside a stable trigger.
     if (this.#triggerElement && this.options.props().descriptionTarget) {
       this.#stopTriggerContent ??= observeTooltipContent(
         this.host.ownerDocument,
@@ -238,7 +230,6 @@ export class TooltipOwner {
 
   readonly #handlePointerEnter = (event: Event) => {
     if (this.#suppressHoverUntilLeave) {
-      // Exposure from our popup is not fresh intent; entry from outside is.
       const previous =
         event instanceof MouseEvent && event.relatedTarget instanceof Node
           ? event.relatedTarget
@@ -315,8 +306,6 @@ export class TooltipOwner {
     }
     if (event instanceof FocusEvent && event.relatedTarget === null) {
       const trigger = this.#triggerElement;
-      // Chromium blurs a removed trigger before disconnecting its subtree.
-      // Let that removal retire silently, while preserving ordinary blur dismissal.
       queueMicrotask(() => {
         if (trigger !== this.#triggerElement || this.#shouldRemainOpen()) {
           return;
@@ -331,10 +320,6 @@ export class TooltipOwner {
     }
     this.#close();
   };
-  // Pointer activation normally dismisses, so an action button never strands an
-  // open tooltip. A trigger whose only job is to reveal the tip opts out: on
-  // touch and in browsers that do not focus buttons on click there is no other
-  // way to read it.
   readonly #handleClick = () => {
     if ((this.options.props().openOnClick ?? false) && !this.#pinned) {
       this.#pinned = this.#show();
@@ -377,7 +362,6 @@ export class TooltipOwner {
     return this.options.requestOpen(true);
   }
 
-  /** Loading is cancelable intent; only the overlay lifecycle may accept visibility. */
   pendingOpen() {
     const previous = TooltipOwner.#pendingByDocument.get(this.host.ownerDocument);
     if (previous && previous !== this) {
@@ -389,7 +373,6 @@ export class TooltipOwner {
     this.#listenForDismissal();
   }
 
-  /** Apply only lifecycle-admitted state; canceled requests never alter interaction policy. */
   acceptedOpen(open: boolean) {
     this.#pending = false;
     if (TooltipOwner.#pendingByDocument.get(this.host.ownerDocument) === this) {
@@ -422,7 +405,6 @@ export class TooltipOwner {
 
   #listenForDismissal() {
     const view = this.host.ownerDocument.defaultView;
-    // Pending intent and its accepted view share dismissal listeners, ahead of dialogs.
     if (view && !this.#stopDismissal) {
       const stopEscape = listen(
         view,
@@ -440,7 +422,6 @@ export class TooltipOwner {
           type,
           (event) => {
             const target = event.composedPath()[0];
-            // Cancel stale hover intent before another field or context menu takes input.
             if (target instanceof view.Node && !this.#containsInteractionTarget(target)) {
               this.#close();
             }
@@ -465,8 +446,6 @@ export class TooltipOwner {
         this.#closeTimer === null &&
         !this.#containsInteractionTarget(target)
       ) {
-        // A shrinking preview can leave a stationary pointer after deletion.
-        // Only an actual pointer move dismisses an action that retained focus.
         this.#maybeClose(true);
       }
       return;
@@ -566,8 +545,6 @@ export class TooltipOwner {
       this.#descriptionCaptured = true;
     }
     if (!this.#descriptionElement) {
-      // ownerDocument, not the global: slotchange can fire after a test
-      // environment tears down its window, where bare `document` throws.
       const description = this.host.ownerDocument.createElement("span");
       description.id = this.#descriptionId;
       description.hidden = true;
@@ -655,7 +632,6 @@ export class TooltipOwner {
     if (this.#shouldRemainOpen(pointerExit)) {
       return;
     }
-    // Only a visible rich card needs time for the pointer to cross into it.
     if (this.#pending || !this.#richContentText) {
       this.#close();
       return;
@@ -722,8 +698,6 @@ export class TooltipOwner {
 
   focusTriggerWithoutOpening(target: HTMLElement, options?: FocusOptions) {
     if (this.#triggerElement?.contains(target) && !target.matches(":focus")) {
-      // Navigation can replace a focused toggle with its inverse. Preserve the
-      // focus handoff without presenting it as fresh tooltip intent.
       this.#suppressNextFocusOpen = true;
     }
     target.focus(options);

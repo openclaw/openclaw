@@ -15,7 +15,6 @@ export function npmEvidenceBinding(params, env = process.env) {
     verifierRef: params.workflowFullRef,
     frvRunId: String(params.fullReleaseValidationRunId),
     frvRunAttempt: Number(params.fullReleaseValidationRunAttempt),
-    // Direct publication has its own approval; absence is not a synthetic parent.
     parentRunId: env.PREPARED_NPM_PARENT_RUN_ID || null,
     parentRunAttempt: env.PREPARED_NPM_PARENT_RUN_ATTEMPT
       ? Number(env.PREPARED_NPM_PARENT_RUN_ATTEMPT)
@@ -117,9 +116,5 @@ export async function loadNpmEvidenceReplay({
   const replay = createReleaseEvidenceReplay(binding, payload, { shareAcquisitionReads });
   replay.observeRun("actions/runs/" + binding.childRunId, current);
   replay.observeArchive(artifactId, metadata);
-  // Reuse on disk is content-only: every invocation still authenticates metadata,
-  // current attempt and the successful trusted preview job above.
-  // The successful exact trusted preview, not a caller-created replay object,
-  // authenticates this owner-produced graph projection.
   return Object.assign(replay, { authenticatedPreparedEvidence: payload.preparedEvidence });
 }

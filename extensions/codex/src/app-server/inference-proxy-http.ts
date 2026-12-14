@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 import { Writable, type Duplex } from "node:stream";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -32,7 +33,6 @@ export const OVERLOAD_HEADERS = { "content-type": "application/json", "retry-aft
 export const OVERLOAD_BODY = JSON.stringify({
   type: "error",
   status: 503,
-  // Backend overload without retry advice is terminal; keep local saturation distinct and explicitly retryable.
   error: { type: "server_error", code: "inference_relay_busy", message: OVERLOADED },
   headers: { "retry-after": "1" },
 });
@@ -57,7 +57,10 @@ export function rejectBusyUpgrade(socket: Duplex) {
   });
 }
 
-export function relayHeaders(input: IncomingHttpHeaders): Record<string, string> {
+export function relayHeaders(
+  input: IncomingHttpHeaders,
+  cacheRoute?: string,
+): Record<string, string> {
   const excluded = new Set(HOP_HEADERS);
   for (const token of (input.connection ?? "").split(",")) {
     excluded.add(token.trim().toLowerCase());
@@ -68,7 +71,25 @@ export function relayHeaders(input: IncomingHttpHeaders): Record<string, string>
       output[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
     }
   }
+  const accountId = output["chatgpt-account-id"];
+  if (accountId && cacheRoute) {
+    output["session-id"] = cacheRouteId(accountId, cacheRoute);
+  }
   return output;
+}
+
+function cacheRouteId(accountId: string, cacheRoute: string): string {
+  const hex = createHash("sha256")
+    .update(JSON.stringify([accountId, cacheRoute]))
+    .digest("hex");
+  const variant = ((Number.parseInt(hex[16] ?? "0", 16) & 3) | 8).toString(16);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    variant + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
 }
 
 export function isCodexCatalogRequest(
@@ -87,7 +108,6 @@ export function isCodexCatalogRequest(
 }
 
 export function rejectUnsupportedHttpOperation(response: ServerResponse): void {
-  // Native retries transport failures; unsupported operations cannot be fixed by retrying.
   response.writeHead(400, { "content-type": "application/json" }).end(
     JSON.stringify({
       error: {
@@ -99,7 +119,6 @@ export function rejectUnsupportedHttpOperation(response: ServerResponse): void {
   );
 }
 
-/** Discovery retains native account headers and owns its guarded response through streaming. */
 export async function relayCodexCatalogRequest(
   request: IncomingMessage,
   response: ServerResponse,
@@ -134,7 +153,6 @@ export async function relayHttpResponse(
   response: ServerResponse,
   signal: AbortSignal,
 ): Promise<void> {
-  // Fetch decodes content encodings; never forward stale encoding/length headers.
   const headers = Object.fromEntries(upstream.headers);
   delete headers["content-encoding"];
   response.writeHead(upstream.status, relayHeaders(headers));

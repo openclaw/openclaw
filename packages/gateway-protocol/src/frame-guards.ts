@@ -26,8 +26,6 @@ function isGatewayErrorShape(value: unknown): boolean {
   return value.retryAfterMs === undefined || asNonNegativeInteger(value.retryAfterMs) !== undefined;
 }
 
-// These lightweight guards validate dispatch-critical envelope fields without
-// compiling the full schemas or rejecting additive payload fields.
 export function isGatewayEventFrame(value: unknown): value is EventFrame {
   if (
     !isProtocolRecord(value) ||

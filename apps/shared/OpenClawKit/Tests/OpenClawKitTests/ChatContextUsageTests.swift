@@ -94,7 +94,6 @@ struct ChatContextUsageTests {
         let result = ChatContextUsageCalculator.usage(
             messages: messages,
             sessionEntry: nil,
-            defaults: nil,
             modelContextWindow: 4000)
 
         #expect(result?.usedTokens == 1200)
@@ -107,7 +106,6 @@ struct ChatContextUsageTests {
         let result = ChatContextUsageCalculator.usage(
             messages: messages,
             sessionEntry: nil,
-            defaults: nil,
             modelContextWindow: nil)
 
         #expect(result?.usedTokens == 1000)
@@ -122,7 +120,6 @@ struct ChatContextUsageTests {
             ChatContextUsageCalculator.usage(
                 messages: [self.message(usage: $0)],
                 sessionEntry: nil,
-                defaults: nil,
                 modelContextWindow: 150_000)
         }
 
@@ -147,7 +144,6 @@ struct ChatContextUsageTests {
         let result = ChatContextUsageCalculator.usage(
             messages: [message],
             sessionEntry: nil,
-            defaults: nil,
             modelContextWindow: 2000)
         let presentation = try #require(ChatMessageUsagePresentation.make(
             message: message,
@@ -182,7 +178,6 @@ struct ChatContextUsageTests {
         let result = ChatContextUsageCalculator.usage(
             messages: [self.message()],
             sessionEntry: entry,
-            defaults: nil,
             modelContextWindow: nil)
 
         #expect(result?.usedTokens == 5000)
@@ -215,7 +210,6 @@ struct ChatContextUsageTests {
         let result = ChatContextUsageCalculator.usage(
             messages: [self.message()],
             sessionEntry: entry,
-            defaults: nil,
             modelContextWindow: nil)
 
         #expect(result == nil)
@@ -229,7 +223,6 @@ struct ChatContextUsageTests {
         let result = ChatContextUsageCalculator.usage(
             messages: messages,
             sessionEntry: nil,
-            defaults: nil,
             modelContextWindow: nil)
 
         #expect(result?.totalCost == 0.75)
@@ -239,7 +232,6 @@ struct ChatContextUsageTests {
         let result = ChatContextUsageCalculator.usage(
             messages: [self.message()],
             sessionEntry: nil,
-            defaults: nil,
             modelContextWindow: 4000)
 
         #expect(result == nil)
@@ -275,6 +267,24 @@ struct ChatContextUsageTests {
 
         #expect(vm.contextUsage?.usedTokens == 5000)
         #expect(vm.contextUsage?.contextWindowTokens == 10000)
+    }
+
+    @Test func overBudgetLabelAndRing() {
+        let usage = OpenClawChatContextUsage(usedTokens: 718_852, contextWindowTokens: 600_000, totalCost: nil)
+        #expect(usage.percentUsed == 120)
+        #expect(usage.fractionUsed == 1)
+    }
+
+    @Test @MainActor func olderChatUsesItsOwnWindow() throws {
+        let key = "agent:main:older-chat"
+        let vm = OpenClawChatViewModel(sessionKey: key, transport: ContextUsageTestTransport())
+        vm.sessionDefaults = OpenClawChatSessionsDefaults(model: "default-model", contextTokens: 600_000)
+        vm.messages = try [self.message(usage: self.usage(total: 718_852))]
+        // The recent roster omits this chat. Until history supplies its row, the window is unknown.
+        #expect(vm.contextUsage?.contextWindowTokens == nil)
+        vm.retainedActiveSession = OpenClawChatSessionEntry(key: key, model: "session-model", contextTokens: 1_000_000)
+        #expect(vm.contextUsage?.usedTokens == 718_852)
+        #expect(vm.contextUsage?.percentUsed == 72)
     }
 
     @Test func `assistant message usage feeds the context table rows, budget and cost`() throws {

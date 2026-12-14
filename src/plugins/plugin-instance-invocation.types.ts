@@ -21,9 +21,7 @@ export type PluginExecutionScopes = {
   readonly sourceCaptureStorage?: PluginSourceCaptureStorage;
 };
 
-/** Runtime owners preserve their context when these independent scopes change. */
 export interface PluginExecutionFrame extends PluginExecutionScopes {
-  /** Runtime provenance for diagnostics, never authorization. */
   readonly runtimePluginId?: string | undefined;
   readonly canUseInteractiveStateReadCapacity?: boolean;
   withScopes(scopes: PluginExecutionScopes): PluginExecutionFrame;

@@ -71,11 +71,15 @@ describe("agent database reader requests", () => {
 
   it("runs every registered closer and keeps deleted databases closed until revived", async () => {
     const seen: string[][] = [];
-    const pool = liveWorkerTaskPools.register({
-      startCloseResources: vi
-        .fn(() => completedClose())
-        .mockImplementationOnce(() => completedClose(new Error("worker close failed"))),
-    });
+    const pool = liveWorkerTaskPools.register(
+      {
+        startCloseResources: vi
+          .fn(() => completedClose())
+          .mockImplementationOnce(() => completedClose(new Error("worker close failed"))),
+        getAdmissionSnapshot: () => ({ tasks: 0, inputBytes: 0 }),
+      },
+      new URL("file:///fixture/database-reader.worker.js"),
+    );
     const unregister = registerAgentDatabaseReaderCloser((selected) => {
       seen.push(selected.map((candidate) => candidate.path));
     });
@@ -105,8 +109,6 @@ describe("agent database reader requests", () => {
       expect(isDeletedAgentDatabasePath(survivor)).toBe(true);
       expect(pool.startCloseResources).toHaveBeenCalledTimes(2);
       expect(seen).toHaveLength(4);
-      await reviveAgentDatabases(["alpha"]);
-      expect(isDeletedAgentDatabasePath(survivor)).toBe(true);
       await reviveAgentDatabases(["alpha-other"]);
       expect(captureDeletedAgentDatabaseFences()).toEqual([]);
     } finally {

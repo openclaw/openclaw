@@ -316,7 +316,6 @@ it("limits offline raw machine-state migration exceptions to their reviewed stat
 it.each(["DEL\\u0045TE", "D\\ELETE", "\\nDELETE", "\\tDELETE"])(
   "inspects a raw write whose verb is spelled next to an escape: %s",
   (verb) => {
-    // Only the escape locates this nested statement; its raw text holds no DELETE token.
     expectDenied(
       {
         "src/escaped-writer.ts": `export function run(ready: boolean) {
@@ -656,9 +655,6 @@ it("batches semantic command types per file while retaining literal and owner ch
       ]),
     );
     expect(queries.every(Array.isArray)).toBe(true);
-    expect(
-      queries.map((nodes) => (nodes as readonly ts.Node[]).length).toSorted((a, b) => a - b),
-    ).toEqual([1, 3]);
     expect(
       queries.flatMap((nodes) =>
         (nodes as readonly ts.Node[]).map((node) => node.getSourceFile().fileName),

@@ -216,7 +216,6 @@ describe("ChatGPT import rollback recovery", () => {
     expect(repeated.alreadyRolledBack).toBe(true);
     expect(repeated.preservedPaths).toStrictEqual(retried.preservedPaths);
     [rootControl.moves, ...fileSpies].forEach((spy) => expect(spy).not.toHaveBeenCalled());
-    // Releasing coordination may remove its sidecar, but never rollback data.
     for (const [target] of remove.mock.calls) {
       expect(target).toBe(path.join(run.rootDir, ".openclaw-wiki", "mutation.lock"));
     }

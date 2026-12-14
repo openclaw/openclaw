@@ -33,7 +33,7 @@ import {
   type ReleaseValidationIntent,
 } from "./release-validation-intent.mjs";
 
-type ReleasePlanIntent = "publish" | "diagnostic" | "postpublish-confidence" | "main-qualification";
+type ReleasePlanIntent = "publish" | "postpublish-confidence" | "main-qualification";
 type MainQualificationValidationIntent = Extract<
   ReleaseValidationIntent,
   "main-daily" | "main-weekly"
@@ -203,9 +203,6 @@ function withCandidateSnapshot<T>(
 ): T {
   const snapshotRoot = mkdtempSync(join(tmpdir(), "openclaw-release-candidate-"));
   try {
-    // Select metadata inside Git before buffering or decoding paths: directory-name
-    // decoding can silently omit non-UTF-8 inventory, while source trees can exceed stdout limits.
-    // Latin1 preserves raw bytes until mode filtering; only retained blob paths need UTF-8.
     const patterns = [
       "package.json",
       "extensions/*/package.json",
@@ -273,9 +270,7 @@ export function deriveReleasePlanPolicy(
     throw new Error("validation intent is only valid for main-qualification");
   }
   const purpose: ReleasePlanPurpose | undefined =
-    intent === "main-qualification" ||
-    intent === "diagnostic" ||
-    intent === "postpublish-confidence"
+    intent === "main-qualification" || intent === "postpublish-confidence"
       ? intent
       : intent === "publish"
         ? parsed.channel === "stable"
@@ -285,7 +280,7 @@ export function deriveReleasePlanPolicy(
   if (!purpose) {
     throw new Error("unsupported release plan intent");
   }
-  const tag = intent === "main-qualification" || intent === "diagnostic" ? null : `v${version}`;
+  const tag = intent === "main-qualification" ? null : `v${version}`;
   return {
     ...resolveReleaseValidationIntent(releaseValidationIntentForPurpose(purpose, validationIntent)),
     purpose,
@@ -596,8 +591,6 @@ function collectVerifiedInventory(
       publicationDocument,
     ),
   };
-  // Collectors own source semantics and uniqueness; generated values must also
-  // satisfy the printable fields required by both inventory and ReleasePlan.
   const fields = [
     ...inventory.packages.flatMap(({ name, version }) => [name, version]),
     ...inventory.platforms.flatMap(({ id, source: workflowPath }) => [id, workflowPath]),
@@ -630,21 +623,13 @@ function produceVerifiedReleaseInventory(
 function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRuntime): ReleasePlan {
   const source = resolveSource(params);
   const { candidateSha, repoRoot, toolingFullRef, toolingSha, verifiedTooling } = source;
-  if (
-    params.intent !== "diagnostic" &&
-    params.intent !== "main-qualification" &&
-    verifiedTooling.route !== "protected-tag"
-  ) {
+  if (params.intent !== "main-qualification" && verifiedTooling.route !== "protected-tag") {
     throw new Error(`${params.intent} tooling must use a release-publish tag bound to its SHA`);
   }
   const candidate = collectVerifiedInventory(source, runtime);
   const policy = deriveReleasePlanPolicy(params.intent, candidate.version, params.validationIntent);
-  // ReleasePlan binds the candidate bytes. A branch used only to make the FRV
-  // workflow reachable is dispatch state and must not become plan authority.
   const expectedCandidateRef =
-    params.intent === "diagnostic" || params.intent === "main-qualification"
-      ? candidateSha
-      : `refs/tags/v${candidate.version}`;
+    params.intent === "main-qualification" ? candidateSha : `refs/tags/v${candidate.version}`;
   if (params.candidateRef !== expectedCandidateRef) {
     throw new Error(`${params.intent} candidate ref must be ${expectedCandidateRef}`);
   }

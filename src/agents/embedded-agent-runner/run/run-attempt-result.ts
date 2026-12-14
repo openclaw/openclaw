@@ -59,8 +59,6 @@ export function buildTraceToolSummary(params: {
   return {
     calls: params.toolMetas.length,
     tools,
-    // Per-call error metadata is additive to the shipped harness result contract.
-    // Keep the prior any-failure signal for external harnesses that do not emit it yet.
     failures: failedToolCalls || Number(Boolean(params.lastToolError)),
     ...(params.lastToolError
       ? { unresolvedError: { toolName: params.lastToolError.toolName } }

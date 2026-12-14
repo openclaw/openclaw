@@ -8,6 +8,7 @@ import {
 } from "../agents/admitted-run-context.js";
 import { buildBtwCliPrompt } from "../agents/btw-prompts.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import { withSessionManagerWrite } from "../agents/sessions/session-manager-write-admission.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
@@ -33,6 +34,7 @@ export type SessionCompanionRunParams = {
   cfg: OpenClawConfig;
   agentId: string;
   modelRef: string;
+  cliPrimary?: ModelRef;
   controls?: SessionCompanionRunControls;
   sessionKey: string;
   workspaceDir: string;
@@ -125,9 +127,6 @@ export async function runSessionCompanionModel(params: SessionCompanionRunParams
     );
     if (cliRuntime) {
       executionStarted = true;
-      // Subscription-backed CLI runtimes have no direct provider credential. Their
-      // tool-free side question uses bounded context because the CLI bridge cannot
-      // scope read-only session tools to the observed session.
       const [{ prepareCliRunContext }, { executePreparedCliRun }] = await Promise.all([
         import("../agents/cli-runner/prepare.runtime.js"),
         import("../agents/cli-runner/execute.runtime.js"),
@@ -222,8 +221,6 @@ export async function runSessionCompanionModel(params: SessionCompanionRunParams
       workspaceDir: params.workspaceDir,
       cwd: params.workspaceDir,
       config: params.cfg,
-      // Invocation restrictions survive configured-runtime admission and reload.
-      // The internal execution session must not become the session-read target.
       disableToolSearch: true,
       requireWorkspaceOnly: true,
       sessionReadScopeKey: params.sessionKey,
@@ -278,7 +275,6 @@ export async function runSessionCompanionModel(params: SessionCompanionRunParams
         target,
         executionStarted ? undefined : expectedSeedOwner,
       ).catch((error: unknown) => {
-        // Cleanup must not replace a completed answer or replay it through fallback.
         companionLog.warn("Side chat internal session cleanup failed", { error });
       });
     } finally {

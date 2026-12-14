@@ -21,20 +21,26 @@ import {
 } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createHostSandboxFsBridge } from "../../agents/test-helpers/host-sandbox-fs-bridge.js";
+import { resolveCurrentTurnImages } from "../../auto-reply/reply/current-turn-images.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
-import type { RuntimeMsgContext, TemplateContext } from "../../auto-reply/templating.js";
+import type { TemplateContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  attachmentParams,
+  prepareAttachmentFixture,
+} from "./chat-send-attachments.test-support.js";
+import { prepareTurn } from "./chat-send-user-turn-family.test-support.js";
+import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
 
 registerAgentSessionLoopTestLifecycle();
 
-it("retains a managed image across sandbox staging and a fresh attempt", async () => {
+it("keeps repeated uploads once through staging and replay", async () => {
+  const count = 2;
   await withOpenClawTestState({ label: "native-image-staging" }, async (state) => {
     const bytes = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
-    const source = state.statePath("media", "inbound", "photo.png");
-    await fs.mkdir(path.dirname(source), { recursive: true });
-    await fs.writeFile(source, bytes);
     const cfg: OpenClawConfig = {
       agents: {
         entries: { main: { workspace: state.workspaceDir } },
@@ -50,15 +56,31 @@ it("retains a managed image across sandbox staging and a fresh attempt", async (
       },
     };
     await state.writeConfig(cfg);
-    const media = [{ path: source, url: "media://inbound/photo.png", contentType: "image/png" }];
-    // chat.send accepts durable originals before the turn stages its private copy.
-    const message = buildPersistedUserTurnMessage({
-      text: "Inspect this attachment",
-      idempotencyKey: "sandbox-staging",
-      timestamp: 1,
-      media,
+    const params = attachmentParams("sandbox-staging", "photo.png", bytes);
+    params.attachments = Array.from({ length: count }, () => ({
+      fileName: "photo.png",
+      mimeType: "image/png",
+      content: bytes.toString("base64"),
+    }));
+    const { result } = await prepareAttachmentFixture({
+      params,
+      session: { cfg },
+      context: {
+        logGateway: createSubsystemLogger("test/image-staging"),
+        loadGatewayModelCatalog: async () => [
+          { id: "fixture", name: "Fixture", provider: "fixture" },
+        ],
+      },
     });
-    const ctx: RuntimeMsgContext = { media };
+    assert(result.ok);
+    const preparedTurn = prepareTurn({ attachments: result.value, session: { cfg } });
+    const message = buildPersistedUserTurnMessage(await preparedTurn.readInput());
+    const ctx = preparedTurn.ctx;
+    applyChatSendManagedMedia(
+      ctx,
+      await preparedTurn.pluginBoundMediaPromise,
+      preparedTurn.managedMediaApplyMode,
+    );
     await stageSandboxMedia({
       ctx,
       sessionCtx: ctx as TemplateContext,
@@ -77,20 +99,28 @@ it("retains a managed image across sandbox staging and a fresh attempt", async (
       workspaceOnly: true,
       imageSessionKey: state.root,
     };
+    const current = await resolveCurrentTurnImages({
+      ctx,
+      cfg,
+      images: preparedTurn.replyOptionImages,
+      imageOrder: result.value.imageOrder,
+    });
     const prepared = await detectAndLoadPromptImages({
       ...options,
       prompt: "Inspect this attachment",
       media: ctx.media,
+      existingImages: current.images,
+      imageOrder: current.imageOrder,
       userTurnTranscriptRecorder: { resolveMessage: async () => message },
     });
     expect(prepared.failedMediaCount).toBe(0);
-    expect(prepared.images).toHaveLength(1);
+    expect(prepared.images).toHaveLength(count);
     const manager = SessionManager.inMemory(fact.workspaceDir);
     await manager.appendMessageAsync(message);
     const requests: string[] = [];
     for (const turn of [0, 1, 2]) {
       if (turn === 2) {
-        await fs.rm(source);
+        await Promise.all(result.value.offloadedRefs.map((ref) => fs.rm(ref.path)));
       }
       const { session } = await createTestSession({
         sessionManager: manager,
@@ -132,8 +162,10 @@ it("retains a managed image across sandbox staging and a fresh attempt", async (
       session.dispose();
     }
     expect(requests.map((request) => request.match(/"type":"input_image"/g)?.length ?? 0)).toEqual([
-      1, 1, 0,
+      count,
+      count,
+      0,
     ]);
-    expect(requests[2]).toContain(buildPromptImageFailureNotice(1));
+    expect(requests[2]).toContain(buildPromptImageFailureNotice(count));
   });
 });
