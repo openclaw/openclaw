@@ -2,6 +2,7 @@ import type { AcpxRuntime as UpstreamRuntime } from "acpx/runtime";
 import { createLazyRuntimeMethodBinder } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   AcpRuntime,
+  AcpRuntimeCapabilities,
   AcpRuntimeHandle,
   AcpRuntimeTurn,
   AcpRuntimeTurnInput,
@@ -12,15 +13,24 @@ export type CompleteAcpRuntimeTurn = AcpRuntimeTurn &
 
 export type CompleteAcpRuntime = Omit<
   AcpRuntime,
-  "ensureSession" | "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
+  | "ensureSession"
+  | "startTurn"
+  | "getStatus"
+  | "setConfigOption"
+  | "prepareFreshSession"
+  | "getCapabilities"
 > &
-  Required<Pick<AcpRuntime, "getCapabilities" | "setMode" | "doctor">> & {
+  Required<Pick<AcpRuntime, "setMode" | "doctor">> & {
     ensureSession(
       input: Parameters<AcpRuntime["ensureSession"]>[0] & {
         onPreflightRelease?: (release: () => Promise<void>) => void;
       },
     ): ReturnType<AcpRuntime["ensureSession"]>;
     startTurn(input: AcpRuntimeTurnInput): CompleteAcpRuntimeTurn;
+    getCapabilities(
+      input?: Parameters<NonNullable<AcpRuntime["getCapabilities"]>>[0],
+    ): Promise<AcpRuntimeCapabilities & { steer?: boolean }>;
+    steerTurn: UpstreamRuntime["steerTurn"];
     getStatus: UpstreamRuntime["getStatus"];
     setModel: UpstreamRuntime["setModel"];
     setConfigOption(
@@ -85,6 +95,7 @@ export function createLazyAcpRuntimeProxy(
       yield* (await resolveRuntime()).runTurn(input);
     },
     getCapabilities: bind((runtime) => runtime.getCapabilities.bind(runtime)),
+    steerTurn: bind((runtime) => runtime.steerTurn.bind(runtime)),
     getStatus: bind((runtime) => runtime.getStatus.bind(runtime)),
     setMode: bind((runtime) => runtime.setMode.bind(runtime)),
     setModel: bind((runtime) => runtime.setModel.bind(runtime)),

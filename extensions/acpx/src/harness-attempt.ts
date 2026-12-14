@@ -16,6 +16,7 @@ import {
   serializeConversation,
   shouldCompact,
 } from "openclaw/plugin-sdk/agent-core";
+import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -89,6 +90,9 @@ type ToolLoopback = NonNullable<
 >;
 type McpServers = Extract<AcpRuntimeOptions["mcpServers"], unknown[]>;
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
+type ActiveRunInjection = NonNullable<
+  Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
+>;
 
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
@@ -401,13 +405,68 @@ async function assembleHandoffContext(params: {
   return { promptParts, images };
 }
 
-function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
-  const replay = entries.slice(previousIndex + 1).filter((entry) => entry.id !== currentId);
+function isSteeredInput(entry: SessionEntry) {
+  if (entry.type !== "message" || entry.message.role !== "user") {
+    return false;
+  }
+  const internal: unknown = Reflect.get(entry.message, "__openclaw");
+  return (
+    internal !== null &&
+    typeof internal === "object" &&
+    typeof Reflect.get(internal, "steerTargetRunId") === "string"
+  );
+}
+
+function collectSteersReceivedByRequest(
+  entries: SessionEntry[],
+  requestIndex: number,
+  requestId: string,
+) {
+  const received = new Set<string>();
+  for (const entry of entries.slice(requestIndex + 1)) {
+    if (entry.type !== "message") {
+      continue;
+    }
+    if (isSteeredInput(entry)) {
+      received.add(entry.id);
+      continue;
+    }
+    if (entry.message.role === "user") {
+      break;
+    }
+    const key: unknown = Reflect.get(entry.message, "idempotencyKey");
+    if (typeof key !== "string" || !key.startsWith(`${requestId}:acp:`)) {
+      return new Set<string>();
+    }
+  }
+  return received;
+}
+
+function buildReplayMessages(
+  entries: SessionEntry[],
+  previousIndex: number,
+  currentId?: string,
+  received: ReadonlySet<string> = new Set(),
+) {
+  const candidates = entries.slice(previousIndex + 1);
+  const replay = candidates.filter((entry) => !received.has(entry.id) && entry.id !== currentId);
   const first = replay[0];
   const boundary = replay.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
   );
-  if (
+  const skippedKept =
+    boundary?.firstKeptEntryId && received.has(boundary.firstKeptEntryId)
+      ? candidates.findIndex((entry) => entry.id === boundary.firstKeptEntryId)
+      : -1;
+  if (boundary && skippedKept >= 0) {
+    const successor = candidates
+      .slice(skippedKept + 1)
+      .find((entry) => !received.has(entry.id) && entry.id !== currentId);
+    replay[replay.indexOf(boundary)] = {
+      ...boundary,
+      firstKeptEntryId: successor?.id ?? boundary.id,
+    };
+  } else if (
     first &&
     boundary?.firstKeptEntryId &&
     entries.some((entry, index) => index <= previousIndex && entry.id === boundary.firstKeptEntryId)
@@ -573,6 +632,123 @@ export async function runAcpHarnessAttempt(params: {
   }
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
   let compacting = false;
+  let steerTurn: { handle: AcpRuntimeTurnInput["handle"]; requestId: string } | undefined;
+  let steerGate: "pending" | "ready" | "closed" = "pending";
+  let resolveSteerGate = () => {};
+  const steerGateDecided = new Promise<void>((resolve) => {
+    resolveSteerGate = resolve;
+  });
+  const decideSteerGate = (next: "ready" | "closed") => {
+    if (steerGate === "closed" || steerGate === next) {
+      return;
+    }
+    steerGate = next;
+    resolveSteerGate();
+  };
+  signal.addEventListener("abort", () => decideSteerGate("closed"), { once: true });
+  const waitForSteerGate = async (
+    options: Parameters<ActiveRunInjection["queueMessage"]>[1],
+    deadline: AbortSignal | undefined,
+  ) => {
+    if (steerGate !== "pending") {
+      return;
+    }
+    const stop = AbortSignal.any([
+      ...(options?.abortSignal ? [options.abortSignal] : []),
+      ...(deadline ? [deadline] : []),
+    ]);
+    await racePromiseWithAbortSignal(steerGateDecided, stop, (aborted) => aborted.reason);
+  };
+  const canSteer = () =>
+    steerGate === "ready" && started && !settled && !signal.aborted && steerTurn !== undefined;
+  const steer = async (
+    steerText: string,
+    options: Parameters<ActiveRunInjection["queueMessage"]>[1],
+    assertCurrent: () => void,
+    prepareCurrent?: () => Promise<void>,
+  ) => {
+    let result: { transcriptCommit: "unconfirmed"; errorMessage: string } | undefined;
+    const deadline =
+      options?.deliveryTimeoutMs !== undefined
+        ? AbortSignal.timeout(Math.max(1, options.deliveryTimeoutMs))
+        : undefined;
+    try {
+      await waitForSteerGate(options, deadline);
+      await prepareCurrent?.();
+      deadline?.throwIfAborted();
+      if (!steerTurn || !canSteer()) {
+        throw new Error(`${params.label} is not accepting input for this turn`);
+      }
+      let submitting = false;
+      const submission = runtime.steerTurn({
+        handle: steerTurn.handle,
+        requestId: steerTurn.requestId,
+        text: buildCurrentInboundPrompt({
+          context: options?.currentInboundContext,
+          prompt: steerText,
+        }),
+        signal,
+        assertActive: () => {
+          assertActive();
+          assertCurrent();
+          deadline?.throwIfAborted();
+          if (!canSteer()) {
+            throw new Error(`${params.label} is not accepting input for this turn`);
+          }
+          submitting = true;
+        },
+      });
+      if (deadline) {
+        const submitted = await racePromiseWithAbortSignal(submission, deadline).then(
+          () => true,
+          (error: unknown) => {
+            if (!deadline.aborted) {
+              throw error;
+            }
+            return false;
+          },
+        );
+        if (!submitted) {
+          submission.catch(() => {});
+          if (!submitting) {
+            throw new Error(
+              `${params.label} did not start steered input before its delivery deadline`,
+            );
+          }
+          return {
+            transcriptCommit: "unconfirmed" as const,
+            errorMessage: `${params.label} did not confirm steered input before its delivery deadline`,
+          };
+        }
+      } else {
+        await submission;
+      }
+      lastActivityAtMs = Date.now();
+      options?.onQueueAccepted?.(true);
+      const steered = options?.userTurnTranscriptRecorder;
+      if (steered) {
+        steered.markSentToProvider?.();
+        try {
+          await steered.persistApproved();
+          if (!steered.hasPersisted()) {
+            throw new Error("ACP steered input was not committed to its transcript");
+          }
+        } catch (error) {
+          result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
+        }
+      }
+    } finally {
+      options?.onQueueSettled?.();
+    }
+    return result;
+  };
+  const messageInjectionV2 = {
+    version: 2 as const,
+    isAvailable: () => (steerGate === "pending" ? !settled && !signal.aborted : canSteer()),
+    queueMessage: (steerText, options, assertCurrent) => steer(steerText, options, assertCurrent),
+    queueMessageAsync: (steerText, options, preparation) =>
+      steer(steerText, options, preparation.assertCurrent, preparation.prepareCurrent),
+  } satisfies ActiveRunInjection;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -580,6 +756,8 @@ export async function runAcpHarnessAttempt(params: {
     queueMessage: async () => {
       throw new Error(`${params.label} does not support live message injection`);
     },
+    messageInjectionV2,
+    supportsTranscriptCommitWait: true,
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
     ownsLiveness: () =>
@@ -594,6 +772,7 @@ export async function runAcpHarnessAttempt(params: {
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+    taskSuggestionDeliveryMode: input.taskSuggestionDeliveryMode,
   };
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
@@ -776,8 +955,14 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const prepared = await retryStaleHandle(prepareSession, contained, closeLoopback);
     antigravity = prepared.advertisesAntigravity;
+    const steerable = (await runtime.getCapabilities({ handle: prepared.handle })).steer === true;
+    if (!steerable) {
+      decideSteerGate("closed");
+    }
+    assertActive();
     const { lastRequestId } = prepared;
     let previousIndex = -1;
+    let interrupted = false;
     if (lastRequestId) {
       const assistantKey = `${lastRequestId}:acp:assistant`;
       previousIndex = entries.findLastIndex(
@@ -798,6 +983,7 @@ export async function runAcpHarnessAttempt(params: {
             "ACP conversation history cannot be reconciled; reset this session before continuing",
           );
         }
+        interrupted = true;
       }
     }
     await recorder?.persistApproved({ expectedSessionId: input.sessionId });
@@ -929,7 +1115,14 @@ export async function runAcpHarnessAttempt(params: {
         ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
           ? []
           : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
-        : buildReplayMessages(entries, previousIndex, admission?.entryId)
+        : buildReplayMessages(
+            entries,
+            previousIndex,
+            admission?.entryId,
+            lastRequestId && interrupted
+              ? collectSteersReceivedByRequest(entries, previousIndex, lastRequestId)
+              : undefined,
+          )
       ).filter(excludeCurrent);
     const handoffContext = handoffRoute
       ? await assembleHandoffContext({
@@ -1285,6 +1478,7 @@ export async function runAcpHarnessAttempt(params: {
     const delivered = loopback?.finalSourceReplySignal;
     const stopPrompt = () => promptStop.abort();
     const finishDeliveredPrompt = () => {
+      decideSteerGate("closed");
       clearTimeout(timer);
       void loopback?.close().then(stopPrompt, stopPrompt);
     };
@@ -1315,6 +1509,9 @@ export async function runAcpHarnessAttempt(params: {
           }
         : {}),
     };
+    if (steerable) {
+      steerTurn = turn;
+    }
     const stream = {
       runtime,
       turn,
@@ -1336,6 +1533,7 @@ export async function runAcpHarnessAttempt(params: {
       },
       onPromptStarted: () => {
         replaySafe = false;
+        decideSteerGate(steerTurn !== undefined && !signal.aborted ? "ready" : "closed");
         lastActivityAtMs = Date.now();
         if (started) {
           return;
@@ -1458,6 +1656,7 @@ export async function runAcpHarnessAttempt(params: {
       turn.handle = refreshed.handle;
       antigravity = refreshed.advertisesAntigravity;
     });
+    decideSteerGate("closed");
     assertActive();
     finishSegment();
     let backendError = takeBackendError(true);
@@ -1657,6 +1856,7 @@ export async function runAcpHarnessAttempt(params: {
     finishSegment();
   } finally {
     settled = true;
+    decideSteerGate("closed");
     clearTimeout(timer);
     if (failure || signal.aborted) {
       await abandonPreflight();

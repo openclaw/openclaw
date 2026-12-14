@@ -1477,7 +1477,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
 
   async getCapabilities(
     input?: Parameters<NonNullable<AcpRuntime["getCapabilities"]>>[0],
-  ): Promise<AcpRuntimeCapabilities> {
+  ): Promise<AcpRuntimeCapabilities & { steer?: boolean }> {
     const capabilities = await this.delegate.getCapabilities(
       input?.handle ? toAcpxResourceInput({ handle: input.handle }) : input,
     );
@@ -1485,6 +1485,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       ...capabilities,
       controls: capabilities.controls.filter((control) => control !== "session/set_model"),
     };
+  }
+
+  async steerTurn(input: Parameters<BaseAcpxRuntime["steerTurn"]>[0]): Promise<void> {
+    await this.runWithOperationSnapshot(input.handle, (snapshot) =>
+      this.resolveDelegateForOperationSnapshot(input.handle, snapshot).steerTurn(
+        toAcpxResourceInput(input),
+      ),
+    );
   }
 
   async advertisesHttpMcp(input: { handle: OpenClawRuntimeHandle }): Promise<boolean> {
