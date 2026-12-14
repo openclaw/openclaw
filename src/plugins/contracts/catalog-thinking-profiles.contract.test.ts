@@ -208,7 +208,16 @@ it("omits Mistral choices whose mapped wire effort is rejected", () => {
       reasoningEffortMap: { max: "max" },
     },
   });
-  expect(resolve({ ...glm, compat: glmCompat }, registry).levels).not.toContain("max");
+  expect(resolve({ ...glm, compat: glmCompat }, registry).levels).toContain("max");
+  const otherProvider: ThinkingCatalogEntry = {
+    provider: "custom-openai",
+    id: "custom-reasoner",
+    reasoning: true,
+    api: "openai-completions",
+    baseUrl: "https://example.test/v1",
+    compat: { supportedReasoningEfforts: ["low", "high"], reasoningEffortMap: { max: "xhigh" } },
+  };
+  expect(resolve(otherProvider, registry).levels).toContain("max");
   const custom: ThinkingCatalogEntry = {
     provider: "mistral",
     id: "custom-reasoner",

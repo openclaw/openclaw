@@ -191,7 +191,7 @@ export function listMappedModelThinkingLevels(model: {
   }
   const mapped = new Set(
     [...canonical].flatMap(([level, effort]) =>
-      effort && (!accepted || accepted.includes(effort)) ? [level] : [],
+      effort && (effort !== "none" || !accepted || accepted.includes(effort)) ? [level] : [],
     ),
   );
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => mapped.has(level));
