@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,7 +18,15 @@ import { usePostgresTestHarness } from "./postgres.test-support.js";
 
 const { connection, client: admin, directories, prefix } = usePostgresTestHarness("locks");
 type Event = "ready" | "admission" | "statement" | "read" | "done";
-type Message = { event: Event; before?: string; after?: string; value?: number; error?: string };
+type Message = {
+  event: Event;
+  before?: string;
+  after?: string;
+  value?: number;
+  outcomes?: Array<number | undefined>;
+  batchExecutions?: number;
+  error?: string;
+};
 
 function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) {
   const gates = new Int32Array(new SharedArrayBuffer(16));
@@ -238,6 +247,7 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     { held: "exclusive", mode: "concurrent" },
     { held: "shared", mode: "single" },
     { held: "shared", mode: "managed" },
+    { held: "shared", mode: "maintenance" },
   ] as const)(
     "preserves the $held-lock exclusion boundary for $mode writes",
     async ({ held, mode }) => {
@@ -260,6 +270,98 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
       expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
     },
   );
+
+  it("settles a mixed lease batch beside a shared writer without changing ineligible leases", async () => {
+    const identity = await fixture();
+    const expiry = Date.now() + 300_000;
+    await admin.query(`CREATE TABLE "${identity.schema}".state_leases (
+      scope TEXT NOT NULL, lease_key TEXT NOT NULL, owner TEXT NOT NULL,
+      expires_at BIGINT, heartbeat_at BIGINT, updated_at BIGINT, payload_json TEXT,
+      PRIMARY KEY (scope, lease_key)
+    )`);
+    await admin.query(
+      `INSERT INTO "${identity.schema}".state_leases VALUES
+        ('test', 'current', 'held', $1, 0, 0, 'current-payload'),
+        ('other', 'current', 'held', $1, 0, 0, 'other-payload'),
+        ('test', 'replaced', 'successor', $1, 17, 19, 'replaced-payload'),
+        ('test', 'expired', 'held', 1, 23, 29, 'expired-payload')`,
+      [expiry],
+    );
+    await admin.query("BEGIN");
+    await admin.query("SELECT pg_advisory_xact_lock_shared($1::bigint)", [identity.key]);
+    const renewing = launch({
+      ...identity,
+      mode: "renewal",
+      id: "batch",
+      lockTimeoutMs: 1_000,
+      renewals: [
+        { scope: "test", key: "current", owner: "held", leaseMs: 300_000 },
+        { scope: "other", key: "current", owner: "held", leaseMs: 600_000 },
+        { scope: "test", key: "replaced", owner: "held", leaseMs: 300_000 },
+        { scope: "test", key: "expired", owner: "held", leaseMs: 300_000 },
+        { scope: "test", key: "missing", owner: "held", leaseMs: 300_000 },
+      ],
+    });
+    workers.push(renewing);
+    await renewing.wait("ready");
+    renewing.release(0);
+    const outcome = await renewing.wait("done");
+    expect(outcome.batchExecutions).toBe(1);
+    expect(outcome.outcomes).toEqual([
+      expect.any(Number),
+      expect.any(Number),
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const current = outcome.outcomes?.[0];
+    const other = outcome.outcomes?.[1];
+    assert(current !== undefined && other !== undefined);
+    expect(current).toBeGreaterThanOrEqual(expiry);
+    expect(other - current).toBe(300_000);
+    expect(outcome.after).not.toBe(outcome.before);
+    expect(
+      await rows(`SELECT scope, lease_key, owner, expires_at, heartbeat_at, updated_at, payload_json
+        FROM "${identity.schema}".state_leases ORDER BY scope, lease_key`),
+    ).toEqual([
+      {
+        scope: "other",
+        lease_key: "current",
+        owner: "held",
+        expires_at: String(other),
+        heartbeat_at: String(other - 600_000),
+        updated_at: String(other - 600_000),
+        payload_json: "other-payload",
+      },
+      {
+        scope: "test",
+        lease_key: "current",
+        owner: "held",
+        expires_at: String(current),
+        heartbeat_at: String(current - 300_000),
+        updated_at: String(current - 300_000),
+        payload_json: "current-payload",
+      },
+      {
+        scope: "test",
+        lease_key: "expired",
+        owner: "held",
+        expires_at: "1",
+        heartbeat_at: "23",
+        updated_at: "29",
+        payload_json: "expired-payload",
+      },
+      {
+        scope: "test",
+        lease_key: "replaced",
+        owner: "successor",
+        expires_at: String(expiry),
+        heartbeat_at: "17",
+        updated_at: "19",
+        payload_json: "replaced-payload",
+      },
+    ]);
+  });
 
   it("renews owned leases beside a concurrent writer without reviving other owners", async () => {
     const identity = await fixture();

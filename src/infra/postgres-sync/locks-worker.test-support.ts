@@ -20,8 +20,17 @@ export type PostgresLockWorkerInput = Record<
 > & {
   gates: SharedArrayBuffer;
   admissions: SqliteDatabaseAdmissions;
-  mode: "single" | "worker" | "deferred" | "concurrent" | "increment" | "renewal" | "managed";
+  mode:
+    | "single"
+    | "worker"
+    | "deferred"
+    | "concurrent"
+    | "increment"
+    | "renewal"
+    | "managed"
+    | "maintenance";
   lockTimeoutMs?: number;
+  renewals?: Array<{ scope: string; key: string; owner: string; leaseMs: number }>;
   holdStatement?: boolean;
   holdAdmission?: boolean;
   holdRead?: boolean;
@@ -68,31 +77,51 @@ try {
     };
     if (input.mode === "renewal") {
       const scheduler = createStateLeaseRenewalScheduler(() => db);
-      const outcome = await new Promise<number | undefined>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("Lease renewal did not settle")), 10_000);
-        scheduler.schedule(
-          {
-            identity: { scope: "test", key: input.id, owner: "held" },
-            leaseMs: 300_000,
-            intervalMs: 0,
-            execute: (operation) => operation(),
-            complete(result) {
-              clearTimeout(timeout);
-              if ("error" in result) {
-                reject(
-                  result.error instanceof Error ? result.error : new Error("Lease renewal failed"),
-                );
-              } else {
-                resolve(result.expiresAt);
-              }
-            },
-          },
-          Date.now() + 300_000,
-        );
-      });
-      post("done", { before, after: token(), value: outcome });
+      const renewals = input.renewals ?? [
+        { scope: "test", key: input.id, owner: "held", leaseMs: 300_000 },
+      ];
+      const now = Date.now();
+      let batchExecutions = 0;
+      const outcomes = await Promise.all(
+        renewals.map(
+          ({ scope, key, owner, leaseMs }) =>
+            new Promise<number | undefined>((resolve, reject) => {
+              const timeout = setTimeout(
+                () => reject(new Error("Lease renewal did not settle")),
+                10_000,
+              );
+              scheduler.schedule(
+                {
+                  identity: { scope, key, owner },
+                  leaseMs,
+                  intervalMs: 0,
+                  execute(operation) {
+                    batchExecutions += 1;
+                    return operation();
+                  },
+                  complete(result) {
+                    clearTimeout(timeout);
+                    if ("error" in result) {
+                      reject(
+                        result.error instanceof Error
+                          ? result.error
+                          : new Error("Lease renewal failed"),
+                      );
+                    } else {
+                      resolve(result.expiresAt);
+                    }
+                  },
+                },
+                now + leaseMs,
+              );
+            }),
+        ),
+      );
+      post("done", { before, after: token(), value: outcomes[0], outcomes, batchExecutions });
     } else if (input.mode === "single") {
       runSqliteSingleStatementSync(db, statement);
+    } else if (input.mode === "maintenance") {
+      db.runTransaction(statement, { maintenance: true, concurrent: true });
     } else if (
       input.mode === "concurrent" ||
       input.mode === "increment" ||

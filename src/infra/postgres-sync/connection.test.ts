@@ -415,33 +415,45 @@ it.each(["mismatched", "missing", "timeout", "service-death"] as const)(
   },
 );
 
-it.each([false, true])("settles anchored receipts (rollback=%s)", (rollback) => {
-  const { db } = transactionFixture();
-  const admission = harness.admission((_request, grant) => grant());
-  const owner: SqliteWorkerOperationContext = { port: admission.port };
-  const receipts: unknown[] = [];
-  observeSqliteWorkerCommittedFacts(admission, ({ facts }) => receipts.push(facts));
-  const write = () =>
-    withAdmission(owner, () =>
-      immediate(db, () => {
-        deferReceipt(db, { value: 7 });
-        assertPending(db);
-        assertPending(db.anchor);
-        expect(owner.committed).toBeUndefined();
-        if (rollback) {
-          throw new Error("cancel receipt");
-        }
-      }),
-    );
-  if (rollback) {
-    expect(write).toThrow("cancel receipt");
-  } else {
-    write();
-  }
-  admission.service();
-  expect(receipts).toEqual(rollback ? [] : [{ value: 7 }]);
-  expect(owner.pendingReceipts?.size).toBe(0);
-});
+it.each([
+  { rollback: false, concurrent: false },
+  { rollback: true, concurrent: false },
+  { rollback: false, concurrent: true },
+  { rollback: true, concurrent: true },
+])(
+  "settles anchored receipts (rollback=$rollback, concurrent=$concurrent)",
+  ({ rollback, concurrent }) => {
+    const { db } = transactionFixture();
+    const admission = harness.admission((_request, grant) => grant());
+    const owner: SqliteWorkerOperationContext = { port: admission.port };
+    const receipts: unknown[] = [];
+    observeSqliteWorkerCommittedFacts(admission, ({ facts }) => receipts.push(facts));
+    const write = () =>
+      withAdmission(owner, () =>
+        single(
+          db,
+          () => {
+            deferReceipt(db, { value: 7 });
+            assertPending(db);
+            assertPending(db.anchor);
+            expect(owner.committed).toBeUndefined();
+            if (rollback) {
+              throw new Error("cancel receipt");
+            }
+          },
+          { concurrent: concurrent ? true : undefined },
+        ),
+      );
+    if (rollback) {
+      expect(write).toThrow("cancel receipt");
+    } else {
+      write();
+    }
+    admission.service();
+    expect(receipts).toEqual(rollback ? [] : [{ value: 7 }]);
+    expect(owner.pendingReceipts?.size).toBe(0);
+  },
+);
 
 it.each(["reserved", "worker"] as const)(
   "uses a locked read-committed transaction for %s writes",
@@ -505,37 +517,53 @@ it("keeps concurrent statements inside their exclusive outer rollback", () => {
   expect(statements.at(-1)).toBe("ROLLBACK");
 });
 
-it("runs the commit authority guard and rolls back when it refuses", () => {
-  const { db, statements } = transactionFixture();
-  const refusal = new Error("authority revoked");
-  expect(() =>
-    immediate(db, () => 1, {
-      withCommit() {
-        throw refusal;
-      },
-    }),
-  ).toThrow(refusal);
-  expect(statements).toEqual([writeBegin, "ROLLBACK"]);
-  expect(db.isTransaction).toBe(false);
-});
+it.each([false, true])(
+  "runs the commit authority guard and rolls back when it refuses (concurrent=%s)",
+  (concurrent) => {
+    const { db, statements } = transactionFixture();
+    const refusal = new Error("authority revoked");
+    expect(() =>
+      db.runTransaction(() => 1, {
+        concurrent: concurrent ? true : undefined,
+        withCommit() {
+          throw refusal;
+        },
+      }),
+    ).toThrow(refusal);
+    expect(statements).toEqual([
+      concurrent
+        ? writeBegin.replace("pg_advisory_xact_lock(", "pg_advisory_xact_lock_shared(")
+        : writeBegin,
+      "ROLLBACK",
+    ]);
+    expect(db.isTransaction).toBe(false);
+  },
+);
 
-it("invalidates staged authority after a lost COMMIT reply", () => {
-  const fixture = transportFixture("normal");
-  const phases: string[] = [];
-  expect(() =>
-    immediate(fixture.db, () => {
-      stageSqliteTransactionState(fixture.db, {
-        prepareCommit: () => phases.push("prepare"),
-        commit: () => phases.push("commit"),
-        rollback: () => phases.push("rollback"),
-        invalidate: () => phases.push("invalidate"),
-      });
-      fixture.dropReplies();
-    }),
-  ).toThrow(expect.objectContaining({ code: "outcome-unknown" }));
-  expect(phases).toEqual(["prepare", "invalidate"]);
-  expect(fixture.db.isOpen).toBe(false);
-});
+it.each([false, true])(
+  "invalidates staged authority after a lost COMMIT reply (concurrent=%s)",
+  (concurrent) => {
+    const fixture = transportFixture("normal");
+    const phases: string[] = [];
+    expect(() =>
+      single(
+        fixture.db,
+        () => {
+          stageSqliteTransactionState(fixture.db, {
+            prepareCommit: () => phases.push("prepare"),
+            commit: () => phases.push("commit"),
+            rollback: () => phases.push("rollback"),
+            invalidate: () => phases.push("invalidate"),
+          });
+          fixture.dropReplies();
+        },
+        { concurrent: concurrent ? true : undefined },
+      ),
+    ).toThrow(expect.objectContaining({ code: "outcome-unknown" }));
+    expect(phases).toEqual(["prepare", "invalidate"]);
+    expect(fixture.db.isOpen).toBe(false);
+  },
+);
 
 it.each(["throw", "promise"])(
   "invalidates a committed write after its guard returns %s",
@@ -598,46 +626,62 @@ it.each([false, true])(
   },
 );
 
-it("keeps a known rejected COMMIT distinct from an unknown outcome", () => {
-  const fixture = transportFixture("normal");
-  const rollback = vi.fn();
-  const invalidate = vi.fn();
-  expect(() =>
-    immediate(fixture.db, () => {
-      stageSqliteTransactionState(fixture.db, { commit: vi.fn(), rollback, invalidate });
-      fixture.command("ROLLBACK");
-    }),
-  ).toThrow("rolled back instead of committing");
-  expect(rollback).toHaveBeenCalledOnce();
-  expect(invalidate).not.toHaveBeenCalled();
-  expect(fixture.db.isOpen).toBe(true);
-});
-
-it("retires the connection even when an unknown-outcome invalidator throws", () => {
-  const fixture = transportFixture("normal");
-  const cleanup = new Error("authority invalidation failed");
-  let failure: unknown;
-  try {
-    immediate(fixture.db, () => {
-      stageSqliteTransactionState(fixture.db, {
-        commit: vi.fn(),
-        invalidate() {
-          throw cleanup;
+it.each([false, true])(
+  "keeps a known rejected COMMIT distinct from an unknown outcome (concurrent=%s)",
+  (concurrent) => {
+    const fixture = transportFixture("normal");
+    const rollback = vi.fn();
+    const invalidate = vi.fn();
+    expect(() =>
+      single(
+        fixture.db,
+        () => {
+          stageSqliteTransactionState(fixture.db, { commit: vi.fn(), rollback, invalidate });
+          fixture.command("ROLLBACK");
         },
-      });
-      fixture.dropReplies();
+        { concurrent: concurrent ? true : undefined },
+      ),
+    ).toThrow("rolled back instead of committing");
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(fixture.db.isOpen).toBe(true);
+    fixture.command("COMMIT");
+    expect(immediate(fixture.db, () => 7)).toBe(7);
+  },
+);
+
+it.each([false, true])(
+  "retires the connection even when an unknown-outcome invalidator throws (concurrent=%s)",
+  (concurrent) => {
+    const fixture = transportFixture("normal");
+    const cleanup = new Error("authority invalidation failed");
+    let failure: unknown;
+    try {
+      single(
+        fixture.db,
+        () => {
+          stageSqliteTransactionState(fixture.db, {
+            commit: vi.fn(),
+            invalidate() {
+              throw cleanup;
+            },
+          });
+          fixture.dropReplies();
+        },
+        { concurrent: concurrent ? true : undefined },
+      );
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure).toMatchObject({
+      cause: expect.objectContaining({ code: "outcome-unknown" }),
+      errors: [expect.objectContaining({ code: "outcome-unknown" }), cleanup],
     });
-  } catch (error) {
-    failure = error;
-  }
-  expect(failure).toBeInstanceOf(AggregateError);
-  expect(failure).toMatchObject({
-    cause: expect.objectContaining({ code: "outcome-unknown" }),
-    errors: [expect.objectContaining({ code: "outcome-unknown" }), cleanup],
-  });
-  expect(hasSqliteWorkerOutcomeUnknown(failure)).toBe(true);
-  expect(fixture.db.isOpen).toBe(false);
-});
+    expect(hasSqliteWorkerOutcomeUnknown(failure)).toBe(true);
+    expect(fixture.db.isOpen).toBe(false);
+  },
+);
 
 it("prepares before asynchronous admission and commits only inside its guard", async () => {
   const { db, statements } = transactionFixture();
