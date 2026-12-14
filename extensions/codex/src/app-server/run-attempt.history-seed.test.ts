@@ -552,6 +552,19 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
 });
 
+it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+  await transcript.appendMessageAsync(previous(`LONG_ANSWER ${"a".repeat(40_000)}`, later + 1));
+  params.contextTokenBudget = 2_000;
+  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
+    "exceed their rendered allowance",
+  );
+});
+
 it("delivers missed turns as text when their restored media cannot fit", async () => {
   const { params, transcript, previous } = hostSeedParams();
   const harness = selectedHarness();

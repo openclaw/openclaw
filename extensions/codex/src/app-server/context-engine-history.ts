@@ -162,7 +162,7 @@ export async function prepareCodexContextEngineHistory(params: {
       seedMessages,
       params.historyTokenBudget === undefined ? undefined : params.historyTokenBudget * 4,
     );
-    if (!view) {
+    if (!view || view.messages.length === 0) {
       return undefined;
     }
     try {
