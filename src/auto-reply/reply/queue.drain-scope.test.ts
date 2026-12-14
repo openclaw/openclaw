@@ -18,6 +18,8 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
+import { createSteerParams } from "./agent-runner-steer-adoption.test-support.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 import { enqueueFollowupRun, reserveSteerCandidate, scheduleFollowupDrain } from "./queue.js";
@@ -445,12 +447,14 @@ it.each([
     const settings = { mode: "steer", cap, dropPolicy: "new", debounceMs: 0 } as const;
     const first = createRun({ prompt: "protected", messageId: "first" });
     const disposition = vi.fn();
+    const deferred = vi.fn();
+    const checkpoint = vi.fn();
     const fallback = createRun({
+      turnAdoptionLifecycle: { onAdopted: vi.fn(), onDeferred: deferred },
       prompt: "fallback",
       messageId: "next",
       onQueueDisposition: disposition,
     });
-    const retain = vi.fn(() => (entry: { body: string }) => entry.body);
     bindQueuedGroupHistory(fallback, {
       key,
       owner: Symbol("history"),
@@ -458,7 +462,12 @@ it.each([
       own: [{ line: "Delivery: Thursday", senderIds: ["alice"] }],
       carried: [],
       spare: 0,
-      retainQueuedRows: retain,
+      retainQueuedRows: () => {
+        if (deferred.mock.calls.length) {
+          checkpoint();
+        }
+        return (entry) => entry.body;
+      },
     });
     const entered = createDeferredCore();
     const release = createDeferredCore();
@@ -475,18 +484,22 @@ it.each([
           position: "front",
         }),
       ).toBe(true);
-      const reservation = reserveSteerCandidate(key, fallback, settings, deliver);
-      await expect(reservation?.admit()).resolves.toBe("steer");
+      const steering = runActiveReplySteer(
+        createSteerParams(key, fallback, undefined, {
+          resolvedQueue: settings,
+          runFollowup: deliver,
+        }),
+      );
       if (overlap === "steer") {
         const next = reserveSteerCandidate(key, createRun({ prompt: "later" }), settings, deliver)!;
         const admitted = next.admit();
-        reservation!.fallback();
+        await steering;
         await expect(admitted).resolves.toBe("steer");
-        expect(retain).not.toHaveBeenCalled();
+        expect(checkpoint).not.toHaveBeenCalled();
         next.accepted(true);
         next.consume("consumed");
       } else if (overlap === "none") {
-        reservation!.fallback();
+        await steering;
       } else {
         const source = reserveSessionControllerSource(key, {
           target: fallback.controllerInput!.mailbox.owner.target,
@@ -495,19 +508,20 @@ it.each([
         const next = beginSessionControllerSourceInjection(source, { keepOrderOnDecline: true });
         const settled = source.injection!.settled;
         const admitted = next.admit();
-        reservation!.fallback();
+        await steering;
         await expect(admitted).resolves.toBe(true);
-        expect(retain).not.toHaveBeenCalled();
+        expect(checkpoint).not.toHaveBeenCalled();
         next.finish(overlap !== "declined");
         await settled;
         if (overlap === "declined") {
           retireSessionControllerInput(source);
         }
       }
+      expect(deferred).toHaveBeenCalledOnce();
       expect(first.controllerInput!.mailbox.inFlight.has(active)).toBe(true);
       const refused = cap === 1;
       expect(disposition.mock.calls).toEqual(refused ? [["queue-cap"]] : []);
-      expect(retain).toHaveBeenCalledTimes(refused ? 0 : 1);
+      expect(checkpoint).toHaveBeenCalledTimes(refused ? 0 : 1);
     } finally {
       release.resolve();
       clearFollowupQueue(key, "reset");

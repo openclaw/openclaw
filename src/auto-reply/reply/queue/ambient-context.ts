@@ -105,15 +105,27 @@ function carriedHistoryBlock(history: QueuedGroupHistory) {
   ].join("\n");
 }
 
-export function retainQueuedHistory(source: InternalFollowupRun): void {
+export function retainQueuedHistory(
+  source: InternalFollowupRun,
+  phase: "steering" | "queued" = "queued",
+): void {
   const history = source.pendingGroupHistory;
   const input = source.controllerInput;
-  if (!input || !history?.retainQueuedRows || history.active) {
+  if (!input || !history?.retainQueuedRows) {
     return;
+  }
+  if (history.active) {
+    if (!history.active.beforeDeferral || phase === "steering") {
+      return;
+    }
+    // Replace the temporary edit window only after the fallback survives overflow.
+    history.active.close();
   }
   const controller = new AbortController();
   const close = () => {
-    history.active = undefined;
+    if (history.active?.close === close) {
+      history.active = undefined;
+    }
     controller.abort();
   };
   try {
@@ -129,7 +141,11 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
             ),
       controller.signal,
     );
-    history.active = { readBody, close };
+    history.active = {
+      readBody,
+      close,
+      beforeDeferral: phase === "steering" && Boolean(source.turnAdoptionLifecycle?.onDeferred),
+    };
     void input.settlement.promise.then(close, close);
   } catch {
     close();

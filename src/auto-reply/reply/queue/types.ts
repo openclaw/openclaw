@@ -54,7 +54,11 @@ export type QueuedGroupHistory = Pick<
 > & {
   own: QuietGroupRow[];
   ownBlock?: string;
-  active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
+  active?: {
+    readBody: (entry: HistoryEntry) => string;
+    close: () => void;
+    beforeDeferral: boolean;
+  };
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;

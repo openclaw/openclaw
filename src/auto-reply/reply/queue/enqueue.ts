@@ -148,6 +148,10 @@ export function enqueueFollowupRun(
       return false;
     }
     input.phase = "waiting";
+    if (options.steerCandidate) {
+      // Keep edits live before onDeferred. Only an admitted fallback may checkpoint them.
+      retainQueuedHistory(run, "steering");
+    }
     if (!markFollowupRunEnqueued(run)) {
       retireSessionControllerInput(input);
       return false;
