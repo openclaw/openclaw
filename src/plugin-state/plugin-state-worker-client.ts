@@ -461,9 +461,6 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     }
     const assertWriteCurrent = (request: SqliteWorkerAdmissionRequest) => {
       context.admission.assertCurrent();
-      if (request.stage === "transaction") {
-        assertPluginActive?.();
-      }
       assertActionCurrent();
       assertSessionEntriesCurrentAdmission(request, currentEntries);
     };
@@ -487,17 +484,21 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
             };
           }
         : createSqliteWorkerWriteAdmission(assertWriteCurrent, [databasePath]);
+    const admission = withPluginStatePublication(
+      baseAdmission,
+      context,
+      preparePluginStateReceiptInput(typedCommand),
+      onCommitted,
+      writeScope,
+      effect,
+    );
     const result = await runOpenClawStateWorkerOperation(context, operation, {
       signal,
-      assertCurrent: assertAdmission,
-      createAdmission: withPluginStatePublication(
-        baseAdmission,
-        context,
-        preparePluginStateReceiptInput(typedCommand),
-        onCommitted,
-        writeScope,
-        effect,
-      ),
+      assertCurrent: assertActionCurrent,
+      createAdmission: (lifecycle) => {
+        assertPluginActive?.();
+        return admission(lifecycle);
+      },
       existingOnly: existingOnly !== undefined,
     });
     if (result === undefined && existingOnly) {

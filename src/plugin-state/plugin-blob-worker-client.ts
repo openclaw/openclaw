@@ -42,9 +42,9 @@ async function execute<Key extends keyof PluginBlobWorkerOperations>(
       await import("../state/openclaw-state-worker-store.js");
     const assertCurrent = () => {
       context.admission.assertCurrent();
-      assertActive?.();
       preparation?.assertCurrent();
     };
+    const createAdmission = createSqliteWorkerWriteAdmission(assertCurrent, [databasePath]);
     return await runOpenClawStateWorkerOperation(
       context,
       async (scope: Scope) => {
@@ -55,16 +55,10 @@ async function execute<Key extends keyof PluginBlobWorkerOperations>(
       },
       {
         assertCurrent,
-        createAdmission: createSqliteWorkerWriteAdmission(
-          (request) => {
-            context.admission.assertCurrent();
-            preparation?.assertCurrent();
-            if (request.stage === "transaction") {
-              assertActive?.();
-            }
-          },
-          [databasePath],
-        ),
+        createAdmission: (lifecycle) => {
+          assertActive?.();
+          return createAdmission(lifecycle);
+        },
       },
     );
   } catch (error) {
