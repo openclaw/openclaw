@@ -13,7 +13,6 @@ import {
   resolveNodeServiceIdentityEnvironment,
 } from "./constants.js";
 import { resolveGatewayHeapNodeOptions } from "./gateway-heap.js";
-import { LINUX_SYSTEM_SERVICE_PATH } from "./service-path-policy.js";
 import { resolveServiceTmpDir } from "./service-tmp-dir.js";
 
 export const SERVICE_PROXY_ENV_KEYS = [
@@ -125,7 +124,7 @@ function resolveSystemPathDirs(platform: NodeJS.Platform): string[] {
     ];
   }
   if (platform === "linux") {
-    return [...LINUX_SYSTEM_SERVICE_PATH];
+    return ["/usr/local/bin", "/usr/bin", "/bin"];
   }
   return [];
 }
@@ -211,13 +210,7 @@ export function getMinimalServicePathPartsFromEnv(
       ? resolveUserBinDirs(options.home ?? env.HOME, env, options.includeMissingUserBinDefaults)
       : [];
 
-  return [
-    ...new Set(
-      [...extraDirs, ...systemDirs, ...userDirs].filter(
-        (dir) => dir && !dir.includes(path.posix.delimiter),
-      ),
-    ),
-  ];
+  return [...new Set([...extraDirs, ...systemDirs, ...userDirs].filter(Boolean))];
 }
 
 function resolveGatewaySystemdUnitEnv(env: Record<string, string | undefined>): string {

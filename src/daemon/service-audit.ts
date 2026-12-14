@@ -35,11 +35,7 @@ import {
   readEnvironmentValueSource,
   readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
-import {
-  isNonMinimalServicePathEntry,
-  normalizeServicePathEntry,
-  resolveLinuxServiceRuntimeDir,
-} from "./service-path-policy.js";
+import { isNonMinimalServicePathEntry, normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
 
 export type {
@@ -276,7 +272,7 @@ function auditGatewayServicePath(
     return;
   }
 
-  const required = expectedServicePath?.trim()
+  const expected = expectedServicePath?.trim()
     ? normalizeStringEntries(expectedServicePath.split(path.posix.delimiter))
     : getMinimalServicePathPartsFromEnv({
         platform,
@@ -284,16 +280,12 @@ function auditGatewayServicePath(
         includeMissingUserBinDefaults: false,
       });
   const parts = normalizeStringEntries(servicePath.split(path.posix.delimiter));
-  const runtime =
-    platform === "linux" ? resolveLinuxServiceRuntimeDir(command.programArguments[0]) : undefined;
-  const normalize = (entry: string) =>
-    runtime?.matches(entry) ? runtime.dir : normalizeServicePathEntry(entry, platform);
-  const partKeys = parts.map(normalize);
-  const requiredKeys = required.map(normalize);
-  const normalizedParts = new Set(partKeys);
-  const normalizedExpected = new Set(requiredKeys);
-  const missing = required.filter((entry, index) => {
-    const normalized = requiredKeys[index]!;
+  const normalizedParts = new Set(parts.map((entry) => normalizeServicePathEntry(entry, platform)));
+  const normalizedExpected = new Set(
+    expected.map((entry) => normalizeServicePathEntry(entry, platform)),
+  );
+  const missing = expected.filter((entry) => {
+    const normalized = normalizeServicePathEntry(entry, platform);
     if (normalizedParts.has(normalized)) {
       return false;
     }
@@ -305,7 +297,7 @@ function auditGatewayServicePath(
       : entry.endsWith("/current/bin")
         ? `${entry.slice(0, -"/current/bin".length)}/aliases/default/bin`
         : undefined;
-    const normalizedEquivalent = equivalent && normalize(equivalent);
+    const normalizedEquivalent = equivalent && normalizeServicePathEntry(equivalent, platform);
     return !(
       normalizedEquivalent &&
       normalizedExpected.has(normalizedEquivalent) &&
@@ -320,12 +312,12 @@ function auditGatewayServicePath(
     });
   }
 
-  const nonMinimal = parts.filter((entry, index) => {
-    const normalized = partKeys[index]!;
-    if (normalized === runtime?.dir || normalizedExpected.has(normalized)) {
+  const nonMinimal = parts.filter((entry) => {
+    const normalized = normalizeServicePathEntry(entry, platform);
+    if (normalizedExpected.has(normalized)) {
       return false;
     }
-    return isNonMinimalServicePathEntry(entry, platform);
+    return isNonMinimalServicePathEntry(normalized, platform);
   });
   if (nonMinimal.length > 0) {
     issues.push({
