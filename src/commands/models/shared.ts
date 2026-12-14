@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
@@ -225,7 +226,7 @@ function resolveKnownAgentId(cfg: OpenClawConfig, rawAgentId: string): string {
   const normalized = normalizeAgentIdStrict(rawAgentId);
   if (!normalized.ok || !listAgentIds(cfg).includes(normalized.value)) {
     throwExpectedCliError(
-      `Unknown agent id "${rawAgentId}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+      `Unknown agent id "${sanitizeTerminalText(rawAgentId)}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
     );
   }
   return normalized.value;

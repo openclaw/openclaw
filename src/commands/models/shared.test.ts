@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
+import { formatCliFailureLines } from "../../cli/failure-output.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { loadValidConfigSnapshotOrThrow, resolveModelsTargetAgent } from "./shared.js";
 
@@ -114,6 +115,29 @@ describe("models/shared", () => {
       expect(() => resolveModelsTargetAgent(cfg, emptyAgent, { kind: "read" })).toThrow(
         "--agent must not be blank",
       );
+    }
+  });
+
+  it.each([
+    ["\u001b[31mghost\u001b[0m", "ghost"],
+    ["ghost\u001b]8;;https://example.com\u0007客服\u001b]8;;\u0007", "ghost客服"],
+    ["ghost\r\n\t客服", "ghost\\r\\n\\t客服"],
+    ["\u202eghost\u202c客服", "ghost客服"],
+  ])("renders rejected agent %j as one safe diagnostic", (rawAgentId, displayedAgentId) => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+
+    for (const kind of ["read", "mutation"] as const) {
+      let failure: unknown;
+      try {
+        resolveModelsTargetAgent(cfg, rawAgentId, { kind });
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure).toBeInstanceOf(ExpectedCliError);
+      expect(formatCliFailureLines({ title: "Command failed.", error: failure })).toEqual([
+        `Unknown agent id "${displayedAgentId}". Use "openclaw agents list" to see configured agents.`,
+      ]);
     }
   });
 });
