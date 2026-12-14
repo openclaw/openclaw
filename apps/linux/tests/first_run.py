@@ -203,7 +203,9 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
     click("On this computer", "toggle button", prefix=True)
     # Stop before installation; the dedicated onboarding fixture owns that proof.
     wait("Install bundled OpenClaw", "push button")
-    wait("Bundled with app v", prefix=True)
+    # The choice owns the visible version; standalone discovery text is hidden here.
+    wait("On this computer", "toggle button", prefix=True,
+         predicate=lambda node: "Bundled with app v" in node.get_name())
     print("PASS: native first-run remote choices and bundled local installation", flush=True)
 
 
