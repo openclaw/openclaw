@@ -2296,6 +2296,40 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     );
   });
 
+  it("keeps fitting recent turns beside the summary when the notice cannot fit", async () => {
+    const fixed = await fixedPromptBytes();
+    const turn = "\n\n[User]: Use B";
+    let checked = 0;
+    for (let room = 60; room <= 260; room += 4) {
+      streamMock.consume.mockClear();
+      const runtime = missed([
+        {
+          type: "compaction",
+          id: "missed-0",
+          firstKeptEntryId: "missed-1",
+          summary: "SUMMARY-OF-EARLIER-WORK",
+          tokensBefore: 100,
+          timestamp: new Date(2).toISOString(),
+        },
+        { role: "user", content: `OLDER ${"x".repeat(120_000)}`, timestamp: 3 },
+        { role: "user", content: "Use B", timestamp: 4 },
+        { role: "assistant", content: [{ type: "text", text: "OK" }], timestamp: 5 },
+      ]);
+      await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + room);
+      const text = sent();
+      if (
+        text.includes("SUMMARY-OF-EARLIER-WORK") &&
+        text.includes("[Assistant]: OK") &&
+        !text.includes("[Earlier conversation omitted") &&
+        Buffer.byteLength(text) + Buffer.byteLength(turn) <= fixed + room
+      ) {
+        checked += 1;
+        expect(text, `room ${room}`).toContain("[User]: Use B");
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
   it("holds replayed history under an agent's prompt text limit", async () => {
     const runtime = missed(largeMissedHistory);
     await runAttempt(

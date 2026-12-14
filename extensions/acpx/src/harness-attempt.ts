@@ -211,19 +211,25 @@ function boundReplayContext(
     return full ? { text: full, priority: REPLAY_PRIORITY.newestAndSummary } : undefined;
   }
   const newest = replay.turns.at(-1);
+  const fittingSuffix = (prefix: string) => {
+    let first = replay.turns.length - 1;
+    while (
+      first > 0 &&
+      fits(join(prefix, ...replay.turns.slice(first - 1).map((turn) => turn.text)))
+    ) {
+      first -= 1;
+    }
+    return join(prefix, ...replay.turns.slice(first).map((turn) => turn.text));
+  };
   if (replay.summary && newest) {
     const useful = join(replay.summary, newest.text);
     if (fits(useful) && !fits(join(replay.summary, HISTORY_OMITTED, newest.text))) {
-      return { text: useful, priority: REPLAY_PRIORITY.newestAndSummary };
+      return { text: fittingSuffix(replay.summary), priority: REPLAY_PRIORITY.newestAndSummary };
     }
   }
   if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
-    let first = replay.turns.length - 1;
-    while (first > 0 && fits(join(...replay.turns.slice(first - 1).map((turn) => turn.text)))) {
-      first -= 1;
-    }
     return {
-      text: join(...replay.turns.slice(first).map((turn) => turn.text)),
+      text: fittingSuffix(""),
       priority: replay.summary ? REPLAY_PRIORITY.newest : REPLAY_PRIORITY.newestAndSummary,
     };
   }
