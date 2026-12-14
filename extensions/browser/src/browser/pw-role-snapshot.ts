@@ -429,17 +429,18 @@ export async function redactAiSnapshotFieldValues(
       }
       continue;
     }
-    if (!VALUE_FIELD_ROLES.has(parsed.role)) {
-      const { tail } = parsed;
-      if (tail.startsWith(": ") && line.endsWith(tail)) {
-        const text = decodeSnapshotScalar(tail.slice(2));
-        const head = line.slice(0, line.length - tail.length + 2);
-        if (!independent) {
-          fragments.push({ index, text, head });
-        }
-        if (sensitive.redact(text) !== text) {
-          lines[index] = head + REDACTED_FIELD_VALUE;
-        }
+    const { role, tail } = parsed;
+    if (tail.startsWith(": ") && line.endsWith(tail)) {
+      const text = decodeSnapshotScalar(tail.slice(2));
+      const head = line.slice(0, line.length - tail.length + 2);
+      if (!independent) {
+        fragments.push({ index, text, head });
+      }
+      const masked = VALUE_FIELD_ROLES.has(role)
+        ? sensitive.redactSelection(role, text)
+        : sensitive.redact(text);
+      if (masked !== text) {
+        lines[index] = head + REDACTED_FIELD_VALUE;
       }
     }
     if (!parsed.nameToken) {
