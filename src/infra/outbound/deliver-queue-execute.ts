@@ -221,7 +221,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         queuedPreSendState = await persistQueuedPreSendState(
           {
             owner: params.deliveryQueueOwner,
-            queuePolicy: platformQueuePolicy,
+            queuePolicy: params.completionRetention ? "required" : platformQueuePolicy,
             route,
             retainSpoolArtifacts: queueId === null && params.deliveryQueueId !== undefined,
           },

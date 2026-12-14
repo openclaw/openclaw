@@ -26,6 +26,7 @@ export function resolveOwnerAllowFromList(
     providerId?: ChannelId;
     allowFrom?: Array<string | number>;
     migrationDeferredChannels?: readonly string[];
+    ownerComparison?: boolean;
   },
 ): string[] {
   const raw = params.allowFrom ?? params.cfg.commands?.ownerAllowFrom;
@@ -75,10 +76,11 @@ export function resolveOwnerAllowFromList(
 export function resolveConfiguredCommandOwners(
   cfg: OpenClawConfig,
   requester: { channel?: string; accountId?: string },
+  options?: { ownerComparison?: boolean },
 ): string[] {
   const providerId = normalizeAnyChannelId(requester.channel) ?? requester.channel;
   const plugin = providerId ? getLoadedChannelPluginForRead(providerId) : undefined;
-  const params = { cfg, plugin, providerId, accountId: requester.accountId };
+  const params = { cfg, plugin, providerId, accountId: requester.accountId, ...options };
   return Array.from(new Set(stripWildcardAllowFrom(resolveOwnerAllowFromList(params))));
 }
 
@@ -95,6 +97,7 @@ export function isConfiguredCommandOwner(
       plugin,
       providerId,
       accountId: requester.accountId,
+      ownerComparison: true,
       ...options,
     }),
   );
@@ -104,6 +107,7 @@ export function isConfiguredCommandOwner(
     accountId: requester.accountId,
     senderId: requester.senderId,
     senderE164: requester.senderE164,
+    ownerComparison: true,
   }).some((sender) => owners.includes(sender));
 }
 

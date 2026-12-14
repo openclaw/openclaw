@@ -475,6 +475,20 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it.each([null, maya.id])("scrolls from the bottom edge with person filter %s", (personId) =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1200, height: 600 } },
+      async ({ page }) => {
+        await openProfile(page, personId, "dark");
+        const feed = page.locator(".activity-feed__main");
+        const { width, height } = page.viewportSize()!;
+        await page.mouse.move(width / 2, height - 1);
+        await page.mouse.wheel(0, 160);
+        await expect.poll(() => feed.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      },
+    ),
+  );
+
   it("shows Activity as a title, the search row and Running and Recent groups", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
@@ -546,12 +560,12 @@ suite.define(() => {
           }),
         ).toEqual(["0px", "rgba(0, 0, 0, 0)", "0px"]);
         const lead = running.locator(".activity-feed__lead");
-        expect(Math.round((await lead.locator(".session-row__agent").boundingBox())!.width)).toBe(
-          32,
-        );
-        expect(Math.round((await lead.locator(".session-owner-chip").boundingBox())!.width)).toBe(
-          16,
-        );
+        const creator = (await lead.locator(".session-owner-chip").boundingBox())!;
+        const agent = (await lead.locator(".session-row__agent").boundingBox())!;
+        expect(creator).toMatchObject({ width: 32, height: 32 });
+        expect(agent).toMatchObject({ width: 15, height: 15 });
+        expect(agent.x + agent.width - (creator.x + creator.width)).toBe(3);
+        expect(agent.y + agent.height - (creator.y + creator.height)).toBe(3);
         expect(await recent.locator(".session-row__unread").count()).toBe(1);
         const note = activity.locator(
           '[data-activity-recap="agent:lumen:changelog"] .activity-feed__note',
@@ -669,8 +683,8 @@ suite.define(() => {
         await settleUsage(page);
         const usage = await gateway.getRequests("sessions.usage");
         expect(usage.at(-1)?.params).toMatchObject({
-          projection: "overview",
-          limit: 1,
+          projection: "activity",
+          creatorKey: JSON.stringify(["profile", maya.id]),
           agentScope: "all",
         });
         const summary = profile.locator(".activity-profile__usage-summary");
@@ -770,6 +784,20 @@ suite.define(() => {
               }
               await settleUsage(page);
               await expectToolbarTriggersAligned(page, [".activity-feed__period-trigger"]);
+              const profile = page.locator(".activity-profile");
+              const offsets = await profile.evaluate((container) => {
+                const center = container.getBoundingClientRect().left + container.clientWidth / 2;
+                return Array.from(
+                  container.querySelectorAll(
+                    ".activity-profile__crumb, .activity-profile__header, .activity-profile__usage, .activity-profile__toolbar, .activity-feed__day",
+                  ),
+                  (section) => {
+                    const { left, width } = section.getBoundingClientRect();
+                    return Math.abs(left + width / 2 - center);
+                  },
+                );
+              });
+              expect(Math.max(...offsets)).toBeLessThanOrEqual(0.5);
               if (layout === "phone") {
                 expect(
                   Math.round((await page.locator(".activity-profile__plot").boundingBox())!.height),
@@ -812,7 +840,7 @@ suite.define(() => {
       },
     ));
 
-  it("retries a failed usage read without leaving the profile", () =>
+  it("recovers a partial report with one creator-filtered overview", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -821,17 +849,91 @@ suite.define(() => {
         await page.locator(".activity-feed__people-trigger").click();
         await page.locator(`[data-activity-person="${priya.id}"]`).click();
         await gateway.waitForRequest("sessions.usage");
-        await gateway.rejectDeferred("sessions.usage", { code: "UNAVAILABLE", message: "busy" });
+        const { usage } = fixture(Date.now());
+        await gateway.resolveDeferred("sessions.usage", {
+          ...usage,
+          partial: { reason: "time-budget", message: "Incomplete usage" },
+          aggregates: { ...usage.aggregates, byCreator: [] },
+        });
+        const summary = page.locator(".activity-profile__usage-summary");
+        await expect.poll(() => summary.textContent()).toMatch(/[1-9][\d.,]*[KMB]? tokens/i);
+        const reads = await gateway.getRequests("sessions.usage");
+        expect(reads).toHaveLength(2);
+        expect(reads[0]?.params).toMatchObject({ projection: "activity" });
+        expect(reads.at(-1)?.params).toMatchObject({
+          projection: "overview",
+          creatorKey: JSON.stringify(["profile", priya.id]),
+        });
+        await page.locator(".activity-profile__curve-line").waitFor();
+      },
+    ));
+
+  it("keeps a person's search in place and shows sessions before usage arrives", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 400, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        const match = { involvingProfileId: priya.id, includePeople: true };
+        await gateway.deferNext("sessions.list", match);
+        await gateway.deferNext("sessions.usage");
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await gateway.waitForRequest("sessions.list", { match });
+        const profile = page.locator(".activity-profile");
+        await profile.locator(".activity-profile__toolbar + .activity-feed__loading").waitFor();
+        const search = profile.getByRole("searchbox");
+        const top = () => search.evaluate((input) => input.getBoundingClientRect().top);
+        const initial = await top();
+        const data = fixture(Date.now());
+        await gateway.resolveDeferred("sessions.list", {
+          ...chatSessionListResponse(
+            data.sessions.filter((row) => row.createdActor.id === priya.id),
+          ),
+          involvingProfileId: priya.id,
+        });
+        await gateway.waitForRequest("sessions.usage");
+        await profile.locator("[data-activity-session]").first().waitFor();
+        expect(await profile.locator(".activity-profile__curve").count()).toBe(0);
+        expect(await top()).toBe(initial);
+        await gateway.resolveDeferred("sessions.usage", data.usage);
+        await settleUsage(page);
+        expect(await top()).toBe(initial);
+      },
+    ));
+
+  it.each([
+    { code: "UNAVAILABLE", message: "busy" },
+    { code: "FORBIDDEN", message: "not permitted" },
+    {
+      code: "INVALID_REQUEST",
+      message: "invalid sessions.usage params: at /projection: must be equal to constant",
+    },
+    {
+      code: "INVALID_REQUEST",
+      message: "invalid sessions.usage params: at /startDate: invalid date",
+    },
+  ])("requires a manual retry after $message without leaving the profile", (error) =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        await gateway.deferNext("sessions.usage");
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await gateway.waitForRequest("sessions.usage");
+        await gateway.rejectDeferred("sessions.usage", error);
         const failed = page.locator(".activity-profile__usage-failed");
         await failed.waitFor();
         expect(await failed.textContent()).toContain("Usage unavailable");
         const reads = (await gateway.getRequests("sessions.usage")).length;
+        expect(reads).toBe(1);
         await failed.getByRole("button", { name: "Retry" }).click();
         await gateway.waitForRequest("sessions.usage", { after: reads });
         await page.locator(".activity-profile__curve-line").waitFor();
         expect(await page.locator("[data-activity-session]").count()).toBeGreaterThan(0);
       },
-    ));
+    ),
+  );
 
   async function resetWithPendingThumbnails(
     page: Page,
