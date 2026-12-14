@@ -495,6 +495,11 @@ export async function resolveRuntimeWebTools(params: {
       }
     }
     let allProviders = await resolveProviders();
+    if (declaredOwnerPluginIds && !allProviders.some((provider) => provider.id === rawProvider)) {
+      // Disabled, sandboxed-out or failed owners leave auto-detection needing every candidate.
+      declaredOwnerPluginIds = undefined;
+      allProviders = await resolveProviders();
+    }
     if (
       rawProvider &&
       configuredBundledPluginIdHint &&

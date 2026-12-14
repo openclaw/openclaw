@@ -499,6 +499,37 @@ describe("runtime web tools resolution", () => {
     );
   });
 
+  it("discovers every candidate when the declared owner does not register the provider", async () => {
+    const exa: PluginWebSearchProviderEntry = {
+      ...createTestProvider({ provider: "brave", pluginId: "other.exa", order: 10 }),
+      id: "exa",
+    };
+    fallbackSearch.mockImplementation(((params?: { onlyPluginIds?: readonly string[] }) =>
+      params?.onlyPluginIds ? [] : [exa]) as unknown as typeof buildTestWebSearchProviders);
+    installedPlugins.mockReturnValue({ exa: { source: "npm", spec: "@openclaw/exa-plugin" } });
+    manifestOwner.mockImplementation(({ value, origin }: { value: string; origin?: string }) =>
+      value === "exa" && origin !== "bundled" ? "exa" : undefined,
+    );
+
+    const { metadata } = await runRuntimeWebTools({
+      config: asConfig({
+        ...webTool("search", { provider: "exa" }),
+        ...pluginEntries({
+          "other.exa": createWebCredentialEntry("webSearch", envRef("EXA_API_KEY")),
+        }),
+      }),
+      env: { EXA_API_KEY: "exa-test-key" },
+    });
+
+    expect(metadata.search).toMatchObject({ selectedProvider: "exa" });
+    expect(fallbackSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyPluginIds: ["exa"] }),
+    );
+    expect(fallbackSearch).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ onlyPluginIds: expect.anything() }),
+    );
+  });
+
   it("does not reuse a web credential after its plugin routing config changes", async () => {
     const pluginId = "external.search";
     const provider: PluginWebSearchProviderEntry = {
