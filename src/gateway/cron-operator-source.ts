@@ -196,7 +196,7 @@ type CronSourceCapture = {
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
   patch: CronJobPatch;
-  ownerDeviceAction?: "resume" | "replace";
+  ownerDeviceAction?: "control" | "replace";
   capture: T;
   context: GatewayRequestContext;
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
@@ -235,7 +235,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   const controlOnly =
     !params.job.requiresOperatorSource &&
     !processDefinition &&
-    (params.ownerDeviceAction === "resume" ||
+    (params.ownerDeviceAction === "control" ||
       Object.keys(params.patch).every((key) =>
         ["schedule", "enabled", "description", "displayName"].includes(key),
       ));

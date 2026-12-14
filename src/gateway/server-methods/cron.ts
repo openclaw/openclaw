@@ -41,6 +41,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
+import { pausedAutomationSignInText } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -262,7 +263,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       | undefined;
     let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
-    let ownerDeviceAction: "resume" | "replace" | undefined;
+    let ownerDeviceAction: "control" | "replace" | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     let captureNativeStreamSource: boolean;
@@ -443,14 +444,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       const sealed = currentJob.operatorSource;
       const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
       if (ownerDevice && !scriptExecutionChanged()) {
-        const pauseOnly = singleField && patch.enabled === false;
-        if (
-          !pauseOnly &&
-          ownerDevice.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)
-        ) {
-          throw new TypeError(
-            "The instructions no longer match the approved task. Check them before creating a new automation.",
-          );
+        ownerDeviceAction = "control";
+        if (ownerDevice.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
+          if (!singleField || patch.enabled !== false) {
+            throw new TypeError(
+              "The instructions no longer match the approved task. Check them before creating a new automation.",
+            );
+          }
+          keepExecutionSource = true;
         }
         expectedRevision ??= resolveCronJobConfigRevision(currentJob);
         const canReviewHere =
@@ -475,20 +476,14 @@ export const cronHandlers: GatewayRequestHandlers = {
           if (removed && !reviewed) {
             const message = currentJob.pendingOwnerProfileId
               ? "Finish the ownership transfer before authorizing this automation."
-              : canReviewHere
-                ? "This automation is still paused because its sign-in expired. Choose Edit on this device, check the instructions, then Save changes and Resume."
-                : "This automation is still paused because its sign-in expired. The owner needs to review it on an approved device.";
+              : pausedAutomationSignInText(Boolean(canReviewHere));
             respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
             return;
           }
           if (removed) {
             ownerDeviceAction = "replace";
-          } else if (nextJob.enabled) {
-            ownerDeviceAction = "resume";
+            keepExecutionSource = false;
           }
-        }
-        if (ownerDeviceAction !== "resume") {
-          keepExecutionSource = ownerDeviceAction !== "replace";
         }
       }
       const sourceBound = Boolean(

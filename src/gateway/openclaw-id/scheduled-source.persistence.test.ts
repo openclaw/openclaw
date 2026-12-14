@@ -96,7 +96,7 @@ async function ownerDevices(stateDir: string) {
   return { original, editor, peers, context, a, b, scheduler, cron };
 }
 
-it("requires the owner to review paused work before replacing a removed device", async () => {
+it.each(["resume", "reschedule"])("narrows %s before owner recovery", async (action) => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async ({ stateDir }) => {
@@ -116,7 +116,7 @@ it("requires the owner to review paused work before replacing a removed device",
           "cron.add",
           {
             name: "Garden",
-            enabled: false,
+            enabled: action === "reschedule",
             schedule: { kind: "every", everyMs: 3_600_000 },
             sessionTarget: "isolated",
             wakeMode: "now",
@@ -134,12 +134,18 @@ it("requires the owner to review paused work before replacing a removed device",
           );
         const initial = await read();
         expect(initial.operatorSource?.source.snapshot.scopes).toEqual(["operator.admin"]);
-        await update({ enabled: true }, resolveCronJobConfigRevision(initial), {
+        const control =
+          action === "resume"
+            ? { enabled: true }
+            : { schedule: { kind: "every", everyMs: 7_200_000 } };
+        await update(control, resolveCronJobConfigRevision(initial), {
           ...a.client,
           connect: { ...a.client.connect, scopes: ["operator.write"] },
           internal: { ...a.client.internal, controlUiAdmin: undefined },
         });
         const active = await read();
+        expect(active.enabled).toBe(true);
+        expect(active.schedule).toMatchObject(control.schedule ?? initial.schedule);
         expect(active.operatorSource?.source.snapshot).toMatchObject({
           scopes: ["operator.write"],
           controlUiAdmin: false,

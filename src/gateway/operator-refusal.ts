@@ -161,6 +161,12 @@ export function operatorRefusalText(cause: OperatorRefusalCause, action = "start
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 
+export function pausedAutomationSignInText(canReviewHere: boolean): string {
+  return canReviewHere
+    ? "This automation is still paused because its sign-in expired. Choose Edit on this device, check the instructions, then Save changes and Resume."
+    : "This automation is still paused because its sign-in expired. The owner needs to review it on an approved device.";
+}
+
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
