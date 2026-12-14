@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
+  buildChannelPendingHistoryContext,
   clearChannelHistoryIfEnabled,
   normalizeHistoryMediaEntries,
   recordPendingHistoryEntryWithMedia,
@@ -78,7 +79,51 @@ describe("history media recording", () => {
     ]);
   });
 
-  it.each(["before", "after"])(
+  it.each([undefined, [], [{ path: "https://example.com/a.png", kind: "image" as const }]])(
+    "preserves readable text and custom fields when deferred media is unavailable: %j",
+    async (unavailableMedia) => {
+      class Entry {
+        sender = "Alice";
+        topic = "schedule";
+        #body = "Friday";
+        get body() {
+          return this.#body;
+        }
+        update() {
+          this.#body = "Saturday";
+        }
+      }
+      const original = new Entry();
+      Object.defineProperty(original, "topic", { enumerable: false });
+      Object.freeze(original);
+      const historyMap = new Map<string, Entry[]>();
+      const media = createDeferred<HistoryEntry["media"]>();
+      const pending = recordPendingHistoryEntryWithMedia({
+        historyMap,
+        historyKey: "room",
+        limit: 5,
+        entry: original,
+        media: () => media.promise,
+      });
+      const context = () =>
+        buildChannelPendingHistoryContext({
+          historyMap,
+          historyKey: "room",
+          limit: 5,
+          currentMessage: "When?",
+          formatEntry: (row) => `${row.sender}: ${row.body}`,
+        });
+      expect(context()).toContain("Alice: Friday");
+      expect(historyMap.get("room")![0]?.topic).toBe("schedule");
+      media.resolve(unavailableMedia);
+      await pending;
+      original.update();
+      expect(context()).toContain("Alice: Saturday");
+      expect(historyMap.get("room")![0]?.topic).toBe("schedule");
+    },
+  );
+
+  it.each(["before", "after", "after recapture"])(
     "consumes captured media rows %s media completion without resurrecting them",
     async (timing) => {
       const media = createDeferred<HistoryEntry["media"]>();
@@ -91,7 +136,7 @@ describe("history media recording", () => {
         entry: original,
         media: () => media.promise,
       });
-      const capturedEntries = [...historyMap.get("room")!];
+      let capturedEntries = [...historyMap.get("room")!];
       const fresh = { sender: "Bob", body: "fresh" };
       historyMap.get("room")!.push(fresh);
       const clear = () =>
@@ -101,7 +146,10 @@ describe("history media recording", () => {
       }
       media.resolve([{ path: "/tmp/a.png", kind: "image" }]);
       await pending;
-      if (timing === "after") {
+      if (timing !== "before") {
+        if (timing === "after recapture") {
+          capturedEntries = historyMap.get("room")!.slice(0, 1);
+        }
         expect(historyMap.get("room")![0]?.media).toHaveLength(1);
         clear();
       }
