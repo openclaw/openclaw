@@ -93,6 +93,7 @@ import { resolveSlackRoutingContext } from "./prepare-routing.js";
 import { resolveSlackGroupSessionSubject } from "./prepare-session-presentation.js";
 import { resolveSlackThreadContextData } from "./prepare-thread-context.js";
 import { resolveSlackThreadMentionPolicy } from "./prepare-thread-mentions.js";
+import type { SlackRoomHistory } from "./room-history-edits.js";
 import {
   collectSlackMentionIds,
   isSlackSubteamMentionForBot,
@@ -208,6 +209,7 @@ type SlackInboundDropReason =
   | "final-route-denied";
 
 export async function prepareSlackMessage(params: {
+  history?: SlackRoomHistory;
   ctx: SlackMonitorContext;
   account: ResolvedSlackAccount;
   message: SlackMessageEvent;
@@ -1021,6 +1023,7 @@ export async function prepareSlackMessage(params: {
   });
 
   const threadContextData = await resolveSlackThreadContextData({
+    history: isRoomish ? params.history : undefined,
     ctx,
     agentId: route.agentId,
     account,
@@ -1293,6 +1296,7 @@ export async function prepareSlackMessage(params: {
     ctxPayload,
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
+      pendingGroupHistory: threadContextData.pendingGroupHistory,
       record: {
         updateLastRoute:
           isDirectMessage || eventScope

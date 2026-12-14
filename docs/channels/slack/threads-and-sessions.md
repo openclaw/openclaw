@@ -97,6 +97,11 @@ debounced source messages, and later messages are excluded from the recent windo
 Initial thread history uses its existing rendering path once. With
 `thread.historyScope: "channel"`, the recent window uses the channel timeline
 while initial thread seeding remains separate.
+Edits received for selected initial thread messages during preparation update
+that same context through the shared reply-history reader. The opening post,
+message order, sender roles and selected media stay in place. The reader freezes
+the text when a new or queued turn enters execution, or when steering is submitted
+to an active runtime. An edit does not add later messages or start another turn.
 
 When the bounded session transcript confirms a completed answer, unchanged
 requests with matching message IDs are not quoted again. Edits, unseen discussion,

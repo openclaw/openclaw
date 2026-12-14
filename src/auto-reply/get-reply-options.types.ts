@@ -163,6 +163,10 @@ export type GetReplyOptions = {
     key: string;
     limit: number;
     rowCount: number;
+    threadHistory?: {
+      body: string;
+      rows: readonly { entry: HistoryEntry; text: string; format: (body: string) => string }[];
+    };
     retainQueuedRows?: (
       pending: () => readonly HistoryEntry[],
       until: AbortSignal,

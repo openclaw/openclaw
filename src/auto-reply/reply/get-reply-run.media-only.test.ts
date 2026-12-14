@@ -96,6 +96,7 @@ import {
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { resolveFollowupAuthorizationKey } from "./queue/delivery-context.js";
 import { getExistingFollowupQueue, clearFollowupQueue } from "./queue/state.js";
 import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
@@ -1028,6 +1029,59 @@ describe("runPreparedReply media-only handling", () => {
       content: "",
       __openclaw: { media: [expect.objectContaining({ path: "/tmp/input.png" })] },
     });
+  });
+
+  it("refreshes first-mention thread context without changing the selected window", async () => {
+    const entry = { sender: "Alice", body: "Thursday\n\nphoto caption", messageId: "11" };
+    const root = { sender: "Bot (this assistant)", body: "Opening post", messageId: "10" };
+    const formatEntry = (row: typeof entry, body: string) =>
+      `${row.sender}:\n${body}\n[id:${row.messageId}]`;
+    const rows = [root, entry].map((row) => ({
+      entry: row,
+      text: formatEntry(row, row.body),
+      format: (body: string) => formatEntry(row, body),
+    }));
+    const body = rows.map((row) => row.text).join("\n\n");
+    const params = baseParams({
+      ...turn("Which day?", {
+        OriginatingChannel: "slack",
+        OriginatingTo: "C123",
+        ChatType: "group",
+        InboundEventKind: "user_request",
+        ThreadHistoryBody: body,
+      }),
+      opts: {
+        pendingGroupHistory: {
+          owner: Symbol("thread"),
+          key: "thread",
+          limit: 1,
+          rowCount: rows.length,
+          senders: new WeakMap(rows.map(({ entry: row }) => [row, [row.sender]])),
+          includesSender: () => false,
+          threadHistory: { body, rows },
+          retainQueuedRows: () => (row) => row.body,
+        },
+      },
+    });
+    entry.body = "Friday\n\nphoto caption";
+    await runPreparedReply(params);
+    const { followupRun } = requireRunReplyAgentCall();
+    const key = params.sessionKey!;
+    try {
+      expect(
+        enqueueFollowupRun(key, followupRun, { mode: "followup", debounceMs: 0, cap: 10 }),
+      ).toBe(true);
+      const context = consumePendingGroupHistory(followupRun);
+      expect(context?.text).toContain("Friday\n\nphoto caption");
+      expect(context?.text).not.toContain("Thursday");
+      expect(context?.text.match(/Opening post/g)).toHaveLength(1);
+      expect(context?.fragments?.find((part) => part.text.startsWith("[Thread"))?.text).toBe(
+        `[Thread history - for context]\n${formatEntry(root, root.body)}\n\n${formatEntry(entry, entry.body)}`,
+      );
+      expect(followupRun.prompt).toBe("Which day?");
+    } finally {
+      clearFollowupQueue(key, "reset");
+    }
   });
 
   it("uses the thread starter when history is absent", async () => {

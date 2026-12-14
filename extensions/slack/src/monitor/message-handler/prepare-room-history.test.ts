@@ -1,16 +1,20 @@
 import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
+import { text as readRequestBody } from "node:stream/consumers";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
+import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackMessageEvent } from "../../types.js";
 import { registerSlackMessageEvents } from "../events/messages.js";
 import type * as SlackMediaRuntime from "../media.runtime.js";
+import { createSlackMessageHandler } from "../message-handler.js";
 import { resolveSlackRoomHistory } from "./prepare-room-history.js";
 import { prepareSlackMessage } from "./prepare.js";
 import {
@@ -389,6 +393,118 @@ describe("Slack platform-authoritative automatic room history", () => {
       },
     );
   });
+
+  it.each(["reply", "root"] as const)(
+    "refreshes a first-mention %s caption during image download",
+    async (edited) => {
+      await captureRuntimeConfigAsyncReader()();
+      const f = fixture(2, "all");
+      f.ctx.cfg.messages = { ackReactionScope: "off", inbound: { debounceMs: 0 } };
+      f.ctx.cfg.channels!.slack!.historyLimit = 2;
+      f.ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
+      const root = {
+        ts: edited === "root" ? "51.000" : "50.000",
+        user: "U2",
+        text: edited === "root" ? "thread root Thursday" : "thread root",
+        files: edited === "root" ? [imageFile("F_FIRST_MENTION")] : [],
+      };
+      const earlier = { ts: "57.000", user: "U2", text: "earlier selected reply" };
+      const prior = {
+        ts: "58.000",
+        thread_ts: root.ts,
+        user: "U2",
+        text: edited === "reply" ? "Thursday" : "unchanged reply",
+        files: edited === "reply" ? [imageFile("F_FIRST_MENTION")] : [],
+      };
+      await withServer(
+        (request, response) => {
+          void readRequestBody(request).then((body) => {
+            const query = new URLSearchParams(body);
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify({
+                ok: true,
+                messages: query.get("limit") === "1" ? [root] : [root, earlier, prior],
+              }),
+            );
+          });
+        },
+        async (url) => {
+          const app = new App({
+            token: "synthetic-token",
+            signingSecret: "synthetic-secret",
+            botId: "B1",
+            botUserId: "B1",
+            tokenVerificationEnabled: false,
+            clientOptions: { slackApiUrl: `${url}/api/`, retryConfig: { retries: 0 } },
+          });
+          const ctx = f.createContext(app);
+          const handleSlackMessage = vi.fn(createSlackMessageHandler({ ctx }));
+          registerSlackMessageEvents({ ctx, handleSlackMessage });
+          const submitted = vi.fn<NonNullable<typeof ctx.dispatchReplyFromConfig>>();
+          ctx.dispatchReplyFromConfig = submitted.mockImplementation(async ({ dispatcher }) => ({
+            queuedFinal: false,
+            counts: dispatcher.getQueuedCounts(),
+            deferredToActiveRun: "followup",
+          }));
+          mediaFetchMock.mockImplementationOnce(async () => {
+            vi.mocked(enqueueRoutedSystemEvent).mockClear();
+            await app.processEvent({
+              body: {
+                type: "event_callback",
+                team_id: "T1",
+                api_app_id: "A1",
+                event: {
+                  type: "message",
+                  subtype: "message_changed",
+                  channel: "C1",
+                  channel_type: "channel",
+                  message:
+                    edited === "reply"
+                      ? { ...prior, text: "Friday" }
+                      : { ...root, text: "thread root Friday" },
+                  event_ts: edited === "root" ? "64.000" : "61.000",
+                },
+              },
+              ack: async () => {},
+            });
+            return imageResponse();
+          });
+          await handleSlackMessage(
+            {
+              type: "message",
+              channel: "C1",
+              channel_type: "channel",
+              user: "U1",
+              text: "<@B1> current request",
+              ts: edited === "root" ? "63.000" : "60.000",
+              thread_ts: root.ts,
+            },
+            { source: "app_mention", wasMentioned: true, awaitDispatch: true },
+          );
+          const payload = submitted.mock.calls[0]?.[0].ctx;
+          for (const medium of payload?.media ?? []) {
+            if (medium.path) {
+              mediaPaths.add(medium.path);
+            }
+          }
+          expect(submitted).toHaveBeenCalledOnce();
+          expect(handleSlackMessage).toHaveBeenCalledOnce();
+          expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
+          expect(mediaFetchMock).toHaveBeenCalledOnce();
+          expect(payload?.media?.map((medium) => medium.contentType)).toEqual(["image/png"]);
+          expect(payload?.RawBody).toContain("current request");
+          expect(payload?.ThreadHistoryBody?.match(/thread root/g)).toHaveLength(1);
+          expect(payload?.ThreadHistoryBody).toContain("earlier selected reply");
+          expect(
+            payload?.ThreadHistoryBody?.match(/\[slack message id: 58\.000 channel: C1\]/g),
+          ).toHaveLength(1);
+          expect(payload?.ThreadHistoryBody).toContain("Friday");
+          expect(payload?.ThreadHistoryBody).not.toContain("Thursday");
+        },
+      );
+    },
+  );
 
   it("uses the edited thread root on the next mention with room history disabled", async () => {
     const f = fixture(0);

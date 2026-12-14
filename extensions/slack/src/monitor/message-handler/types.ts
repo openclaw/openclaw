@@ -30,6 +30,7 @@ export type PreparedSlackMessage = {
   replyTarget: string;
   ctxPayload: FinalizedMsgContext;
   turn: {
+    pendingGroupHistory?: GetReplyOptions["pendingGroupHistory"];
     record: InboundReplyRecordOptions;
   };
   replyToMode: ReplyToMode;

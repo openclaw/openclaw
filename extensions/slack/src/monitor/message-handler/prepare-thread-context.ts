@@ -3,6 +3,8 @@ import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { formatChannelMediaLimitExceeded } from "openclaw/plugin-sdk/media-store";
+import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   filterSupplementalContextItems,
@@ -23,6 +25,7 @@ import { resolveSlackThreadHistory, type SlackThreadStarter } from "../thread.js
 import { formatSlackUnavailableMedia, resolveSlackUserMentions } from "./prepare-content.js";
 import { createSlackHistoryMediaResolver } from "./prepare-room-history.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
+import type { SlackRoomHistory } from "./room-history-edits.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
@@ -60,6 +63,7 @@ type SlackSessionFreshnessRuntime = {
 };
 
 export async function resolveSlackThreadContextData(params: {
+  history?: SlackRoomHistory;
   ctx: SlackMonitorContext;
   agentId: string;
   account: ResolvedSlackAccount;
@@ -109,8 +113,10 @@ export async function resolveSlackThreadContextData(params: {
   };
 
   let threadStarterBody: string | undefined;
+  let renderStarterBody = (body: string) => body;
   let threadHistoryBody: string | undefined;
   let threadHistoryBodyForReusedSession: string | undefined;
+  let pendingGroupHistory: GetReplyOptions["pendingGroupHistory"];
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
@@ -160,6 +166,7 @@ export async function resolveSlackThreadContextData(params: {
     threadStarterBody,
     threadHistoryBody,
     threadHistoryBodyForReusedSession,
+    pendingGroupHistory,
     threadHistoryMedia,
     shouldSeedInitialThreadContext,
     threadLabel,
@@ -171,6 +178,24 @@ export async function resolveSlackThreadContextData(params: {
   }
 
   const starter = params.threadStarter;
+  const entries = new Map<SlackThreadStarter, HistoryEntry>();
+  const capture = (message: SlackThreadStarter) => {
+    let entry = entries.get(message);
+    if (!entry) {
+      entry = {
+        sender: message.userId ?? message.botId ?? "",
+        body: message.text,
+        messageId: message.ts,
+        timestamp: resolveSlackTimestampMs(message.ts),
+      };
+      entries.set(message, entry);
+      params.history?.track(entry, message.userId ?? message.botId, message.editedTs);
+    }
+    return entry;
+  };
+  if (starter) {
+    params.history?.select([capture(starter)]);
+  }
   const starterSenderName =
     params.allowNameMatching && params.allowFromLower.length > 0 && starter?.userId
       ? (await params.ctx.resolveUserName(starter.userId, params.eventScope))?.name
@@ -197,7 +222,7 @@ export async function resolveSlackThreadContextData(params: {
       }));
 
   if (starter?.text && includeStarterContext) {
-    threadStarterBody = starter.text;
+    threadStarterBody = capture(starter).body;
     const snippet = formatSlackThreadLabelSnippet(starter.text);
     threadLabel = `Slack thread ${params.roomLabel}${snippet ? `: ${snippet}` : ""}`;
     if (
@@ -219,13 +244,16 @@ export async function resolveSlackThreadContextData(params: {
       });
       params.assertHistoryCurrent?.();
       threadStarterMedia = attachmentContent?.media.length ? attachmentContent.media : null;
+      threadStarterBody = capture(starter).body;
       if (attachmentContent) {
-        threadStarterBody = formatSlackUnavailableMedia({
-          body: threadStarterBody,
-          files: attachmentContent.files,
-          unavailableMediaCount: attachmentContent.unavailableMediaCount,
-          prependUnavailable: true,
-        });
+        renderStarterBody = (body) =>
+          formatSlackUnavailableMedia({
+            body,
+            files: attachmentContent.files,
+            unavailableMediaCount: attachmentContent.unavailableMediaCount,
+            prependUnavailable: true,
+          });
+        threadStarterBody = renderStarterBody(capture(starter).body);
       }
     }
   } else {
@@ -264,6 +292,8 @@ export async function resolveSlackThreadContextData(params: {
       limit: threadInitialHistoryLimit,
       excludedMessageIds: params.excludedMessageIds,
       assertCurrent: params.assertHistoryCurrent,
+      onRetained: (messages) =>
+        params.history?.select([...(starter ? [capture(starter)] : []), ...messages.map(capture)]),
       onOmission: (reason) => {
         historyOmitted = true;
         params.ctx.logger.warn(
@@ -282,7 +312,8 @@ export async function resolveSlackThreadContextData(params: {
       return readThreadContextData();
     }
 
-    const enrichedStarter = threadStarterBody && threadStarterBody !== starter?.text;
+    const enrichedStarter =
+      threadStarterBody && starter && renderStarterBody(starter.text) !== starter.text;
     const includeChannelStarter =
       params.historyLimit !== undefined &&
       !params.isGroupDm &&
@@ -293,6 +324,9 @@ export async function resolveSlackThreadContextData(params: {
       starter && (includeBotStarterAsRootContext || enrichedStarter || includeChannelStarter)
         ? { ...starter, ts: currentBotRootTs }
         : null;
+    if (rootContext && starter) {
+      entries.set(rootContext, capture(starter));
+    }
     const threadHistoryWithRoot =
       rootContext && !threadHistory.some((entry) => entry.ts === currentBotRootTs)
         ? [
@@ -344,7 +378,10 @@ export async function resolveSlackThreadContextData(params: {
               },
             });
       const historyBody = (entry: SlackThreadStarter) =>
-        entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
+        entry.ts === currentBotRootTs && threadStarterBody
+          ? renderStarterBody(capture(entry).body)
+          : capture(entry).body;
+      params.history?.select(visibleThreadHistory.map(capture));
       let remainingMessageIds: Set<string | undefined> | undefined;
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
         const { filterAnsweredChannelHistory } =
@@ -379,6 +416,8 @@ export async function resolveSlackThreadContextData(params: {
       }
 
       const historyParts: string[] = [];
+      const rows: Array<{ entry: HistoryEntry; text: string; format: (body: string) => string }> =
+        [];
       const reusedHistoryParts: string[] = [];
       const resolveHistoryMedia =
         params.historyLimit !== undefined &&
@@ -402,15 +441,18 @@ export async function resolveSlackThreadContextData(params: {
         if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
           threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
         }
-        const msgWithId = `${historyBody(historyMsg)}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
-        const formatted = formatInboundEnvelope({
-          channel: "Slack",
-          from: `${msgSenderName} (${role})`,
-          timestamp: resolveSlackTimestampMs(historyMsg.ts),
-          body: msgWithId,
-          chatType: "channel",
-          envelope: params.envelopeOptions,
-        });
+        const entry = capture(historyMsg);
+        const format = (body: string) =>
+          formatInboundEnvelope({
+            channel: "Slack",
+            from: `${msgSenderName} (${role})`,
+            timestamp: resolveSlackTimestampMs(historyMsg.ts),
+            body: `${historyMsg.ts === currentBotRootTs ? renderStarterBody(body) : body}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`,
+            chatType: "channel",
+            envelope: params.envelopeOptions,
+          });
+        const formatted = format(entry.body);
+        rows.push({ entry, text: formatted, format });
         historyParts.push(formatted);
         if (
           historyMsg.files?.length ||
@@ -422,6 +464,15 @@ export async function resolveSlackThreadContextData(params: {
       }
       if (historyParts.length > 0) {
         threadHistoryBody = historyParts.join("\n\n");
+        if (params.history) {
+          pendingGroupHistory = {
+            ...params.history.pending({ InboundHistory: rows.map(({ entry }) => entry) }),
+            threadHistory: {
+              body: threadHistoryBody,
+              rows,
+            },
+          };
+        }
         if (remainingMessageIds && reusedHistoryParts.length < historyParts.length) {
           threadHistoryBodyForReusedSession = reusedHistoryParts.join("\n\n");
         }

@@ -461,10 +461,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           inboundUserContextSessionCtx,
           envelopeOptions,
           inboundContextSessionEntry,
-          !isBareSessionReset &&
-            !isSyntheticTurn &&
-            inboundEventKind === "user_request" &&
-            !(isNewSession && normalizeOptionalString(sessionCtx.ThreadHistoryBody))
+          !isBareSessionReset && !isSyntheticTurn && inboundEventKind === "user_request"
             ? opts?.pendingGroupHistory
             : undefined,
         );
@@ -657,6 +654,31 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);
+    const pending = opts?.pendingGroupHistory;
+    const threadHistory = pending?.threadHistory;
+    const editableThreadHistory =
+      pending &&
+      threadHistory &&
+      !isInternalEvent &&
+      !isBareSessionReset &&
+      !isSyntheticTurn &&
+      inboundEventKind === "user_request" &&
+      additions.threadContextNote === `[Thread history - for context]\n${threadHistory.body}`
+        ? {
+            owner: pending.owner,
+            key: pending.key,
+            retainQueuedRows: pending.retainQueuedRows,
+            includesSender: pending.includesSender,
+            own: threadHistory.rows.map(({ entry, text, format }) => ({
+              line: text,
+              senderIds: pending.senders.get(entry) ?? [],
+              editable: { entry, format },
+            })),
+            ownBlock: additions.threadContextNote,
+            carried: [],
+            spare: 0,
+          }
+        : undefined;
     return {
       inboundMediaIndexes: generatedMedia.mediaIndexes,
       ...(media.length > 0 ? { media } : {}),
@@ -667,7 +689,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           ? base.transcriptBody
           : prependMediaNote(base.transcriptBody),
       transcriptBody: base.transcriptBody,
-      pendingGroupHistory,
+      pendingGroupHistory: editableThreadHistory ?? pendingGroupHistory,
       currentInboundContext: sourceContext.length
         ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
         : base.currentInboundContext,

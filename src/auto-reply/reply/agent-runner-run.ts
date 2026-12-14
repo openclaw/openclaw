@@ -61,6 +61,7 @@ import {
   enqueueFollowupRun,
   scheduleFollowupDrain,
 } from "./queue.js";
+import { retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { bindReplyOperationQueueDisposition, resolveFollowupAbortSignal } from "./queue/types.js";
 import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
@@ -114,6 +115,7 @@ export async function runReplyAgent(
     protocolRunId: runId,
     storePath,
   });
+  retainQueuedHistory(followupRun);
   let immediateClaim: SessionControllerMailboxClaim | undefined;
   const upstreamSignals = [
     controllerInput.abortSignal,

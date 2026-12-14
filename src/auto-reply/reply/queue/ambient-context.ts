@@ -122,21 +122,27 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   const { readBody, close } = history.active;
   const changes = new Map<string, string>();
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
-    const lines = block.split("\n");
-    const offset = lines.length - rows.length;
-    for (const [i, { editable }] of rows.entries()) {
+    let updated = block;
+    let offset = 0;
+    for (const { line, editable } of rows) {
+      const start = updated.indexOf(line, offset);
+      if (start < 0) {
+        continue;
+      }
+      offset = start + line.length;
       if (!editable) {
         continue;
       }
       try {
-        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
+        const replacement = editable.format(readBody(editable.entry)) ?? "";
+        updated = updated.slice(0, start) + replacement + updated.slice(offset);
+        offset = start + replacement.length;
       } catch {
         diagnosticLogger.warn(
           "followup queue kept a captured group history line after a read failure",
         );
       }
     }
-    const updated = lines.join("\n");
     if (updated !== block) {
       changes.set(block, updated);
     }
@@ -198,11 +204,18 @@ export function consumePendingGroupHistory(
           prefix = label + "\n";
         }
       }
-      const original = block.slice(prefix.length);
-      const updated = view.pending.get(original);
-      if (updated !== undefined) {
-        blocks[i] = prefix + updated;
-        view.pending.delete(original);
+      for (const [original, updated] of view.pending) {
+        const count = original.split("\n\n").length;
+        if (
+          blocks
+            .slice(i, i + count)
+            .join("\n\n")
+            .slice(prefix.length) === original
+        ) {
+          blocks.splice(i, count, prefix + updated);
+          view.pending.delete(original);
+          break;
+        }
       }
     }
     return blocks.join("\n\n");

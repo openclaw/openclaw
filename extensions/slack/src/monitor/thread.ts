@@ -19,6 +19,7 @@ import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
 
 export type SlackThreadStarter = {
   text: string;
+  editedTs?: string;
   userId?: string;
   botId?: string;
   ts?: string;
@@ -33,7 +34,9 @@ const threadStarterCache = createStaleWhileRevalidateCache<SlackThreadStarter | 
   cacheable: (starter) => starter !== null,
 });
 
-function formatSlackFilePlaceholder(files: SlackFile[] | undefined): string {
+function formatSlackFilePlaceholder(
+  files: Parameters<typeof formatSlackFileReferenceList>[0],
+): string {
   return `[attached: ${formatSlackFileReferenceList(files)}]`;
 }
 
@@ -85,11 +88,12 @@ function resolveSlackAttachmentFallbackText(
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-function resolveSlackMessageText(
+export function resolveSlackHistoryMessageText(
   message: {
     text?: string;
     blocks?: unknown[];
     attachments?: SlackAttachment[];
+    files?: Parameters<typeof formatSlackFileReferenceList>[0];
   },
   readText = normalizeOptionalString,
 ): string | undefined {
@@ -113,12 +117,14 @@ function resolveSlackMessageText(
         message.attachments?.filter((attachment) => attachment.is_share === true),
       )
     : undefined;
-  return resolveSharedSlackMessageText(
-    {
-      text: [renderedText, forwardedText].filter(Boolean).join("\n"),
-      attachments: message.attachments,
-    },
-    { preserveMessageTextWhitespace: true },
+  return (
+    resolveSharedSlackMessageText(
+      {
+        text: [renderedText, forwardedText].filter(Boolean).join("\n"),
+        attachments: message.attachments,
+      },
+      { preserveMessageTextWhitespace: true },
+    ) ?? (message.files?.length ? formatSlackFilePlaceholder(message.files) : undefined)
   );
 }
 
@@ -159,13 +165,14 @@ export async function resolveSlackThreadStarter(
           inclusive: true,
         });
         const message = response?.messages?.[0];
-        const text = message ? resolveSlackMessageText(message) : undefined;
+        const text = message ? resolveSlackHistoryMessageText(message) : undefined;
         const files = message?.files?.length ? message.files : undefined;
         if (!message || (!text && !files)) {
           return null;
         }
         return {
           text: text || formatSlackFilePlaceholder(files),
+          editedTs: message.edited?.ts,
           userId: message.user,
           botId: message.bot_id,
           ts: message.ts,
@@ -192,6 +199,7 @@ const SLACK_THREAD_HISTORY_MAX_PAGES = 3;
 function toSlackHistoryMessage(message: SlackRepliesPageMessage, text: string | undefined) {
   return {
     text: text ?? formatSlackFilePlaceholder(message.files),
+    editedTs: message.edited?.ts,
     userId: message.user,
     botId: message.bot_id,
     ts: message.ts,
@@ -208,6 +216,7 @@ export async function resolveSlackThreadHistory(params: {
   limit?: number;
   oldest?: string;
   excludedMessageIds?: ReadonlySet<string>;
+  onRetained?: (messages: readonly SlackThreadStarter[]) => void;
   onOmission?: (reason: string) => void;
   assertCurrent?: () => void;
 }): Promise<SlackThreadStarter[]> {
@@ -219,7 +228,7 @@ export async function resolveSlackThreadHistory(params: {
   const fetchLimit = 200;
   const readText =
     inferSlackChannelType(params.channelId) === "im" ? readNonBlankString : normalizeOptionalString;
-  const retained: Array<[message: SlackRepliesPageMessage, text: string | undefined]> = [];
+  const retained: SlackThreadStarter[] = [];
   let cursor: string | undefined;
   let pagesFetched = 0;
 
@@ -240,7 +249,7 @@ export async function resolveSlackThreadHistory(params: {
 
       for (const msg of response.messages ?? []) {
         const timestamp = resolveSlackTimestampMs(msg.ts);
-        const text = resolveSlackMessageText(msg, readText);
+        const text = resolveSlackHistoryMessageText(msg, readText);
         if (!text && !msg.files?.length) {
           continue;
         }
@@ -255,10 +264,10 @@ export async function resolveSlackThreadHistory(params: {
         ) {
           continue;
         }
-        if (retained.some(([entry]) => entry.ts === msg.ts)) {
+        if (retained.some((entry) => entry.ts === msg.ts)) {
           continue;
         }
-        retained.push([msg, text]);
+        retained.push(toSlackHistoryMessage(msg, text));
       }
       if (retained.length > maxMessages) {
         retained.splice(0, retained.length - maxMessages);
@@ -268,6 +277,9 @@ export async function resolveSlackThreadHistory(params: {
       if (response.has_more && !cursor) {
         params.onOmission?.("Slack returned an incomplete thread page without a cursor");
         return [];
+      }
+      if (!cursor || pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES) {
+        params.onRetained?.(retained);
       }
     } while (cursor && pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES);
 
@@ -279,7 +291,7 @@ export async function resolveSlackThreadHistory(params: {
       return [];
     }
 
-    return retained.map(([message, text]) => toSlackHistoryMessage(message, text));
+    return retained;
   } catch (err) {
     params.assertCurrent?.();
     params.onOmission?.(formatErrorMessage(err));
@@ -330,7 +342,7 @@ export async function resolveSlackChannelHistory(params: {
         continue;
       }
       seen.add(message.ts);
-      const text = resolveSlackMessageText(message);
+      const text = resolveSlackHistoryMessageText(message);
       if (!text && !message.files?.length) {
         continue;
       }
