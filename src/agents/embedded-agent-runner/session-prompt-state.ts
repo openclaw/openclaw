@@ -293,11 +293,15 @@ function findSessionToolSurface(params: SavedToolScope) {
 export function hasSessionToolPin(
   params: SavedToolScope & { coveredToolNames?: readonly string[] },
 ): boolean {
-  const pinned = findSessionToolSurface(params).known?.tools;
-  if (!pinned) {
+  const { known } = findSessionToolSurface(params);
+  if (
+    !known?.tools ||
+    (params.requesterMcpListingKey !== undefined &&
+      params.requesterMcpListingKey !== known.requesterMcpListingKey)
+  ) {
     return false;
   }
-  const names = new Set(pinned.map((tool) => tool.name));
+  const names = new Set(known.tools.map((tool) => tool.name));
   return (params.coveredToolNames ?? []).every((name) => names.has(name));
 }
 

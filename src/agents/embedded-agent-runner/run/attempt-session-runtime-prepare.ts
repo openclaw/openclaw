@@ -274,20 +274,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
-  const toolPolicyDigest = selectSessionToolPolicyDigest(
-    attempt,
-    sessionAgentId,
-    readRunOperatorAuthority(attempt)?.participationCeiling,
-    (toolPolicy) =>
-      hasSessionToolPin({
-        state: sessionPromptState,
-        routeKey: promptRouteKey,
-        toolPolicy,
-        entries: sessionManager[sessionManagerReadTranscriptBranch](),
-        historyBoundaryCount: sessionManager.getBoundaryCount(),
-        coveredToolNames: effectiveTools.map((tool) => tool.name),
-      }),
-  );
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const promptSeriesInput = () => ({
     state: sessionPromptState,
@@ -296,6 +282,19 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     historyBoundaryCount: sessionManager.getBoundaryCount(),
     requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
   });
+  const toolPolicyDigest = selectSessionToolPolicyDigest(
+    attempt,
+    sessionAgentId,
+    readRunOperatorAuthority(attempt)?.participationCeiling,
+    (toolPolicy) => {
+      const scope = { ...promptSeriesInput(), toolPolicy };
+      return hasSessionToolPin({
+        ...scope,
+        snapshot: readSessionToolSnapshot(scope),
+        coveredToolNames: effectiveTools.map((tool) => tool.name),
+      });
+    },
+  );
   let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
   const toolScope = () => {
     const scope = { ...promptSeriesInput(), toolPolicy: toolPolicyDigest };
