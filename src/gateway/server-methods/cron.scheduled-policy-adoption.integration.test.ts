@@ -165,7 +165,7 @@ async function withAgentManagement<T>(
   }
 }
 
-function createFixture(overrides: Partial<Parameters<typeof createReadService>[0]> = {}) {
+function createFixture(serviceOverrides: Partial<Parameters<typeof createReadService>[0]> = {}) {
   const storePath = path.join(expectDefined(stateDir, "test state"), "cron", "jobs.json");
   const service = createReadService({
     storePath,
@@ -173,7 +173,7 @@ function createFixture(overrides: Partial<Parameters<typeof createReadService>[0
     cronEnabled: false,
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-    ...overrides,
+    ...serviceOverrides,
   });
   cron = service;
   const context = createDirectChatContext({
@@ -193,7 +193,6 @@ function createFixture(overrides: Partial<Parameters<typeof createReadService>[0
 }
 
 it("keeps stale conversation seals on enabled metadata edits without authorizing execution", async () => {
-  let context: GatewayRequestContext;
   const headless = vi.fn(async () => ({
     status: "completed" as const,
     value: { fire: true },
@@ -217,7 +216,7 @@ it("keeps stale conversation seals on enabled metadata edits without authorizing
     evaluateCronTrigger: runtime.evaluateTrigger,
     runIsolatedAgentJob: payload,
   });
-  context = fixture.context;
+  const context = fixture.context;
   context.resolveGatewayContext = () => context;
   const { storePath, service, makeJob } = fixture;
   const parent = "agent:main:dashboard:stale-metadata";
