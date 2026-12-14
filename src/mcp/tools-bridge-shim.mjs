@@ -1,6 +1,6 @@
 import net from "node:net";
 
-const socketPath = process.env.OPENCLAW_TOOLS_BRIDGE_SOCKET;
+const socketPath = process.argv[2];
 const token = process.env.OPENCLAW_TOOLS_BRIDGE_TOKEN;
 if (!socketPath || !token) {
   process.stderr.write("openclaw tools bridge: missing socket or token\n");

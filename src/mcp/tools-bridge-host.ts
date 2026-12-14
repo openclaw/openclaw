@@ -44,7 +44,8 @@ const MAX_SOCKET_PARENT_LENGTH = 64;
 
 export function createToolsBridgeHost(): ToolsBridgeHost {
   const secret = randomBytes(32);
-  const servers = new Set<{ close(): Promise<void> }>();
+  const live = new Set<() => void>();
+  const draining = new Set<Promise<void>>();
   const sockets = new Set<net.Socket>();
   let listener: ToolsBridgeListener | undefined;
   let closed = false;
@@ -73,16 +74,28 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
         createToolsBridgeMcpServer(authority),
         import("@modelcontextprotocol/server/stdio"),
       ]);
+      const release = () => {
+        if (!live.delete(release)) {
+          return;
+        }
+        const closing = server
+          .close()
+          .catch((error: unknown) => {
+            logWarn(`openclaw tools bridge (${authority.server}): ${formatErrorMessage(error)}`);
+          })
+          .finally(() => {
+            draining.delete(closing);
+            socket.destroy();
+          });
+        draining.add(closing);
+      };
+      live.add(release);
       if (closed || socket.destroyed) {
-        await server.close();
-        socket.destroy();
+        release();
         return;
       }
-      servers.add(server);
-      server.onclose = () => {
-        servers.delete(server);
-        socket.destroy();
-      };
+      socket.once("close", release);
+      server.onclose = release;
       await server.connect(new StdioServerTransport(socket, socket));
       socket.resume();
     } catch (error) {
@@ -158,12 +171,11 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
       const shim = resolveRuntimeProcessEntrypointUrl("toolsBridgeShim");
       const env = {
         ...resolveRuntimeWorkerEnv(shim, {}),
-        OPENCLAW_TOOLS_BRIDGE_SOCKET: socketPath,
         OPENCLAW_TOOLS_BRIDGE_TOKEN: `${payload}.${sign(secret, payload).toString("base64url")}`,
       };
       return {
         command: process.execPath,
-        args: resolveRuntimeWorkerArgv(shim),
+        args: [...resolveRuntimeWorkerArgv(shim), socketPath],
         env: Object.entries(env).flatMap(([name, value]) =>
           value === undefined ? [] : [{ name, value }],
         ),
@@ -174,7 +186,10 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
       if (listener) {
         stop(listener);
       }
-      await Promise.allSettled([...servers].map((server) => server.close()));
+      for (const release of live) {
+        release();
+      }
+      await Promise.allSettled(draining);
       for (const socket of sockets) {
         socket.destroy();
       }

@@ -81,9 +81,11 @@ export function bridgedMcpServers() {
     ...["openclaw-plugin-tools", "openclaw-tools"].map((name) => ({
       name,
       command: process.execPath,
-      args: expect.arrayContaining([expect.stringMatching(/tools-bridge-shim\.m?js$/)]),
+      args: expect.arrayContaining([
+        expect.stringMatching(/tools-bridge-shim\.m?js$/),
+        expect.stringMatching(/bridge\.sock$|openclaw-tools-/),
+      ]),
       env: expect.arrayContaining([
-        { name: "OPENCLAW_TOOLS_BRIDGE_SOCKET", value: expect.any(String) },
         { name: "OPENCLAW_TOOLS_BRIDGE_TOKEN", value: expect.stringMatching(/^[\w-]+\.[\w-]+$/) },
       ]),
     })),
