@@ -493,9 +493,9 @@ Knowledge generates the manifest from verified page IDs, hashes and edit
 times for the same connection and run. Compare its hash with the CLI output
 before publishing.
 
-When an approved connector returns only structured data, its reference
-retains the JSON representation of that result. The same size limit applies
-as for a text block.
+When an approved connector returns structured data without a usable text
+block, its reference retains the JSON representation, even if the result
+includes an image preview. The same size limit applies as for a text block.
 
 **Learn from Slack**, **Learn from Mail** and **Learn from Granola** keep
 their programmatic upload paths. Pass the prepared Slack or Mail transcript

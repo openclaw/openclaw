@@ -45,7 +45,7 @@ export function addMcpReadReferences(
   }
   const refs: McpAgentContentBlock[] = [];
   const blocks =
-    (wholeResult || source.content.length === 0) && isRecord(source.structuredContent)
+    wholeResult && isRecord(source.structuredContent)
       ? [{ type: "text", text: JSON.stringify(source.structuredContent) }]
       : source.content;
   if (wholeResult && blocks.length !== 1) {
@@ -79,6 +79,12 @@ export function addMcpReadReferences(
     }
     if (readRef) {
       refs.push({ type: "text", text: JSON.stringify({ readRef, index }) });
+    }
+  }
+  if (!wholeResult && !refs.length && isRecord(source.structuredContent)) {
+    const readRef = remember(JSON.stringify(source.structuredContent));
+    if (readRef) {
+      refs.push({ type: "text", text: JSON.stringify({ readRef }) });
     }
   }
   if (refs.length) {

@@ -194,20 +194,31 @@ export async function prepareWorkspaceSkillStatus(
     (file) => selectedPaths.has(file.filePath),
   );
   let runtime = sources.runtime;
-  if (!getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills) {
+  const local = !getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills;
+  if (local) {
     const bins = [...new Set(["brew", ...sources.entries.flatMap(resolveSkillRequiredBins)])];
     const facts = await prepareBinaryAvailability(bins);
     runtime = { platform: process.platform, bins: bins.filter(facts.hasBinary) };
   }
-  return {
-    report: buildWorkspaceSkillStatus(workspaceDir, {
-      ...opts,
-      entries: sources.entries,
-      files,
-      runtime,
-    }),
+  const report = buildWorkspaceSkillStatus(workspaceDir, {
+    ...opts,
+    entries: sources.entries,
     files,
-  };
+    runtime,
+  });
+  const tracked = sources.status?.clawhubInstallCount;
+  if (local && tracked !== undefined && !opts?.skillCardKey && !opts?.entries) {
+    const linked = new Set<string>();
+    for (const { clawhub } of report.skills) {
+      if (clawhub?.valid) {
+        linked.add(JSON.stringify([clawhub.lockPath, clawhub.slug]));
+      }
+    }
+    if (linked.size === tracked) {
+      report.clawhubInventoryComplete = true;
+    }
+  }
+  return { report, files };
 }
 
 export function buildWorkspaceSkillStatus(
