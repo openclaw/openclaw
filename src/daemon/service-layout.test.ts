@@ -33,6 +33,28 @@ it.runIf(process.platform === "linux")(
 );
 
 describe("summarizeGatewayServiceLayout", () => {
+  it.skipIf(process.platform === "win32")(
+    "stops before following an expired release symlink",
+    async () => {
+      const root = dirs.make("service-slot-");
+      const slot = path.join(root, "openclaw");
+      await fs.symlink(path.join(root, "releases/live/openclaw"), slot);
+      const link = vi.spyOn(fsSync, "lstatSync");
+      const resolve = vi.spyOn(fsSync.realpathSync, "native");
+      const command = {
+        programArguments: ["node", path.join(root, "openclaw-launcher.mjs"), "gateway"],
+      };
+      await expect(
+        summarizeGatewayServiceLayout(command, () => {
+          if (link.mock.calls.some(([file]) => file === slot)) {
+            throw new Error("expired");
+          }
+        }),
+      ).rejects.toThrow("expired");
+      expect(resolve).not.toHaveBeenCalledWith(root);
+    },
+  );
+
   it.each(["openclaw.mjs", "openclaw-launcher.mjs"])(
     "stops follow-up lookups when resolving %s spends the budget",
     async (entry) => {

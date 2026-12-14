@@ -88,6 +88,7 @@ const UNKNOWN_SYSTEMD_OVERRIDES = {
 async function isSameRegularFileDirectoryAlias(
   candidate: string,
   target: string,
+  checkDeadline?: () => void,
 ): Promise<boolean> {
   if (candidate === target) {
     return true;
@@ -95,6 +96,7 @@ async function isSameRegularFileDirectoryAlias(
   if (path.posix.basename(candidate) !== path.posix.basename(target)) {
     return false;
   }
+  checkDeadline?.();
   try {
     const [candidateStat, targetStat] = await Promise.all([
       fs.lstat(candidate, { bigint: true }),
@@ -107,6 +109,7 @@ async function isSameRegularFileDirectoryAlias(
     ) {
       return false;
     }
+    checkDeadline?.();
     const [candidateDir, targetDir] = await Promise.all([
       fs.realpath(path.posix.dirname(candidate)),
       fs.realpath(path.posix.dirname(target)),
@@ -328,7 +331,8 @@ async function readSystemdManagerCommand(
       ? undefined
       : (target?.unitPath ?? resolveSystemdUnitPath(env));
     const effectiveSourcePath =
-      expectedUnitPath && (await isSameRegularFileDirectoryAlias(sourcePath, expectedUnitPath))
+      expectedUnitPath &&
+      (await isSameRegularFileDirectoryAlias(sourcePath, expectedUnitPath, opts?.checkDeadline))
         ? expectedUnitPath
         : sourcePath;
     if (locationOnly) {
@@ -346,7 +350,11 @@ async function readSystemdManagerCommand(
                 `${expectedUnitPath}.d`,
                 path.posix.basename(dropInPath),
               );
-              return (await isSameRegularFileDirectoryAlias(dropInPath, candidate))
+              return (await isSameRegularFileDirectoryAlias(
+                dropInPath,
+                candidate,
+                opts?.checkDeadline,
+              ))
                 ? candidate
                 : dropInPath;
             }),
@@ -372,6 +380,7 @@ async function readSystemdManagerCommand(
       unsetEnvironment: unset,
       failOnUnavailable: opts?.requireEffective,
     });
+    opts?.checkDeadline?.();
     if (
       systemScope &&
       typeof user === "string" &&

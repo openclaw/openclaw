@@ -60,12 +60,12 @@ export function gitReleaseSlot(prefix: string): string {
 
 export function servingGitReleaseSlot(prefix: string, checkDeadline?: () => void): string {
   const slot = gitReleaseSlot(prefix);
-  if (readPackageReleaseSlotSync(slot)) {
+  if (readPackageReleaseSlotSync(slot, checkDeadline)) {
     return slot;
   }
   checkDeadline?.();
   const legacy = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
-  return readPackageReleaseSlotSync(legacy) ? legacy : slot;
+  return readPackageReleaseSlotSync(legacy, checkDeadline) ? legacy : slot;
 }
 
 export function resolveServingGitReleasePrefix(root: string): string | null {
