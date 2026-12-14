@@ -95,7 +95,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     changes.set("newest", "changed B");
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
-      consumePendingGroupHistory(run);
+      run.currentInboundContext = consumePendingGroupHistory(run);
       calls.push(run);
     });
     operation.complete();
