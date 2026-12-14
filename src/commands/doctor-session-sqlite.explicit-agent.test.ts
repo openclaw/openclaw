@@ -97,4 +97,24 @@ describe("doctor session sqlite explicit store owner", () => {
     expect(report.targets).toHaveLength(1);
     expect(report.targets[0]?.agentId).toBe("work");
   });
+
+  it("avoids double-normalizing the explicit selector in no-store inspect mode", () => {
+    const root = tempDirs.make("openclaw-doctor-no-double-norm-");
+    const rawAgent = `_${"a".repeat(62)}-b`;
+    const customStore = path.join(root, "custom-sessions.json");
+    const cfg = {
+      session: { store: customStore },
+      agents: { entries: { main: {} } },
+    };
+    const env = { ...process.env, OPENCLAW_STATE_DIR: root };
+
+    const report = resolveDoctorSessionSqliteTargets({
+      mode: "inspect",
+      agent: rawAgent,
+      cfg,
+      env,
+    });
+    expect(report.targets).toHaveLength(1);
+    expect(report.targets[0]?.agentId).toBe(`_${"a".repeat(62)}-`);
+  });
 });

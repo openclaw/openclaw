@@ -234,9 +234,9 @@ export function resolveDoctorSessionSqliteTargets(params: {
       knownTargets: candidates,
     };
   }
-  if (strictAgentId !== undefined) {
+  if (params.agent !== undefined) {
     return {
-      targets: resolveAgentSessionStoreTargetsSync(params.cfg, strictAgentId, { env: params.env }),
+      targets: resolveAgentSessionStoreTargetsSync(params.cfg, params.agent, { env: params.env }),
     };
   }
   if (params.allAgents) {
