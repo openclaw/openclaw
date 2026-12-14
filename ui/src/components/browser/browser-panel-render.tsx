@@ -403,6 +403,8 @@ export function BrowserPanelChrome(
       fetchFavicon?: LinkFaviconFetcher;
     },
 ) {
+  const gateway = useOptionalApplication()?.gateway;
+  onSettled(() => gateway?.subscribeEvents(props.controller.handleGatewayEvent));
   const remoteInput = () =>
     props.controller.native.activeTab ? undefined : props.controller.input;
   onSettled(() => {

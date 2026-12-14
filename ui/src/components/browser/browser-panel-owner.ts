@@ -1,4 +1,4 @@
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { hasNativeBrowserBridge } from "../../app/native-browser-bridge.ts";
 import { postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { t } from "../../i18n/index.ts";
@@ -69,8 +69,21 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     get stream(): BrowserPanelStream {
       return stream;
     },
+    handleGatewayEvent({ event, payload }: GatewayEventFrame): void {
+      if (
+        event === "plugin.browser.login_ended" &&
+        panel.login &&
+        panel.login.id === payload &&
+        !panel.login.sending
+      ) {
+        control.invalidateProbe();
+        panel.setState("login", null);
+      }
+    },
+
     suspendView(): void {
       control.invalidateProbe();
+      panel.setState("login", null);
       native.cancelCapture();
       native.presentation.hide();
       input.resetCaptureState();

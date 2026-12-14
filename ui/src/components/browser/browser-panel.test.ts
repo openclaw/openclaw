@@ -254,19 +254,30 @@ describe("Browser panel", () => {
     },
   );
 
-  it.each(["available", "filtered"])("reopens sign-in with the requested tab %s", async (state) => {
+  it.each(["available", "filtered", "returned"])("reopens sign-in with a %s tab", async (state) => {
     stubScreenshotMedia();
     const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
     const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
     const tab = { target: "host", profile: "openclaw", targetId: account.targetId };
     let tabs = [account, other];
     let pending = true;
+    const status = createDeferred<void>();
+    const checking = createDeferred<void>();
     const { client } = createBrowserClient(async ({ method, path, query }) => {
       if (path === "/tabs") {
         return { running: true, tabs };
       }
       if (path === "/control") {
-        return { available: true, controlled: false, byYou: false, login: { id: "request", tab } };
+        if (state === "returned" && !pending) {
+          checking.resolve();
+          await status.promise;
+        }
+        return {
+          available: true,
+          controlled: false,
+          byYou: false,
+          login: pending ? { id: "request", tab } : undefined,
+        };
       }
       if (path === "/login" && method === "DELETE") {
         pending = false;
@@ -283,6 +294,20 @@ describe("Browser panel", () => {
     const { panel, mounted } = mountPanel({ client, sessionKey: "agent:main:chat" });
     const handback = () => mounted.queryByRole("button", { name: "Hand back to agent" });
     await waitForSolid(() => expect(handback()).toBeTruthy());
+    if (state === "returned") {
+      panel.presented = false;
+      await panel.updateComplete;
+      pending = false;
+      panel.presented = true;
+      await panel.updateComplete;
+      try {
+        await checking.promise;
+        expect(mounted.queryByRole("dialog", { name: "Sign in" })).toBeNull();
+      } finally {
+        status.resolve();
+      }
+      return;
+    }
     panel.selectHostedTab("other");
     await waitForSolid(() => expect(panel.activeHostedTabId).toBe("other"));
     panel.presented = false;

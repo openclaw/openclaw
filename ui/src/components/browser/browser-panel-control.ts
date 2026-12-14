@@ -19,9 +19,9 @@ registerBrowserEnglish();
 const CONTROL_CHECK_INTERVAL_MS = 30_000;
 
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
-  "controlling" | "controlAvailable" | "noticeText" | "login"
+  "controlling" | "controlAvailable" | "noticeText"
 > {
-  readonly host: Pick<BrowserPanelHost, "client" | "sessionKey" | "dashboardTarget">;
+  readonly host: Pick<BrowserPanelHost, "sessionKey" | "dashboardTarget">;
   showLogin(login?: BrowserLogin, reveal?: boolean): Promise<void>;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
@@ -29,30 +29,11 @@ interface BrowserPanelControlHost extends BrowserPanelStateWriter<
 export function createBrowserPanelControl(host: BrowserPanelControlHost) {
   let probed: { client: BrowserRequestClient; routeKey: string } | undefined;
   let watch = 0;
-  let stopListening: (() => void) | undefined;
-  function invalidateProbe() {
-    probed = undefined;
-    stopListening?.();
-    stopListening = undefined;
-  }
   return {
     probe(client: BrowserRequestClient, force = false): void {
       const routeKey = browserRouteKey(host.operations.route);
       if (!force && probed?.client === client && probed.routeKey === routeKey) {
         return;
-      }
-      if (host.host.sessionKey && !host.host.dashboardTarget) {
-        stopListening ??= host.host.client?.addEventListener?.(({ event, payload }) => {
-          if (
-            event === "plugin.browser.login_ended" &&
-            host.login &&
-            host.login.id === payload &&
-            !host.login.sending
-          ) {
-            invalidateProbe();
-            host.setState("login", null);
-          }
-        });
       }
       const reveal = !probed;
       const probe = { client, routeKey };
@@ -98,10 +79,12 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
         );
     },
 
-    invalidateProbe,
+    invalidateProbe(): void {
+      probed = undefined;
+    },
 
     reset(): void {
-      invalidateProbe();
+      probed = undefined;
       host.setState("controlling", false);
       host.setState("controlAvailable", false);
     },
