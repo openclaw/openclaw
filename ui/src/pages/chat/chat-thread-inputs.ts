@@ -36,7 +36,7 @@ export type ChatInputPlacementProps = PendingInputDisplayOptions & {
 export function placeChatInputs(
   items: ChatItem[],
   history: readonly unknown[],
-  props: ChatInputPlacementProps,
+  props: ChatInputPlacementProps & { messages: unknown[] },
   orderState: ChatInputOrderState,
   currentRunId: string | null,
   hideSearchMiss: (message: unknown, key: string) => void,
@@ -122,16 +122,24 @@ export function placeChatInputs(
         );
       })
     : undefined;
+  let retainedKeys: string[] | undefined;
   for (const block of blocks) {
-    const previousPosition = orderState.keys.indexOf(block.items[0]!.key);
+    const key = block.items[0]!.key;
+    const observed = observedKeys?.has(key);
+    const keys = observed
+      ? orderState.keys
+      : (retainedKeys ??= buildMessageItems(props.messages.filter(isPendingSendMessage)).map(
+          (item) => item.key,
+        ));
+    const previousPosition = keys.indexOf(key);
     if (previousPosition >= 0) {
       block.beforeKey =
-        orderState.keys.slice(previousPosition + 1).find((key) => {
-          const item = historyItems.get(key);
+        keys.slice(previousPosition + 1).find((candidate) => {
+          const item = historyItems.get(candidate);
           return (
             item?.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user"
           );
-        }) ?? newInput?.key;
+        }) ?? (observed ? newInput?.key : undefined);
     }
   }
   for (const queued of queue) {

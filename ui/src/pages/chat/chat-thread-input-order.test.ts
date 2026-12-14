@@ -319,6 +319,23 @@ describe("transcript input order", () => {
     },
   );
 
+  it.each([
+    ["A", ["A", "local B"]],
+    ["B", ["local A", "B"]],
+  ] as const)("keeps cached correction order when only %s has reached history", (id, expected) => {
+    const messages = ["A", "B"].map((name) =>
+      nativeMessage("user", "local " + name, 1, {
+        idempotencyKey: name + ":user",
+        kind: "pending-send",
+        state: "sending",
+      }),
+    );
+    const pendingInputs = [
+      { ...acceptedInput(id, 2), steerNow: { status: "blocked" as const, tools: [] } },
+    ];
+    expect(visibleRows({ messages, pendingInputs }, buildCachedChatItems)).toEqual(expected);
+  });
+
   it("keeps accepted steers at their transcript positions between same-run answers", () => {
     const messages = [
       { role: "user", content: "Original", __openclaw: { idempotencyKey: "run:user", seq: 1 } },
