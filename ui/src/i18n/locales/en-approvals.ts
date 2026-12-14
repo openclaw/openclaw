@@ -104,6 +104,7 @@ const enApprovals = {
     resolvingDecision: "Recording {decision}…",
     safeToClose: "You can close this page.",
     openControlUi: "Open OpenClaw",
+    returnToConversation: "Return to conversation",
   },
   standingGrants: {
     title: "Standing grants",

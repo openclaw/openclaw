@@ -568,6 +568,39 @@ it("offers the Control UI beneath an unavailable approval with the shared status
   expect(status.querySelector('[data-pose="error"]')?.getAttribute("aria-hidden")).toBe("true");
 });
 
+it("returns a review opened from chat to its originating conversation", async () => {
+  const sessionKey = "agent:ops:work";
+  const conversation = "/chat/ops/work";
+  const request = decisionRequest(
+    { applied: true, approval: { ...terminal(), source: { agentId: "ops", sessionKey } } },
+    pendingApproval({ sourceSessionKey: sessionKey }),
+  );
+  const { page } = await createPage(request);
+  const backLink = () => page.querySelector<HTMLAnchorElement>(".approval-page__back-link");
+  await waitForSolid(() => expect(backLink()?.textContent).toBe("Return to conversation"));
+  expect(backLink()?.getAttribute("href")).toBe(conversation);
+
+  decision(page).click();
+  await waitForSolid(() => expect(text(page, "h1")).toBe("Approved here"));
+  const terminalLink = page.querySelector<HTMLAnchorElement>(
+    ".approval-page__terminal a.btn.primary",
+  );
+  expect(terminalLink?.textContent).toBe("Return to conversation");
+  expect(terminalLink?.getAttribute("href")).toBe(conversation);
+  expect(text(page, ".approval-page__terminal")).not.toContain("You can close this page.");
+  expect(backLink()).toBeNull();
+});
+
+it("keeps the close hint and generic chat link when the approval has no conversation", async () => {
+  const { page } = await createPage(decisionRequest(allowed()));
+  const backLink = () => page.querySelector<HTMLAnchorElement>(".approval-page__back-link");
+  await waitForSolid(() => expect(backLink()?.textContent).toBe("Open OpenClaw"));
+  decision(page).click();
+  await waitForSolid(() => expect(text(page, "h1")).toBe("Approved here"));
+  expect(text(page, ".approval-page__terminal")).toBe("You can close this page.");
+  expect(backLink()?.getAttribute("href")).toBe("/chat");
+});
+
 it.each(["success", "failure"] as const)(
   "shows a held decision once and settles its %s feedback",
   async (outcome) => {

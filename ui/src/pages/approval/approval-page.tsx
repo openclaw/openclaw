@@ -34,6 +34,12 @@ import { createDocumentTitle } from "../../lib/reactive/document-title.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
+import {
+  parseAgentSessionKey,
+  resolveUiConfiguredMainKey,
+  resolveUiDefaultAgentId,
+} from "../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import {
   ApprovalContent,
@@ -46,6 +52,28 @@ const APPROVAL_MIN_POLL_DELAY_MS = 250;
 const APPROVAL_REQUIRED_SCOPE = "operator.approvals";
 
 type ApprovalRequestError = "connection" | "unavailable" | null;
+
+function approvalConversationHref(
+  approval: ApprovalSnapshot,
+  context: Pick<ApplicationContext, "basePath" | "gateway">,
+): string | null {
+  const sessionKey = (
+    approval.status === "pending" ? approval.sourceSessionKey : approval.source?.sessionKey
+  )?.trim();
+  if (!sessionKey) {
+    return null;
+  }
+  const hello = context.gateway.snapshot.hello;
+  return sessionNavigationTarget({
+    face: "chat",
+    sessionKey,
+    basePath: context.basePath,
+    fallbackAgentId:
+      parseAgentSessionKey(sessionKey)?.agentId ?? resolveUiDefaultAgentId({ hello }),
+    mainKey: resolveUiConfiguredMainKey({ hello }),
+    exactKey: true,
+  }).href;
+}
 
 function isUnavailableApprovalError(error: unknown): boolean {
   if (!(error instanceof GatewayRequestError)) {
@@ -610,6 +638,10 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
               ? "connection-error"
               : (read().approval?.status ?? "loading");
       const severity = () => approvalSeverity(read().approval?.presentation);
+      const conversationHref = () => {
+        const approval = read().approval;
+        return approval ? approvalConversationHref(approval, context) : null;
+      };
       const retry = (className: string) => (
         <button
           type="button"
@@ -720,15 +752,25 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
               ) : (
                 <For each={approvals()} keyed={(approval) => approval.id}>
                   {(approval) => (
-                    <ApprovalContent approval={approval()} page={page} retry={retry} />
+                    <ApprovalContent
+                      approval={approval()}
+                      page={page}
+                      retry={retry}
+                      conversationHref={conversationHref()}
+                    />
                   )}
                 </For>
               )}
             </div>
           </section>
-          {unavailable() ? null : (
-            <a class="approval-page__back-link" href={`${context.basePath}/chat`}>
-              {t("approvalPage.openControlUi")}
+          {unavailable() || (conversationHref() && read().approval?.status !== "pending") ? null : (
+            <a
+              class="approval-page__back-link"
+              href={conversationHref() ?? `${context.basePath}/chat`}
+            >
+              {conversationHref()
+                ? t("approvalPage.returnToConversation")
+                : t("approvalPage.openControlUi")}
             </a>
           )}
         </main>
