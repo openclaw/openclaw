@@ -17,6 +17,7 @@ import type { PluginHookSkillChangedEvent } from "../../plugins/hook-types.js";
 import { addTestHook, createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
+import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS as clawHubMarkers,
   applyExtractedSkillRoot,
@@ -333,15 +334,17 @@ describe("skill archive install", () => {
   });
 
   it.each([
-    ["excluded group", { maxCandidatesPerRoot: 1 }, "aardvark", "child"],
-    ["excluded single skill", { maxCandidatesPerRoot: 1 }, "aardvark", undefined],
-    ["child after assets", { maxCandidatesPerRoot: 1 }, undefined, "child"],
-    ["source limit", { maxSkillsLoadedPerSource: 1 }, "aardvark", "child"],
-    ["size limit", { maxSkillFileBytes: 1024 }, undefined, "child"],
-  ] as const)("preserves the staged layout for %s", async (_, discoveryLimits, sibling, child) => {
+    ["excluded group", { maxCandidatesPerRoot: 1 }, "aardvark", "child", 1],
+    ["excluded single skill", { maxCandidatesPerRoot: 1 }, "aardvark", undefined, 1],
+    ["child after assets", { maxCandidatesPerRoot: 1 }, undefined, "zz-child", 1_000],
+    ["source limit", { maxSkillsLoadedPerSource: 1 }, "aardvark", "child", 1],
+    ["size limit", { maxSkillFileBytes: 1024 }, undefined, "child", 1],
+  ] as const)("preserves the staged layout for %s", async (_, limits, sibling, child, assets) => {
     const { workspaceDir, extractedRoot } = await fixture(skillFileContent("Parent"));
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
-    await fs.mkdir(path.join(extractedRoot, "assets"));
+    await Promise.all(
+      Array.from({ length: assets }, (_el, i) => fs.mkdir(path.join(extractedRoot, `assets-${i}`))),
+    );
     if (sibling) {
       await writeSkill(path.join(workspaceDir, "skills", sibling), skillFileContent("First"));
     }
@@ -354,12 +357,16 @@ describe("skill archive install", () => {
       slug: "alpha",
       mode: "install",
       rootMarkers: clawHubMarkers,
-      discoveryLimits,
+      discoveryLimits: limits,
     });
     expect(result.ok).toBe(true);
     const dir = path.join(workspaceDir, "skills/alpha");
     if (child) {
-      expect(await fs.readdir(dir)).not.toContain("SKILL.md");
+      const skills = loadWorkspaceSkills(workspaceDir, {
+        workspaceOnly: true,
+        config: { skills: { limits: { maxCandidatesPerRoot: 1_200 } } },
+      });
+      expect(skills.map((entry) => entry.skill.name)).toContain("Child");
     } else {
       await expect(read(dir)).resolves.toBe(skillFileContent("Parent"));
     }

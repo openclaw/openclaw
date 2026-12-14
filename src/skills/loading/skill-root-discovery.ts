@@ -490,11 +490,23 @@ export function discoverSkillCandidates(params: {
   const baseDirIsNestedSkillsRoot = path.resolve(baseDir) === path.resolve(rootDir, "skills");
   const baseDirLooksLikeSkillsRoot = path.basename(baseDir) === "skills";
   const discoveryBudget = createSkillDiscoveryBudget(maxCandidatesPerRoot);
-  const reportTruncatedScan = (
-    scan: ReturnType<typeof listChildDirectories>,
-    nestedDir?: string,
-  ) => {
+  let stagedGroupWidth = 0;
+  let stagedGroupUnscanned = false;
+  const recordScan = (scan: ReturnType<typeof listChildDirectories>, nestedDir?: string) => {
     const candidateLimitReached = scan.dirs.length > maxCandidatesPerRoot;
+    if (params.stagedGroup && isPathInside(params.stagedGroup.dir, nestedDir ?? baseDir)) {
+      if (
+        scan.budgetExhausted ||
+        (scan.truncated &&
+          (discoveryBudget.remainingRawEntries === 0 ||
+            scan.scannedEntryCount >= DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN))
+      ) {
+        stagedGroupUnscanned = true;
+      } else if (scan.truncated || candidateLimitReached) {
+        const width = scan.truncated ? scan.scannedEntryCount + 1 : scan.dirs.length;
+        stagedGroupWidth = Math.max(stagedGroupWidth, width);
+      }
+    }
     discoveryBudget.truncated ||= candidateLimitReached;
     if (!scan.truncated && !candidateLimitReached) {
       return;
@@ -538,13 +550,8 @@ export function discoverSkillCandidates(params: {
     limitedChildren.push("skills");
   }
 
-  reportTruncatedScan(childDirScan);
-  let stagedGroupWidth = 0;
-  let stagedGroupUnscanned = baseDir === params.stagedGroup?.dir && childDirScan.truncated;
-  if (
-    (stagedGroup && !limitedChildren.includes(stagedGroup.name)) ||
-    (baseDir === params.stagedGroup?.dir && limitedChildren.length < childDirs.length)
-  ) {
+  recordScan(childDirScan);
+  if (stagedGroup && !limitedChildren.includes(stagedGroup.name)) {
     stagedGroupWidth = childDirs.length;
   }
 
@@ -597,14 +604,7 @@ export function discoverSkillCandidates(params: {
       onDiagnostic: params.onDiagnostic,
     });
     const nestedChildren = nestedChildScan.dirs;
-    reportTruncatedScan(nestedChildScan, candidate.skillDir);
-    if (params.stagedGroup && isPathInside(params.stagedGroup.dir, candidate.skillDir)) {
-      if (nestedChildScan.budgetExhausted || nestedChildScan.truncated) {
-        stagedGroupUnscanned = true;
-      } else if (nestedChildren.length > maxCandidatesPerRoot) {
-        stagedGroupWidth = Math.max(stagedGroupWidth, nestedChildren.length);
-      }
-    }
+    recordScan(nestedChildScan, candidate.skillDir);
 
     for (const nestedName of nestedChildren.toSorted(compareNames).slice(0, maxCandidatesPerRoot)) {
       scanQueue.push({
