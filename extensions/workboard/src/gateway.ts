@@ -552,7 +552,7 @@ export function registerWorkboardGatewayMethods(params: {
         gateway: api.runtime.gateway,
         card,
         cardId: card.id,
-        controlUiBasePath: api.config.gateway?.controlUi?.basePath,
+        controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
       });
     }
     return redactCardResult(Promise.resolve(card));
@@ -583,7 +583,7 @@ export function registerWorkboardGatewayMethods(params: {
         gateway: api.runtime.gateway,
         card,
         cardId: card.id,
-        controlUiBasePath: api.config.gateway?.controlUi?.basePath,
+        controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
       });
     }
     return redactCardResult(Promise.resolve(card));
@@ -791,7 +791,7 @@ export function registerWorkboardGatewayMethods(params: {
         gateway: api.runtime.gateway,
         card,
         cardId,
-        controlUiBasePath: api.config.gateway?.controlUi?.basePath,
+        controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
       });
     }
     return { card: redactClaimToken(card) };
@@ -846,7 +846,7 @@ export function registerWorkboardGatewayMethods(params: {
       };
     });
   reviewRequestMutation("upsert", (id, input) =>
-    store.upsertReviewRequest(id, input, undefined, api.config.gateway?.controlUi?.basePath),
+    store.upsertReviewRequest(id, input, undefined, api.config?.gateway?.controlUi?.basePath),
   );
   reviewRequestMutation("resolve", (id, input) => store.resolveReviewRequest(id, input));
   // Operator-invoked backfill over every card's attachments and path artifacts. The
@@ -859,7 +859,7 @@ export function registerWorkboardGatewayMethods(params: {
         "The OpenReview backfill needs the Gateway plugin runtime; retry from a running Gateway.",
       );
     }
-    const basePath = api.config.gateway?.controlUi?.basePath;
+    const basePath = api.config?.gateway?.controlUi?.basePath;
     return await backfillWorkboardReviewLinks({
       store,
       gateway,
