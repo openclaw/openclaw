@@ -354,7 +354,14 @@ export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
   const selected = resolvePendingSteerControl(input);
-  if (selected?.queuedFollowup && !selected.pending.retry) {
+  if (
+    (selected?.queuedFollowup && !selected.pending.retry) ||
+    (!input.steerNow &&
+      input.steer?.result &&
+      input.injection?.accepted &&
+      !input.retirementRequested &&
+      !input.abortSignal.aborted)
+  ) {
     return { status: "blocked", tools: [] };
   }
   return selected
