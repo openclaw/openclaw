@@ -4,14 +4,19 @@ import { expect, it, vi } from "vitest";
 import { setupCronRegressionFixtures } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { SqliteWorkerReply, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
+import { holdGatewayAutonomousWork } from "../../process/gateway-work-admission.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createCronServiceWithStateForTest, createNoopLogger } from "../service.test-harness.js";
 import { waitForCronRunQueue } from "./run-queue.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-native-loss-" });
 
-for (const loseReplacement of [false, true]) {
-  it(`recovers native scheduler loss and delivers exactly once (replacement also lost: ${loseReplacement})`, async ({
+for (const [loseReplacement, holdActivation] of [
+  [false, false],
+  [true, false],
+  [false, true],
+] as const) {
+  it(`recovers native scheduler loss and delivers exactly once (replacement also lost: ${loseReplacement}, activation held: ${holdActivation})`, async ({
     signal,
   }) => {
     vi.useRealTimers();
@@ -20,6 +25,8 @@ for (const loseReplacement of [false, true]) {
     const delivered = createDeferred();
     const expectedStarts = loseReplacement ? 3 : 2;
     const requiredStarts = createDeferred();
+    const reconnected = createDeferred();
+    let releaseActivation: (() => void) | undefined;
     const runSessionEvent = vi.fn(async () => {
       delivered.resolve();
       return { status: "ok" as const };
@@ -43,6 +50,7 @@ for (const loseReplacement of [false, true]) {
     log.info.mockImplementation((_fields, message) => {
       if (message === "cron: scheduler reconnected after native worker loss") {
         record("recovery.reconnected");
+        reconnected.resolve();
       }
     });
     const { cron, state } = createCronServiceWithStateForTest({
@@ -109,11 +117,15 @@ for (const loseReplacement of [false, true]) {
     });
     try {
       await cron.start();
+      releaseActivation = holdActivation ? holdGatewayAutonomousWork() : undefined;
       const job = await cron.add({
         name: "native-loss-once",
         enabled: true,
         deleteAfterRun: true,
-        schedule: { kind: "at", at: new Date(Date.now() + 2_000).toISOString() },
+        schedule: {
+          kind: "at",
+          at: new Date(Date.now() + (holdActivation ? -1_000 : 2_000)).toISOString(),
+        },
         sessionTarget: "main",
         wakeMode: "now",
         payload: { kind: "systemEvent", text: "synthetic recovery" },
@@ -139,6 +151,12 @@ for (const loseReplacement of [false, true]) {
         );
         throw error;
       }
+      if (holdActivation) {
+        await withinTest(reconnected.promise, signal);
+        expect(runSessionEvent).not.toHaveBeenCalled();
+        releaseActivation?.();
+        releaseActivation = undefined;
+      }
       await withinTest(delivered.promise, signal);
       await waitForCronRunQueue(state);
       expect(runSessionEvent).toHaveBeenCalledOnce();
@@ -151,6 +169,7 @@ for (const loseReplacement of [false, true]) {
       }
       capture.mockRestore();
       cron.stop();
+      releaseActivation?.();
       await state.schedulerDrain;
       await scheduler.stop();
     }

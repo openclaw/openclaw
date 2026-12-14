@@ -264,7 +264,7 @@ export async function startCronScheduler(
 }
 
 function recoverCronScheduler(state: CronServiceState): void {
-  if (recoveries.has(state) || isCronSchedulingPaused(state)) {
+  if (recoveries.has(state) || state.schedulingPaused) {
     return;
   }
   recoveries.add(state);
@@ -276,7 +276,7 @@ function recoverCronScheduler(state: CronServiceState): void {
         lost?.nativeLost === true &&
         connections.get(state) === lost &&
         !state.stopped &&
-        !isCronSchedulingPaused(state) &&
+        !state.schedulingPaused &&
         !state.schedulerScope.signal.aborted &&
         state.lifecycleGeneration === generation;
       if (!lost || !current()) {
