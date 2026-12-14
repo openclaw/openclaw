@@ -33,6 +33,7 @@ export type TemplateSourceIdentity = {
   manifestPath: string;
   integrityKind: "artifact" | "development-snapshot";
   integrity: string;
+  withheldWorkspacePaths?: string[];
   scripts?: Array<{ path: string; digest: string }>;
   byteLength: number;
 };

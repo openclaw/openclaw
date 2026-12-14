@@ -278,13 +278,14 @@ async function describeManifestDiagnostics(
 
 export async function readVerifiedArtifactSource(params: {
   sourceRoot: string;
+  withheldWorkspacePaths?: string[];
   scripts?: ResolvedClawHubSource["source"]["scripts"];
   packageName: string;
   version: string;
   artifactSha256: string;
   artifactByteLength: number;
 }): Promise<ResolvedClawHubSource> {
-  const loaded = await readTemplateManifestFile(params.sourceRoot, params.scripts);
+  const loaded = await readTemplateManifestFile(params.sourceRoot, params.withheldWorkspacePaths);
   if (!loaded.ok) {
     throw new ClawHubSourceError(
       "clawhub_manifest_invalid",
@@ -305,6 +306,9 @@ export async function readVerifiedArtifactSource(params: {
     ...loaded,
     source: {
       ...loaded.source,
+      ...(params.withheldWorkspacePaths?.length
+        ? { withheldWorkspacePaths: params.withheldWorkspacePaths }
+        : {}),
       ...(params.scripts ? { scripts: params.scripts } : {}),
       integrityKind: "artifact",
       integrity: `sha256:${params.artifactSha256}`,

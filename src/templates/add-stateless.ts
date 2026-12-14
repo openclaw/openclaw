@@ -573,7 +573,7 @@ export async function applyTemplateAddPlanStateless(
     if (configuredCheckpoint) {
       await assertConfigured(configuredCheckpoint);
     }
-    if (plan.template.scripts) {
+    if (plan.template.scripts?.length) {
       await rememberTemplateScripts(
         plan.agent.finalId,
         plan.agent.workspace,

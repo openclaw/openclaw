@@ -948,6 +948,38 @@ describe("verified ClawHub Template source", () => {
     expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/notes/export.py"]);
   });
 
+  it.each(["template-scripts/research", "research"])(
+    "preserves older skill ownership and depth at %s",
+    async (folder) => {
+      const manifest = { ...emptyManifest, skills: [{ path: folder }] };
+      await fs.writeFile(
+        path.join(fixtureRoot, "CLAW.md"),
+        `---\n${JSON.stringify(manifest)}\n---\n`,
+      );
+      const skill = path.join(fixtureRoot, folder);
+      const depth = folder === "research" ? "x/".repeat(14) : "";
+      await fs.mkdir(path.join(skill, depth), { recursive: true });
+      await fs.writeFile(
+        path.join(skill, "SKILL.md"),
+        "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
+      );
+      await fs.writeFile(path.join(skill, "notes.md"), "Keep notes");
+      if (depth) {
+        await fs.writeFile(path.join(skill, depth, "run.py"), "print(1)");
+      }
+      const { value } = await resolveSource({
+        mode: "apply",
+        stateDir: fixtureStateDir,
+        run: async (_source, _trust, persist) => persist(),
+      });
+      expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
+        "SKILL.md",
+        "notes.md",
+      ]);
+      expect(value.source.scripts ?? []).toEqual([]);
+    },
+  );
+
   it("keeps preview ephemeral and persists only after an approved apply asks for it", async () => {
     const { stateDir } = await prepareResolverFixture();
     const preview = await resolveSource({

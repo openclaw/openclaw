@@ -284,7 +284,7 @@ async function resolveSource(
 
 export async function readTemplateManifestFile(
   path: string,
-  scripts?: TemplateSourceIdentity["scripts"],
+  withheldWorkspacePaths?: string[],
 ): Promise<TemplateReadResult> {
   const sourceResult = await resolveSource(path);
   if (!sourceResult.ok) {
@@ -303,8 +303,8 @@ export async function readTemplateManifestFile(
   if (!parsed.ok) {
     return parsed;
   }
-  if (scripts?.length) {
-    const targets = new Set(scripts.map((script) => script.path));
+  if (withheldWorkspacePaths?.length) {
+    const targets = new Set(withheldWorkspacePaths);
     parsed.manifest.workspace.files = parsed.manifest.workspace.files.filter(
       (file) => !targets.has(file.path),
     );

@@ -6,7 +6,7 @@ import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { TEMPLATE_SCRIPTS } from "./manifest-contract.js";
 import { conflictsWithTemplatePath, portableTemplatePathKey } from "./schema-portability.js";
-import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
+import { MAX_MANAGED_FILE_BYTES, MAX_TEMPLATE_DIRECTORY_DEPTH } from "./source-limits.js";
 import type { TemplateReadResult } from "./types.js";
 
 const scriptPath =
@@ -27,13 +27,25 @@ export async function separatePublicTemplateScripts(
   const reserved = (path: string) =>
     portableTemplatePathKey(path).split("/")[0] === TEMPLATE_SCRIPTS;
   const bundles = snapshot.bundledSources ?? [];
+  const occupied = bundles
+    .filter((bundle) => reserved(bundle.path))
+    .map((bundle) => portableTemplatePathKey(bundle.path));
+  const owned = (path: string) => {
+    const key = portableTemplatePathKey(path);
+    return occupied.some((dir) => key === dir || key.startsWith(dir + "/"));
+  };
   if (
-    bundles.some((b) => reserved(b.path)) ||
-    (purpose === "publish" && snapshot.workspaceSources.some((f) => reserved(f.sourcePath)))
+    purpose === "publish" &&
+    (occupied.length || snapshot.workspaceSources.some((file) => reserved(file.sourcePath)))
   ) {
     throw new Error("Optional scripts must be separate from workspace files and bundled folders.");
   }
   const removed = new Set<string>();
+  const blocked =
+    purpose === "import" &&
+    (await root.exists(TEMPLATE_SCRIPTS)) &&
+    !(await root.stat(TEMPLATE_SCRIPTS)).isDirectory;
+  const withheldWorkspacePaths: string[] = [];
   const move = async (source: string, target: string) => {
     const { buffer, stat } = await root.read(source);
     const text = isUtf8(buffer) && !buffer.includes(0);
@@ -68,16 +80,27 @@ export async function separatePublicTemplateScripts(
       throw new Error("Only text scripts can be shared in a Template.");
     }
     const destination = TEMPLATE_SCRIPTS + "/" + target;
-    if (destination === source) {
+    if (destination === source && !owned(source)) {
+      return true;
+    }
+    removed.add(source);
+    if (
+      purpose === "import" &&
+      (blocked ||
+        owned(destination) ||
+        target.split("/").length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
+        (await root.exists(destination)))
+    ) {
       return true;
     }
     await root.create(destination, buffer, { mkdir: true, mode: 0o600 });
-    removed.add(source);
     return true;
   };
   const kept: typeof manifest.workspace.files = [];
   for (const file of manifest.workspace.files) {
-    if (!(await move(file.source, file.path))) {
+    if (await move(file.source, file.path)) {
+      withheldWorkspacePaths.push(file.path);
+    } else {
       kept.push(file);
     }
   }
@@ -124,11 +147,18 @@ export async function separatePublicTemplateScripts(
     ...Object.values(manifest.workspace.bootstrapFiles).flatMap((f) => (f ? [f.source] : [])),
     manifestPath,
   ]);
-  const scripts = (await root.exists(TEMPLATE_SCRIPTS))
-    ? (
-        await snapshotTemplateDependencyDirectory({ rootDir: directory, path: TEMPLATE_SCRIPTS })
-      ).files.filter((file) => !automatic.has(TEMPLATE_SCRIPTS + "/" + file.path))
-    : [];
+  const inventory =
+    !blocked && (await root.exists(TEMPLATE_SCRIPTS))
+      ? await snapshotTemplateDependencyDirectory({
+          rootDir: directory,
+          path: TEMPLATE_SCRIPTS,
+        }).catch((error: unknown) => {
+          if (purpose === "publish") {
+            throw error;
+          }
+          return undefined;
+        })
+      : undefined;
   const targets = new Set(
     [
       ...kept.map((f) => f.path),
@@ -138,15 +168,24 @@ export async function separatePublicTemplateScripts(
       "SOUL.md",
     ].map(portableTemplatePathKey),
   );
-  for (const { path } of scripts) {
+  const scripts = [];
+  for (const { path, digest } of inventory?.files ?? []) {
+    const source = TEMPLATE_SCRIPTS + "/" + path;
+    if (automatic.has(source) || owned(source)) {
+      continue;
+    }
     const key = portableTemplatePathKey(path);
     if (
       key.split("/").some((segment) => segment.startsWith(".") || segment === "node_modules") ||
       conflictsWithTemplatePath(targets, key)
     ) {
-      throw new Error("An optional script has an unsafe or conflicting destination.");
+      if (purpose === "publish") {
+        throw new Error("An optional script has an unsafe or conflicting destination.");
+      }
+      continue;
     }
     targets.add(key);
+    scripts.push({ path, digest });
   }
-  return { scripts, removed };
+  return { scripts, removed, withheldWorkspacePaths };
 }
