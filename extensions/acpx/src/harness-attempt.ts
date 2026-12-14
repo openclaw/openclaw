@@ -218,9 +218,13 @@ function boundReplayContext(
     tokens: estimateTextTokens(turn.text),
   }));
   const suffixStart = (prefix: string) => {
-    let bytes = prefix ? Buffer.byteLength(prefix) : -separatorBytes;
-    let tokens = prefix ? estimateTextTokens(prefix) : -separatorTokens;
-    let first = replay.turns.length;
+    const base = newest ? join(prefix, newest.text) : "";
+    if (!newest || !fits(base)) {
+      return replay.turns.length;
+    }
+    let bytes = Buffer.byteLength(base);
+    let tokens = estimateTextTokens(base);
+    let first = replay.turns.length - 1;
     while (first > 0) {
       const cost = costs[first - 1];
       const nextBytes = bytes + separatorBytes + (cost?.bytes ?? 0);
