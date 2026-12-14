@@ -263,7 +263,7 @@ export function handleQuestionPromptEvent(
       invalidateQuestionList(state.client);
     }
     const previous = state.prompts.get(record.id);
-    if (previous && previous.status !== "pending") {
+    if (previous && previous.status !== "pending" && previous.status !== "unavailable") {
       return true;
     }
     storeQuestionRecord(state, record.id, record, previous);

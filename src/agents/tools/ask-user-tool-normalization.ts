@@ -4,6 +4,8 @@ import { Value } from "typebox/value";
 import {
   QuestionOptionSchema,
   QuestionRequestQuestionSchema,
+  type QuestionAnswers,
+  type QuestionRecord,
   type QuestionRequestQuestion,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { questionShapeError } from "../../gateway/question-validation.js";
@@ -17,6 +19,66 @@ const MIN_ASK_USER_TIMEOUT_SECONDS = 30;
 const MAX_ASK_USER_TIMEOUT_SECONDS = 3600;
 
 export type NormalizedAskUserParams = ReturnType<typeof normalizeAskUserParams>;
+
+export const REQUIRED_ACTION_READY_NOTE =
+  "The user is ready for a fresh check of the required step. This is not proof of completion, authentication, or permission. Re-observe the original target through its owning tool. Continue the original task only if the prerequisite is actually satisfied; preserve completed progress and do not repeat completed or uncertain side effects. If still unresolved, report the remaining blocker without claiming success or repeating the handoff.";
+
+export function formatAskUserAnswerLines(
+  questions: readonly QuestionRequestQuestion[],
+  answers: QuestionAnswers,
+): string {
+  return questions
+    .map((question) => {
+      const values = answers.answers[question.questionId] ?? [];
+      return `${question.header}: ${values.length > 0 ? values.join(", ") : "(no answer)"}`;
+    })
+    .join("\n");
+}
+
+export function formatAskUserNoAnswerNote(status: "cancelled" | "expired" | "pending"): string {
+  return status === "cancelled"
+    ? "The question was cancelled; proceed with best judgment."
+    : "No answer arrived; proceed with best judgment.";
+}
+
+export function formatRequiredActionNextAction(reason: "cancelled" | "expired" | "declined") {
+  return reason === "declined"
+    ? "Stop this task as requested. Preserve completed progress and report what remains undone. Do not retry the handoff."
+    : "If this request is still active, continue independent authorized work. Keep dependent actions blocked. Report the missing prerequisite without bypassing it, repeating the handoff, or claiming it was satisfied.";
+}
+
+export function formatRestartedQuestionResult(record: QuestionRecord): string {
+  const heading = "ask_user answer (question asked before the Gateway restarted):\n";
+  const [question] = record.questions;
+  if (
+    record.questions.length === 1 &&
+    question?.questionId === "required_action" &&
+    question.isOther === false &&
+    question.options.length === 2 &&
+    question.options[0]?.label === REQUIRED_ACTION_READY &&
+    question.options[1]?.label === REQUIRED_ACTION_STOP
+  ) {
+    if (
+      record.status === "answered" &&
+      record.answers?.answers.required_action?.[0] === REQUIRED_ACTION_READY
+    ) {
+      return heading + REQUIRED_ACTION_READY_NOTE;
+    }
+    const reason =
+      record.status === "answered"
+        ? "declined"
+        : record.status === "cancelled"
+          ? "cancelled"
+          : "expired";
+    return `${heading}The required manual step was ${reason}. ${formatRequiredActionNextAction(reason)}`;
+  }
+  return (
+    heading +
+    (record.status === "answered"
+      ? formatAskUserAnswerLines(record.questions, record.answers ?? { answers: {} })
+      : formatAskUserNoAnswerNote(record.status === "cancelled" ? "cancelled" : "expired"))
+  );
+}
 
 export function normalizeAskUserParams(value: unknown) {
   if (!Value.Check(AskUserToolSchema, value)) {
