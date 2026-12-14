@@ -127,6 +127,7 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
         for (const handle of handles) {
           await runtime.close({ handle, reason: "restart" });
         }
+        await runtime.shutdown();
         runtime = createRuntime(bridge ? directCommand : bridgeCommand);
         for (const handle of handles) {
           await runtime.setMode({ handle, mode: "review" });
@@ -137,6 +138,7 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
         for (const handle of handles) {
           await runtime.close({ handle, reason: "test-complete", discardPersistentState: true });
         }
+        await runtime.shutdown();
       }
     });
   },

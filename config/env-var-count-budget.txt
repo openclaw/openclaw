@@ -37,4 +37,5 @@
 # OPENCLAW_RESTART_SCRIPT carries the legacy Windows Gateway's batch helper path into cmd.exe.
 # OPENCLAW_GITHUB_LAUNCH (#218703) identifies a managed command's launch credential by checksum, so its gh and git can use a rotated token without overriding one the command chose.
 # OPENCLAW_TOOLS_BRIDGE_TOKEN (#203436) carries a Gateway-minted session token to the ACP tools bridge relay in env, never argv.
-474
+# The openclaw-tools MCP tool-id list no longer contributes a false OPENCLAW_* name.
+473

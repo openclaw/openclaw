@@ -47,6 +47,7 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
   const live = new Set<() => void>();
   const draining = new Set<Promise<void>>();
   const sockets = new Set<net.Socket>();
+  const unadmitted = new Set<net.Socket>();
   let listener: ToolsBridgeListener | undefined;
   let closed = false;
 
@@ -63,7 +64,9 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
     socket.on("error", () => socket.destroy());
+    unadmitted.add(socket);
     const token = await readToolsBridgeToken(socket);
+    unadmitted.delete(socket);
     const authority = token === undefined ? undefined : admitToolsBridgeToken(secret, token);
     if (!authority) {
       socket.destroy();
@@ -108,6 +111,10 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
     if (listener) {
       return listener;
     }
+    return runInDetachedAsyncContext(startListener);
+  };
+
+  const startListener = (): ToolsBridgeListener => {
     const tmp = os.tmpdir();
     const directory =
       process.platform === "win32"
@@ -118,11 +125,11 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
     const socketPath = directory
       ? path.join(directory, "bridge.sock")
       : `\\\\.\\pipe\\openclaw-tools-${randomBytes(16).toString("hex")}`;
-    const server = runInDetachedAsyncContext(() =>
-      net.createServer((socket) => {
-        void serve(socket);
-      }),
-    );
+    const server = net.createServer((socket) => {
+      const setup = serve(socket);
+      draining.add(setup);
+      void setup.finally(() => draining.delete(setup));
+    });
     const created: ToolsBridgeListener = {
       socketPath,
       server,
@@ -189,7 +196,12 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
       for (const release of live) {
         release();
       }
-      await Promise.allSettled(draining);
+      for (const socket of unadmitted) {
+        socket.destroy();
+      }
+      while (draining.size > 0) {
+        await Promise.allSettled(draining);
+      }
       for (const socket of sockets) {
         socket.destroy();
       }

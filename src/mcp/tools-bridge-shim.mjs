@@ -16,5 +16,8 @@ socket.on("error", (error) => {
   process.stderr.write(`openclaw tools bridge: ${error.message}\n`);
   process.exitCode = 1;
 });
-socket.on("close", () => process.exit());
+socket.on("close", () => {
+  process.stdin.destroy();
+  process.stdout.end(() => process.exit());
+});
 process.stdin.on("end", () => socket.end());

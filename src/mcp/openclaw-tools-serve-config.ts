@@ -14,11 +14,11 @@ export const OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_PROPOSAL_ENV =
   "OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_PROPOSAL";
 const APPROVAL_ARMED_OPERATOR_ONLY_VALUE = "operator-only";
 
-const OPENCLAW_TOOLS_MCP_TOOL_IDS = ["cron", "openclaw"] as const;
-export type OpenClawToolsMcpToolId = (typeof OPENCLAW_TOOLS_MCP_TOOL_IDS)[number];
+const TOOLS_MCP_TOOL_IDS = ["cron", "openclaw"] as const;
+export type OpenClawToolsMcpToolId = (typeof TOOLS_MCP_TOOL_IDS)[number];
 
 function isOpenClawToolsMcpToolId(value: string): value is OpenClawToolsMcpToolId {
-  return (OPENCLAW_TOOLS_MCP_TOOL_IDS as readonly string[]).includes(value);
+  return (TOOLS_MCP_TOOL_IDS as readonly string[]).includes(value);
 }
 
 export function resolveOpenClawToolsMcpToolSelection(
@@ -32,7 +32,7 @@ export function resolveOpenClawToolsMcpToolSelection(
   const selection = entries.filter(isOpenClawToolsMcpToolId);
   if (selection.length === 0 || selection.length !== entries.length) {
     throw new Error(
-      `${OPENCLAW_TOOLS_MCP_TOOLS_ENV} must be a comma list of: ${OPENCLAW_TOOLS_MCP_TOOL_IDS.join(", ")}`,
+      `${OPENCLAW_TOOLS_MCP_TOOLS_ENV} must be a comma list of: ${TOOLS_MCP_TOOL_IDS.join(", ")}`,
     );
   }
   return selection;
