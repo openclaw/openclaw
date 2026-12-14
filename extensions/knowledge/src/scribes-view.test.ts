@@ -1481,6 +1481,7 @@ it("keeps the final failure over a successful summary as the run moves into olde
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
   const reads = request.mock.calls.map(([method]) => method);
   expect(reads).not.toContain("cron.runs");
+  expect(reads).not.toContain("chat.history");
   expect(reads).not.toContain("cron.history");
 
   runs.unshift({ ...nextRun });
