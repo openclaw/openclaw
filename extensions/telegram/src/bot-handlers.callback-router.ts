@@ -640,9 +640,7 @@ export function createTelegramCallbackRouter({
         date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
-      const released = isTelegramSpooledReplayUpdate(ctx.update)
-        ? createDeferred<void>()
-        : undefined;
+      const released = isTelegramSpooledReplayUpdate(ctx.update) ? createDeferred() : undefined;
       const processing = processMessageWithReplyChain({
         onTurnDeferred: released?.resolve,
         ctx: syntheticCtx,
