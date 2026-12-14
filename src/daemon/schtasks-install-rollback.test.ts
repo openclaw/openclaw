@@ -508,7 +508,8 @@ it("selects the Windows task from the state directory before inspecting it", asy
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     process.env.OPENCLAW_STATE_DIR = state;
     delete process.env.OPENCLAW_WINDOWS_TASK_NAME;
-    await fs.writeFile(path.join(state, ".env"), 'OPENCLAW_WINDOWS_TASK_NAME="Custom Gateway"\n');
+    delete process.env.openclaw_windows_task_name;
+    await fs.writeFile(path.join(state, ".env"), 'openclaw_windows_task_name="Custom Gateway"\n');
     native.probe.mockImplementationOnce(() => {
       throw new Error("stop after task selection");
     });

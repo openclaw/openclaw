@@ -2411,7 +2411,7 @@ function Refresh-GatewayServiceIfLoaded {
         }
     } else {
         try {
-            $checkout = if ($PreviousNpmRoot) { $GitDir }
+            $checkout = if ($InstallMethod -eq "git") { $GitDir }
             $taskEnabled = Get-GatewayTaskEnabled -Checkout $checkout
             if ($null -eq $taskEnabled) { throw "Scheduled Task is missing." }
             if (-not $taskEnabled) { return }

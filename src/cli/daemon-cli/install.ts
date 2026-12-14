@@ -60,7 +60,7 @@ import {
   probeScheduledTaskUpdateAccess,
 } from "../../daemon/schtasks-state-probe.js";
 import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
-import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
+import { mergeGatewayServiceEnv, projectWindowsServiceEnv } from "../../daemon/service-env-merge.js";
 import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,
@@ -193,7 +193,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   const npmRoot = await fs.realpath(previousRoot);
   const { loadCliDotEnv } = await import("../dotenv.js");
   loadCliDotEnv();
-  const invokingEnv = { ...process.env };
+  const invokingEnv = projectWindowsServiceEnv(process.env);
   const taskName = resolveTaskName(invokingEnv);
   const launchers = new Map<string, string>();
   let savedScript:
@@ -432,7 +432,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   applyProcessEnvKeys(Object.keys(scope), scope);
   loadGlobalRuntimeDotEnvFiles({ env: process.env });
   normalizeEnv();
-  const env = { ...process.env, OPENCLAW_TASK_SCRIPT: sourcePath };
+  const env = projectWindowsServiceEnv(process.env, { OPENCLAW_TASK_SCRIPT: sourcePath });
   let mayRetire = false;
   await runCliWithExitFinalization({
     run: () =>
