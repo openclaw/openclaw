@@ -50,6 +50,7 @@ export function runServiceChildGroupAnchor(): void {
   let start: ServiceChildStart | undefined;
   let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
   let descendantsReaped = false;
+  let descendantsDenied = false;
   let state: AnchorState = "starting";
   let sequence = 0;
   let lastHostSequence = 0;
@@ -118,7 +119,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (start.treeOwnership === "linux-subreaper") {
-      if (command && !descendantsReaped) {
+      if (command && !descendantsReaped && !descendantsDenied) {
         throw new Error("native owner cannot close before descendant extinction");
       }
       state = "closed";
@@ -246,7 +247,20 @@ export function runServiceChildGroupAnchor(): void {
     if (subreaper) {
       try {
         while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
+          // The kernel will not let this owner signal a child that changed uid, so
+          // once the budget is spent and only such children remain, stop waiting
+          // for them. The close below carries no extinction receipt: the host
+          // reports the cleanup as unconfirmed and keeps the root result.
+          if (left(deadline) <= 0 && subreaper.deniedOnly().length > 0) {
+            descendantsDenied = true;
+            break;
+          }
           await delay(10, true);
+        }
+        if (descendantsDenied) {
+          await rootResultDelivery;
+          await closeAuthority(reason, false);
+          return;
         }
         descendantsReaped = true;
         await rootSettledDone.promise;
