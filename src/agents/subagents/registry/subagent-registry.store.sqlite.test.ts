@@ -859,10 +859,14 @@ describe("subagent registry sqlite store", () => {
 
     expect([...maintenanceRuns.keys()]).toEqual(["active-run", "legacy-null-run"]);
     expect(observed).toHaveLength(1);
+    const [query] = observed;
+    if (!query) {
+      throw new Error("Expected subagent maintenance query");
+    }
     const plan = (
-      database.db
-        .prepare(`EXPLAIN QUERY PLAN ${observed[0].sql}`)
-        .all(...observed[0].params) as Array<{ detail?: unknown }>
+      database.db.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.params) as Array<{
+        detail?: unknown;
+      }>
     )
       .map((row) =>
         typeof row.detail === "string" ? row.detail : JSON.stringify(row.detail ?? ""),
