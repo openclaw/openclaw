@@ -959,7 +959,13 @@ export async function loadCliSessionPromptContext(
           historyTool: params.tools?.some((tool) => tool.name === "sessions_history") === true,
           contextTokens: params.contextTokens,
           config: params.config,
-        })?.messages
+        })?.messages.filter(
+          (message) =>
+            message.role === "compactionSummary" ||
+            message.role === "user" ||
+            message.role === "assistant" ||
+            message.role === "toolResult",
+        )
       : undefined;
   const selected =
     switched ??
