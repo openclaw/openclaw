@@ -115,8 +115,9 @@ it.each([{ sizes: [] }, { sizes: [128] }, { sizes: [70, 70] }])(
   },
 );
 
-it("keeps standalone progress without a provider item ID", async () => {
+it.each([false, true])("keeps progress without a provider ID (thinking %s)", async (thinking) => {
   const content = [
+    ...(thinking ? [{ type: "thinking", thinking: "Private draft." }] : []),
     {
       type: "text",
       text: "Checking the workspace.",

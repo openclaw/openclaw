@@ -45,23 +45,23 @@ function activityMessage({ event, seq }: Row): Record<string, unknown> | undefin
     : message;
 }
 
+function activityTextBlocks(content: unknown[]) {
+  return content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type));
+}
+
 function standaloneProgress(message: Record<string, unknown>) {
   if (message.role !== "assistant" || !Array.isArray(message.content)) {
     return message;
   }
   const progress = readAssistantTextBlocksForPhase(message, "commentary");
-  return progress.length && progress.length === message.content.length
+  return progress.length && progress.length === activityTextBlocks(message.content).length
     ? { ...message, phase: undefined, content: progress.map(({ text }) => text).join("\n") }
     : message;
 }
 
 function activityText(message: Record<string, unknown>) {
   const content = message.content ?? message.text;
-  return extractProjectedText(
-    Array.isArray(content)
-      ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))
-      : content,
-  )
+  return extractProjectedText(Array.isArray(content) ? activityTextBlocks(content) : content)
     .replace(/\s+/gu, " ")
     .trim();
 }
