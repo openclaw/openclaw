@@ -477,7 +477,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const {
     streamFn,
     strategy: streamStrategy,
-    resolveOutputTokens,
+    resolveOutputTokens: transportOutputTokens,
     wrapApiKey,
   } = selectEmbeddedAgentStream({
     currentStreamFn: defaultSessionStreamFn,
@@ -661,7 +661,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         : undefined,
     );
   }
-  const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
+  const applied = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
       attempt.config,
@@ -675,6 +675,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.agentDir,
       resolvedTransport,
       {
+        resolveOutputTokens: transportOutputTokens,
         preparedExtraParams: effectiveExtraParams,
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
@@ -684,6 +685,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       },
     ),
   );
+  const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
   if (input.codeModeControlsEnabled) {
     session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
       config: attempt.config,

@@ -1,4 +1,6 @@
 import {
+  type TransportStream,
+  resolveWrappedOutputReservation,
   isOpenAIResponsesApi,
   canonicalizeMaxTokensParam,
   resolveMaxTokensParam,
@@ -527,6 +529,7 @@ export function applyExtraParamsToAgent(
     fallbackActive?: boolean;
     auth?: ProviderPrepareExtraParamsContext["auth"];
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
+    resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   },
 ) {
   const selectedModel = { provider, modelId };
@@ -674,5 +677,12 @@ export function applyExtraParamsToAgent(
     log.warn(`ignoring invalid parallel_tool_calls param: ${summary}`);
   }
 
-  return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy };
+  const resolveOutputTokens =
+    pluginWrappedStreamFn && pluginWrappedStreamFn !== providerStreamBase
+      ? resolveWrappedOutputReservation(
+          options?.resolveOutputTokens,
+          providerRuntimeHandle.plugin?.resolveRequestOutputTokens,
+        )
+      : options?.resolveOutputTokens;
+  return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy, resolveOutputTokens };
 }

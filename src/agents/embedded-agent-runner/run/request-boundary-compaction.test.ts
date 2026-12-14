@@ -935,6 +935,13 @@ describe("warm text compaction at the request boundary", () => {
       false,
       "lmstudio",
     ],
+    [
+      { ...model, api: "openai-completions", maxTokens: 1_200, params: { maxTokens: 3_000 } },
+      {},
+      false,
+      false,
+      null,
+    ],
     [google, googleOff, true, false, "google"],
     [{ ...google, api: "google-vertex" }, googleOff, true, false, "google"],
     [

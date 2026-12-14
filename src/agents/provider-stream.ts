@@ -1,6 +1,7 @@
 import type { ApiRegistry } from "@openclaw/ai";
 import {
   createTransportAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
   type TransportStream,
 } from "@openclaw/ai/transports";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -127,7 +128,11 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }
-  const resolveOutputTokens = (providerStreamFn ?? transportFallback)?.resolveOutputTokens;
+  const base = (providerStreamFn ?? transportFallback)?.resolveOutputTokens;
+  const resolveOutputTokens =
+    providerWrappedStreamFn === streamFn
+      ? base
+      : resolveWrappedOutputReservation(base, runtimeHandle?.plugin?.resolveRequestOutputTokens);
   return resolveOutputTokens
     ? Object.assign(preparedStreamFn, { resolveOutputTokens })
     : preparedStreamFn;

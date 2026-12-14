@@ -187,6 +187,7 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
       NonNullable<Parameters<StreamFn>[2]>,
       "maxTokens" | "reasoning" | "thinkingBudgets"
     >,
+    transportLimit?: number | null,
   ) => number | null | undefined | Promise<number | null | undefined>;
   transportIgnoresBaseUrl?: boolean;
   supportsSystemPromptCacheBoundary?: boolean;

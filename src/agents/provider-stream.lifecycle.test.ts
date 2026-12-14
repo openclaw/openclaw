@@ -105,6 +105,9 @@ describe("provider stream lifecycle registration", () => {
     );
     const stream = registerProviderStreamForModel({ model });
     expect(await stream?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toBe(1_200);
+    vi.mocked(resolveProviderStreamFn).mockReturnValueOnce(undefined);
+    const wrapped = registerProviderStreamForModel({ model, wrapProviderStream: true });
+    expect(wrapped?.resolveOutputTokens).toBeUndefined();
   });
 
   it.each([undefined, new Error("preset reload failed")])(

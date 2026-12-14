@@ -67,8 +67,19 @@ type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thin
 type OutputReservation = (
   model: Model,
   options: OutputOptions,
+  transportLimit?: number | null,
 ) => number | null | undefined | Promise<number | null | undefined>;
 export type TransportStream = StreamFn & { resolveOutputTokens?: OutputReservation };
+
+export function resolveWrappedOutputReservation(
+  base: OutputReservation | undefined,
+  wrapper: OutputReservation | undefined,
+): OutputReservation | undefined {
+  if (!wrapper || !base || wrapper === base) {
+    return wrapper;
+  }
+  return async (model, options) => wrapper(model, options, await base(model, options));
+}
 
 const reserveResponses: OutputReservation = (model, options) =>
   sanitizeOpenAICodexResponsesParams(model, {

@@ -438,7 +438,7 @@ export function resolveProviderStreamFn(
   const strip = plugin?.supportsSystemPromptCacheBoundary
     ? undefined
     : createSystemPromptCacheBoundaryStripper();
-  if (!strip && !plugin?.resolveRequestOutputTokens) {
+  if (!strip && !plugin?.resolveRequestOutputTokens && !("resolveOutputTokens" in streamFn)) {
     return streamFn;
   }
   const wrapped: TransportStream = (model, context, options) =>

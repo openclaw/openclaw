@@ -116,6 +116,7 @@ export function registerLlamaCppProvider(
     formatUserFacingError: ({ errorMessage }) =>
       isLlamaCppModelCacheError(errorMessage) ? errorMessage : undefined,
     wrapSimpleCompletionStreamFn: wrapLlamaCppStream,
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapLlamaCppStream,
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
     wizard: {

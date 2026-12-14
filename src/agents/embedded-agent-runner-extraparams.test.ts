@@ -176,13 +176,13 @@ describe("applyExtraParamsToAgent", () => {
     return capturedOptions?.replayResponsesItemIds;
   };
 
-  it("passes agentDir and workspaceDir to provider stream wrappers", () => {
+  it("passes the agent context to a replacement wrapper and drops the base reply guarantee", () => {
     let capturedContext: WrapProviderStreamFnParams["context"] | undefined;
     extraParamsTesting.setProviderRuntimeDepsForTest({
       prepareProviderExtraParams: () => undefined,
       wrapProviderStreamFn: (params) => {
         capturedContext = params.context;
-        return params.context.streamFn;
+        return () => createAssistantMessageEventStream();
       },
     });
 
@@ -193,7 +193,7 @@ describe("applyExtraParamsToAgent", () => {
       id: "gpt-5.4",
     } as Model<"openai-chatgpt-responses">;
 
-    applyExtraParamsToAgent(
+    const applied = applyExtraParamsToAgent(
       agent,
       undefined,
       "openai",
@@ -206,6 +206,7 @@ describe("applyExtraParamsToAgent", () => {
       "/tmp/openclaw-agent",
       undefined,
       {
+        resolveOutputTokens: () => 2_048,
         nativeWebSearchPolicyContext: {
           sessionKey: "agent:cass:main",
           sandboxToolPolicy: { deny: ["group:web"] },
@@ -223,6 +224,7 @@ describe("applyExtraParamsToAgent", () => {
       },
     );
 
+    expect(applied.resolveOutputTokens).toBeUndefined();
     expect(capturedContext?.agentDir).toBe("/tmp/openclaw-agent");
     expect(capturedContext?.workspaceDir).toBe("/tmp/openclaw-workspace");
     expect(capturedContext?.nativeWebSearchAllowedByToolPolicy).toBe(false);
