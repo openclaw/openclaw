@@ -297,6 +297,7 @@ export async function appendAssistantMessageToSessionTranscript(
     content?: SessionTranscriptAssistantMessage["content"];
     displayContent?: Array<Record<string, unknown>>;
     deliveryMirror?: InternalSessionTranscriptDeliveryMirror;
+    stopReason?: "stop" | "aborted";
   },
 ): Promise<SessionTranscriptAppendResult> {
   const sessionKey = params.sessionKey.trim();
@@ -332,7 +333,7 @@ export async function appendAssistantMessageToSessionTranscript(
       provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
       model: params.command ? "command" : OPENCLAW_DELIVERY_MIRROR_MODEL,
       usage: makeZeroUsageSnapshot(),
-      stopReason: "stop" as const,
+      stopReason: params.stopReason ?? "stop",
       timestamp: Date.now(),
       ...(!params.command && params.deliveryMirror
         ? { openclawDeliveryMirror: params.deliveryMirror }

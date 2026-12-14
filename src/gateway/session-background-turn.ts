@@ -86,6 +86,7 @@ export async function bindWorkflowResult(params: {
       source.$backgroundTurn = {
         runId: turn.runId,
         sourceId: source.sessionId,
+        skillName: turn.skillName,
         key: copy.key,
         sessionId: target.sessionId,
         lifecycleRevision: target.lifecycleRevision,
@@ -102,7 +103,7 @@ export async function saveWorkflowResult(
   destination: NonNullable<SessionEntry["$backgroundTurn"]>,
   agentId: string,
   storePath: string,
-  text: string,
+  result: string | { interrupted: string },
   assertCurrent?: () => void,
 ) {
   const { appendAssistantMessageToSessionTranscript } =
@@ -112,7 +113,9 @@ export async function saveWorkflowResult(
     agentId,
     storePath,
     ...sessionEntryViewPrecondition(destination),
-    text,
+    ...(typeof result === "string"
+      ? { text: result }
+      : { text: result.interrupted, stopReason: "aborted" as const }),
     idempotencyKey: "workflow-result:" + destination.runId,
     assertCurrent,
   });

@@ -278,22 +278,30 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   const route = persisted?.$backgroundTurn;
   if (
     route &&
-    phase === "end" &&
-    persisted?.status === "done" &&
+    phase !== "start" &&
+    persisted &&
     persisted.sessionId === route.sourceId &&
     route.endedAt !== undefined &&
     (route.runId === params.event.runId ||
       route.runId === (params.clientRunId ?? params.event.clientRunId))
   ) {
     const reply = normalizeAgentRunTerminalReplySnapshot(params.event.data?.terminalReply);
-    if (reply?.disposition === "visible") {
+    const result =
+      persisted.status === "killed" &&
+      route.skillName &&
+      params.event.data?.stopReason !== "restart"
+        ? { interrupted: route.skillName }
+        : persisted.status === "done" && reply?.disposition === "visible"
+          ? reply.text
+          : undefined;
+    if (result) {
       try {
         const { saveWorkflowResult } = await import("./session-background-turn.js");
         const saved = await saveWorkflowResult(
           route,
           sessionEntry.agentId,
           sessionEntry.storePath,
-          reply.text,
+          result,
           params.assertCommitAllowed,
         );
         if (!saved.ok) {

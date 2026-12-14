@@ -15,6 +15,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import {
   installDialogPolyfill,
   submitInputDialog,
@@ -157,6 +158,25 @@ describe("chat pane header state", () => {
     extra: Partial<GatewaySessionRow> = {},
   ): GatewaySessionRow => ({ key, kind: "direct", updatedAt: 0, ...extra });
   const workspaceSession = sessionRow();
+
+  it("offers a move only to a viewer who can fork the running chat", () => {
+    const { pane, state } = createTestChatPane();
+    const row = sessionRow(state.sessionKey, { sessionId: "source" });
+    state.currentSessionId = row.sessionId;
+    state.chatRunId = "workflow";
+    state.workflowSkillRun = { sessionKey: row.key, runId: "workflow" };
+    const move = () => getPaneTestRuntime(pane).render().sessionChat!.onMoveToBackground;
+    state.sessionsResult = sessionsResult([row]);
+    expect(move()).toBeTypeOf("function");
+    state.sessionsResult = sessionsResult([{ ...row, modelSelectionLocked: true }]);
+    expect(move()).toBeUndefined();
+    state.sessionsResult = sessionsResult([row]);
+    pane.applyGatewaySnapshot({
+      ...pane.context.gateway.snapshot,
+      hello: sessionMutationGatewayHello(["operator.read"]),
+    });
+    expect(move()).toBeUndefined();
+  });
 
   it("aborts a stale header delete confirm and shows a retry notice when the connection is replaced while it is open", async () => {
     const restoreDialogPolyfill = installDialogPolyfill();

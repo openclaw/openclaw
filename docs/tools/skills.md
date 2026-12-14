@@ -577,6 +577,21 @@ metadata:
   Optional emoji shown in the macOS Skills UI.
 </ParamField>
 
+<ParamField path="kind" type='"workflow"'>
+  Set `metadata.openclaw.kind` to `workflow` for a skill that carries out a task
+  with a result. In the Control UI, **Run in background** opens a copy of the
+  chat through the last completed reply. The original chat keeps running the
+  task with its existing tools and approvals.
+
+The copy shows live steps, elapsed time, output tokens when available, and
+**Stop**. A completed text result appears in both chats. If you stop the
+workflow, the copy shows the skill name and **Interrupted**. A Gateway
+restart can interrupt delivery. Check the original chat for its saved state.
+
+The action requires permission to fork the chat. It is unavailable in
+Incognito, the main chat, channel conversations and chats with a locked model.
+</ParamField>
+
 <ParamField path="homepage" type="string">
   Optional URL shown as "Website" in the macOS Skills UI.
 </ParamField>
