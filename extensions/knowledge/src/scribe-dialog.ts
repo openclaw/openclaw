@@ -419,6 +419,16 @@ function memoryFields(
         : t("knowledge.scribeDialog.memory.hint");
   const picks = el("fieldset", undefined, "knowledge-choices");
   picks.append(el("legend", t("knowledge.scribeDialog.memory.what")));
+  const saved = combined
+    ? undefined
+    : choice(
+        "checkbox",
+        "scribe-memory-saved",
+        t("knowledge.scribeDialog.memory.includeSaved"),
+        t("knowledge.scribeDialog.memory.includeSavedHint"),
+        false,
+        toggle("lancedb"),
+      );
   picks.append(
     choice(
       "checkbox",
@@ -426,9 +436,20 @@ function memoryFields(
       combined ? t("knowledge.scribeDialog.memory.combined") : "MEMORY.md",
       combined ? `${memoryNote} ${t("knowledge.scribeDialog.memory.saved")}` : memoryNote,
       false,
-      combined ? toggle("memory-md", "lancedb") : toggle("memory-md"),
+      (checked) => {
+        if (saved) {
+          const input = saved.querySelector("input")!;
+          input.disabled = !checked;
+          if (!checked) {
+            input.checked = false;
+          }
+        }
+        const update = saved && checked ? toggle("memory-md") : toggle("memory-md", "lancedb");
+        update(checked);
+      },
       sources.has("memory-md"),
     ),
+    ...(saved ? [saved] : []),
     choice(
       "checkbox",
       "scribe-memory-daily",

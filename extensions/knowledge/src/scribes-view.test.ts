@@ -1414,9 +1414,21 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
   expect(detail.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
   expect(buttonNamed(detail, "Repair")).toBeUndefined();
   buttonNamed(detail, "Start again…").click();
-  expect(page.querySelector("dialog fieldset")?.textContent).not.toContain("saved memories");
-  buttonNamed(page.querySelector("dialog")!, "Copy to Knowledge").click();
-  await vi.waitFor(() => expect(calls.at(-1)![1]!.sessionKey).toBe("s-mem-stopped"));
+  const dialog = page.querySelector("dialog")!;
+  const saved = dialog.querySelector<HTMLInputElement>("#scribe-memory-saved");
+  expect(saved?.checked).toBe(false);
+  saved!.click();
+  buttonNamed(dialog, "Copy to Knowledge").click();
+  await vi.waitFor(() =>
+    expect(calls.at(-1)).toMatchObject([
+      "chat.send",
+      {
+        sessionKey: "s-mem-stopped",
+        toolBindings: { knowledge_scribe: { sources: ["memory-md", "lancedb"] } },
+      },
+    ]),
+  );
+  expect(create).not.toHaveBeenCalled();
 });
 
 it.each([

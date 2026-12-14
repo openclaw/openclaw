@@ -300,6 +300,8 @@ export default {
       hint: "MEMORY.md holds this agent’s long-term notes.",
       combined: "This agent’s saved memories and MEMORY.md",
       saved: "You can copy saved memories even without this file.",
+      includeSaved: "Include this agent’s saved memories",
+      includeSavedHint: "Keep MEMORY.md selected above, even if the file is missing.",
       what: "What to copy",
       daily: "Daily notes",
       datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",

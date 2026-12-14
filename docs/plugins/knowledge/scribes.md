@@ -107,7 +107,8 @@ checks.
   the original text into private Knowledge without sending it to the Scribe.
   Long memories can span several cited passages or numbered original files.
   The saved time identifies the source. It does not date the event.
-  **Start again** keeps the previous selection. Older file-only imports stay file-only.
+  **Start again** keeps the previous selection. After a file-only import, select
+  **Include this agent’s saved memories** to copy them too.
   If the previous selection is unavailable, choose the sources again. Knowledge resumes
   pending writes and skips published rows. If a table has no agent assignments,
   run `openclaw doctor --fix` and restart OpenClaw before retrying.
