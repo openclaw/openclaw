@@ -21,6 +21,7 @@ import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-su
 import * as cliRunner from "../../agents/cli-runner.js";
 import * as cliPreparation from "../../agents/cli-runner/prepare.runtime.js";
 import * as cliHistory from "../../agents/cli-runner/session-history.js";
+import { prepareEmbeddedAttemptPromptAssembly } from "../../agents/embedded-agent-runner/run/attempt-prompt-build.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { prepareHarnessContextEnginePrompt } from "../../agents/harness/context-engine-lifecycle.js";
 import { createContextEngine } from "../../agents/harness/context-engine-lifecycle.test-support.js";
@@ -28,6 +29,7 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
@@ -88,6 +90,7 @@ import { PluginStateStoreError } from "../../plugin-state/plugin-state-error.js"
 import * as pluginState from "../../plugin-state/plugin-state-operation.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
+import * as hostHookState from "../../plugins/host-hook-state.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -259,6 +262,10 @@ const noticeExposureCases = [
   "hook read",
   "embedded preparation failure",
   "embedded dispatch read",
+  "embedded queued context failure",
+  "embedded initial hook read",
+  "embedded initial hook handoff failure",
+  "embedded refresh hook read",
   "embedded context engine read",
   "embedded context engine handoff failure",
   "CLI context engine read",
@@ -291,6 +298,10 @@ it.for(noticeExposureCases)(
       const cli = phase.startsWith("CLI");
       const embedded = phase.startsWith("embedded");
       const contextEngineCase = phase.includes("context engine");
+      const embeddedPromptCase =
+        phase === "embedded queued context failure" ||
+        phase.startsWith("embedded initial hook") ||
+        phase === "embedded refresh hook read";
       const readers: string[] = [];
       const contextEngine = createContextEngine({
         assemble: async ({ prompt }) => {
@@ -425,6 +436,10 @@ it.for(noticeExposureCases)(
           });
         }
         using exposure = vi.spyOn(pluginState, "patchCorePluginStateEntries");
+        using drain = vi.spyOn(hostHookState, "drainPluginNextTurnInjectionContext");
+        if (phase === "embedded queued context failure") {
+          drain.mockRejectedValueOnce(new Error("Interrupted embedded preparation"));
+        }
         if (handoffFails) {
           exposure.mockRejectedValue(
             new PluginStateStoreError("Notice inbox is busy", {
@@ -511,7 +526,45 @@ it.for(noticeExposureCases)(
           model.mockImplementationOnce(async (params) => {
             await params.onExecutionStarted?.();
             await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-            if (contextEngineCase) {
+            if (embeddedPromptCase) {
+              const promptModel = makeProviderModelFixture({
+                id: "notice-model",
+                provider: "notice-provider",
+                api: "openai-responses",
+                baseUrl: "https://example.test",
+              });
+              const admission = expectDefined(params.preparedRunAdmission, "embedded admission");
+              await prepareEmbeddedAttemptPromptAssembly({
+                attempt: {
+                  admittedRunContext: await admission.admit("gateway", params.runId),
+                  config: cfg,
+                  model: promptModel,
+                  provider: promptModel.provider,
+                  prompt: params.prompt,
+                  beforePrompt: params.beforePrompt,
+                  runId: params.runId,
+                  sessionId: params.sessionId,
+                  sessionKey: params.sessionKey,
+                  sessionPersistence: "detached",
+                  trigger: "cron",
+                  workspaceDir: state.workspaceDir,
+                  ...(phase === "embedded refresh hook read"
+                    ? { pluginRuntimeRefreshUserPrompt: params.prompt }
+                    : {}),
+                },
+                activeSession: { messages: [] },
+                sessionManager: { getLeafId: () => null },
+                hookRunner: globalHooks.getGlobalHookRunner(),
+                hookAgentId: scope.agentId,
+                diagnosticTrace: { traceId: "11111111111111111111111111111111" },
+                isRawModelRun: false,
+                sessionAgentId: scope.agentId,
+                systemPromptText: "",
+                hasBaselineTools: () => false,
+                applyPromptBuildToolsAllow: () => [],
+                setActiveSessionSystemPrompt() {},
+              });
+            } else if (contextEngineCase) {
               await prepareHarnessContextEnginePrompt({
                 ...params,
                 contextEngine,
@@ -534,8 +587,11 @@ it.for(noticeExposureCases)(
           });
         }
         const block = vi.fn((_event: unknown) => ({ block: true }));
-        const hookName =
-          phase === "CLI reply hook read"
+        const hookName = embeddedPromptCase
+          ? phase === "embedded refresh hook read"
+            ? "before_prompt_build"
+            : "agent_turn_prepare"
+          : phase === "CLI reply hook read"
             ? "before_agent_reply"
             : phase === "CLI prompt hook read" || authorizedPrompt
               ? "before_prompt_build"
@@ -656,7 +712,12 @@ it.for(noticeExposureCases)(
           expect(outcome.error).toContain(
             handoffFails ? "Notice inbox is busy" : "Interrupted embedded preparation",
           );
-          expect(readers).toEqual(read ? [expect.stringContaining(text)] : []);
+          expect(embeddedPromptCase ? hookReaders : readers).toEqual(
+            read ? [expect.stringContaining(text)] : [],
+          );
+          if (phase === "embedded refresh hook read") {
+            expect(drain).not.toHaveBeenCalled();
+          }
           expect(outcome.executionStarted).toBe(read);
         } else {
           if (read) {

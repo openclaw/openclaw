@@ -155,13 +155,15 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,
   };
-  if (
+  const refreshContinuation = attempt.pluginRuntimeRefreshUserPrompt !== undefined;
+  const beforePromptHooks =
     !preserveExactPrompt &&
     (input.hookRunner?.hasBeforePromptBuildHooks(hookCtx) ||
-      (attempt.pluginRuntimeRefreshUserPrompt === undefined &&
-        input.hookRunner?.hasHooks("agent_turn_prepare", hookCtx)))
-  ) {
-    await attempt.beforePrompt?.();
+      (!refreshContinuation && input.hookRunner?.hasHooks("agent_turn_prepare", hookCtx)))
+      ? attempt.beforePrompt
+      : undefined;
+  if (refreshContinuation) {
+    await beforePromptHooks?.();
   }
   const hookResult = preserveExactPrompt
     ? undefined
@@ -172,7 +174,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         hookCtx,
         hookRunner: input.hookRunner,
         projectMemoryBudget,
-        refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
+        refreshContinuation,
+        beforePromptHooks,
       });
 
   const assertHostActive = resolveAdmittedRunActiveAssertion(
