@@ -167,8 +167,19 @@ export function resolveToolCallName(
   allowedToolNames?: Set<string>,
   rawToolCallId?: string,
   requireAllowed = false,
+  reservedToolNames?: readonly string[],
 ): string | null {
   const trimmed = rawName.trim();
+  const candidate = trimmed || rawToolCallId?.trim();
+  if (candidate && reservedToolNames?.length) {
+    const reserved = new Set(reservedToolNames.map(normalizeToolPolicyName));
+    if (
+      resolveStructuredAllowedToolName(candidate, reserved) ||
+      inferToolNameFromToolCallId(candidate, reserved)
+    ) {
+      return requireAllowed ? null : trimmed;
+    }
+  }
   if (!trimmed) {
     return (
       inferToolNameFromToolCallId(rawToolCallId, allowedToolNames) ??

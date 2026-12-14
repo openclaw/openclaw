@@ -571,45 +571,49 @@ it("promotes the current direct name after a legacy MCP collision", async () => 
   ).toEqual([alias + "-2"]);
 });
 
-it("restores a direct tool when its legacy suffix is no longer needed", async () => {
-  const calls: string[] = [];
-  const tools = weatherTools(calls, "weather-probe");
-  const manager = SessionManager.inMemory();
-  const reserved = tools[0]!.name + "-2";
-  await manager.appendCustomEntryAsync("openclaw.system-prompt", {
-    historyId: null,
-    routeKey: "weather",
-    toolPolicy: "active",
-    tools: [],
-    unresolvedToolNames: [reserved],
-  });
-  const pin = toolPin(manager, "weather", "active");
-  const listed = prepareSessionToolSurface({
-    ...pin,
-    tools,
-    legacyRefusalAliases: readSessionToolReservations(pin, tools),
-  });
-  expect(listed.map((item) => item.name)).toEqual([tools[0]!.name]);
-  expect(listed[0]?.execute).toBe(tools[0]!.execute);
-  const names = new Set(listed.map((item) => item.name));
-  const guard = { reservedToolNames: [reserved] };
-  const stream = createTurnSequenceStream([
-    [makeCall(reserved, "old")],
-    [makeCall(tools[0]!.name, "live")],
-    [{ type: "text", text: `<function=${reserved}></function>` }],
-  ]);
-  const { agent } = captureAgent(listed, {
-    streamFn: wrapStreamFnTrimToolCallNames(
-      wrapStreamFnPromoteStandaloneTextToolCalls(stream, names, undefined, guard),
-      names,
-      guard,
-    ),
-  });
-  await agent.prompt("Check the weather");
-  const refusal = agent.state.messages.find((message) => message.role === "toolResult");
-  expect(refusal).toMatchObject({ toolName: reserved, isError: true });
-  expect(calls).toEqual(["weather-probe"]);
-});
+it.each([false, true])(
+  "restores a direct tool when its legacy suffix is no longer needed (uppercase=%s)",
+  async (uppercase) => {
+    const calls: string[] = [];
+    const tools = weatherTools(calls, "weather-probe");
+    const manager = SessionManager.inMemory();
+    const reserved = tools[0]!.name + "-2";
+    const requested = uppercase ? reserved.toUpperCase() : reserved;
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+      historyId: null,
+      routeKey: "weather",
+      toolPolicy: "active",
+      tools: [],
+      unresolvedToolNames: [reserved],
+    });
+    const pin = toolPin(manager, "weather", "active");
+    const listed = prepareSessionToolSurface({
+      ...pin,
+      tools,
+      legacyRefusalAliases: readSessionToolReservations(pin, tools),
+    });
+    expect(listed.map((item) => item.name)).toEqual([tools[0]!.name]);
+    expect(listed[0]?.execute).toBe(tools[0]!.execute);
+    const names = new Set(listed.map((item) => item.name));
+    const guard = { reservedToolNames: [reserved] };
+    const stream = createTurnSequenceStream([
+      [makeCall(requested, "old")],
+      [makeCall(tools[0]!.name, "live")],
+      [{ type: "text", text: `<function=${requested}></function>` }],
+    ]);
+    const { agent } = captureAgent(listed, {
+      streamFn: wrapStreamFnTrimToolCallNames(
+        wrapStreamFnPromoteStandaloneTextToolCalls(stream, names, undefined, guard),
+        names,
+        guard,
+      ),
+    });
+    await agent.prompt("Check the weather");
+    const refusal = agent.state.messages.find((message) => message.role === "toolResult");
+    expect(refusal).toMatchObject({ toolName: requested, isError: true });
+    expect(calls).toEqual(["weather-probe"]);
+  },
+);
 
 it("requires the exact ID when an offline alias returns to a valid pin", async () => {
   const calls: string[] = [];

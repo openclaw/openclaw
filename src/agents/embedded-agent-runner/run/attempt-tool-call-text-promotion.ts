@@ -40,10 +40,13 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       const callable = guard?.isCallable?.(requested) ?? isAgentToolExecutionAvailable(declared);
       return callable ? requested : null;
     }
-    if (guard?.reservedToolNames?.includes(requested)) {
-      return null;
-    }
-    return resolveToolCallName(requested, allowedToolNames, undefined, true);
+    return resolveToolCallName(
+      requested,
+      allowedToolNames,
+      undefined,
+      true,
+      guard?.reservedToolNames,
+    );
   };
   const matcher: PlainTextToolCallNameMatcher = {
     hasExactName: (name) => Boolean(resolveToolName(name)),

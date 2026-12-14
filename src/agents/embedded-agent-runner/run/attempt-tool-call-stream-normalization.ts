@@ -84,10 +84,15 @@ export function wrapStreamFnTrimToolCallNames(
             requested !== "" &&
             (allowedToolNames?.has(requested) ||
               context.tools?.some((tool) => tool.name === requested));
-          const normalized =
-            exact || guardOptions?.reservedToolNames?.includes(requested)
-              ? requested
-              : resolveToolCallName(requested, allowedToolNames, rawId);
+          const normalized = exact
+            ? requested
+            : resolveToolCallName(
+                requested,
+                allowedToolNames,
+                rawId,
+                false,
+                guardOptions?.reservedToolNames,
+              );
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }
