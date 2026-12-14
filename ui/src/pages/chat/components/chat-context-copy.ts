@@ -34,7 +34,9 @@ export function resolveChatContextCopy(target: Element): { label: string; text: 
   if (table instanceof HTMLTableElement) {
     return { label: t("common.copyTable"), text: markdownTableCopyText(table) };
   }
-  const attachment = target.closest(".chat-assistant-attachment-card, .chat-attachment-file");
+  const attachment = target.closest(
+    ".chat-assistant-attachment-card, .chat-attachment-file, .chat-video-preview__content",
+  );
   if (attachment) {
     const copy = readAttachmentContextCopy(attachment);
     if (copy?.href) {
