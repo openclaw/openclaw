@@ -833,6 +833,8 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
             }
           },
         );
+        // The request deadline also bounds a planned restart's boot write, started by finishLoop.
+        await bootCompletion?.catch(() => undefined);
         if (!forcedExitStarted && cleanup.canClearRequestWatchdogs()) {
           clearForceExitTimer();
           requestWatchdogs.delete(clearForceExitTimer);
