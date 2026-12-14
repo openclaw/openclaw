@@ -338,11 +338,13 @@ function Invoke-OpenClawCommand {
         default { throw "unexpected CLI command: $args" }
     }
 }
+function Get-GatewayTaskEnabled { return $false }
 function node {
     $input | Out-Null
     $global:LASTEXITCODE = 0
     if ($args[0] -eq '-') {
         $script:RefreshReached = $true
+        if ($script:OlderCheckout) { $global:LASTEXITCODE = 3; return }
         if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
         try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $global:LASTEXITCODE = 1; return }
         if ($script:PublicationFails) { $global:LASTEXITCODE = 2; return }
@@ -422,6 +424,11 @@ try {
             $null = Main
             if ($script:InstallExitCode -ne 1 -or [IO.File]::ReadAllText($npmShim) -cne "REM customized$crlf$npmBytes") { throw 'Overwrote custom shared command' }
             [IO.File]::WriteAllText($npmShim, $npmBytes)
+            $script:InstallExitCode = 0
+            $script:OlderCheckout = $true
+            $output = Main 6>&1 | Out-String
+            if ($script:DoctorRan -or $script:InstallExitCode -ne 1 -or $output -notmatch 'disabled' -or !(Test-Path $npmEntry) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Older checkout reached Doctor or displaced disabled Gateway npm command' }
+            $script:OlderCheckout = $false
             $script:InstallExitCode = 0
         }
         if ($layout -eq 'edited-batch') {

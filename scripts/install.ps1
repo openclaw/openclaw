@@ -2312,6 +2312,29 @@ function Run-Doctor {
     }
 }
 
+function Get-GatewayTaskEnabled {
+    $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+    if (-not $taskName) {
+        $taskName = "OpenClaw Gateway"
+        $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+        if ($profile -and $profile -ine "default") {
+            $taskName += " ($profile)"
+        }
+    }
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $folder = $scheduler.GetFolder('\')
+    try {
+        $task = $folder.GetTask($taskName)
+    } catch {
+        if ($_.Exception.GetBaseException().HResult -in @(-2147024894, -2147024893)) { return $null }
+        throw
+    }
+    $enabled = $task.Enabled
+    if ($enabled -isnot [bool]) { throw "Scheduled Task enabled policy is unavailable." }
+    return $enabled
+}
+
 function Refresh-DisabledGatewayTask {
     param([string]$PreviousNpmRoot)
     $installRoot = Resolve-PhysicalDirectoryPath -Path $GitDir
@@ -2332,7 +2355,15 @@ import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
   .catch((error) => { console.error(error); process.exitCode = 1; });
 '@
     $refresh | & node - $installRoot $PreviousNpmRoot | Out-Host
-    if ($LASTEXITCODE -eq 3) { return $null }
+    if ($LASTEXITCODE -eq 3) {
+        try { $enabled = Get-GatewayTaskEnabled } catch {
+            throw "Cannot verify the Gateway task with this checkout. Update the checkout and retry."
+        }
+        if ($enabled -eq $false) {
+            throw "This checkout cannot safely update a disabled Gateway. Leave the task disabled, update the checkout and retry."
+        }
+        return $null
+    }
     if ($LASTEXITCODE -eq 2) { return $false }
     if ($LASTEXITCODE -ne 0) { throw "Candidate Doctor or saved Gateway inspection failed." }
     return $true
@@ -2357,24 +2388,10 @@ function Refresh-GatewayServiceIfLoaded {
             return
         }
     } else {
-        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
-        if (-not $taskName) {
-            $taskName = "OpenClaw Gateway"
-            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
-            if ($profile -and $profile -ine "default") {
-                $taskName += " ($profile)"
-            }
-        }
         try {
-            $scheduler = New-Object -ComObject 'Schedule.Service'
-            $scheduler.Connect()
-            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
-            if ($taskEnabled -isnot [bool]) {
-                throw "Scheduled Task enabled policy is unavailable."
-            }
-            if (-not $taskEnabled) {
-                return
-            }
+            $taskEnabled = Get-GatewayTaskEnabled
+            if ($null -eq $taskEnabled) { throw "Scheduled Task is missing." }
+            if (-not $taskEnabled) { return }
         } catch {
             Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
             return
