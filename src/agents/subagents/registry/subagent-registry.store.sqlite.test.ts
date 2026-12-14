@@ -759,7 +759,9 @@ describe("subagent registry sqlite store", () => {
           detail?: unknown;
         }>
       )
-        .map((row) => String(row.detail ?? ""))
+        .map((row) =>
+          typeof row.detail === "string" ? row.detail : JSON.stringify(row.detail ?? ""),
+        )
         .join("\n"),
     );
     for (const plan of plans) {
