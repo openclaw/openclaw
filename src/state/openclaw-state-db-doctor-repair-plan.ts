@@ -43,8 +43,7 @@ import {
   hasRecordedStateDatabaseDamage,
 } from "./openclaw-state-db-repair-pending.js";
 import { hasAdditiveStateSchemaRepairWork } from "./openclaw-state-db-schema-additive.js";
-import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import {
   assertCanonicalAgentDatabasesPrimaryKey,
   assertCanonicalStateSchemaShape,
