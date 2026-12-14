@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
@@ -212,19 +213,30 @@ export class StorageIngestion extends StorageLifecycle {
     }
     // A published group can contain only part of a row. Its terminal request
     // may publish in a later group, even after other writes in this vault.
-    return this.store.withDatabase((db) =>
-      Boolean(
-        db
-          .prepare(`SELECT 1 FROM claim_publications_v1 c,
-          json_each(c.plan, '$.memoryImportRows') r
-        WHERE c.scope=? AND c.ordinal=0 AND json_extract(c.plan, '$.agentId')=?
-          AND json_extract(r.value, '$.partial')=1
-          AND NOT EXISTS (SELECT 1 FROM mutations m WHERE m.scope=c.scope
-            AND m.request=json_extract(r.value, '$.requestId') AND m.state='published')
-        LIMIT 1`)
-          .get(scopeKey(access.scope), access.agentId),
-      ),
-    );
+    const scope = scopeKey(access.scope);
+    return this.store.withDatabase((db) => {
+      const groups = getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("claim_publications_v1")
+        .select("plan")
+        .where("scope", "=", scope)
+        .where("ordinal", "=", 0);
+      for (const { plan } of iterateSqliteQuerySync(db, groups)) {
+        access.assertCurrent();
+        if (plan === null) {
+          throw blocked();
+        }
+        const group: Pick<Plan, "agentId" | "memoryImportRows"> = JSON.parse(plan);
+        if (group.agentId !== access.agentId) {
+          continue;
+        }
+        for (const row of group.memoryImportRows ?? []) {
+          if (row.partial && this.row(db, scope, row.requestId)?.state !== "published") {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
   }
 
   async resumeMemoryImport(access: VaultAccess) {

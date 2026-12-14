@@ -33,7 +33,8 @@ const savedMemoryRecovery = {
   "migration-required":
     "These memories have no assigned agent. Run openclaw doctor --fix, then restart OpenClaw.",
   "plugin-required": "Make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
-  failed: "Could not read saved memories. Check the Memory (LanceDB) plugin and its database.",
+  failed:
+    "Could not read saved memories. If a memory changed or was deleted during import, restore the original.",
 };
 type ImportProgress = {
   expectsLanceDb?: boolean;
