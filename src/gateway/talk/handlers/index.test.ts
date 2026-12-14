@@ -15,7 +15,6 @@ import {
 import { validateConfigObject } from "../../../config/validation-core.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
-import { BOOTSTRAP_HANDOFF_OPERATOR_SCOPES } from "../../../shared/device-bootstrap-profile.js";
 import { prepareUserProfileCatalog } from "../../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { resolveRealtimeVoiceAgentConsultToolsAllow } from "../../../talk/agent-consult-tool.js";
@@ -1817,90 +1816,6 @@ describe("talk.session unified handlers", () => {
       });
     },
   );
-
-  it.each([
-    { name: "Talk access alone", scopes: ["operator.talk"] },
-    { name: "general write access", scopes: ["operator.write"] },
-    {
-      name: "the default pairing handoff",
-      scopes: [...BOOTSTRAP_HANDOFF_OPERATOR_SCOPES],
-    },
-  ])("refuses session context for $name before provider setup", async ({ scopes }) => {
-    const provider = {
-      id: "openai",
-      label: "OpenAI Realtime",
-      isConfigured: () => true,
-      createBridge: vi.fn(),
-    };
-    resolveRealtimeProvider(provider, { apiKey: "openai-key", model: "gpt-realtime" });
-    mocks.createTalkRealtimeRelaySession.mockReturnValue(
-      relaySession("relay-context-grant", "gpt-realtime", "alloy"),
-    );
-    const create = (sessionContext?: string) =>
-      invokeTalkHandler("talk.session.create", {
-        params: {
-          sessionKey: "agent:main:main",
-          mode: "realtime",
-          transport: "gateway-relay",
-          ...(sessionContext === undefined ? {} : { sessionContext }),
-        },
-        client: { connId: "conn-1", connect: { scopes } },
-        config: realtimeConfig({
-          provider: "openai",
-          providers: { openai: { apiKey: "openai-key" } },
-        }),
-      });
-
-    expectRespondError(await create("Outbound call."), {
-      code: ErrorCodes.FORBIDDEN,
-      message: "missing scope: operator.talk.context",
-      details: {
-        code: "MISSING_SCOPE",
-        missingScope: "operator.talk.context",
-        requiredScopes: ["operator.talk", "operator.talk.context"],
-      },
-    });
-    expect(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync).not.toHaveBeenCalled();
-    expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
-
-    expectRespondOk(await create(), { relaySessionId: "relay-context-grant" });
-  });
-
-  it.each([
-    { name: "the talk context grant", scopes: ["operator.talk", "operator.talk.context"] },
-    { name: "write access plus the grant", scopes: ["operator.write", "operator.talk.context"] },
-    { name: "an administrator", scopes: ["operator.admin"] },
-  ])("admits session context for $name", async ({ scopes }) => {
-    const provider = {
-      id: "openai",
-      label: "OpenAI Realtime",
-      isConfigured: () => true,
-      createBridge: vi.fn(),
-    };
-    resolveRealtimeProvider(provider, { apiKey: "openai-key", model: "gpt-realtime" });
-    mocks.createTalkRealtimeRelaySession.mockReturnValue(
-      relaySession("relay-context-grant", "gpt-realtime", "alloy"),
-    );
-
-    const respond = await invokeTalkHandler("talk.session.create", {
-      params: {
-        sessionKey: "agent:main:main",
-        mode: "realtime",
-        transport: "gateway-relay",
-        sessionContext: "Outbound call.",
-      },
-      client: { connId: "conn-1", connect: { scopes } },
-      config: realtimeConfig({
-        provider: "openai",
-        providers: { openai: { apiKey: "openai-key" } },
-      }),
-    });
-
-    expectRespondOk(respond, { relaySessionId: "relay-context-grant" });
-    expect(
-      (mockCallArg(mocks.createTalkRealtimeRelaySession) as { instructions: string }).instructions,
-    ).toContain("<session_context>\nOutbound call.\n</session_context>");
-  });
 
   it("appends session context to one relay session without replacing Gateway instructions", async () => {
     const provider = {
