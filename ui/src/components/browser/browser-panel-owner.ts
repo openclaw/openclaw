@@ -227,7 +227,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       const invocation = operations.beginSnapshot(client);
       const recovery = panel.closeRecovery;
-      const close = recovery ?? pendingCloses.at(-1);
+      const closes = recovery ? [...pendingCloses, recovery] : pendingCloses;
       if (!actionError) {
         panel.setState("errorText", null);
       }
@@ -236,14 +236,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       try {
         const snapshot = await snapshots.listTabs(client);
-        invocation.epoch = close?.resolvedEpoch ?? invocation.epoch;
+        if (closes.some((close) => close.resolvedEpoch === operations.epoch)) {
+          invocation.epoch = operations.epoch;
+        }
         const selected = snapshot.tabs.find(
           (tab) => tab.id === panel.activeTargetId || tab.targetId === panel.activeTargetId,
         );
         const active =
           selected ?? snapshot.tabs.find((tab) => !tab.urlUnavailableReason) ?? snapshot.tabs[0];
         if (
-          (panel.closeRecovery && close !== panel.closeRecovery) ||
+          (panel.closeRecovery && !closes.includes(panel.closeRecovery)) ||
           ((recovery || panel.closeRecovery) && !snapshot.running) ||
           !operations.acceptSnapshot(invocation, panel.activeTargetId, active?.id ?? null)
         ) {
@@ -274,7 +276,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (panel.activeTargetId !== null && !selected) {
           invalidateViewOperations();
           invocation.epoch = operations.epoch;
-          if (close) {
+          for (const close of closes) {
             close.resolvedEpoch = invocation.epoch;
           }
           panel.setState("view", null);

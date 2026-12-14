@@ -393,21 +393,34 @@ describe("Browser panel streaming", () => {
     },
   );
 
-  it("selects the survivor from a disconnect read without clearing a later close warning", async () => {
-    const list = createDeferred<unknown>();
-    const lists = [{ running: true, tabs: both.tabs.toReversed() }, list.promise];
-    const { controller } = setupFailedClose(({ path }) =>
-      path === "/tabs" ? lists.shift() : undefined,
-    );
-    const socket = await start(controller);
-    const closing = controller.closeTab("tab-b");
-    socket.disconnect(4004, "target_closed");
-    await closing;
-    list.resolve(remaining);
-    await flush();
-    expect(controller.activeTargetId).toBe("tab-a");
-    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-  });
+  it.each([false, true])(
+    "selects the survivor of a disconnect without dropping the warning (other close pending: %s)",
+    async (overlap) => {
+      const list = createDeferred<unknown>();
+      const other = createDeferred();
+      const tabs = both.tabs.toReversed();
+      if (overlap) {
+        tabs.push(createBrowserPanelTestTab("tab-c", NEXT_URL, "Third"));
+      }
+      const lists = [{ running: true, tabs }, list.promise];
+      const { controller } = setupFailedClose(({ path }) =>
+        path === "/tabs" ? lists.shift() : path === "/tabs/tab-c" ? other.promise : undefined,
+      );
+      const socket = await start(controller);
+      const closing = controller.closeTab("tab-b");
+      const pending = overlap ? controller.closeTab("tab-c") : undefined;
+      socket.disconnect(4004, "target_closed");
+      await closing;
+      list.resolve(remaining);
+      await flush();
+      if (pending) {
+        other.reject(new Error("Close unconfirmed"));
+        await pending;
+      }
+      expect(controller.activeTargetId).toBe("tab-a");
+      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+    },
+  );
 
   it.each(["list", "error"])("ignores a stale pre-close %s after recovery", async (reply) => {
     const prior = createDeferred<unknown>();
