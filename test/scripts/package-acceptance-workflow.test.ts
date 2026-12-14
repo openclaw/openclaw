@@ -3578,6 +3578,7 @@ function runFullReleaseChildDispatch(
     TARGET_CONTEXT_REF: "",
     TARGET_REF: "main",
     TARGET_SHA: "b".repeat(40),
+    VALIDATION_PURPOSE: "publish",
   };
   const stepEnv = Object.fromEntries(
     Object.keys({ ...job.env, ...step.env }).map((name) => {
@@ -9301,6 +9302,18 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
     expect(calls.filter(({ args }) => args[0] === "run" && args[1] === "cancel")).toHaveLength(0);
     expect(result.stdout).toContain("Dispatched");
+  });
+
+  it("carries the nightly purpose to the independent Release Checks child", () => {
+    const child = fullReleaseChild("release-checks");
+    const { calls, result } = runFullReleaseChildDispatch(child, {
+      VALIDATION_PURPOSE: "main-qualification",
+      MOCK_GH_DISPATCH_OUTPUT: "https://github.com/openclaw/openclaw/actions/runs/101",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls.find(({ args }) => args[0] === "workflow")?.args).toContain(
+      "validation_purpose=main-qualification",
+    );
   });
 
   it.each([

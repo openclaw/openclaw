@@ -646,6 +646,32 @@ describe("candidate-owned full release dispatch entry point", () => {
     },
   );
 
+  it("prepares an exact transport for approval without posting Q", () => {
+    const f = createDispatchFixture({ candidateOwned: true });
+    const prepared = f.run(["--prepare-transport-only", "-f", "reuse_evidence=false"]);
+    expect(prepared.status, prepared.stderr).toBe(0);
+    const pending = f.record();
+    expect(prepared.stdout).toContain("qualification was not dispatched");
+    expect(prepared.stdout).toContain(pending.request.workflowRef);
+    expect(pending).toMatchObject({ phase: "prepared", refs: { workflow: "uncertain" } });
+    expect(dispatches(f)).toEqual([P]);
+    expect(f.refs()).toEqual(["refs/heads/" + pending.request.workflowRef]);
+    expect(pending.request.workflowSha).toBe(f.targetSha);
+    const beforeResume = f.calls().length;
+    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    expect(resumed.status, resumed.stderr).toBe(0);
+    expect(dispatches(f)).toEqual([P, Q]);
+    expect(f.record().request.workflowRef).toBe(pending.request.workflowRef);
+    expect(
+      f
+        .calls()
+        .slice(beforeResume)
+        .filter(
+          (args) => ghApiMethod(args) === "POST" && args.some((arg) => arg.endsWith("/git/refs")),
+        ),
+    ).toEqual([]);
+  });
+
   it("resumes the retained pre-Q request after a crash following accepted P", () => {
     const f = createDispatchFixture({ candidateOwned: true, stopAfterAccepted: "admission" });
     expect(f.run().status).toBe(78);

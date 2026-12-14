@@ -330,6 +330,20 @@ describe("independent release child reuse", () => {
     }
   });
 
+  it("treats omitted and explicit publish purpose as equivalent only for release checks", async () => {
+    const data = await fixture("releaseChecksIndependent", {
+      ref: TARGET,
+      phase: "independent",
+      release_profile: "beta",
+      rerun_group: "all",
+    });
+    for (const validation_purpose of ["publish", "main-qualification", "postpublish-confidence"]) {
+      const request = { ...data.request, inputs: { ...data.request.inputs, validation_purpose } };
+      const reusable = await discoverReusableReleaseChild(request, data.deps);
+      expect(Boolean(reusable)).toBe(validation_purpose === "publish");
+    }
+  });
+
   it("does not reuse a successful stable client workflow without its required gate", async () => {
     const data = await fixture("stableClientCompatibility", { target_sha: TARGET });
     expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();

@@ -229,7 +229,7 @@ export function fullReleaseConcurrencyBranchPrefix(
 }
 
 function usage() {
-  console.error(`Usage: node scripts/full-release-validation-at-sha.mjs [--sha <target-sha>] [--target-ref <canonical-release-branch-or-tag>] [--workflow-sha <qualification-sha>] [--trusted-workflow-ref <candidate|main|release-publish-tag>] [--admission-workflow-sha <P-sha>] [--admission-workflow-ref <main|release-publish-tag>] [--pin-admission-workflow] [--request-file <path>] [--keep-branch] [--dry-run] [-- -f key=value ...]
+  console.error(`Usage: node scripts/full-release-validation-at-sha.mjs [--sha <target-sha>] [--target-ref <canonical-release-branch-or-tag>] [--workflow-sha <qualification-sha>] [--trusted-workflow-ref <candidate|main|release-publish-tag>] [--admission-workflow-sha <P-sha>] [--admission-workflow-ref <main|release-publish-tag>] [--pin-admission-workflow] [--request-file <path>] [--prepare-transport-only] [--keep-branch] [--dry-run] [-- -f key=value ...]
        node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>
        node scripts/full-release-validation-at-sha.mjs --resume-request <path>
 
@@ -251,6 +251,10 @@ always performs read-only reconciliation. --reconcile-request refuses a missing 
 --resume-request continues an admitted candidate request before its first Q workflow
 POST, reusing an exact existing Q ref after interrupted creation. After a
 qualification POST it is observation-only, never a redispatch.
+--prepare-transport-only creates and verifies the admitted exact Q transport,
+then exits before the qualification POST so operators can allowlist that ref.
+Requires a fresh candidate request with reuse_evidence=false; resume the same
+retained request after approval.
 Fresh validation checks committed mock exports before dispatch. For older tooling or
 historical candidates, --skip-local-mock-preflight logs and skips only this local check.
 Build-only and retained requests are unchanged.
@@ -475,6 +479,7 @@ export function parseArgs(argv: string[]) {
     resumeRequest: "",
     specifiedInputs: [] as string[],
     pinAdmissionWorkflow: false,
+    prepareTransportOnly: false,
     keepBranch: false,
     skipLocalMockPreflight: false,
     dryRun: false,
@@ -514,6 +519,10 @@ export function parseArgs(argv: string[]) {
     }
     if (arg === "--pin-admission-workflow") {
       args.pinAdmissionWorkflow = true;
+      continue;
+    }
+    if (arg === "--prepare-transport-only") {
+      args.prepareTransportOnly = true;
       continue;
     }
     if (arg === "--keep-branch") {
@@ -562,6 +571,16 @@ export function parseArgs(argv: string[]) {
       throw new Error("Request recovery accepts only the retained request path");
     }
     return args;
+  }
+  if (
+    args.prepareTransportOnly &&
+    (args.dryRun ||
+      args.trustedWorkflowRef !== "candidate" ||
+      args.inputs.reuse_evidence !== "false")
+  ) {
+    throw new Error(
+      "--prepare-transport-only requires candidate tooling, reuse_evidence=false, and no --dry-run",
+    );
   }
   if (!["true", "false"].includes(args.inputs.reuse_evidence)) {
     throw new Error("reuse_evidence must be true or false");
@@ -3036,6 +3055,20 @@ async function executeFrozenDispatch(options: {
         if (!args.dryRun && candidateOwned && record) {
           verifyCandidateTransportRef(record.request);
         }
+      }
+      if (args.prepareTransportOnly) {
+        requireDispatch(
+          record && candidateOwned && authenticatedAdmission,
+          "Cannot retain an unadmitted qualification transport",
+        );
+        verifyPreparedTransport(record);
+        console.log(
+          `Prepared exact qualification transport refs/heads/${branch} at ${workflowSha}; qualification was not dispatched.`,
+        );
+        console.log(
+          `After runner authorization, resume with --resume-request ${JSON.stringify(requestPath)}`,
+        );
+        return;
       }
       if (record) {
         retain({ ...record, phase: "attempted", refs: { workflow: "created" } });

@@ -341,6 +341,14 @@ Before ref creation, private `.artifacts/full-release-validation/<request-id>.js
 transport ref, complete typed/defaulted inputs, effective soak, and first observed
 run/attempt. The helper prints its path and records intent before its single POST.
 
+When a protected runner requires the exact transport ref to be allowlisted before
+qualification dispatch, pass `--prepare-transport-only -f reuse_evidence=false`
+on a fresh candidate request. The helper obtains P admission, creates the immutable
+Q ref, and verifies that no Q run exists. After an authorized operator configures
+the exact ref, run `--resume-request <path>` against the same retained artifact.
+Do not start a fresh request: it may select another transport ref. Neither the
+prepare action nor the allowlist is a qualification result.
+
 After interruption or lost response, reuse that artifact:
 
 ```bash

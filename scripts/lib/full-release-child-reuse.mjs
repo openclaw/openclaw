@@ -66,7 +66,7 @@ function canonical(value) {
   return JSON.stringify(canonicalizeJsonValue(value));
 }
 
-function normalizedInputs(inputs) {
+function normalizedInputs(inputs, role) {
   requireEvidence(
     isRecord(inputs) &&
       Object.values(inputs).every((value) =>
@@ -76,7 +76,16 @@ function normalizedInputs(inputs) {
   );
   return Object.fromEntries(
     Object.entries(inputs)
-      .filter(([key, value]) => key !== "dispatch_id" && value !== "")
+      .filter(
+        ([key, value]) =>
+          key !== "dispatch_id" &&
+          value !== "" &&
+          !(
+            ["releaseChecksIndependent", "releaseChecksCandidate"].includes(role) &&
+            key === "validation_purpose" &&
+            value === "publish"
+          ),
+      )
       .map(([key, value]) => [key, String(value)]),
   );
 }
@@ -96,7 +105,7 @@ function requestValue(request) {
       "stable client target_sha differs from the exact product source",
     );
   }
-  return { ...request, inputs: normalizedInputs(request.inputs), spec };
+  return { ...request, inputs: normalizedInputs(request.inputs, request.role), spec };
 }
 
 function githubFailureReason(error) {
@@ -337,7 +346,7 @@ function validateSelectionIdentity(selection, request) {
       selection.displayTitle === `${request.spec.displayName} ${origin(selection, request)}` &&
       selection.url ===
         `https://github.com/${request.repository}/actions/runs/${selection.runId}` &&
-      canonical(normalizedInputs(selection.inputs)) === canonical(request.inputs),
+      canonical(normalizedInputs(selection.inputs, request.role)) === canonical(request.inputs),
     "selection identity or dispatch inputs changed",
   );
 }
@@ -431,7 +440,7 @@ async function validateEvidence(selection, request, deps) {
       receipt.sourceParentAttempt === selection.sourceParentAttempt &&
       (receipt.workloadConclusion === "success" ||
         (request.policyTargetVersion && receipt.workloadConclusion === "failure")) &&
-      canonical(normalizedInputs(receipt.inputs)) === canonical(request.inputs),
+      canonical(normalizedInputs(receipt.inputs, request.role)) === canonical(request.inputs),
     "receipt target, origin, or exact dispatch inputs changed",
   );
   requireEvidence(

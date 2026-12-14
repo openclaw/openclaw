@@ -132,31 +132,37 @@ describe("Google AI Ultra stable release validation", () => {
     expect(reusable.jobs.probe?.["cache-mode"]).toBe("none");
   });
 
-  it("rejects a different reusable revision before contacting the candidate source", () => {
-    const script = reusable.jobs.admit?.steps?.find(
-      (step) => step.name === "Verify protected source lineage before runner admission",
-    )?.run;
-    expect(script).toBeDefined();
-    const q = "a".repeat(40);
-    const ref = "refs/heads/release-ci/aaaaaaaaaaaa-1";
-    const result = spawnSync("bash", ["-c", script ?? "false"], {
-      encoding: "utf8",
-      env: {
-        GITHUB_REPOSITORY: "openclaw/openclaw",
-        GITHUB_EVENT_NAME: "workflow_dispatch",
-        GITHUB_REF: ref,
-        GITHUB_SHA: q,
-        CALLER_WORKFLOW: "openclaw/openclaw/.github/workflows/openclaw-release-checks.yml@" + ref,
-        QUALIFICATION_SHA: q,
-        PROBE_JOB: JSON.stringify({ workflow_sha: "b".repeat(40) }),
-        TARGET_SHA: "c".repeat(40),
-      },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      "Expected the upstream Release Checks controller and exact source SHAs",
-    );
-  });
+  it.each([
+    ["refs/heads/release-ci/aaaaaaaaaaaa-1", "b".repeat(40)],
+    ["refs/heads/release-ci/bbbbbbbbbbbb-1", "a".repeat(40)],
+    ["refs/heads/main", "a".repeat(40)],
+  ])(
+    "rejects an inadmissible transport %s and reusable revision %s before fetching",
+    (ref, probeSha) => {
+      const script = reusable.jobs.admit?.steps?.find(
+        (step) => step.name === "Verify protected source lineage before runner admission",
+      )?.run;
+      expect(script).toBeDefined();
+      const q = "a".repeat(40);
+      const result = spawnSync("bash", ["-c", script ?? "false"], {
+        encoding: "utf8",
+        env: {
+          GITHUB_REPOSITORY: "openclaw/openclaw",
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_REF: ref,
+          GITHUB_SHA: q,
+          CALLER_WORKFLOW: "openclaw/openclaw/.github/workflows/openclaw-release-checks.yml@" + ref,
+          QUALIFICATION_SHA: q,
+          PROBE_JOB: JSON.stringify({ workflow_sha: probeSha }),
+          TARGET_SHA: "c".repeat(40),
+        },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        "Expected the upstream Release Checks controller and exact source SHAs",
+      );
+    },
+  );
 
   it.skipIf(process.platform !== "linux")(
     "emits only an admitted candidate commit for the credentialed checkout",

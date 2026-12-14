@@ -36,7 +36,8 @@ jobs:
           probe_workflow_sha="$(jq -er .workflow_sha <<< "$PROBE_JOB")"
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_EVENT_NAME" == workflow_dispatch &&
              "$CALLER_WORKFLOW" == "openclaw/openclaw/.github/workflows/openclaw-release-checks.yml@$GITHUB_REF" &&
-             ( "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" =~ ^refs/heads/release-ci/[0-9a-f]{12}-[0-9]+$ ) &&
+             "$GITHUB_REF" =~ ^refs/heads/release-ci/[0-9a-f]{12}-[0-9]+$ &&
+             "$GITHUB_REF" == "refs/heads/release-ci/${QUALIFICATION_SHA:0:12}-"* &&
              "$QUALIFICATION_SHA" == "$GITHUB_SHA" && "$probe_workflow_sha" == "$QUALIFICATION_SHA" &&
              "$QUALIFICATION_SHA" =~ ^[0-9a-f]{40}$ && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || {
             echo '::error::Expected the upstream Release Checks controller and exact source SHAs.' >&2
