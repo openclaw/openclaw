@@ -97,6 +97,7 @@ const cases = [
   "stale",
   "prefix-model",
   "opaque-keep",
+  "blank-parent",
   "fence",
   "anchor",
   "no-boundary",
@@ -237,8 +238,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             }
             if (kind !== "no-boundary") {
               let firstKeptEntryId = kind === "prefix-model" ? "boundary" : "user-78";
-              if (kind === "opaque-keep") {
+              if (kind === "opaque-keep" || kind === "blank-parent") {
                 message("kept", { role: "user", content: "Keep this question", timestamp: 90 });
+                firstKeptEntryId = "kept";
+              }
+              if (kind === "opaque-keep") {
                 add("metadata", { type: "session_info", name: 42 });
                 firstKeptEntryId = "metadata";
               }
@@ -258,6 +262,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            if (kind === "blank-parent") {
+              add("invalid", {
+                type: "message",
+                parentId: "",
+                message: { role: "user", content: "Invalid parent", timestamp: 101 },
+              });
+            }
           },
         },
       ]);
@@ -294,16 +305,25 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
-    if (kind === "placed" || kind === "prefix-model" || kind === "opaque-keep") {
+    if (["placed", "prefix-model", "opaque-keep", "blank-parent"].includes(kind)) {
       requests.push({ mode: "messages" });
+    }
+    if (kind === "opaque-keep" || kind === "blank-parent") {
+      requests.push({
+        mode: "seed",
+        seed: { maxBytes: 65536, tokenBudget: 8000, beforeAdmittedUser: false },
+      });
     }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
       JSON.stringify(
-        runWithSessionTranscriptReadFence(request.admission, () =>
-          request.mode === "messages"
+        runWithSessionTranscriptReadFence(request.admission, () => {
+          if (request.seed) {
+            return readSessionTranscriptContextSeed(scope, request.seed);
+          }
+          return request.mode === "messages"
             ? readMessages(scope)
-            : readSessionTranscriptModelContext(scope, request.through, request.limits),
-        ),
+            : readSessionTranscriptModelContext(scope, request.through, request.limits);
+        }),
       );
     const expected = requests.map(read);
     const actual = await readWorker({ scope, requests }, async (index) => {

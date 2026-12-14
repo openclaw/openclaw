@@ -27,6 +27,7 @@ import {
 } from "./session-model-context-pages.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 
@@ -160,6 +161,9 @@ export function readCompactedModelContextNavigation(
             return undefined;
           }
           if (entry.id === keepId && !isIndexedSessionEntry(entry)) {
+            return undefined;
+          }
+          if (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry)) {
             return undefined;
           }
           let placement: BackgroundResultPlacement | undefined;
