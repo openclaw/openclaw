@@ -160,27 +160,28 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const start = "2025-04-01T00:00:00Z";
   const end = "2025-05-01T00:00:00Z";
   const text = "The gallery pass is valid from " + start + " until it expires on " + end;
-  const { f, file } = await openImport(text);
-  const save = (bounds: { valid_from?: string; expires_at?: string }) =>
+  const annual = "The 2025 gallery pass expires on " + end + ".";
+  const { f, file } = await openImport(text + "\n\n" + annual);
+  const save = (bounds: { valid_from?: string; expires_at?: string }, claim = text) =>
     f.tool(progress, {
       operation: "save",
       file,
-      result: {
-        excerpt: text,
-        items: [{ kind: "fact", text, ...bounds }],
-      },
+      result: { excerpt: claim, items: [{ kind: "fact", text: claim, ...bounds }] },
     });
   const saved = await save({ valid_from: start, expires_at: end });
   expect(saved.saved).toBe(1);
-  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
   const [pass] = (await f.tool("knowledge_records", { kind: "claim", lifecycle: "all" })).records;
   expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
   expect(saved.unresolvedDate).toBeUndefined();
-  await expect(save({})).rejects.toThrow(/validity window/);
-  await expect(save({ valid_from: start })).rejects.toThrow(/validity window/);
-  await expect(save({ valid_from: start, expires_at: "2025-06-01T00:00:00Z" })).rejects.toThrow(
-    /validity window/,
-  );
+  await expect(save({}, annual)).rejects.toThrow(/validity window/);
+  const single = await save({ expires_at: end }, annual);
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
+  expect(single.saved).toBe(1);
+  expect(single.unresolvedDate).toBeUndefined();
+  const wrong = { valid_from: start, expires_at: "2025-06-01T00:00:00Z" };
+  for (const bounds of [{}, { valid_from: start }, wrong]) {
+    await expect(save(bounds)).rejects.toThrow(/validity window/);
+  }
 });
 
 it("keeps a proposed date on its own Memory sentence and preserves its precision", async () => {
@@ -286,14 +287,13 @@ it.each(["event", "commitment"])(
 
 it("keeps the date on the exact gallery entry only", async () => {
   const text = "Alice and Bob opened the gallery.";
-  const excerpt =
-    "text\n" +
-    text +
-    " Alice smiled.\n- 2025-04-01 — " +
-    text +
-    "\n- 2025-04-02 — " +
-    text +
-    "\nClosing";
+  const conflict = "The gallery opened on 2025-05-03.";
+  const excerpt = `text
+${text} Alice smiled.
+- 2025-04-01 — ${text}
+- 2025-04-02 — ${text}
+- 2025-04-01 — ${conflict}
+Closing`;
   const { f, file } = await openImport("Preface " + excerpt + " words");
   const save = (items: { kind: string; text: string; occurred_at?: string }[]) =>
     f.tool(progress, { operation: "save", file, result: { excerpt, items } });
@@ -310,6 +310,8 @@ it("keeps the date on the exact gallery entry only", async () => {
   );
   expect(dates).toHaveLength(3);
   expect(dates).toEqual(expect.arrayContaining([undefined, "2025-04-01", "2025-04-02"]));
+  const ambiguous = await save([{ ...item, text: conflict, occurred_at: "2025-04-01" }]);
+  expect(ambiguous.unresolvedDate).toBe(true);
 });
 
 const opening = "The gallery opened.";

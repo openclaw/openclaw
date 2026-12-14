@@ -621,7 +621,7 @@ export class StorageIngestion extends StorageLifecycle {
       )
     ) {
       throw new Error(
-        `${NOTHING_SAVED} If the two timestamps describe a validity window, quote the sentence and supply both UTC bounds. Otherwise leave the file pending.`,
+        `${NOTHING_SAVED} Quote the full sentence and supply the stated UTC start or expiry. For a validity window, include both. Leave the file pending if uncertain.`,
       );
     }
     if (authoredExcerpt === null) {

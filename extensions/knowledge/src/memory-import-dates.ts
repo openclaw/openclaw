@@ -42,26 +42,16 @@ export function matchingImportEntries(lines: readonly string[], text: string) {
 const calendarDate =
   /(?<![\p{L}\d/-]|\d\.)\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d/-]|\.\d)/gu;
 
-function groundedSentence(
-  text: string,
-  value: string,
-  sentences: readonly string[],
-  expiry?: string,
-) {
-  if (sentences.filter((sentence) => sentence === text).length !== 1) {
-    return false;
+function validityTimestamps(text: string) {
+  return (text.match(calendarDate) ?? []).filter((value) => value.includes("T"));
+}
+
+function matchesSingleDate(text: string, value: string, datedEntry: boolean) {
+  const [match, extra] = text.matchAll(calendarDate);
+  if (!match) {
+    return datedEntry;
   }
-  const [match, second, extra] = text.matchAll(calendarDate);
-  if (!match || extra) {
-    return false;
-  }
-  if (expiry !== undefined) {
-    return (
-      (match[0] === value && second?.[0] === expiry) ||
-      (match[0] === expiry && second?.[0] === value)
-    );
-  }
-  if (second) {
+  if (extra) {
     return false;
   }
   const [token] = match;
@@ -123,16 +113,26 @@ export function memoryImportDates(
       return item;
     }
     const text = item.text.replace(listMarker, "").replace(/\r?\n/gu, " ");
-    if (valid_from != null && expires_at != null) {
+    const unique = sentences.filter((sentence) => sentence === text).length === 1;
+    if (valid_from != null || expires_at != null) {
+      const bounds = [valid_from, expires_at].filter((bound) => bound != null);
+      const timestamps = validityTimestamps(text);
       if (
-        valid_from.endsWith("Z") &&
-        expires_at.endsWith("Z") &&
-        validSourceDate(valid_from) &&
-        validSourceDate(expires_at) &&
-        Date.parse(valid_from) < Date.parse(expires_at) &&
-        groundedSentence(text, valid_from, sentences, expires_at)
+        unique &&
+        timestamps.length === bounds.length &&
+        bounds.every(
+          (bound) => bound.endsWith("Z") && validSourceDate(bound) && timestamps.includes(bound),
+        ) &&
+        (valid_from == null ||
+          expires_at == null ||
+          Date.parse(valid_from) < Date.parse(expires_at))
       ) {
-        return { ...item, valid_from, expires_at };
+        if (valid_from) {
+          item.valid_from = valid_from;
+        }
+        if (expires_at) {
+          item.expires_at = expires_at;
+        }
       }
       return item;
     }
@@ -144,7 +144,6 @@ export function memoryImportDates(
     if (
       !value ||
       (key === "due_at" && item.kind !== "commitment") ||
-      ((key === "valid_from" || key === "expires_at") && !value.endsWith("Z")) ||
       !(validSourceDate(value) || (key === "occurred_at" && isOccurrencePeriod(value)))
     ) {
       return item;
@@ -155,7 +154,7 @@ export function memoryImportDates(
       Array.from(segmenter.segment(item.text)).length === 1 &&
       (entries.includes(value + " — " + item.text) ||
         entries.includes("- " + value + " — " + item.text));
-    if (structured || groundedSentence(text, value, sentences)) {
+    if ((structured || unique) && matchesSingleDate(text, value, structured)) {
       item[key] = value;
     }
     return item;
@@ -166,16 +165,15 @@ export function unverifiedValidityWindow(
   proposal: MemoryImportLearning["items"][number],
   saved: RememberItem,
 ) {
-  if (
-    saved.valid_from ||
-    saved.expires_at ||
-    (proposal.kind !== "fact" && proposal.valid_from == null && proposal.expires_at == null)
-  ) {
+  if (saved.valid_from || saved.expires_at) {
     return false;
   }
+  const hasStart = proposal.valid_from != null;
+  const hasExpiry = proposal.expires_at != null;
   return (
-    (proposal.valid_from != null && proposal.expires_at != null) ||
-    (proposal.text.match(calendarDate) ?? []).filter((value) => value.includes("T")).length >= 2
+    (hasStart && hasExpiry) ||
+    ((hasStart || hasExpiry || (proposal.kind === "fact" && !saved.occurred_at)) &&
+      validityTimestamps(proposal.text).length > 0)
   );
 }
 

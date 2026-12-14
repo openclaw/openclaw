@@ -103,11 +103,14 @@ checks.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
   Knowledge can keep one date from a quoted sentence or a dated event entry
-  like `- 2025-04-01 — The gallery opened.`. A filename dates the note only.
+  like `- 2025-04-01 — The gallery opened.`. If the entry date conflicts with
+  the sentence, the date stays unresolved. A filename dates the note only.
   For a validity window, Knowledge keeps the start and expiry together so
-  expired claims stay out of current results. An unverified window or a fact
-  with two timestamps and no stated bounds leaves the file pending. Other
-  unmatched dates are left off the saved claim.
+  expired claims stay out of current results. A year in a name does not
+  override an explicit start or expiry. If the quoted timestamps do not match
+  the proposed bounds, the file stays pending. This also applies to a fact
+  with a timestamp and no supplied date. Other unmatched dates are left off
+  the saved claim.
   Check dates in sentences about several events. A date can be assigned to
   the wrong event within a sentence.
   Importing a note leaves existing memories intact.
