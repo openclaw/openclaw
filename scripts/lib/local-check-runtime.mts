@@ -365,11 +365,13 @@ export function applyLocalOxlintPolicy(args: string[], env: Env, hostResources: 
     return index < 0 ? undefined : (options[index]!.split("=")[1] ?? options[index + 1]);
   };
   const threads = option("--threads");
-  const extensionShard = option("--tsconfig") === "extensions/tsconfig.json";
+  const tsconfig = option("--tsconfig");
+  const extensionShard = tsconfig === "extensions/tsconfig.json";
+  const ci = isCiLikeEnv(nextEnv);
+  const constrainedCiHost = ci && isConstrainedCiCheckHost(hostResources);
   const balancedCiShard =
-    isCiLikeEnv(nextEnv) &&
+    constrainedCiHost &&
     !isLocalCheckEnabled(nextEnv) &&
-    isConstrainedCiCheckHost(hostResources) &&
     nextEnv.OPENCLAW_OXLINT_BATCH_CONCURRENCY === "1" &&
     nextEnv.OPENCLAW_OXLINT_BOUNDED_SHARD_ARGS === JSON.stringify(args) &&
     hostResources.platform === "linux" &&
@@ -377,23 +379,27 @@ export function applyLocalOxlintPolicy(args: string[], env: Env, hostResources: 
     hostResources.memoryCapacityBytes != null &&
     resolveCheckMemoryCapacityBytes(hostResources) >= 15 * GIB &&
     (hostResources.memoryLimitBytes ?? 0) >= (extensionShard ? 10 : 14) * GIB &&
-    ["config/tsconfig/oxlint.core.json", "extensions/tsconfig.json"].includes(
-      option("--tsconfig") ?? "",
-    ) &&
+    (tsconfig === "config/tsconfig/oxlint.core.json" || extensionShard) &&
     ((!hasFlag(nextArgs, "--threads") && threads === undefined) ||
       threads === "1" ||
       threads === "2");
-  if (balancedCiShard) {
+  const roomyNpmCoreShard =
+    ci &&
+    !constrainedCiHost &&
+    !isLocalCheckEnabled(nextEnv) &&
+    nextEnv.OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE === "1" &&
+    nextEnv.OPENCLAW_OXLINT_BATCH_CONCURRENCY === "1" &&
+    tsconfig === "config/tsconfig/oxlint.core.json";
+  if (balancedCiShard || roomyNpmCoreShard) {
     if (!hasFlag(nextArgs, "--threads")) {
       insertBeforeSeparator(nextArgs, "--threads=2");
     }
     nextEnv.GOMAXPROCS ||= "4";
-    nextEnv.GOGC ||= "100";
+    if (balancedCiShard) {
+      nextEnv.GOGC ||= "100";
+    }
     nextEnv.GOMEMLIMIT ||= "8GiB";
-  } else if (
-    shouldThrottleLocalChecks(nextEnv, hostResources) ||
-    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(hostResources))
-  ) {
+  } else if (shouldThrottleLocalChecks(nextEnv, hostResources) || constrainedCiHost) {
     if (!hasFlag(nextArgs, "--threads")) {
       insertBeforeSeparator(nextArgs, "--threads=1");
     }
