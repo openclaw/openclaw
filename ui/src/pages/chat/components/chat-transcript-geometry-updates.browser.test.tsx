@@ -589,7 +589,10 @@ it("keeps a revealed message visible when row measurements arrive after the jump
       (row) => row.isConnected && row.dataset.preparedRow !== "true",
     );
     const targetIndex = Number(original.closest(".chat-virtual-row")?.getAttribute("data-index"));
-    const preceding = expectDefined(rows.find((row) => Number(row.dataset.index) < targetIndex));
+    const preceding = expectDefined(
+      rows.find((row) => Number(row.dataset.index) < targetIndex),
+      "preceding transcript row",
+    );
     const precedingHeight = preceding.getBoundingClientRect().height;
     preceding.style.setProperty("--geometry-row-height", `${precedingHeight + 80}px`);
     expect(preceding.getBoundingClientRect().height).toBeGreaterThan(precedingHeight);
