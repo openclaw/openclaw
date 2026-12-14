@@ -202,6 +202,7 @@ describe("mailbox reader callbacks", () => {
     "browser cancellation",
     "root operation",
     "arrival after root operation",
+    "one slot after root operation",
     "unknown",
   ];
   it.each(deliveries)(
@@ -209,13 +210,14 @@ describe("mailbox reader callbacks", () => {
     async (scenario) => {
       const { claw, sink, register, mail } = await mailboxFixture();
       const late = scenario === "arrival after root operation";
-      const last = late ? "3" : "2";
+      const oneSlot = scenario === "one slot after root operation";
+      const last = late || oneSlot ? "3" : "2";
       const invite = await register(late ? 20 : 10);
       const unknown = scenario === "unknown";
       const first = scenario === "first browser request";
       const cancel = scenario === "browser cancellation";
       const rejoin = scenario === "member rejoined" || first;
-      const control = scenario === "root operation" || late;
+      const control = scenario === "root operation" || late || oneSlot;
       const savedOverflow = scenario === "restart after overflow";
       const overflow =
         scenario === "overflow" ||
@@ -224,7 +226,11 @@ describe("mailbox reader callbacks", () => {
         savedOverflow ||
         control;
       const other = await mail(
-        unknown ? await ownerInvite(claw, { email: "other@example.test" }) : invite,
+        unknown
+          ? await ownerInvite(claw, { email: "other@example.test" })
+          : oneSlot
+            ? await register(60, "unrelated")
+            : invite,
         "other",
       );
       const restart = scenario === "restart near capacity";
@@ -236,6 +242,9 @@ describe("mailbox reader callbacks", () => {
       const ids = other.from.email && !full && !first ? [other.message_id] : [];
       let initial = other;
       const later: MailboxMessage[] = late ? [] : [intended];
+      const secondIds = oneSlot
+        ? Array.from({ length: 99 }, (_, i) => (100 + i).toString(16).padStart(32, "0"))
+        : [];
       const member = {
         op: "add" as const,
         account_id: "member",
@@ -307,7 +316,11 @@ describe("mailbox reader callbacks", () => {
         later.push(await mail(await register(10, "second"), "second"));
       }
       if (restart || scenario === "last receipt" || full) {
-        later.unshift(other);
+        if (oneSlot) {
+          later.push(other);
+        } else {
+          later.unshift(other);
+        }
         const count = full ? 100 : 99;
         ids.unshift(
           ...Array.from({ length: restart ? 98 : count }, (_, i) =>
@@ -315,10 +328,14 @@ describe("mailbox reader callbacks", () => {
           ),
         );
         const savedIds = savedOverflow ? [...ids, other.message_id] : ids.slice(0, count);
-        await sink.saveCursor(null, {
-          cursor: "1",
-          incorrectEmail: savedIds.map((id) => ({ id, expiresAt: other.expires_at })),
-        });
+        const receipt = (id: string) => ({ id, expiresAt: other.expires_at });
+        const previous = { cursor: "1", incorrectEmail: savedIds.map(receipt) };
+        await sink.saveCursor(
+          null,
+          oneSlot
+            ? { cursor: "2", incorrectEmail: secondIds.map(receipt), earlier: [previous] }
+            : previous,
+        );
       }
       let failed = Promise.withResolvers<void>();
       const saved = Promise.withResolvers<void>();
@@ -340,8 +357,8 @@ describe("mailbox reader callbacks", () => {
               if (!after) {
                 return { messages: [initial], cursor: "1" };
               }
-              if (after === "1") {
-                return { messages: later, cursor: "2" };
+              if (after === (oneSlot ? "2" : "1")) {
+                return { messages: later, cursor: oneSlot ? last : "2" };
               }
               if (late && after === "2") {
                 return { messages: [intended], cursor: last };
@@ -417,7 +434,7 @@ describe("mailbox reader callbacks", () => {
       expect(ackMail).toHaveBeenLastCalledWith(
         claw.clawId,
         last,
-        overflow ? [other.message_id] : ids,
+        overflow ? [...secondIds, other.message_id] : ids,
       );
       expect(owner.current()?.discovery.pending_mailbox_ack).toBeUndefined();
       expect(owner.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);

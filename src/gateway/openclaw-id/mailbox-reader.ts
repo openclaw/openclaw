@@ -27,6 +27,7 @@ export type MailboxSink = {
   ) => Promise<AuthorityAccepted | AuthorityRefusal>;
   redeemNode: (redemption: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
   memberBrowserRequest?: OpenClawIdAuthority["memberBrowserRequest"];
+  mayNeedEmailReceipt?: (message: MailboxMessage) => boolean;
   pendingAck?: MailboxAck;
   saveCursor: (cursor: string | null, pendingAck?: MailboxAck) => Promise<void>;
 };
@@ -38,6 +39,18 @@ export function createMailboxSink(owner: OpenClawIdAuthority, clawId: string): M
     get pendingAck() {
       const current = owner.current();
       return current?.claw_id === clawId ? current.discovery.pending_mailbox_ack : undefined;
+    },
+    mayNeedEmailReceipt(message) {
+      if (message.payload.kind !== "invite_redemption" || !message.from.email) {
+        return false;
+      }
+      const current = owner.current();
+      const id = message.payload.redemption?.body?.invite_id;
+      const audience =
+        current?.claw_id === clawId && isRandomId(id)
+          ? current.authority?.invites[id]?.cap.audience
+          : undefined;
+      return !audience || (audience.kind === "email" && audience.value !== message.from.email);
     },
     submit: (statement) => owner.submit(statement, "mailbox"),
     redeem: (redemption, sender) => owner.redeem(redemption, sender),
@@ -331,11 +344,14 @@ export function startMailboxReader(params: {
             : covered && receiptCount(current)
               ? { ...current, cursor: null }
               : undefined;
+          if (receipts.incorrectEmail.length > MAILBOX_PAGE_SIZE) {
+            throw new Error("Invalid mailbox acknowledgment size");
+          }
           retry = true;
           await params.client.ackMail(
             params.clawId,
             through,
-            receipts.incorrectEmail.slice(0, MAILBOX_PAGE_SIZE).map(({ id }) => id),
+            receipts.incorrectEmail.map(({ id }) => id),
           );
           retry = false;
           if (controller.signal.aborted) {
@@ -356,26 +372,36 @@ export function startMailboxReader(params: {
           params.onConnected?.();
         }
         let page = openPage(pendingAck);
-        let possibleReceipts = batch.messages.length;
-        if (receiptCount(page) + possibleReceipts > MAX_RECEIPTS) {
-          possibleReceipts = batch.messages.filter(receiptKind).length;
-        }
+        const reservations =
+          receiptCount(page) + batch.messages.length > MAX_RECEIPTS
+            ? new Set(
+                batch.messages.filter((message) => {
+                  const kind = receiptKind(message);
+                  return (
+                    kind &&
+                    !hasReceipt(page, kind, message) &&
+                    (kind === "processed" || (params.sink.mayNeedEmailReceipt?.(message) ?? true))
+                  );
+                }),
+              )
+            : undefined;
         for (const message of batch.messages) {
           if (controller.signal.aborted) {
             return;
           }
           const kind = receiptKind(message);
-          if (kind) {
-            possibleReceipts--;
-            if (hasReceipt(page, kind, message)) {
-              continue;
+          if (kind && hasReceipt(page, kind, message)) {
+            continue;
+          }
+          if (reservations) {
+            const slotsNeeded = kind ? Number(reservations.delete(message)) : reservations.size;
+            if (receiptCount(page) + slotsNeeded > MAX_RECEIPTS) {
+              continue pages;
             }
           }
-          const slotsNeeded = kind ? 1 : possibleReceipts;
           if (
-            receiptCount(page) + slotsNeeded > MAX_RECEIPTS ||
-            (needsSeparateAck(page) &&
-              !GATEWAY_MAILBOX_KINDS.some((supported) => supported === message.payload.kind))
+            needsSeparateAck(page) &&
+            !GATEWAY_MAILBOX_KINDS.some((supported) => supported === message.payload.kind)
           ) {
             continue pages;
           }
@@ -392,6 +418,9 @@ export function startMailboxReader(params: {
                   message.payload.kind === "invite_redemption" &&
                   result.code === "incorrect_email"
                 ) {
+                  if (receiptCount(page) >= MAX_RECEIPTS) {
+                    throw new Error("Mailbox refusal exceeds receipt capacity");
+                  }
                   const receipt = mailboxReceipt(message, batch.cursor, params.clawId);
                   page = withReceipt(page, "incorrectEmail", receipt);
                   pendingAck =
