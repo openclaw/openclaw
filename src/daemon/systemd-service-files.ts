@@ -117,6 +117,8 @@ async function isSameRegularFileDirectoryAlias(
   }
 }
 
+type SystemdCommand = GatewayServiceCommandConfig & { runningCommandUnverified?: true };
+
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
   localDefinition: GatewayServiceCommandSnapshot | null,
@@ -124,7 +126,7 @@ async function readSystemdManagerCommand(
   opts?: GatewayServiceReadOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
-): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
+): Promise<SystemdCommand | null | "not-loaded"> {
   const manager = "org.freedesktop.systemd1";
   const target = opts?.systemdReadTarget;
   const unitName = target?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
@@ -237,18 +239,18 @@ async function readSystemdManagerCommand(
       [
         "ExecStart",
         "WorkingDirectory",
-        ...(locationOnly ? [] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
+        ...(locationOnly ? ["MainPID"] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
         ...(systemScope && !locationOnly ? ["User"] : []),
       ],
       [
         "a(sasbttttuii)",
         "s",
-        ...(locationOnly ? [] : ["as", "a(sb)", "as"]),
+        ...(locationOnly ? ["u"] : ["as", "a(sb)", "as"]),
         ...(systemScope && !locationOnly ? ["s"] : []),
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
-    const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], [], details[0]] : details;
+    const [assignments, fileSpecs, unset, user] = locationOnly ? [[], [], []] : details;
     const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
     const programArguments = Array.isArray(execution) ? execution[1] : null;
     if (
@@ -330,10 +332,16 @@ async function readSystemdManagerCommand(
         ? expectedUnitPath
         : sourcePath;
     if (locationOnly) {
+      const [mainPid] = details;
+      const execStartPid = execution[7];
+      const running = activeState !== "inactive" && activeState !== "failed";
       return {
         programArguments,
         workingDirectory: workingDirectory.replace(/^!/, ""),
         sourcePath: effectiveSourcePath,
+        ...(running && (!execStartPid || execStartPid !== mainPid)
+          ? { runningCommandUnverified: true }
+          : {}),
       };
     }
     const effectiveDropInPaths =
@@ -450,8 +458,8 @@ export async function readSystemdServiceCommandLocation(
   | {
       kind: "command";
       command: Pick<
-        GatewayServiceCommandConfig,
-        "programArguments" | "workingDirectory" | "sourcePath"
+        SystemdCommand,
+        "programArguments" | "workingDirectory" | "sourcePath" | "runningCommandUnverified"
       >;
     }
 > {
@@ -504,7 +512,7 @@ async function readSystemdServiceCommand(
   options?: GatewayServiceReadOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
-): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
+): Promise<SystemdCommand | null | "not-loaded"> {
   try {
     const target =
       options?.systemdReadTarget ??

@@ -40,14 +40,31 @@ type SystemdExecution = { path: string; programArguments: readonly string[] };
 
 type GatewayCommand = "maintenance" | "unknown" | { marker: Marker | null };
 
+function unwrapGatewayCommand(argv: string[], cwd?: string) {
+  let args = argv;
+  let directory = cwd;
+  for (
+    let inner = resolveCarrierCommandArgv(args);
+    inner;
+    inner = resolveCarrierCommandArgv(args)
+  ) {
+    const options = args.slice(1, args.length - inner.length);
+    if (options.some((arg) => /^(?:--chdir(?:=|$)|-[^-]*[CD])/u.test(arg))) {
+      directory = undefined;
+    }
+    args = inner;
+  }
+  return { args, directory };
+}
+
 export function classifyGatewayCommand(
   programArguments: string[],
   workingDirectory?: string,
   environment?: unknown,
 ): GatewayCommand {
-  const args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
+  const { args, directory } = unwrapGatewayCommand(programArguments, workingDirectory);
   if (!POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
-    return classifyGatewayArgv(args, workingDirectory, environment);
+    return classifyGatewayArgv(args, directory, environment);
   }
   const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
     allowCombinedC: true,
@@ -58,7 +75,7 @@ export function classifyGatewayCommand(
   const compound = hasTopLevelShellControlOperator(command);
   const stages = compound ? splitTopLevelStages(command) : [command];
   let result: GatewayCommand = "unknown";
-  let cwd = workingDirectory;
+  let cwd = directory;
   for (const [index, stage] of stages.entries()) {
     const inner = splitShellArgs(stage);
     if (!inner) {
@@ -67,12 +84,12 @@ export function classifyGatewayCommand(
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
-    const argv = resolveCarrierCommandArgv(inner) ?? inner;
+    const { args: argv, directory: stageDirectory } = unwrapGatewayCommand(inner, cwd);
     if (argv[0] === "cd" || argv[0] === "pushd" || argv[0] === "popd" || argv[0] === "chdir") {
       cwd = undefined;
       continue;
     }
-    const job = classifyGatewayArgv(argv, cwd, environment);
+    const job = classifyGatewayArgv(argv, stageDirectory, environment);
     if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
       return job;
     }
@@ -84,11 +101,10 @@ export function classifyGatewayCommand(
 }
 
 function classifyGatewayArgv(
-  programArguments: string[],
+  args: string[],
   workingDirectory?: string,
   environment?: unknown,
 ): GatewayCommand {
-  const args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
     return "unknown";
@@ -127,11 +143,12 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
     if (pkg?.kind === "unknown" && pathMayExistSync(path.join(root, "package.json"))) {
       return null;
     }
+    const directoryName = paths.basename(root);
     const packageName =
       pkg?.kind === "package"
         ? pkg.name
-        : paths.basename(paths.dirname(root)) === "node_modules"
-          ? paths.basename(root)
+        : paths.basename(paths.dirname(root)) === "node_modules" || directoryName === "clawdbot"
+          ? directoryName
           : undefined;
     if (packageName === "openclaw" || packageName === "clawdbot") {
       return packageName;

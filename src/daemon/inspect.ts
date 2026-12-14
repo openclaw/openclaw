@@ -404,7 +404,10 @@ async function scanGatewayServices(
               classifyGatewayCommand(command.programArguments, command.workingDirectory || home);
             const marker = typeof effective === "object" ? effective.marker : null;
             svc.marker = marker ?? undefined;
-            svc.legacy = marker === "clawdbot" && command?.sourcePath === svc.sourcePath;
+            svc.legacy =
+              marker === "clawdbot" &&
+              command?.sourcePath === svc.sourcePath &&
+              !command.runningCommandUnverified;
             svc.managedGateway = marker === "openclaw";
           }
         }
