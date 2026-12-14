@@ -508,11 +508,11 @@ Use this only if an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`.
 **This briefly stops the Gateway.** Save the backup path. Only the service file is backed up.
 
 Run as the service owner using the systemd user manager’s [configuration directory](/cli/gateway/service#manage-the-gateway-service).
-Use one enabled user service with a configured port and no custom settings or drop-ins.
+Use this only for a single enabled user service with a configured port and no custom settings or drop-ins.
 Replace `work` with your profile. Skip `default`, `gateway`, `node`, `gateway-*` and `node-*`.
 
-Before stopping anything, run `systemctl --system show -p LoadState --value openclaw-gateway-work.service`.
-Continue only if it prints `not-found` and no user file or symlink uses that name.
+If a system service manages this profile, leave the user service in place and ask the system administrator which service to keep.
+The checks below stop before disabling the user service if either system name or a matching instance exists.
 
 ```bash
 (
@@ -524,10 +524,19 @@ Continue only if it prints `not-found` and no user file or symlink uses that nam
   esac
   unit="openclaw-$profile.service"
   current="openclaw-gateway-$profile.service"
+  peers=("$unit" "$current" "${unit%.service}@*.service" "${current%.service}@*.service")
+  installed=$(systemctl --system list-unit-files --no-legend "${peers[@]}")
+  loaded=$(systemctl --system list-units --all --no-legend --state=loaded,masked,error,bad-setting,merged "${peers[@]}")
+  test -z "$installed$loaded"
+  test "$(systemctl --user is-enabled "$unit")" = enabled
+  dropins=$(systemctl --user show -p DropInPaths --value "$unit")
+  test -z "$dropins"
   file=$(systemctl --user show --property=FragmentPath --value "$unit")
   test "$file" = "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
   test -f "$file"
   test ! -L "$file"
+  test ! -e "${file%/*}/$current"
+  test ! -L "${file%/*}/$current"
   grep -Fxq 'Environment=OPENCLAW_SERVICE_KIND=gateway' "$file"
   grep -Fxq "Environment=OPENCLAW_PROFILE=$profile" "$file"
   grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$unit" "$file"
