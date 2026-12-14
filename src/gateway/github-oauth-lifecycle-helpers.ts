@@ -110,7 +110,6 @@ export type ConfiguredOAuthIdentity = {
   identity: GitHubToolIdentityConfig & { kind: "oauth" };
 };
 
-/** Device authorization snapshots must never persist an App signing key. */
 export function captureGitHubOAuthAuthorizationIdentity(
   config: OpenClawConfig,
   location: { scope: GitHubIdentityScope; agentId: string },
@@ -178,7 +177,6 @@ export function configuredOAuthIdentities(config: OpenClawConfig): ConfiguredOAu
   });
 }
 
-/** No native process discovery is needed when every agent selects a managed identity. */
 export async function maintainNativeGitHubConfig(
   config: OpenClawConfig,
   nextMaintenanceAtMs: number,
@@ -259,7 +257,6 @@ export async function settleGitHubOAuthRefreshRecord(
   try {
     await writeGitHubOAuthRecord(next, expected);
   } catch (error) {
-    // A lost commit reply is reconciled by exact postimage, never another provider request.
     const observed = await inspectGitHubOAuthRecord(next.profileId);
     if (
       observed.state !== "valid" ||

@@ -133,7 +133,6 @@ export async function loadBackground({
     );
   });
   const storageSet = vi.fn(async (values: Record<string, unknown>) => {
-    // Tab pauses share chrome.storage.local with the pairing but are gated separately.
     const pausing = Object.hasOwn(values, TAB_PAUSES_KEY);
     const pending = pausing ? nextTabPauseStorageSet : nextStorageSet;
     if (pausing) {

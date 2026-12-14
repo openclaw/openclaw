@@ -56,7 +56,6 @@ function classifyClaudeCliHistoryEntry(params: {
   };
 }
 
-/** Classifies one native JSONL row through the same filters used by history import. */
 export function classifyClaudeCliHistoryLine(params: {
   line: string;
   cliSessionId: string;
@@ -71,7 +70,6 @@ export function classifyClaudeCliHistoryLine(params: {
   return classifyClaudeCliHistoryEntry({ ...params, entry });
 }
 
-/** Applies native history filters to an already-decoded catalog user message. */
 export function classifyClaudeCliHistoryMessage(params: {
   content: unknown;
   timestamp?: unknown;

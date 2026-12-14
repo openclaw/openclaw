@@ -66,7 +66,6 @@ describe("prepared worker dispatch", () => {
     const refresh = vi.mocked(harness.environments.refreshPreparedEnvironment);
     const original = refresh.getMockImplementation()!;
     refresh.mockImplementation(async (params) => {
-      // Replay a 53-second provider phase without timers or wall-clock waits.
       support.testState.nowMs += 53_000;
       return original(params);
     });

@@ -609,7 +609,6 @@ describe("spawnSubagentDirect seam flow", () => {
   it.each([false, true])("reconciles ambiguous dispatch (terminal=%s)", async (terminal) => {
     const accepted = { runId: "accepted-ambig-run", status: "in_flight" };
     const dispatch = vi.fn().mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));
-    // A forward wall-clock step between iterations must not exhaust the reconcile budget.
     vi.useFakeTimers({ toFake: ["Date"] });
     if (!terminal) {
       dispatch.mockImplementationOnce(() => {
@@ -749,7 +748,6 @@ describe("spawnSubagentDirect seam flow", () => {
   );
 
   it("rejects a split-key sandboxed requester spawning an unsandboxed native child via the explicit sandboxed flag", async () => {
-    // The durable lineage key is unsandboxed; the active caller classification must win.
     await expectRefusedSpawn({}, "cannot spawn unsandboxed", { sandboxed: true }, "forbidden");
   });
 

@@ -8,9 +8,6 @@ import { findGatewayPidsOnPortSync as findUnixGatewayPidsOnPortSync } from "./re
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { readWindowsListeningPidsOnPortSync } from "./windows-port-pids.js";
 
-// Verify argv or current recorded ownership before signaling or reporting
-// listener PIDs so stale port owners cannot be mistaken for OpenClaw.
-
 type GatewayProcessContext = { env?: NodeJS.ProcessEnv; port?: number };
 
 function inspectGatewayProcessArgv(pid: number, context: GatewayProcessContext) {
@@ -38,7 +35,6 @@ function inspectGatewayProcess(pid: number, context: GatewayProcessContext) {
   }
 }
 
-/** Async service inspection keeps the same PID/port classification without synchronous snapshots. */
 export async function findVerifiedGatewayListenerPidsOnPort(
   port: number,
   context: { env?: NodeJS.ProcessEnv } = {},
@@ -60,13 +56,11 @@ export async function findVerifiedGatewayListenerPidsOnPort(
       }
     } catch {
       signal?.throwIfAborted();
-      // Unavailable ownership inspection cannot identify a listener.
     }
   }
   return verified;
 }
 
-/** Reinspect argv or current recorded ownership immediately before signaling. */
 export function signalVerifiedGatewayPidSync(
   pid: number,
   signal: "SIGTERM" | "SIGUSR1",
@@ -78,8 +72,6 @@ export function signalVerifiedGatewayPidSync(
   try {
     process.kill(pid, signal);
   } catch (err) {
-    // The verified process can exit between argv inspection and signaling;
-    // ESRCH already satisfies the requested stop or restart handoff.
     if ((err as NodeJS.ErrnoException).code !== "ESRCH") {
       throw err;
     }

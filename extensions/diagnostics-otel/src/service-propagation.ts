@@ -55,8 +55,6 @@ export function registerOwnedSdkRuntime(warn: (message: string) => void): (() =>
   if (!ownsContext && !ownsPropagation) {
     return null;
   }
-  // Preloaded globals stay external. Replacing these globals while the service
-  // is running is best effort; stop this service before installing another SDK.
   return () => {
     if (ownsPropagation) {
       propagation.disable();

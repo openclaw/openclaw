@@ -98,7 +98,6 @@ function assertRequestedSource(
       repoFingerprint: input.row.repository_fingerprint,
       branch: row.branch,
     });
-    // Record the verified account before execution rejects a changed login.
     assertGitHubPublicationConnectionAdmissionSource(source, input.row);
     return;
   }
@@ -148,8 +147,6 @@ export const publicationRequestOperations = {
               if (claim.sessionId !== input.input.sessionId) {
                 throw new Error("GitHub publication requested turn session changed.");
               }
-              // Plain-local claims belong to the host placement owner and are checked
-              // by the source admission grant; remote claims remain transaction-owned.
               if (claim.owner.kind !== "local" || claim.owner.environmentId !== undefined) {
                 assertSharedGitHubPublicationClaimInDatabase(database.db, {
                   claim,

@@ -7,7 +7,6 @@ type GatewayReadinessLog = {
   getReadiness: PreparedReadinessChecker;
   isClosing?: () => boolean;
   startupTrace?: GatewayStartupTrace;
-  /** Agent databases still inspecting after an unclean stop; readiness is checked again once they settle. */
   waitForAgentPreparation?: (agentId: string) => Promise<void> | undefined;
 };
 

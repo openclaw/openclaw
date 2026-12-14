@@ -5,7 +5,6 @@ import { beginProfileTransition } from "./server-context.lifecycle.js";
 
 const PROFILE_SHUTDOWN_GRACE_MS = 5_000;
 
-/** Invalidate every profile before awaiting any cleanup, then drain in parallel. */
 export async function stopKnownBrowserProfiles(params: {
   current: BrowserServerState;
   closeSharedAdapters: boolean;
@@ -21,8 +20,6 @@ export async function stopKnownBrowserProfiles(params: {
     if (await raceWithTimeout(drain, PROFILE_SHUTDOWN_GRACE_MS, () => null, { ref: false })) {
       return;
     }
-    // A renderer may never answer the operation holding the lease. Close only
-    // our exact child to unblock it; never terminate an attached browser.
     if (runtime.running) {
       await stopOpenClawChrome(runtime.running);
       if (await raceWithTimeout(drain, PROFILE_SHUTDOWN_GRACE_MS, () => null, { ref: false })) {

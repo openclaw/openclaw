@@ -4,7 +4,6 @@ import { withRepositoryChatDispatch } from "../repository-dispatch.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 
-/** External input carries only its current caller's capabilities into execution. */
 export function runChatSendExternalDispatch<T>(
   params: StartChatDispatchParams,
   dispatch: () => Promise<T>,

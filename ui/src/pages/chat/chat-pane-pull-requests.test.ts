@@ -152,7 +152,6 @@ function createPublicationPane(
   state.assistantAgentId = agentId;
   state.sessionsResultAgentId = agentId;
   state.sessionsResult = {
-    // Scoped lists may carry the owner only at the result/route level.
     ...sessionsResult([
       {
         key: sessionKey,
@@ -325,7 +324,6 @@ it("retires hidden publication feedback while retaining the admitted write and i
   expect(publications()).toHaveLength(1);
 
   pane.presented = false;
-  // Hiding must retire the receipt before any render of the parked frame or RPC settlement.
   await Promise.resolve();
   expect(retired).toBe(true);
   expect(completed).toBe(false);
@@ -580,7 +578,6 @@ it.each(["incarnation", "sharing", "archive-projection"] as const)(
     }
     state.sessionsResult = { ...state.sessionsResult!, sessions: [row] };
     context.sessions.reconcile(row);
-    // Invoke the captured action before rendering its replacement.
     void idle.onPublish?.();
     expect(publications()).toHaveLength(0);
     pane.render();
@@ -687,7 +684,6 @@ it.each([
     if (index === 0 && mode === "loseWatchBeforeSync") {
       pane.presented = false;
     }
-    // Preserve separate WebSocket deliveries within the debounce window.
     await nextFrame();
     if (mode === "spaced") {
       await vi.advanceTimersByTimeAsync(5_000);

@@ -15,7 +15,6 @@ it.for([
     try {
       await once(server, "listening");
     } catch (error) {
-      // Containers without IPv6 loopback cannot bind ::1; report the case as skipped.
       if (hasErrnoCode(error, "EAFNOSUPPORT") || hasErrnoCode(error, "EADDRNOTAVAIL")) {
         skip(`IPv${family} loopback is unavailable on this host`);
       }

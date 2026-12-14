@@ -56,9 +56,6 @@ import type {
   TrajectoryToolDefinition,
 } from "./types.js";
 
-// Trajectory bundle exporter: joins persisted session JSONL with runtime
-// trace JSONL, redacts local/support-sensitive data, and writes a portable
-// support bundle for debugging agent behavior.
 type BuildTrajectoryBundleParams = {
   outputDir: string;
   sessionFile?: string;
@@ -153,8 +150,6 @@ async function readSessionEntries(params: {
       storePath: completeTarget.storePath,
       projection: "list",
     });
-    // Export remains available after the session index row is pruned. A row
-    // that still exists must agree with the artifact's complete target.
     if (
       completeTarget.sessionId !== params.sessionId ||
       (params.sessionKey !== undefined && completeTarget.sessionKey !== params.sessionKey) ||
@@ -416,8 +411,6 @@ function redactWorkspacePathString(value: string, redaction: TrajectoryExportRed
 
 function maybeRedactPathString(value: string, redaction: TrajectoryExportRedaction): string {
   const workspaceRedacted = redactWorkspacePathString(value, redaction);
-  // Redact only strings that look path-like after workspace substitution. This
-  // keeps ordinary model text readable while still removing local host details.
   if (
     workspaceRedacted !== value ||
     path.isAbsolute(workspaceRedacted) ||
@@ -425,7 +418,6 @@ function maybeRedactPathString(value: string, redaction: TrajectoryExportRedacti
     (redaction.env.HOME ? workspaceRedacted.includes(redaction.env.HOME) : false) ||
     (redaction.env.USERPROFILE ? workspaceRedacted.includes(redaction.env.USERPROFILE) : false)
   ) {
-    // Trajectory inputs are already bounded; path masking must not shorten retained text.
     return redactSupportString(workspaceRedacted, redaction, {
       maxLength: Number.MAX_SAFE_INTEGER,
     });
@@ -479,8 +471,6 @@ function redactTrajectoryExportObjectKeys(
   const next: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
     const redactedKey = redactToolPayloadText(maybeRedactPathString(key, redaction));
-    // Object keys can contain file paths or tool payload snippets too. Preserve
-    // all entries even when redaction collapses two original keys together.
     next[uniqueRedactedObjectKey(redactedKey, usedKeys)] = redactTrajectoryExportObjectKeys(
       entry,
       redaction,
@@ -555,8 +545,6 @@ export function resolveDefaultTrajectoryExportDir(params: {
   );
 }
 
-// Public export API used by CLI/tests. The bundle is intentionally sanitized
-// before writing so sharing it should not expose credentials or local paths.
 export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams) {
   const env = process.env;
   const redaction: TrajectoryExportRedaction = {
@@ -597,7 +585,6 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
   const transcriptEvents = ((): TrajectoryEvent[] => {
     const events: TrajectoryEvent[] = [];
     let seq = 0;
-    // Nested Code Mode calls belong to the assistant entry that issued their outer call.
     const assistantEntryByCallId = new Map<string, string>();
     for (const entry of branchEntries) {
       const push = (type: string, data?: Record<string, unknown>) => {
@@ -773,8 +760,6 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
           if (!Array.isArray(skillsRecord.entries) || skillsRecord.entries.length === 0) {
             return runtimeMetadata.skills;
           }
-          // Skill invocation is inferred from tool-call file paths in captured prompts;
-          // this keeps the export self-contained without re-reading skill state later.
           const normalizedInvokedPaths = new Set(
             rawEvents.flatMap((event) =>
               event.type === "tool.call"
@@ -848,7 +833,6 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
               event.runId === cohortRunId,
           ) + 1
         : cohortStart;
-      // The newest start, or latest authoritative terminal in a partial tail, owns the cohort.
       const cohort = runtimeEvents
         .slice(Math.max(0, partialStart), cohortEnd)
         .filter((event) => cohortRunId === undefined || event.runId === cohortRunId);

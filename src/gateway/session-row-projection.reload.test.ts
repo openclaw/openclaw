@@ -103,7 +103,6 @@ it.for([
         }
         published = catalog(current);
         resume.resolve();
-        // The read has to encounter the retired callback before renewal finishes.
         await waitForRead(
           attempted.promise,
           pending,
@@ -127,7 +126,6 @@ it.for([
         await requestSessionRow(handler, context, method, { key }, respond, null);
         expect(respond).toHaveBeenCalledOnce();
         if (retired) {
-          // Presentation never waits for the reload: the unavailable provider shows base levels.
           expect(respond.mock.calls[0]?.[0]).toBe(true);
           expect(respond.mock.calls[0]?.[1]).toMatchObject({
             session: { sessionId: "reload", thinkingDefault: "off" },

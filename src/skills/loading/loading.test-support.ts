@@ -20,7 +20,6 @@ export function writeSkillFixture(
   return writeSkill({ dir, name, description, ...options });
 }
 
-/** One suite-owned root, with optional home isolation and deterministic case directories. */
 export function useLoadingFixture(prefix: string, isolateHome: boolean | "state" = false) {
   let root = "";
   let index = 0;

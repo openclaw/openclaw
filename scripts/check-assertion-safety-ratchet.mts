@@ -100,8 +100,6 @@ export function isGovernedAssertionSourcePath(filePath: string) {
 }
 
 function collectSafetyCommentLines(sourceFile: ts.SourceFile, source: string) {
-  // Line text, not token scanning: a raw scanner desyncs on the `}` that ends a
-  // template substitution and then misses every later comment in the file.
   const sameLine = new Set<number>();
   const standalone = new Set<number>();
   sourceFile.getLineStarts().forEach((lineStart, line) => {
@@ -169,7 +167,6 @@ function scanAssertionNodes(
         node.type.typeName.text === "const" &&
         !node.type.typeArguments;
       let exemption: AssertionExemption = isConstAssertion ? "const" : null;
-      // Casting exactly to unknown strengthens evidence; oxlint rejects chained assertions.
       if (!isConstAssertion && node.type.kind === ts.SyntaxKind.UnknownKeyword) {
         exemption = "unknown";
       } else if (!isConstAssertion) {
@@ -231,7 +228,6 @@ export function collectCurrentAssertionSafetyCounts(
     while (batch.length < batchSize && offset + batch.length < sources.length) {
       const [filePath, text] = sources[offset + batch.length]!;
       const fileName = path.resolve(root, filePath).split(path.sep).join("/");
-      // An unmerged index repeats paths; preserve each visit without duplicating a parser root.
       if (names.has(fileName)) {
         break;
       }
@@ -254,7 +250,6 @@ function sha256(source: string | Buffer) {
   return createHash("sha256").update(source).digest("hex");
 }
 
-/** Report one immutable source tree with the policy and parser executing this scan. */
 export function collectAssertionSafetyReport(root: string, ref: string) {
   const report: AssertionSafetyReport = {
     version: 1,
@@ -434,8 +429,6 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
       fingerprints.set(site.fingerprint, (fingerprints.get(site.fingerprint) ?? 0) + 1);
     }
   }
-  // Identical syntax is not a semantic match or evidence that debt was repaired.
-  // Keep duplicate hashes visible instead of arbitrarily pairing moved sites.
   report.ambiguousFingerprints = [...fingerprints]
     .filter(([, count]) => count > 1)
     .toSorted(([left], [right]) => compareStrings(left, right))

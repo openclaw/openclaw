@@ -87,6 +87,7 @@ export type SessionEntrySelection = Omit<SessionListFilteredEntries, "ownerEntri
 };
 
 export type SessionListFilterParams = {
+  pageOnly?: boolean;
   cfg: OpenClawConfig;
   entries: (archived: SessionsListParams["archived"]) => Iterable<SessionEntryPair>;
   entriesSorted?: boolean;
@@ -110,7 +111,6 @@ export type SessionListFilterParams = {
     target: NonNullable<ReturnType<SessionListTargetLookup>>,
   ) => boolean;
   restrictProfileReferences?: boolean;
-  /** Includes the caller in person-link resolution even without visible session associations. */
   viewerProfileId?: string;
   involvingActorId?: string;
   ownerFirstActorId?: string;
@@ -128,12 +128,10 @@ function matchesSessionListSearch(fields: Array<string | undefined>, search: str
   );
 }
 
-// Search follows the committed entry and physical key; weak keys release retired revisions.
 const staticSearchFields = new WeakMap<
   SessionEntry,
   { key: string; literal: string; titles: string; titleLiteralEnd: number; titleWordsEnd: number }
 >();
-// Case folding removes ASCII uppercase letters. Title normalization removes newlines.
 const LITERAL_SEPARATOR = "A";
 const TITLE_SEPARATOR = "\n";
 const RUN_STATE_SEARCH_TERMS = [
@@ -200,7 +198,6 @@ export function filterSessionEntries(
     : undefined;
   const involvingActorId = normalizeOptionalString(params.involvingActorId);
 
-  // Person references resolve before candidate filters; ordinary reads need no roster copy.
   const visibleEntries: SessionEntryPair[] = [];
   if (opts.involvingProfileId) {
     for (const pair of params.entries("all")) {
@@ -252,7 +249,6 @@ export function filterSessionEntries(
   const boardFace = opts.boardFace;
   const agentFilter =
     !params.agentScoped && typeof opts.agentId === "string" && normalizeAgentId(opts.agentId);
-  // Excluded rows must not participate in search or ownership resolution.
   const titleSearch = search && normalizeSessionSearchTitleFromLiteral(search);
   const titlesOnly = opts.searchTitlesOnly === true;
   const searchRunState =
@@ -291,7 +287,6 @@ export function filterSessionEntries(
             titleLabel,
             normalizeSessionSearchLiteral(entry.subject),
             normalizeSessionSearchLiteral(resolveSessionListSearchDisplayName(storeKey, entry)),
-            // A nonblank label is already the Gateway display name.
             titleLabel
               ? ""
               : normalizeSessionSearchLiteral(resolveGatewaySessionDisplayName(storeKey, entry)),
@@ -309,7 +304,6 @@ export function filterSessionEntries(
           };
           staticSearchFields.set(entry, fields);
         }
-        // Extend the title prefix only when a query also searches other metadata.
         if (!titlesOnly && fields.literal.length === fields.titleLiteralEnd) {
           const category = normalizeSessionSearchLiteral(entry.category);
           const rawFields = [storeKey, entry.sessionId, resolveGatewaySessionKind(storeKey, entry)];
@@ -317,7 +311,6 @@ export function filterSessionEntries(
             provider: entry.modelProvider,
             model: entry.model,
           });
-          // Goal search uses entry usage, not elapsed time or display-only timestamps.
           const goal = entry.goal && resolveGatewaySessionGoal(entry, now);
           if (goal) {
             rawFields.push(
@@ -385,10 +378,8 @@ export function filterSessionEntries(
         if (!searchModels) {
           return false;
         }
-        // Derived model aliases are not agent-key matches.
         if (!searchAgentKey && (!entry.modelProvider?.trim() || !entry.model?.trim())) {
           const subagentRun = getRowContext().subagentRuns.getSessionDisplayFacts(storeKey);
-          // These are exactly the persisted inputs consumed by the identity resolver.
           const modelKey = JSON.stringify([
             "resolved",
             agentId,
@@ -446,8 +437,6 @@ export function filterSessionEntries(
       ? params.involvementKeys(profileRelation.profileId, false)
       : undefined;
 
-  // Activity pages run newest first. Partition scans can visit newer rows later.
-  // A snoozed personal pin can set the next refresh even after its session ages out.
   const canStopAtExpiredActivity =
     window !== undefined &&
     params.entriesSorted === true &&
@@ -526,7 +515,6 @@ export function filterSessionEntries(
     }
     if (opts.subagentView) {
       const work = params.subagentViewFor?.(key);
-      // A deadline also moves a readable row into the complementary window.
       activityExpiresAt = Math.min(activityExpiresAt, work?.expiresAt ?? Infinity);
       if (work?.view !== opts.subagentView) {
         continue;
@@ -560,7 +548,6 @@ export function filterSessionEntries(
         }
         continue;
       }
-      // Facets include candidates absent from the selected person or returned page.
       activityExpiresAt = Math.min(activityExpiresAt, expiresAt);
     }
     if (profileRelation?.relationship === "created") {
@@ -575,7 +562,10 @@ export function filterSessionEntries(
     if (profileRelation?.relationship === "involving" && !relationKeys?.has(key)) {
       continue;
     }
-    const effectiveOwner = projectOwner(entry, identities, cfg, configuredAgentIds)?.actor;
+    const effectiveOwner =
+      !params.pageOnly || ownerId || profileRelation?.relationship === "owned"
+        ? projectOwner(entry, identities, cfg, configuredAgentIds)?.actor
+        : undefined;
     if (
       profileRelation?.relationship === "owned" &&
       (effectiveOwner?.identity?.type !== "profile" ||
@@ -583,8 +573,7 @@ export function filterSessionEntries(
     ) {
       continue;
     }
-    // Facets and selectors describe readable sessions, not private profile activity.
-    if (effectiveOwner) {
+    if (!params.pageOnly && effectiveOwner) {
       addSessionOwnerFacetIdentity(ownerFacet, effectiveOwner);
     }
     if (creatorId && resolveSessionCreatorActor(entry.createdActor)?.id !== creatorId) {
@@ -593,7 +582,6 @@ export function filterSessionEntries(
     if (ownerId && effectiveOwner?.id !== ownerId) {
       continue;
     }
-    // Preserve the existing viewer-independent owner facet; explicit relations still narrow it.
     if (personalKeys && !personalKeys.has(key)) {
       continue;
     }
@@ -611,7 +599,6 @@ export function filterSessionEntries(
           existing.avatarUrl = person.avatarUrl;
           existing.sessionCount += 1;
         } else {
-          // Counts belong to this request, never the cached association.
           people.set(person.identity.id, { ...person, sessionCount: 1 });
         }
       }
@@ -664,7 +651,6 @@ export function filterSessionEntries(
     ) {
       ownerEntries.push(pair);
     }
-    // Facets and totals cover the full roster; retain only the requested ordered page.
     if (
       !window ||
       (totalCount >= window.offset && (window.limit === undefined || entries.length < window.limit))
@@ -672,6 +658,13 @@ export function filterSessionEntries(
       entries.push(pair);
     }
     totalCount++;
+    if (
+      params.pageOnly &&
+      window?.limit !== undefined &&
+      totalCount > window.offset + window.limit
+    ) {
+      break;
+    }
   }
 
   const { people: visiblePeople, overflow } = projectSessionPeopleFacet(people, selectedProfileId);
@@ -691,7 +684,6 @@ export function filterSessionEntries(
           ),
         }
       : {}),
-    // Empty time/search windows do not invalidate a resolved person link.
     involvingProfileId: selectedProfileId,
     ...(Number.isFinite(activityExpiresAt) ? { activityExpiresAt } : {}),
     ...(activityPulse ? { activityPulse } : {}),

@@ -108,10 +108,7 @@ function FrameBody(props: FrameBodyProps & { completedFragment: boolean }): JSX.
   );
 }
 
-/** Completion can reorder the reply after a live widget has moved into it. */
 function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
-  // Canvas widgets move between these foreign-DOM ranges without disconnecting.
-  // Mount new ranges under the frame's owner, not the transient reconciliation effect.
   const owner = getOwner();
   const parent = document.createElement("div");
   parent.className = "chat-agent-run-body";
@@ -120,7 +117,6 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
   parent.append(anchor);
   const ranges = new Map<string, PartRange>();
   const retire = (range: PartRange) => {
-    // Native descendants must park their widgets while the range is still connected.
     range.dispose();
     const after = range.end.nextSibling;
     for (let node: Node | null = range.start; node && node !== after;) {
@@ -149,7 +145,6 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     render: typeof props.children;
   }) => {
     const keys = new Set(parts.map((part) => `${part.kind}:${part.key}`));
-    // Park outgoing canvas views before a new range looks them up.
     for (const [key, range] of ranges) {
       if (!keys.has(key)) {
         retire(range);
@@ -180,7 +175,6 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
       parent.insertBefore(end, anchor);
       const range = runWithOwner(owner, () =>
         createRoot((dispose): PartRange => {
-          // The headline's connection scope must change with its activity.
           const [readInput, write] = createSignal<PartInput>(input, { ownedWrite: true });
           insert(parent, render(readInput), end);
           return { dependencies, start, end, write, dispose };
@@ -212,8 +206,6 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     resumes: props.resumes,
     render: props.children,
   });
-  // Sample once without subscribing the frame owner; the effect owns later range updates.
-  // Detached rows include their body immediately, while widgets still adopt after settlement.
   update(untrack(input));
   createEffect(input, update);
   return parent;
@@ -244,7 +236,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     replyShared: firstAssistant?.replyShared,
     replyTurnSource: firstAssistant?.replyTurnSource,
     replyCurrentSource: firstAssistant?.replyCurrentSource,
-    // Only the outer chrome needs whole-run metadata; middle rows stay bounded.
     messages:
       fragment && !fragment.first && !fragment.last
         ? (groups[0]?.messages ?? [])
@@ -269,7 +260,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
           opts.renderGroupOptions(shell).resolveReplyPreview,
           groups.flatMap((group) => group.messages),
         );
-  // A preceding segment becoming history must not reparent the live answer.
   const bodyParts = frame.parts.flatMap<BodyPart>((part) =>
     part.kind === "stream-run" ? part.parts : [part],
   );
@@ -291,7 +281,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
   const sourcePreviews = actionOwner
     ? extractChatSourcePreviews({
-        // Cited results can sit in an earlier rollup that no visible reply owns.
         groups: replyGroups,
         answer: actionOwner.message,
         runId: frame.runId,
@@ -299,9 +288,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         sessionPublicOrigin: opts.sessionPublicOrigin,
       })
     : [];
-  // Work that resumed after a hidden wake marks where it picked up again. Rows
-  // split from one resumed message share its time, so only the first draws it.
-  // A virtualized fragment scans its whole run: work may stop in an earlier one.
   const resumes = new Map<string, PartResume>();
   let stopped: unknown;
   const runParts = fragment
@@ -316,7 +302,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     const wokenBy = readProjectedContinuation(first);
     const resumedAt = rawMessageTimestamp(first);
     const yieldedAt = rawMessageTimestamp(stopped);
-    // A spoken acknowledgment already marks where its handoff resumed.
     if (
       firstItem &&
       wokenBy &&
@@ -325,7 +310,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
       yieldedAt < resumedAt &&
       !readHandoffDisplay(stopped)
     ) {
-      // A projected settle receipt already narrates this wake and carries its outcome.
       const elapsed = resumedAt - yieldedAt;
       const receipt =
         wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
@@ -359,7 +343,6 @@ export function AgentRunFrame(props: FrameProps) {
 function RunFrame(props: FrameProps) {
   const state = createMemo(() => prepareFrame(props.frame, props.options));
   const shellOptions = createMemo(() => props.options.renderGroupOptions(state().shell));
-  // Only the completed frame's action owner moves its summary into the outer footer.
   const footerReactionMessageKey = createMemo(() =>
     shellOptions().bubbleMode ? undefined : state().actionOwner?.key,
   );
@@ -370,8 +353,6 @@ function RunFrame(props: FrameProps) {
       parts={state().bodyParts}
       options={props.options}
       resumes={state().resumes}
-      // Completed nonfinal fragments cannot contain widgets. Keep the final
-      // reply's owner unchanged as it transitions from active to completed.
       completedFragment={completedFragment()}
     >
       {(input) => {
@@ -387,7 +368,6 @@ function RunFrame(props: FrameProps) {
           if (!wake || wake.receipt) {
             return undefined;
           }
-          // The tool log already shows work resumed. With tools hidden, keep the wake's cue.
           const kind = part().kind;
           const hasVisibleActivity =
             (kind === "activity-run" || kind === "work-group") &&

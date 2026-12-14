@@ -1,6 +1,4 @@
 import childProcess from "node:child_process";
-// Native fs-safe copies bypass fs.copyFile. Count staging allocation and publication
-// instead, before cleanup can erase the evidence. NODE_OPTIONS carries this into children.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -35,8 +33,6 @@ if (output) {
     }
     return result;
   };
-  // Service relays strip NODE_OPTIONS hooks. The synthetic observer must follow
-  // their native children too, or an unobserved snapshot could look like zero work.
   for (const method of ["spawn", "spawnSync"]) {
     const spawn = childProcess[method];
     childProcess[method] = function (command, args, options) {

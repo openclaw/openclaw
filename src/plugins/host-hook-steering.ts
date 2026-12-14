@@ -65,7 +65,6 @@ export async function steerPluginActiveRun(params: {
   const message = buildPersistedUserTurnMessage({
     text: params.input.text,
     idempotencyKey: params.input.idempotencyKey,
-    // This is internal guidance, not a user instruction or another session's message.
     provenance: { kind: "internal_system", sourceTool: `plugin:${params.pluginId}` },
     display: false,
     senderIsOwner: false,
@@ -106,8 +105,6 @@ export async function steerPluginActiveRun(params: {
       userTurnTranscriptRecorder: recorder,
     },
   }).catch((error: unknown) => {
-    // A plugin unloaded during dispatch keeps the public rejected result.
-    // Other owner failures still throw; accepted work is already indeterminate.
     if (sourceRefusal !== undefined && error === sourceRefusal) {
       return { status: "rejected" as const, reason: "runtime_rejected" as const };
     }

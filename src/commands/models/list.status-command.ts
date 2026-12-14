@@ -122,7 +122,6 @@ type StatusProviderUseRef = {
   provider: string;
   model: string;
   allowCodexRuntimeFallback: boolean;
-  /** Text uses get per-model route analysis; image auth stays provider-wide. */
   routeScope: "text" | "image";
 };
 
@@ -190,8 +189,6 @@ function syntheticAuthCredential(
     };
   }
   if (auth.mode === "token" || auth.mode === "oauth") {
-    // Plugin synthetic OAuth is already materialized as a bearer token. Keep
-    // it token-shaped so non-expiring credentials do not require refresh data.
     return {
       type: "token",
       provider,
@@ -238,8 +235,6 @@ async function runModelsStatusCommand(
   for (const warning of getModelCatalogWarnings(gatewayCatalog)) {
     runtime.error(terminalText`${warning.message} ${warning.fixHint}`);
   }
-  // Only an explicit --agent narrows the reported model/fallback overrides; an inferred
-  // system-agent target still reports unscoped defaults, matching this command's shipped output.
   const agentId = explicitAgentId ? workspaceAgentId : undefined;
   const workspaceDir = resolveAgentWorkspaceDir(cfg, workspaceAgentId);
   const agentModelPrimary = agentId ? resolveAgentNativeModelPrimary(cfg, agentId) : undefined;
@@ -297,10 +292,6 @@ async function runModelsStatusCommand(
   return withPluginMetadataSnapshotScope(
     metadataSnapshot,
     async () => {
-      // agentId, not a synthetic config carrying the agent's primary into global
-      // defaults: the canonical resolvers merge per-agent model rows themselves, so
-      // the synthetic route resolved a bare per-agent alias against global defaults
-      // and reported a different provider than runtime selects.
       const resolved = resolveConfiguredModelRef({
         cfg,
         agentId,
@@ -329,9 +320,6 @@ async function runModelsStatusCommand(
         defaultProvider: DEFAULT_PROVIDER,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
       });
-      // The index is the same effective alias set the resolvers use, so per-agent
-      // rows that replace or empty-disable a default alias are reflected here
-      // instead of being read straight off `agents.defaults.models`.
       const aliases = Object.fromEntries(
         [...aliasIndex.byAlias.values()].map((match) => [
           match.alias,
@@ -356,9 +344,6 @@ async function runModelsStatusCommand(
         (raw) =>
           normalizeProviderId(resolveStatusModelRef(raw)?.provider ?? "") === OPENAI_PROVIDER_ID,
       );
-      // Match execution's read-only, provider-scoped Codex CLI overlay. This lets
-      // status select the same OpenAI subscription profile without scanning
-      // unrelated external CLIs or prompting the keychain.
       const store = textUsesOpenAI
         ? await ensureAuthProfileStoreAsync(agentDir, {
             allowKeychainPrompt: false,
@@ -395,7 +380,6 @@ async function runModelsStatusCommand(
       for (const [refs, routeScope, allowCodexRuntimeFallback] of [
         [textModelRefs, "text", true],
         [[imageModel, ...imageFallbacks], "image", false],
-        // Utility completions use their own text route without the primary's runtime fallback.
         [[utility.ref, ...utility.fallbacks], "text", false],
         [configuredAllowRefs, undefined, false],
       ] as const) {
@@ -419,16 +403,12 @@ async function runModelsStatusCommand(
           }
         }
       }
-      // Display the canonical provider/model: utilityModel accepts aliases, and
-      // route issues/probes always report the resolved ref.
       const resolvedUtilityRef = utility.ref ? resolveStatusModelRef(utility.ref) : undefined;
       const utilityModelDisplayRef = resolvedUtilityRef
         ? modelKey(normalizeProviderId(resolvedUtilityRef.provider), resolvedUtilityRef.model)
         : (utility.ref ?? null);
 
       const providersFromEnv = new Set<string>();
-      // Use the shared provider-env registry so `models status` stays aligned with
-      // env-backed providers beyond the text-model defaults (for example image-gen).
       const envLookupParams = {
         config: cfg,
         workspaceDir,
@@ -474,14 +454,11 @@ async function runModelsStatusCommand(
           agentDir,
           workspaceDir,
           env: process.env,
-          // Native mode chooses a harness route without becoming a host credential.
           syntheticAuthProviderRefs: [...syntheticAuthProviderRefs],
           preparedRuntimeAuthModes: resolveUsableAgentCredentialModes(nativeCredentials),
           metadataSnapshot,
         });
       let authResolver = createStatusAuthResolver(store);
-      // Status already owns the complete provider/auth use set. Carry it into the
-      // catalog owner so a read-only status does not discover every provider plugin.
       const probedProvider = normalizeOptionalString(opts.probeProvider);
       const providerDiscoveryProviderIds = [
         ...new Set([
@@ -523,8 +500,6 @@ async function runModelsStatusCommand(
       >();
       const resolveStatusRouteIdentityKey = (entry: { provider: string; id: string }) => {
         const provider = normalizeProviderId(entry.provider);
-        // Physical catalog rows may repeat their provider in the model id.
-        // Collapse only that prefix; the remaining model id stays case-sensitive.
         return resolveModelCatalogIdentityKey({
           provider,
           id: stripSelfProviderModelPrefix(provider, modelKey(provider, entry.id)),
@@ -551,8 +526,6 @@ async function runModelsStatusCommand(
               modelId: usage.model,
               ...(observedRoutes ? { observedRoutes } : {}),
             };
-            // Image tools own their provider auth behavior. The text-route artifact
-            // must not reinterpret image auth as an OpenAI text transport.
             const rawEvaluation: ModelAuthAvailabilityEvaluation =
               usage.routeScope === "text"
                 ? usage.allowCodexRuntimeFallback
@@ -826,10 +799,8 @@ async function runModelsStatusCommand(
           : usage.evaluation;
       const hasUsableAuthForProviderInUse = (usage: StatusProviderUse): boolean => {
         if (resolveStatusProviderUseIncompatibility(usage)) {
-          // Route contract failures are reported separately from missing auth.
           return true;
         }
-        // Unknown evidence is reported as indeterminate, not missing auth.
         return evaluateProviderUseAuth(usage).availability !== false;
       };
       const runtimeAuthRouteEntries: Array<readonly [string, StatusRuntimeAuthRoute]> = [
@@ -928,9 +899,6 @@ async function runModelsStatusCommand(
           message: `No usable ${authRequirement} authentication is available for ${usage.provider}/${usage.model}.`,
         };
       });
-      // Utility (or duplicate fallback) refs can repeat a configured model;
-      // identical diagnostics collapse while genuinely different evaluations
-      // for the same model (e.g. codex-fallback vs plain route) stay separate.
       const dedupedModelRouteIssues = dedupeByKey(modelRouteIssues, (issue) =>
         JSON.stringify(issue),
       );
@@ -960,7 +928,6 @@ async function runModelsStatusCommand(
         2,
         "integer",
       );
-      // No default cap: a small cap leaves reasoning models with no visible reply.
       const probeMaxTokens =
         opts.probeMaxTokens === undefined || opts.probeMaxTokens === null
           ? undefined
@@ -989,8 +956,6 @@ async function runModelsStatusCommand(
                 concurrency: probeConcurrency,
                 maxTokens: probeMaxTokens,
               },
-              // Direct CLI probes create hidden sessions in the canonical agent DB.
-              // Gateway RPC probes omit this because the Gateway already owns the lock.
               stateOwnership: { mode: "exclusive" },
               onProgress: update,
             });
@@ -1359,9 +1324,7 @@ async function runModelsStatusCommand(
                 usageByProvider.set(snapshot.provider, formatted);
               }
             }
-          } catch {
-            // ignore usage failures
-          }
+          } catch {}
         }
 
         for (const [provider, profiles] of groupByProvider(oauthProfiles)) {

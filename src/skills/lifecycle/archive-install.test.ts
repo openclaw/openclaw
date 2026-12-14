@@ -203,7 +203,6 @@ describe("skill archive install", () => {
       } finally {
         await transport.dispose();
       }
-      // Installation must use the delivered tree, not accidentally read the sender's copy.
       await fs.rm(extractedRoot, { recursive: true });
       const result = await applyExtractedSkillRoot({
         workspaceDir: path.join(root, "workspace"),
@@ -404,7 +403,6 @@ describe("skill archive install", () => {
       const extractedRoot = path.join(root, "source");
       await fs.mkdir(extractedRoot, { recursive: true });
       await fs.writeFile(path.join(extractedRoot, "SKILL.md"), skillFileContent("Host Skill"));
-      // A stale Gateway directory must not decide install/update mode or receive the replacement.
       const staleDir = resolveWorkspaceSkillInstallDir(workspaceDir, "host-skill");
       await fs.mkdir(staleDir, { recursive: true });
       await fs.writeFile(path.join(staleDir, "SKILL.md"), "stale Gateway file");
@@ -422,7 +420,6 @@ describe("skill archive install", () => {
         request,
       ) => {
         expect(request).not.toHaveProperty("policy");
-        // Local host fixture exercises the native owner; it is not a network transport test.
         return await applyExtractedSkillRoot({ ...request, workspaceDir: hostWorkspace });
       };
       const unavailable = async (): Promise<never> => {

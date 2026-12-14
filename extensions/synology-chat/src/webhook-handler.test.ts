@@ -176,7 +176,6 @@ describe("createWebhookHandler", () => {
         async (baseUrl) => {
           const result = await postRawWebhook({
             url: baseUrl + "/webhook/synology",
-            // Overflow arrives in one write; a stalled sender promises bytes it never sends.
             body: "x".repeat(stalled ? 16 : 64 * 1024 + 1),
             contentLength: stalled ? 64 * 1024 : undefined,
             headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -205,7 +204,6 @@ describe("createWebhookHandler", () => {
     const runs = requests.map((req, index) =>
       handler(req, expectDefined(responses[index], `Synology response ${index}`)),
     );
-    // Default maxInFlightPerKey is 8; 12 total requests leaves 4 rejected with 429.
     expect(responses.filter((res) => res.status === 0)).toHaveLength(8);
     expect(responses.filter((res) => res.status === 429)).toHaveLength(4);
     for (const req of requests) {

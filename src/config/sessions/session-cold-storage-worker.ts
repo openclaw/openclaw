@@ -147,7 +147,6 @@ export async function prepareSessionColdRestoreInWorker(
     throw new Error("Cold transcript changed before restoration");
   }
   const archive = opened.value;
-  // Verify immutable files before any writes; each bounded unit decodes before admission.
   const verify = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
@@ -175,8 +174,6 @@ export async function prepareSessionColdRestoreInWorker(
     }
     try {
       const database = retained.database.db;
-      // Current archives keep their complete identity and active projections. Legacy
-      // archives, and interrupted legacy replays, still rebuild them from the archive.
       const retainedProjection =
         executeSqliteQueryTakeFirstSync(
           database,
@@ -225,7 +222,6 @@ export async function prepareSessionColdRestoreInWorker(
   };
 }
 
-/** Recheck the marker before each bounded unit so a restore cancels remaining cleanup. */
 export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
@@ -352,7 +348,9 @@ export function mutateSessionColdTranscriptInWorker(
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
   preparedDetach?: PreparedColdDetachment,
   batch = plan.kind === "cold-batch" ? prepareColdBatchCommit(plan) : undefined,
+  assertCurrent?: () => void,
 ): SessionColdMutationResult {
+  assertCurrent?.();
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
     (database) => {
@@ -375,6 +373,7 @@ export function mutateSessionColdTranscriptInWorker(
             plan.candidate,
             preparedDetach,
             () => onCommit(database),
+            assertCurrent,
           ),
         );
         return result;
@@ -393,6 +392,7 @@ export function mutateSessionColdTranscriptInWorker(
         }
         const protectedIds = batch(database);
         for (const prepared of plan.prepared) {
+          assertCurrent?.();
           const { sessionId, snapshot } = prepared.plan;
           const fresh = readSessionStateDeleteSnapshot(database.db, sessionId);
           if (
@@ -411,6 +411,7 @@ export function mutateSessionColdTranscriptInWorker(
               db.insertInto("session_transcript_cold_archives").values(prepared.archive),
             );
             for (const chunk of prepared.chunks) {
+              assertCurrent?.();
               executeSqliteQuerySync(
                 database.db,
                 db
@@ -425,6 +426,7 @@ export function mutateSessionColdTranscriptInWorker(
           result.archivedTranscripts++;
         }
         for (const { archive } of plan.externalizations) {
+          assertCurrent?.();
           const current = readSessionColdTranscript(database.db, archive.session_id);
           if (
             !current ||
@@ -512,7 +514,6 @@ export function mutateSessionColdTranscriptInWorker(
               { maxRows: 256 },
             );
           } else if (restore.phase === "rows") {
-            // Retained navigation stays complete while the cold marker owns all reads.
             writeSessionColdRecordsInTransaction(database, session_id, restore.records, "restore");
           } else {
             retainSessionColdFilesForReset(database, current);
@@ -527,7 +528,6 @@ export function mutateSessionColdTranscriptInWorker(
         });
         if (!result.restored) {
           result.restorePending = true;
-          // Provisional batches stay cold; the commit grant belongs to final publication.
           return result;
         }
         result.sessionKey = executeSqliteQueryTakeFirstSync(

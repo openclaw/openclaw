@@ -1,22 +1,3 @@
-/**
- * Measure local-workspace writer payloads through the real store and SQLite broker.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-request-bytes-measure.ts
- *   --output .local/workspace-bytes-candidate --instrument bytes --iterations 32 --paths 1000
- * Add --revision <base-sha> to substitute that revision's store and publication owners.
- * For worker codec changes, execute in complete frozen revisions instead: --revision
- * substitutes host owners only and does not replace worker entrypoints.
- * Run --instrument timing and allocation separately, in fresh AB/BA processes;
- * those modes do not serialize requests a second time to count their bytes.
- * Each cycle admits source paths, reserves a checkpoint, accepts its prepared root,
- * and clears its receipt. Roots differ in one file; checkpoint documents retain the
- * full build-input list, as the scan owner does. Sixteen synthetic workspaces rotate.
- * Fingerprints cover every file; acceptance references the saved checkpoint. Compare
- * --paths 30000 --iterations 1024 --workspaces 1 with and without --revision.
- * Reports main-isolate allocation and before/after burst memory without forced GC
- * inside the measured window. This does not measure filesystem scan allocation.
- * MB/min uses the declared --cycles-per-minute rate, not benchmark throughput.
- * This is store-boundary proof: no filesystem reconciliation, Gateway, or Team load.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

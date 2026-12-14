@@ -15,6 +15,8 @@ OpenAI-compatible routes accept both nested `prompt_tokens_details.cached_tokens
 and top-level `cached_tokens` counters, including the forms documented by Together
 and StepFun. When a provider omits cache counters, its cache hit rate is unknown;
 the absence of telemetry does not mean the provider processed every token again.
+Usage cache hit rates leave out the input and cache-write tokens of calls without a
+cache read count; their tokens and cost still count toward usage totals.
 
 Provider references:
 
@@ -336,6 +338,12 @@ A session gets prewarms only when all of these hold:
   Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
   Completions, local models) get none. A 12-hour lifetime gets none: a read
   does not restart it.
+- The route's transport sends a prewarm: Anthropic Messages or OpenAI
+  Responses. Other routes get none even when their replies report a cache
+  lifetime or the session shows a cache countdown (for example Bedrock Converse
+  or Chat Completions), because they would answer the prewarm as an ordinary
+  request. With `cacheRetention: "none"` the request carries no cache markers,
+  so it gets none even when earlier replies wrote a cache.
 - The session runs on the embedded OpenClaw runtime (non-embedded harnesses
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own
@@ -940,12 +948,26 @@ diagnostics:
 
 ### What to inspect
 
-Prompt-cache observations record `input`, `cacheRead`, and `cacheWrite` per completed foreground model request alongside its stable system-prefix, volatile-suffix, and tools fingerprints, and flag cache-read drops from the previous request, including reported zero reads; billing totals remain separate. A flagged drop lists the tracked changes since the last request (`model`, `cacheRetention`, `transport`, `streamStrategy`, `systemPrompt`, `systemPromptSuffix`, `tools`, `aggregateToolResultTruncation`). `systemPrompt` and `systemPromptSuffix` changes identify built-in sections such as `Skills` or `Runtime` by name, other headings by bounded section positions, and text before the first heading as `Other`. Reported suffix drops also name changed facts, such as `Runtime.model`, `Session routing.hidden delegation`, or `Tooling.tool list order`; arbitrary context uses line positions. Changed tool descriptions use tool positions (or the built-in `computer` name) and line or capability-clause labels. These fact details never print values, arbitrary headings, custom tool names, descriptions, or fact digests. Fact comparison and hashing run only when a drop is reported. The tracker privately retains at most 32,768 UTF-16 code units of suffix text and 16,384 code units of tool descriptions per request snapshot, alongside its existing digests. Unchanged suffixes share the retained text; oversized sources report that fact detail is unavailable. These before-images follow the current/last-measured snapshot lifecycle and the existing 512-tracker bound and session cleanup. Trace snapshots contain digests, never these before-images; section and fact change lists are capped. Trace results require cache tracing (`diagnostics.cacheTrace.enabled` or `OPENCLAW_CACHE_TRACE=1`) and identify each request within its attempt.
+Prompt-cache observations record `input`, `cacheRead`, and `cacheWrite` per completed foreground model request alongside its stable system-prefix, volatile-suffix, and tools fingerprints, and flag cache-read drops from the previous request, including reported zero reads; billing totals remain separate. The baseline is the prefix the previous measured request made reusable: its cache read plus its cache write. Multi-iteration responses report cumulative cache totals that exceed their final prompt size, or that sit beside an unreadable final iteration (context usage unavailable without explicit cache telemetry). OpenAI Responses and OpenAI-compatible completions mark cache telemetry available when they report a valid cache read count, including zero, so their counts stay the baseline even if context totals are incomplete. A report without a valid read count marks cache telemetry unavailable, even when it reports cache writes: a write does not show that nothing was read. Anthropic Messages responses whose start and delta usage carry no valid cache read count are marked unavailable as well; an explicit zero read stays measured. An invalid cache write count (missing, negative, non-numeric or non-finite) counts as no write. A cache split larger than the reported prompt keeps its billed counts but carries no cache telemetry, so it is not used as a baseline either. Those totals cannot show which prefix is reusable, so the next request is not compared; comparison resumes after the next measured request. Usage that carries no context metadata at all still uses read plus write. A first request that only writes the cache, followed by a request that reads none of it, is therefore flagged as a drop. The warning prints the baseline and the current read, then the previous read and write, for example `cache read dropped 6000 -> 0 (previous read 0 + write 6000)`. A flagged drop lists the tracked changes since the last request (`model`, `cacheRetention`, `transport`, `streamStrategy`, `systemPrompt`, `systemPromptSuffix`, `tools`, `aggregateToolResultTruncation`). `systemPrompt` and `systemPromptSuffix` changes identify built-in sections such as `Skills` or `Runtime` by name, other headings by bounded section positions, and text before the first heading as `Other`. Reported suffix drops also name changed facts, such as `Runtime.model`, `Session routing.hidden delegation`, or `Tooling.tool list order`; arbitrary context uses line positions. Changed tool descriptions use tool positions (or the built-in `computer` name) and line or capability-clause labels. These fact details never print values, arbitrary headings, custom tool names, descriptions, or fact digests. Fact comparison and hashing run only when a drop is reported. The tracker privately retains at most 32,768 UTF-16 code units of suffix text and 16,384 code units of tool descriptions per request snapshot, alongside its existing digests. Unchanged suffixes share the retained text; oversized sources report that fact detail is unavailable. These before-images follow the current/last-measured snapshot lifecycle and the existing 512-tracker bound and session cleanup. Trace snapshots contain digests, never these before-images; section and fact change lists are capped. Trace results require cache tracing (`diagnostics.cacheTrace.enabled` or `OPENCLAW_CACHE_TRACE=1`) and identify each request within its attempt.
 
 When an adapter marks cache telemetry unavailable, observations omit its cache
 read/write counts and preserve the last measured comparison baseline. A later
 reported zero still counts as a measured miss. This distinction applies to local
 engines with optional cache metrics as well as compatible cloud APIs.
+
+Each flagged drop records a cause in the cache trace; the warning prints the
+tracked changes, or the cause when no tracked input changed: `compaction` (a compaction rewrote history since the
+last request), `tracked-input-change` (a tracked fingerprint above changed),
+`provider-input-change:<part>` (the encoded provider prefix changed),
+`provider-cache-reuse-lost:unchanged-prefix` (the encoded provider prefix is
+unchanged, so the provider did not reuse its cache), or `unattributed:<reason>`
+(the observed evidence cannot tell). Routes that do not encode their own request
+body, such as Anthropic Messages, record no final wire prefix and report
+`unattributed:provider-prompt-unavailable`. Unattributed drops log at debug level,
+except a request that reuses none of a prefix the previous request wrote cold,
+which logs a warning. A complete miss counts when the request wrote or sent
+uncached input. A usage report with no prompt tokens at all is not a miss; like
+missing telemetry, it keeps the previous baseline and pending change evidence.
 
 The `[prompt-cache] cache read dropped`
 warning includes `systemPromptSeries=pinned` when the saved series was reused,
