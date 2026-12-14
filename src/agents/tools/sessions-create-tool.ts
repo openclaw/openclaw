@@ -107,7 +107,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
     label: "New session",
     name: "sessions_create",
     description: orchestrator
-      ? `On a direct request from the owner in their own top-level chat, start a top-level session as that owner by default. The worker uses its own permissions. Otherwise, or with asUser set to false, the following rules apply. ${spawn.description}`
+      ? `${spawn.description} When the owner asks directly from a top-level chat they created themselves and you omit user, the worker starts at the top level with its own permissions instead of inheriting yours. Set asUser to false for a child.`
       : spawn.description,
     parameters: orchestrator ? OrchestratorSessionsCreateToolSchema : SessionsCreateToolSchema,
     prepareArguments(args) {

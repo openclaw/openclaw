@@ -139,8 +139,10 @@ openclaw gateway run --dangerously-allow-sessions-as-user research
 ```
 
 As an administrator, start from a top-level chat you created with that agent.
-It must have no parent or spawning session. A new chat opened from another
-conversation can still have a parent. To create a chat without one, run
+It must have no parent or spawning session. A chat an agent started on your
+behalf cannot grant this permission again, even if it has no parent. A new
+chat opened from another conversation can still have a parent. To create
+a chat without one, run
 this command and open the chat identified by the returned `key`.
 
 ```sh
