@@ -109,12 +109,31 @@ export async function warmRegisteredDecisionProvider(
   registry: Awaited<ReturnType<typeof activateDecisionRegistry>>,
   provider: string,
 ) {
-  const record = registry.plugins.find((plugin) => plugin.id === provider);
+  const entry = registry.decisionProviders.find(({ host }) => host.provider.id === provider);
+  const evaluator = entry?.host.provider;
+  const record = registry.plugins.find((plugin) => plugin.id === entry?.pluginId);
   const instance = record && getPluginInstance(record);
-  if (!instance || !record?.rootDir) {
+  if (!instance || evaluator?.contractVersion !== 2) {
     throw new Error(`Decision fixture did not activate ${provider}`);
   }
-  await instance.loadModule(path.join(record.rootDir, "decision-provider.runtime.ts"));
+  await expect(
+    instance.runInRegistry(registry, () =>
+      evaluator.evaluate(
+        {
+          state: { type: "text", text: "Fixture setup" },
+          questions: { ready: { type: "boolean" } },
+        },
+        {
+          model: { id: "fixture-unsupported", name: "Fixture setup", provider },
+          config: {},
+          auth: { mode: "api-key" },
+          signal: new AbortController().signal,
+          deadlineMonotonicMs: Number.POSITIVE_INFINITY,
+          isAdmissible: () => false,
+        },
+      ),
+    ),
+  ).resolves.toEqual(unavailable("unsupported-input"));
 }
 
 export function prepareDecisionRuntime(
