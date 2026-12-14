@@ -299,6 +299,7 @@ export async function settleSessionEventTurn(params: {
       agentId: params.agentId,
       jobId: automation.job.id,
       runStartedAt,
+      idempotencyKey: `cron-current-completion:${runId}`,
       conversation: { sessionKey: params.sessionKey },
       // This turn's own reply already carries the result in model context.
       displayOnly: true,
