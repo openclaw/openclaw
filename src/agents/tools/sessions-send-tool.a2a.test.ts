@@ -445,6 +445,34 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
+  it("pairs identical vetoes with the owning final", async () => {
+    const text = "Build ready";
+    const calls = await retry(
+      text,
+      [block(text, rejected, 5), block(text, rejected, 6)],
+      [
+        { text, assistantMessageIndex: 5, delivery: { ...pending, route: undefined } },
+        {
+          text: "",
+          assistantMessageIndex: 6,
+          delivery: rejected,
+          rejectedTextDigest: sha256Hex("Buildready"),
+        },
+      ],
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("preserves the order of an unsent block and a later final", async () => {
+    const text = "Verification passed",
+      earlier = "Artifact A is ready";
+    const calls = await retry(
+      text,
+      [block(earlier, undefined, 5)],
+      [{ text, assistantMessageIndex: 6 }],
+    );
+    expect(calls).toMatchObject([{ message: earlier }, { message: text }]);
+  });
   it.each(["missing", "confirmed", "vetoed", "held"])(
     "recovers independent text (%s)",
     async (mode) => {

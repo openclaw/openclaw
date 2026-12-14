@@ -229,15 +229,18 @@ function resolveSelfReplyParts(
     blocks.length > 0 &&
     finals.length > 0 &&
     !finals.some((part) => part.text || part.delivery?.status === "rejected");
-  const rejectedFinals = parts.flatMap((part) =>
-    part.rejectedTextDigest ? [part.rejectedTextDigest] : [],
-  );
+  const rejectedFinals = parts.filter((part) => part.rejectedTextDigest);
   const textBlocks = rejectedFinals.length
     ? blocks.filter((block) => {
         if (block.delivery?.status !== "rejected" || typeof block.sourceText === "string") {
           return true;
         }
-        const index = rejectedFinals.indexOf(block.sourceText.digest);
+        const { digest } = block.sourceText;
+        const index = rejectedFinals.findIndex(
+          (part) =>
+            part.rejectedTextDigest === digest &&
+            part.assistantMessageIndex === block.assistantMessageIndex,
+        );
         if (index < 0) {
           return true;
         }
@@ -283,15 +286,33 @@ function resolveSelfReplyParts(
         ? (approvedCaption(block) ?? (typeof block.sourceText === "string" ? block.sourceText : ""))
         : "";
     if (mediaUrls.length || caption) {
-      extra.push({ text: caption, mediaUrls, audioAsVoice: block.audioAsVoice });
+      extra.push({
+        text: caption,
+        mediaUrls,
+        audioAsVoice: block.audioAsVoice,
+        assistantMessageIndex: block.assistantMessageIndex,
+      });
     }
   }
-  const outstanding: FollowupReplyPart[] = parts.map(({ text, delivery, audioAsVoice }, index) => ({
-    text: replyPartOutcome(delivery, target) || !text ? "" : (missing[index] ?? ""),
-    mediaUrls: finalFiles[index]?.flatMap((item) => (item.outcome ? [] : [item.url])),
-    audioAsVoice,
-  }));
-  outstanding.push(...extra);
+  const outstanding: FollowupReplyPart[] = parts.map(
+    ({ text, delivery, audioAsVoice, assistantMessageIndex }, index) => ({
+      assistantMessageIndex,
+      text: replyPartOutcome(delivery, target) || !text ? "" : (missing[index] ?? ""),
+      mediaUrls: finalFiles[index]?.flatMap((item) => (item.outcome ? [] : [item.url])),
+      audioAsVoice,
+    }),
+  );
+  for (const part of extra) {
+    const owner = part.assistantMessageIndex;
+    const at =
+      owner === undefined
+        ? -1
+        : outstanding.findIndex(
+            (next) =>
+              next.assistantMessageIndex !== undefined && next.assistantMessageIndex > owner,
+          );
+    outstanding.splice(at < 0 ? outstanding.length : at, 0, part);
+  }
   if (streamedOnly && missing[0]) {
     outstanding.unshift({ text: missing[0] });
   }
