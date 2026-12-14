@@ -449,10 +449,17 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
         }) ?? [])
       : candidates,
   );
-  const registered =
-    deps.contract === "webFetchProviders"
-      ? generationRegistry.webFetchProviders
-      : generationRegistry.webSearchProviders;
+  const recordedStatus = new Map(
+    generationRegistry.plugins.map((plugin) => [normalizePluginId(plugin.id), plugin.status]),
+  );
+  const claims = (id: string) => {
+    const pluginId = normalizePluginId(id);
+    return (
+      allowed.has(id) &&
+      callerAdmits(id) &&
+      (recordedStatus.has(pluginId) ? recordedStatus.get(pluginId) !== "disabled" : eligible(id))
+    );
+  };
   const declaredBy = new Set<string>();
   const ownerById = new Map<string, string>();
   for (const id of owners) {
@@ -461,23 +468,21 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
         continue;
       }
       declaredBy.add(declared);
-      if (
-        !ownerById.has(declared) &&
-        allowed.has(id) &&
-        callerAdmits(id) &&
-        (registered.some(
-          (entry) => entry.pluginId === id && entry.provider.id.trim().toLowerCase() === declared,
-        ) ||
-          eligible(id))
-      ) {
+      if (!ownerById.has(declared) && claims(id)) {
         ownerById.set(declared, id);
       }
     }
   }
-  const owns = ({ pluginId, provider }: { pluginId: string; provider: { id: string } }) =>
-    ownerById.get(provider.id.trim().toLowerCase()) === pluginId;
-  const retains = (entry: { pluginId: string; provider: { id: string } }) =>
-    owns(entry) || !declaredBy.has(entry.provider.id.trim().toLowerCase());
+  const usable =
+    (plugins: PluginRegistry["plugins"], lazy: boolean) =>
+    ({ pluginId, provider }: { pluginId: string; provider: { id: string } }) => {
+      const id = provider.id.trim().toLowerCase();
+      return (
+        !plugins.some((plugin) => plugin.id === pluginId && plugin.status === "error") &&
+        (ownerById.get(id) === pluginId || (!lazy && !declaredBy.has(id)))
+      );
+    };
+  const retains = usable(generationRegistry.plugins, false);
   if (providerId) {
     const owner = ownerById.get(providerId);
     if (!owner) {
@@ -538,7 +543,14 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
             manifests,
             recordedPluginIds,
             prepared,
-            filterContract(contract, supplemental, owns),
+            filterContract(
+              contract,
+              supplemental,
+              usable(
+                supplements.flatMap((registry) => registry.plugins),
+                true,
+              ),
+            ),
           );
         return deps.mapRegistryProviders({
           registry: {

@@ -791,6 +791,143 @@ describe("web-provider-runtime-shared", () => {
     },
   );
 
+  it.each<{
+    label: string;
+    first: PluginRecord["status"];
+    firstEntry: boolean;
+    secondPrepared: boolean;
+    caller: OpenClawConfig;
+    expected: string[];
+    loaded: string[];
+  }>([
+    {
+      label: "loaded first omits, lazy second",
+      first: "loaded",
+      firstEntry: false,
+      secondPrepared: false,
+      caller: {},
+      expected: [],
+      loaded: [],
+    },
+    {
+      label: "loaded first omits, prepared second",
+      first: "loaded",
+      firstEntry: false,
+      secondPrepared: true,
+      caller: {},
+      expected: [],
+      loaded: [],
+    },
+    {
+      label: "failed first with partial entry, lazy second",
+      first: "error",
+      firstEntry: true,
+      secondPrepared: false,
+      caller: {},
+      expected: [],
+      loaded: [],
+    },
+    {
+      label: "failed first, prepared second",
+      first: "error",
+      firstEntry: false,
+      secondPrepared: true,
+      caller: {},
+      expected: [],
+      loaded: [],
+    },
+    {
+      label: "disabled first, lazy second",
+      first: "disabled",
+      firstEntry: false,
+      secondPrepared: false,
+      caller: {},
+      expected: ["second:shared-search"],
+      loaded: ["second"],
+    },
+    {
+      label: "disabled first, prepared second",
+      first: "disabled",
+      firstEntry: false,
+      secondPrepared: true,
+      caller: {},
+      expected: ["second:shared-search"],
+      loaded: [],
+    },
+    {
+      label: "caller-excluded loaded first, lazy second",
+      first: "loaded",
+      firstEntry: true,
+      secondPrepared: false,
+      caller: { plugins: { deny: ["first"] } },
+      expected: ["second:shared-search"],
+      loaded: ["second"],
+    },
+    {
+      label: "loaded first registers, lazy second",
+      first: "loaded",
+      firstEntry: true,
+      secondPrepared: false,
+      caller: {},
+      expected: ["first:shared-search"],
+      loaded: [],
+    },
+  ])(
+    "keeps a recorded first owner terminal for its declared ID: $label",
+    async ({ first, firstEntry, secondPrepared, caller: callerConfig, expected, loaded }) => {
+      const generationRegistry = createEmptyPluginRegistry();
+      generationRegistry.plugins.push(pluginRecord("first", first));
+      if (firstEntry) {
+        generationRegistry.webSearchProviders.push(searchEntry("first", "shared-search"));
+      }
+      if (secondPrepared) {
+        generationRegistry.plugins.push(pluginRecord("second", "loaded"));
+        generationRegistry.webSearchProviders.push(searchEntry("second", "shared-search"));
+      }
+      commitGeneration(
+        generationRegistry,
+        { first: first !== "disabled", second: true },
+        { first: ["shared-search"], second: ["shared-search"] },
+      );
+      loadSearchPlugins(() => "shared-search");
+      mocks.loadOpenClawPluginsAsync.mockImplementation(async (options: unknown) =>
+        mocks.loadOpenClawPlugins(options),
+      );
+      const deps = resolution({
+        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+          config: callerConfig,
+          activationSourceConfig: callerConfig,
+          autoEnabledReasons: {},
+          manifestRecords,
+        }),
+        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+          onlyPluginIds ? [...onlyPluginIds] : ["first", "second"],
+        mapRegistryProviders: listEntries,
+      });
+
+      await withPluginRuntimeGenerationRegistryScope(generationRegistry, async () => {
+        for (const resolve of [resolvePluginWebProviders, resolvePluginWebProvidersAsync]) {
+          expect(
+            await resolve({ config: callerConfig, includeUnloadedCandidates: true }, deps),
+          ).toEqual(expected);
+          expect(
+            await resolve(
+              { config: callerConfig, onlyPluginIds: ["first"], providerId: "shared-search" },
+              deps,
+            ),
+          ).toEqual(expected);
+        }
+      });
+      expect([
+        ...new Set(
+          mocks.loadOpenClawPlugins.mock.calls.flatMap(
+            ([options]) => requireRecord(options).onlyPluginIds,
+          ),
+        ),
+      ]).toEqual(loaded);
+    },
+  );
+
   it("applies the caller allowlist to a registered alternate owner", () => {
     const caller: OpenClawConfig = { plugins: { allow: ["lazy-search"] } };
     const generationRegistry = createEmptyPluginRegistry();
