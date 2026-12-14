@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
@@ -77,11 +77,16 @@ it.skipIf(process.platform === "win32")(
             : [
                 [
                   name,
-                  stat.mode & 0o777,
+                  // Git records the link target and type, while link permissions vary by host.
+                  stat.isSymbolicLink() ? "symlink" : stat.mode & 0o777,
                   stat.isSymbolicLink() ? readlinkSync(path) : readFileSync(path),
                 ],
               ];
         });
+    const supportsNoLazyFetch =
+      spawnSync("git", ["--no-lazy-fetch", "--version"], { env }).status === 0;
+    const objects = (directory: string) =>
+      git("-C", directory, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)");
     const originalIndex = readFileSync(join(repo, ".git/index"));
     for (const paths of [["scripts"], []]) {
       const suffix = paths.length ? "selected" : "full";
@@ -90,13 +95,18 @@ it.skipIf(process.platform === "win32")(
       mkdirSync(expected);
       mkdirSync(actual);
       const archive = join(root, `${suffix}.tar`);
-      git("archive", `--output=${archive}`, "HEAD", "--", ...paths);
-      execFileSync("tar", ["-xf", archive, "-C", expected]);
+      // Preserve Git's canonical file modes even under group-writable or private umasks.
+      git("-c", "tar.umask=0022", "archive", `--output=${archive}`, "HEAD", "--", ...paths);
+      execFileSync("tar", ["-xpf", archive, "-C", expected]);
+      const before = objects(repo);
       const trace = join(root, `${suffix}.trace`);
       execFileSync("python3", ["-I", "-B", exporter, "git", repo, "HEAD", actual, ...paths], {
         env: { ...env, GIT_TRACE_PACK_ACCESS: trace },
       });
       expect(inventory(actual)).toEqual(inventory(expected));
+      if (supportsNoLazyFetch) {
+        expect(objects(repo)).toEqual(before);
+      }
       const partial = join(root, `${suffix}-partial`);
       git(
         "clone",
@@ -113,6 +123,24 @@ it.skipIf(process.platform === "win32")(
         env: { ...env, GIT_TRACE2_EVENT: events },
       });
       expect(inventory(hydrated)).toEqual(inventory(expected));
+      if (paths.length) {
+        const warm = join(root, "warm-subtree");
+        mkdirSync(warm);
+        const cached = objects(partial);
+        execFileSync(
+          "python3",
+          ["-I", "-B", exporter, "git", partial, "HEAD", warm, "scripts/sub"],
+          {
+            env: { ...env, GIT_TRACE2_EVENT: events },
+          },
+        );
+        expect(inventory(join(warm, "scripts/sub"))).toEqual(
+          inventory(join(expected, "scripts/sub")),
+        );
+        if (supportsNoLazyFetch) {
+          expect(objects(partial)).toEqual(cached);
+        }
+      }
       const fetches = readFileSync(events, "utf8")
         .trim()
         .split("\n")
