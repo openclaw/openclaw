@@ -455,11 +455,22 @@ if (args[0] === 'pack') {
   if ('devDependencies' in manifest || 'workspaces' in manifest || 'prepare' in manifest.scripts) process.exit(10);
   if (fs.existsSync('pnpm-workspace.yaml')) process.exit(13);
   if (manifest.dependencies['fixture-runtime'] !== ${JSON.stringify(`file:${stock}`)} || manifest.scripts.postinstall !== 'node production.mjs') process.exit(11);
-  require('node:child_process').execFileSync(process.execPath, ['production.mjs']);
+  require('node:child_process').execFileSync('node', ['production.mjs'], { stdio: 'inherit' });
 }
 `;
       await executable("npm", installScript);
-      const runner = runtime === "bun" ? await executable("bun", installScript) : node;
+      let runner = node;
+      if (runtime === "bun") {
+        const bunBin = path.join(root, "bun-bin");
+        await fs.mkdir(bunBin);
+        runner = path.join(bunBin, "bun");
+        await fs.rename(await executable("bun", installScript), runner);
+        await fs.writeFile(
+          path.join(bunBin, "node"),
+          `#!${node}\nconsole.error("The Bun lifecycle used the unsupported Node");\nprocess.exit(1);\n`,
+          { mode: 0o755 },
+        );
+      }
       if (source === "override") {
         vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", `file:${archive}`);
       }
