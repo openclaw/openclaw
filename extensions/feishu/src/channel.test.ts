@@ -167,7 +167,7 @@ describe("Feishu plugin adapters", () => {
         checkId: "channels.feishu.groups.open",
         severity: "warn",
         detail:
-          'Feishu[default] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set channels.feishu.groupPolicy="allowlist" + channels.feishu.groupAllowFrom to restrict groups.',
+          'Feishu[default] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set groupPolicy="allowlist" and groupAllowFrom for this Feishu account to restrict groups.',
       },
     ]);
   });

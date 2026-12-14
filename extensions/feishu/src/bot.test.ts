@@ -718,7 +718,8 @@ describe("handleFeishuMessage command authorization", () => {
           async (runtime) => {
             botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
             botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
-            botRuntime.channel.routing.resolveAgentRoute = runtime.channel.routing.resolveAgentRoute;
+            botRuntime.channel.routing.resolveAgentRoute =
+              runtime.channel.routing.resolveAgentRoute;
             currentRuntimeConfig = cfg;
             setFeishuRuntime(botRuntime);
             const output = createRuntimeEnv();
