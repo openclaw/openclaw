@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 import { createBaselineFixture } from "./pr-baseline-native.test-support.js";
 
 // Fixture executables use CommonJS, so their new output directory must be outside this ESM package.
 const output = process.env.OPENCLAW_PR_HASH_MEASURE;
+let fixtureEnvironment: NodeJS.ProcessEnv | undefined;
 beforeAll(() => {
   if (!output || process.platform === "win32") {
     return;
@@ -29,6 +30,12 @@ beforeAll(() => {
       writeFileSync(join(repo, mergePath(i)), mergeText(i));
     }
   });
+  const privateMarker = "benchmark-environment-must-stay-private";
+  fixtureEnvironment = {
+    ...f.env,
+    PATH: process.env.PATH,
+    OPENCLAW_PR_HASH_PRIVATE_SENTINEL: privateMarker,
+  };
   for (let i = 0; i < files; i++) {
     writeFileSync(join(f.worktree, mergePath(i)), mergeText(i, "source"));
     writeFileSync(join(f.repo, mergePath(i)), mergeText(i, "base", "main"));
@@ -76,12 +83,15 @@ beforeAll(() => {
     JSON.stringify({
       cwd: f.worktree,
       args,
-      env: { ...f.env, OPENCLAW_PR_CAPTURED_MAIN: main },
       files,
       payloadBytes: files * bytes.length,
       logBytes,
     }),
   );
+  fixtureEnvironment.OPENCLAW_PR_CAPTURED_MAIN = main;
+  const workloadBytes = readFileSync(join(root, "workload.json"), "utf8");
+  expect(Object.hasOwn(JSON.parse(workloadBytes), "env")).toBe(false);
+  expect(workloadBytes.includes(privateMarker)).toBe(false);
   writeFileSync(
     join(root, "probe.mjs"),
     `
@@ -154,7 +164,7 @@ process.on('exit', () => {
 import json,os,pathlib,resource,select,signal,subprocess,sys,threading,time
 root=pathlib.Path(__file__).resolve().parent
 work=json.loads((root/'workload.json').read_text())
-env={**os.environ,**work['env']}
+env=dict(os.environ)
 # Native platform tools, never the fixture's host PATH.
 env['PATH']=os.environ['PATH']
 
@@ -283,7 +293,10 @@ it.skipIf(!output || process.platform === "win32")(
   "validates retained evidence with bounded Git object work",
   () => {
     const root = resolve(output!);
-    const result = spawnSync("python3", [join(root, "measure.py")], { encoding: "utf8" });
+    const result = spawnSync("python3", [join(root, "measure.py")], {
+      encoding: "utf8",
+      env: fixtureEnvironment,
+    });
     expect(result.status, result.stdout + result.stderr).toBe(0);
     console.log(result.stdout);
   },
