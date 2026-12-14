@@ -98,6 +98,7 @@ export function createLiveRestartResumeMarker(
     {
       ...marker,
       ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
+      ...(!marker.questions && exact?.questions && { questions: exact.questions }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??

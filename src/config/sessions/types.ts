@@ -7,6 +7,7 @@ import type {
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type {
+  QuestionRecord,
   SessionEntryArchiveReason,
   SessionRow,
   SessionRunStatus,
@@ -512,6 +513,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     admittedSource?: QueuedOperatorRecoverySource;
     memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
     operatorSource?: QueuedOperatorRecoverySource;
+    questions?: QuestionRecord[];
     scope?: string;
   };
   operatorSources?: Record<
