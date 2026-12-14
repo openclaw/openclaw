@@ -97,7 +97,6 @@ export type {
   ProviderBuiltInModelSuppressionContext,
   ProviderBuiltInModelSuppressionResult,
   ProviderCacheTtlEligibilityContext,
-  ProviderPromptCacheLifetimeContext,
   ProviderCatalogContext,
   ProviderCatalogResult,
   ProviderDefaultThinkingPolicyContext,

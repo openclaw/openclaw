@@ -111,7 +111,6 @@ export type {
   ProviderBuildUnknownModelHintContext,
   ProviderBuiltInModelSuppressionResult,
   ProviderCacheTtlEligibilityContext,
-  ProviderPromptCacheLifetimeContext,
   ProviderCatalogContext,
   ProviderCatalogResult,
   ProviderDefaultThinkingPolicyContext,
