@@ -55,7 +55,6 @@ it.each(["worker-turn", "remote-exec"] as const)(
       expect(placements.preparedWorkspaceResult(owned.turnClaim)?.workspaceAcceptedAtMs).toBeNull();
     });
     await f.finishTurn(owned, publish, {
-      // A stale workspace read cannot reinterpret the accepted disk result as mirrored.
       workspace: mirrored,
       prepareAcceptedWorkspacePublication: prepare,
     });
@@ -202,7 +201,6 @@ it.each(["capture", "read", "copy"] as const)(
     expect(await fs.readFile(path.join(f.remote, "private.txt"), "utf8")).toBe(
       "private commit bytes\n",
     );
-    // A fresh mutation proves the failed export released the workspace queue.
     await f.save("after-failure.txt", "parent remains writable\n");
     await f.expectSettled();
   },

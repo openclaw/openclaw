@@ -4,7 +4,6 @@ import {
   type FsSafeNativeMode,
 } from "@openclaw/fs-safe/config";
 
-/** WorkerTaskPool serves one task at a time; restore policy after its cleanup settles. */
 export async function withWorkerFsSafeNativeMode<T>(
   mode: FsSafeNativeMode,
   operation: () => T | Promise<T>,

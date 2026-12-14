@@ -392,7 +392,6 @@ it.each([
     expect(onPartialReply.mock.calls.map(([payload]) => payload.text)).toEqual(
       expected === null ? [] : [expected],
     );
-    // The final-text path must not treat an incomplete preview such as "N" as a control token.
     expect(presentation.normalizeStreamingText({ text })).toEqual(
       expected === null ? { skip: true } : { text: expected, skip: false },
     );

@@ -43,7 +43,6 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
   }> = [];
   const errors: unknown[] = [];
   const server = createServer((request, response) => {
-    // Count arrivals before reading the body so aborted or partial requests cannot disappear.
     const arrival = {
       method: request.method,
       path: request.url,
@@ -78,7 +77,6 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
   try {
     const origin = await listenLoopback(server);
     const nativeFetch = globalThis.fetch;
-    // Node lacks browser-relative URLs; only resolve the URL, retaining real HTTP and its signal.
     const relativeFetch: typeof fetch = (input, init) =>
       nativeFetch(typeof input === "string" ? new URL(input, origin) : input, init);
     vi.stubGlobal("fetch", relativeFetch);

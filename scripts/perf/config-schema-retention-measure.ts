@@ -1,14 +1,3 @@
-/**
- * Retained config schemas across 40-plugin metadata generations, keeping only the
- * current response. Run each arm in a fresh process, reversing launch order:
- * node --import ./scripts/tsx.mjs scripts/perf/config-schema-retention-measure.ts
- *   --iterations 1000 [--owner-file /absolute/baseline-schema.ts] [--allocations]
- *   [--snapshot /absolute/endpoint.heapsnapshot] [--assert-released]
- * Each generation yields so WeakRefs do not pin obsolete responses for the job.
- * Timing and allocation passes are separate. Endpoint GC is outside the measured
- * window. This is schema generation churn, not warm Gateway schema reads: those
- * are cached by config/plugin generation at the runtime owner.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -105,7 +94,6 @@ try {
   };
   console.log(JSON.stringify(result));
   if (values.snapshot) {
-    // deref() keeps targets alive for this job; snapshot the actual owners next.
     await nextTurn();
     await inspector.post("HeapProfiler.collectGarbage");
     writeHeapSnapshot(path.resolve(values.snapshot));

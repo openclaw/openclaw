@@ -144,7 +144,7 @@ describe("createSmsWebhookHandler", () => {
       }),
     });
     const form = createSmsTestForm();
-    const signed = signForm(form); // Sign without the connection-override fragment.
+    const signed = signForm(form);
     const res = createResponse();
     await f.handler(createSmsTestRequest(signed), res);
     expectDurable(res);
@@ -176,8 +176,6 @@ describe("createSmsWebhookHandler", () => {
       const commit = createDeferred<void>();
       const lifetime = createFixtureLifetime();
       const retirement = new AbortController();
-      // The handler and its commit callback must settle before the next mock reset,
-      // even when Vitest times out without unwinding the suspended scenario.
       heldCommits.push({
         retire: () => {
           retirement.abort(new Error("SMS commit fixture retired"));

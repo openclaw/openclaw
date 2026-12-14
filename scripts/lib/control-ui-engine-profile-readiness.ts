@@ -23,7 +23,6 @@ function installProfileReadinessProbe() {
   requestAnimationFrame(sample);
 }
 
-/** Missing bootstrap preferences must not serialize explicit profile display behind config. */
 export function createEngineProfileReadinessScenarios(
   baseUrl: string,
   gatewayLatencyMs = 0,

@@ -29,24 +29,24 @@ enum ChatReplyAttribution {
         }
         guard shared || hasExplicitReply else { return [:] }
 
-        var originals: [String: OpenClawChatMessage] = [:]
+        var originals: [String: Int] = [:]
         if hasExplicitReply {
-            for case let .message(message) in rows {
-                if let id = message.transcriptMessageID, originals[id] == nil { originals[id] = message }
+            for index in rows.indices {
+                if let id = rows[index].workMessage?.transcriptMessageID, originals[id] == nil { originals[id] = index }
             }
         }
         var lines: [UUID: ChatReplyLine] = [:]
         var prompt: OpenClawChatMessage?
         var answered = true
         for case let .message(message) in rows {
-            if let line = self.explicitLine(for: message, originals: originals) {
+            if let id = message.sourceMetadata?.replyToId,
+               let line = self.explicitLine(for: message, original: originals[id].flatMap { rows[$0].workMessage })
+            {
                 lines[message.presentationID] = line
-                if shared, message.role.lowercased() == "assistant",
-                   ChatMessageVisibleText.hasVisibleText(in: message)
-                {
-                    answered = true
+                if shared, message.role.lowercased() == "assistant" {
+                    if ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
+                    continue
                 }
-                continue
             }
             guard shared else { continue }
             let role = message.role.lowercased()
@@ -65,10 +65,8 @@ enum ChatReplyAttribution {
 
     private static func explicitLine(
         for message: OpenClawChatMessage,
-        originals: [String: OpenClawChatMessage]) -> ChatReplyLine?
+        original: OpenClawChatMessage?) -> ChatReplyLine?
     {
-        guard let id = message.sourceMetadata?.replyToId else { return nil }
-        let original = originals[id]
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
         guard let name = recorded ?? original?.chatSender?.name else { return nil }
         return ChatReplyLine(name: name, targetID: original?.presentationID)

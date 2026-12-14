@@ -38,6 +38,5 @@ export function getFeishuSequentialKey(params: {
     return `${baseKey}:btw`;
   }
 
-  // Commands that may run inference must not hold the abort lane.
   return isControlCommandMessage(text) ? `${baseKey}:commands` : baseKey;
 }

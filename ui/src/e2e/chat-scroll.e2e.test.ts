@@ -86,8 +86,6 @@ suite.define(() => {
       expect(await latest.getAttribute("aria-hidden")).toBe("true");
       expect(await latest.evaluate((element: HTMLButtonElement) => element.inert)).toBe(true);
 
-      // Chromium's blocked-input warning must not crash while resolving the
-      // conversation's listener. Age trusted input instead of stalling the UI.
       const devtools = await page.context().newCDPSession(page);
       await devtools.send("Log.enable");
       await devtools.send("Log.startViolationsReport", {
@@ -105,9 +103,6 @@ suite.define(() => {
       };
       page.on("crash", onCrash);
       try {
-        // A cancel-capable ancestor forces native transcript input through the
-        // renderer even when its callback immediately returns. Inspect browser
-        // registrations without wrapping the handlers or changing their options.
         const { result, exceptionDetails } = await devtools.send("Runtime.evaluate", {
           expression: `(() => {
             const targets = [document, window];
@@ -215,7 +210,7 @@ suite.define(() => {
         key: footerAnchor.key,
         viewportTop: footerAnchor.viewportTop,
       });
-      await page.waitForTimeout(201); // Start a second gesture beyond the 200 ms burst window.
+      await page.waitForTimeout(201);
       const beforeFooterWheel = await scrollTop(thread);
       await page.mouse.wheel(0, -200);
       await expect.poll(() => scrollTop(thread)).toBeLessThan(beforeFooterWheel - 100);
@@ -291,8 +286,6 @@ suite.define(() => {
     const composer = page.locator(".agent-chat__composer-combobox textarea");
     await composer.fill(prompt);
     const draftHeight = await composer.evaluate((element) => element.clientHeight);
-    // Opening Details must not interfere with submission or the pending-send
-    // scroll, even before the delayed ACK resolves.
     await openChatDetails(page);
     await progress.locator("summary").click();
     await composer.press("Enter");

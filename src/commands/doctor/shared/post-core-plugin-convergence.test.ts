@@ -157,7 +157,6 @@ describe("runPostCorePluginConvergence", () => {
         try {
           beforePersistentApply?.();
         } catch {}
-        // A sibling must still be fenced after the raw one-shot guard resets.
         beforePersistentApply?.();
         laterWrite();
         return peerResult;

@@ -43,7 +43,6 @@ vi.mock("../cli/plugin-registry-loader.js", () => ({
   ensureCliPluginRegistryLoaded: vi.fn(),
 }));
 
-// Doctor sources of installed plugins are unavailable while their state migration is pending.
 const doctorSource = vi.hoisted(() => ({ unprepared: undefined as string | undefined }));
 vi.mock("../commands/doctor/legacy-config-repair.js", async (importOriginal) => {
   const actual =
@@ -495,10 +494,7 @@ it.each(["registry", "config preparation", "config recheck"])(
 it.each(["owner check", "identity preparation"] as const)(
   "the update helper's %s releases worker-held state readers before Doctor",
   async (entry) => {
-    // The managed handoff helper outlives this check while Doctor and rollback take
-    // native exclusion; an idle retained WAL reader would hold their shared lock.
     const run = create();
-    // Only the requester check may hold a connection when exclusion is attempted.
     await closeOpenClawStateDatabaseAsync();
     for (const [name, value] of Object.entries(env)) {
       vi.stubEnv(name, value);

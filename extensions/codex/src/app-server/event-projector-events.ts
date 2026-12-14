@@ -40,7 +40,6 @@ import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.
 
 type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 
-/** Downstream event consumers must never corrupt the canonical Codex turn projection. */
 export function emitCodexAgentEvent(params: CodexRunAttemptParams, event: AgentEvent): void {
   try {
     emitGlobalAgentEvent({
@@ -208,8 +207,6 @@ export class CodexEventProjection {
     const riskLevel = review ? readString(review, "riskLevel") : undefined;
     const userAuthorization = review ? readString(review, "userAuthorization") : undefined;
     const rationale = review ? readNullableString(review, "rationale") : undefined;
-    // Codex emits the routine warning immediately before its structured terminal fact.
-    // Exact byte equality consumes only that duplicate; every other warning is flushed.
     const expectedWarning =
       status === "timed_out"
         ? GUARDIAN_TIMEOUT_WARNING
@@ -464,7 +461,6 @@ export class CodexEventProjection {
       return;
     }
     const activity = item.type === "subAgentActivity";
-    // Activity notifications complete immediately, even when they announce a worker starting.
     if (activity && params.phase === "start") {
       return;
     }
@@ -483,7 +479,6 @@ export class CodexEventProjection {
     const args = itemToolArgs(item);
     const commandBearing = isCommandBearingToolItem(item, args);
     const subagentStatus = readString(item, activity ? "kind" : "status");
-    // Messaging can queue without starting a turn; it does not own the worker's live row.
     const interaction = activity && subagentStatus === "interacted";
     const status =
       subagent && subagentStatus === "interrupted"

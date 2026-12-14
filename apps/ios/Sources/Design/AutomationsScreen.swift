@@ -8,6 +8,7 @@ struct AutomationsScreen: View {
     var header: OpenClawSidebarHeaderAction?
     var gatewayID: String?
     var initialJobID: String?
+    var scope: OpenClawChatSessionTarget?
     @State private var client: AutomationGateway?
     @State private var resolved = false
     @State private var retry = 0
@@ -18,7 +19,10 @@ struct AutomationsScreen: View {
                 if let initialJobID {
                     AutomationDetail(gateway: client, id: initialJobID, changed: {})
                 } else {
-                    AutomationList(gateway: client, agentID: self.app.chatAgentId, sessionKey: self.app.mainSessionKey)
+                    AutomationList(
+                        gateway: client,
+                        agentID: self.scope.map(\.agentID) ?? self.app.chatAgentId,
+                        sessionKey: self.scope?.sessionKey ?? self.app.mainSessionKey)
                 }
             } else if self.resolved {
                 if GatewayStatusBuilder.buildChat(appModel: self.app) == .connected {

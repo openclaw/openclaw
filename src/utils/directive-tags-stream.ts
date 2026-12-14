@@ -5,7 +5,6 @@ import {
 import type { TextFilter, TextProjector } from "../shared/text/text-projection.js";
 import { stripInlineDirectiveTagsForDisplay } from "./directive-tags-batch.js";
 
-/** Raw offsets for literal directives whose Markdown code ownership is settled. */
 export type StreamDirectiveCodePrefix = {
   end: number;
   checkedRawLength: number;
@@ -18,7 +17,6 @@ function hasDirectiveCodePrefixOpportunity(source: string, delta: string): boole
   const deltaStart = source.length - delta.length;
   const start = Math.max(0, deltaStart - 4);
   let separator = -1;
-  // A following line can close block code without a blank separator; ownership proves stability.
   for (const match of source.slice(start).matchAll(/(?:\r\n|\n|\r)[^\S\r\n]*\S/g)) {
     if (start + match.index + match[0].length > deltaStart) {
       separator = start + match.index;
@@ -78,10 +76,8 @@ export function findDirectiveCodePrefix(
   return end ? { end, checkedRawLength: source.length } : undefined;
 }
 
-/** Prose appends cannot open directive syntax or change Markdown code ownership. */
 const APPEND_SAFE_DELTA = /^[^[`~]*$/u;
 
-/** Removing an audio directive can change Markdown ownership before reply tags are parsed. */
 const AUDIO_DIRECTIVE = /\[\[\s*audio_as_voice\s*\]\]/iu;
 
 function hasUnsettledDirectiveMarker(source: string): boolean {
@@ -89,7 +85,6 @@ function hasUnsettledDirectiveMarker(source: string): boolean {
   return marker !== -1 && source.lastIndexOf("]]") < marker;
 }
 
-/** Retain only literal directives whose Markdown ownership cannot change on append. */
 export const inlineDirectiveDisplayTextFilter: TextFilter = {
   transform: (text) => stripInlineDirectiveTagsForDisplay(text).text,
   create: (): TextProjector => {
@@ -99,7 +94,6 @@ export const inlineDirectiveDisplayTextFilter: TextFilter = {
     let source = "";
     let visible = "";
     let identity = true;
-    // A settled reply only re-parses when a delta can still change directive syntax.
     let settledMarker = true;
     let visibleMarker = false;
     let audioDirective = false;
@@ -122,8 +116,6 @@ export const inlineDirectiveDisplayTextFilter: TextFilter = {
       if (appended === "") {
         return { text: visible, delta: "" };
       }
-      // The projection owner extends its settled result instead of re-parsing the whole
-      // reply per delta once no `[`, code marker, or open directive can still change it.
       if (
         (prefix !== undefined || (settledMarker && !visibleMarker)) &&
         source.length + appended.length === input.text.length &&

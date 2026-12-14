@@ -187,7 +187,6 @@ async function runInstalledPluginUpdate(
     const officialClawHubSpec = params.syncOfficialPluginInstalls
       ? trustedOfficialClawHubInstall?.clawhubSpec
       : undefined;
-    // Catalog-verified targeted updates inherit the core channel; explicit and third-party selectors stay authoritative.
     const updateChannel =
       params.updateChannel ??
       (trustedOfficialNpmSpec || trustedOfficialClawHubInstall
@@ -265,7 +264,6 @@ async function runInstalledPluginUpdate(
       npmSpecs?.npmResolution && effectiveSpec
         ? { spec: effectiveSpec, metadata: npmSpecs.npmResolution }
         : undefined;
-    // Keep catalog integrity bound to its exact spec through probing, never to overrides or channels.
     const catalogExpectedIntegrity =
       trustedOfficialNpmInstall && effectiveSpec === trustedOfficialNpmInstall.npmSpec
         ? trustedOfficialNpmInstall.expectedIntegrity?.trim()
@@ -378,8 +376,6 @@ async function runInstalledPluginUpdate(
         );
       }
       let installedPayloadRunnable = false;
-      // Metadata failures precede target availability; core sync must retain a
-      // runnable install during a registry outage when retention is requested.
       if (
         retainOnUnavailable &&
         (code === PLUGIN_INSTALL_ERROR_CODE.NPM_METADATA_FAILURE ||
@@ -532,7 +528,7 @@ async function runInstalledPluginUpdate(
             capabilityConsent.onBeforePluginArtifactCommit,
           ),
           expectedIntegrity,
-          clawhubSpecs,
+          clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
           officialNpmFallback,
           trustedSourceLinkedOfficialInstall,
@@ -555,7 +551,6 @@ async function runInstalledPluginUpdate(
     if (attempt.kind === "exception") {
       const error = attempt.error;
       if (error instanceof ManagedPluginLifecycleError && error.capabilityConsent) {
-        // Staging was rolled back; pending consent must not disable the previous installation.
         outcomes.push({
           pluginId,
           status: "error",
@@ -571,7 +566,7 @@ async function runInstalledPluginUpdate(
       continue;
     }
 
-    const { result, activeClawHubInstallSpec, channelFallbackSuffix, npmFallbackSpec } = attempt;
+    const { result, activeClawHubInstallSpec, sourceFallbackSuffix, npmFallbackSpec } = attempt;
     if (!result.ok) {
       const trustSkipCode =
         record.source === "clawhub" && resolveClawHubTrustSkipCode({ result, currentVersion });
@@ -609,7 +604,7 @@ async function runInstalledPluginUpdate(
               ? `Failed to ${phase} ${pluginId}: ${result.error} (git ${effectiveSpec}).`
               : `Failed to ${phase} ${pluginId}: ${result.error} (marketplace plugin ${record.marketplacePlugin} from ${record.marketplaceSource}).`;
       await recordSourceFailure(
-        message + channelFallbackSuffix,
+        message + sourceFallbackSuffix,
         code,
         record.source === "clawhub" && !npmFallbackSpec ? "clawhub" : "npm",
       );
@@ -632,7 +627,7 @@ async function runInstalledPluginUpdate(
           hasSpecOverride: Boolean(npmSpecOverride),
           updateChannel,
           timeoutMs: params.timeoutMs,
-          channelFallbackSuffix,
+          sourceFallbackSuffix,
           checkNewerExactPinnedClawHubDefaultLine:
             Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         }),
@@ -708,7 +703,7 @@ async function runInstalledPluginUpdate(
         result,
         currentVersion,
         nextVersion,
-        channelFallbackSuffix,
+        sourceFallbackSuffix,
         checkNewerExactPinnedClawHubDefaultLine:
           Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         updateChannel,

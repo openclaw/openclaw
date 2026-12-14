@@ -5,6 +5,7 @@ import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope
 import {
   hasLegacyAutoFallbackWithoutOrigin,
   hasSessionAutoModelFallbackProvenance,
+  resolveAgentModelFallbacksOverride,
 } from "../../agents/agent-scope.js";
 import {
   runWithCronCreatorAuthorityCapability,
@@ -15,6 +16,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import {
   attachToolAllowlistIntersection,
@@ -27,6 +29,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -40,9 +43,11 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
+import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
 import type { OriginatingChannelType } from "../templating.js";
@@ -66,6 +71,10 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -183,13 +192,6 @@ export async function executePreparedReplyRun(
     runHasSessionModelOverride &&
     hasSessionAutoModelFallbackProvenance(preparedSessionState.sessionEntry);
   const originatingThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
-  // Abort-signal attachment for queued followups:
-  // - room_event: always inherit (source admission fence / ambient cancel).
-  // - Gateway-owned lifecycle (chat.send / turnAdoptionLifecycle): always inherit
-  //   so Esc can cancel an input while it waits for its followup execution.
-  // - plain user_request without lifecycle: deliberately detach from the
-  //   source/active-lane signal so a superseded parent abort does not cancel a
-  //   still-valid queued user turn.
   const queuedFollowupAbortSignal =
     opts?.turnAdoptionLifecycle || inboundEventKind === "room_event"
       ? (opts?.queuedFollowupAbortSignal ??
@@ -209,16 +211,68 @@ export async function executePreparedReplyRun(
     },
     entry: preparedSessionState.sessionEntry,
   });
+  const ingressProvider = ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider;
   const messageProvider = resolveOriginMessageProvider({
     originatingChannel: replyRoute.channel,
-    // Prefer Provider over Surface for fallback channel identity.
-    // Surface can carry relayed metadata while Provider owns reply routing.
-    provider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
+    provider: ingressProvider,
   });
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
   const personalProfileId = opts?.scheduledAutomation
     ? undefined
     : resolveReplyPersonalCronProfileId(ctx, opts?.operatorAuthority);
+  const noticeChannel = opts?.providerNoticeDeliveryChannel;
+  const sourceCanRecoverHere =
+    noticeChannel !== undefined &&
+    noticeChannel === normalizeMessageChannel(command.surface) &&
+    !isInternalMessageChannel(noticeChannel) &&
+    ctx.ExplicitDeliverRoute !== true &&
+    ctx.InternalTurnSource === undefined &&
+    ctx.SenderIsBot !== true &&
+    ctx.CommandInterpretationSuppressed !== true &&
+    !isRoomEvent &&
+    !opts?.scheduledAutomation &&
+    (!inputProvenance || inputProvenance.kind === "external_user") &&
+    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+  const authority = opts?.operatorAuthority;
+  // Channel command permission is not Settings access. Require a linked Gateway
+  // admin in their own direct reply, and leave the Control UI's checks in place.
+  const canOfferFallbackSetting =
+    sourceCanRecoverHere &&
+    replyRoute.chatType === "direct" &&
+    authority?.grant.owner === true &&
+    authority.canonicalIdentity !== null &&
+    authority.channelRecoverySource !== undefined &&
+    !authority.participationCeiling &&
+    !runHasSessionModelOverride &&
+    !opts?.modelOverride &&
+    !isSubagentSessionKey(sessionKey) &&
+    !preparedSessionState.sessionEntry?.spawnDepth;
+  const providerNotice: ProviderNoticeOptions | undefined = noticeChannel
+    ? {
+        cfg,
+        channel: noticeChannel,
+        askGatewayOwnerOnAuth:
+          !sourceCanRecoverHere &&
+          (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
+            ? true
+            : undefined,
+        allowedRecovery:
+          sourceCanRecoverHere &&
+          ctx.CommandAuthorized === true &&
+          command.isAuthorizedSender &&
+          shouldHandleTextCommands({ cfg, surface: noticeChannel })
+            ? ["switch_model"]
+            : undefined,
+        fallbackSetting: canOfferFallbackSetting
+          ? {
+              agentId:
+                resolveAgentModelFallbacksOverride(cfg, agentId) === undefined
+                  ? undefined
+                  : agentId,
+            }
+          : undefined,
+      }
+    : undefined;
   const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
     messageProvider,
     senderId: sessionCtx.SenderId,
@@ -229,7 +283,6 @@ export async function executePreparedReplyRun(
     suppressNextUserMessagePersistence: opts?.suppressNextUserMessagePersistence,
   });
   if (freshChannelCronAuthorityTurn && sessionKey) {
-    // A new channel request replaces the pending task, even when its sender is not an owner.
     revokeRequesterCronAuthority(sessionKey);
   }
   const currentTurnImages = await traceRunPhase("reply.resolve_current_turn_images", () =>
@@ -255,8 +308,6 @@ export async function executePreparedReplyRun(
         })
       : undefined);
   setChannelSourceTurnId(sessionCtx, sourceTurnId);
-  // Direct sender identity is safe only after channel admission and an ingress-owned
-  // self check. Gateway-local and from-me turns must keep the operator identity.
   const persistChannelSender =
     replyRoute.chatType === "group" ||
     replyRoute.chatType === "channel" ||
@@ -265,8 +316,6 @@ export async function executePreparedReplyRun(
       ctx.SenderIsSelf !== true);
   const ctxMediaForPersistence = ctx.media ?? [];
   const unresolvedSourceIndexes = new Set(currentTurnImages.unresolvedSourceIndexes ?? []);
-  // Keep failed pre-reads retryable in the transcript. Only this run skips them:
-  // plugin, CLI, and worker runners can reject unreadable image input.
   const userTurnMediaForPersistence = [...ctxMediaForPersistence, ...(opts?.media ?? [])];
   const promptMediaForRun = suppressUnresolvedPromptMedia({
     promptMedia: promptMedia ?? [],
@@ -292,9 +341,6 @@ export async function executePreparedReplyRun(
     imageSourceIndexes: promptMediaSourceIndexes,
   });
   const userTurnTimestamp = normalizeMessageTimestampMs(ctx.Timestamp);
-  // Prompt preparation substitutes MEDIA_ONLY_USER_TEXT as transcriptBody for
-  // bodyless turns; storage stays bare (the LLM boundary re-injects it), while
-  // room-event lines that merely contain the marker keep their real text.
   const userTurnTranscriptText =
     !hasUserBody && transcriptBody === MEDIA_ONLY_USER_TEXT
       ? ""
@@ -314,7 +360,6 @@ export async function executePreparedReplyRun(
     normalizeOptionalString(sessionCtx.Provider);
   const inputIdempotencyKey =
     sourceTurnId ?? (opts?.internalEventExecution ? sourceMessageId : undefined);
-  // Retrying an occurrence changes dispatch identity, not its durable input bytes.
   const transportMessageId = opts?.internalEventExecution ? inputIdempotencyKey : sourceMessageId;
   const senderTimeZone =
     !opts?.internalEventExecution &&
@@ -327,6 +372,9 @@ export async function executePreparedReplyRun(
     ...(transportChannel ? { channel: transportChannel } : {}),
     ...(conversationRef ? { conversationRef } : {}),
     ...(transportMessageId ? { messageId: transportMessageId } : {}),
+    ...(!opts?.internalEventExecution && sessionCtx.MessageSids && sessionCtx.MessageSids.length > 1
+      ? { messageIds: sessionCtx.MessageSids }
+      : {}),
     ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
     ...(transportThreadId ? { threadId: transportThreadId } : {}),
   };
@@ -342,7 +390,6 @@ export async function executePreparedReplyRun(
       }),
       sessionKey,
       operatorProfileId: opts?.operatorAuthority?.profileId,
-      // Linked channel identity establishes the initiator even without operator authority.
       delegatedCreatorProfileId: getRequesterProfile(ctx)?.id,
     });
   const userTurnInput =
@@ -356,11 +403,6 @@ export async function executePreparedReplyRun(
           ...(Object.keys(transport).length > 0 ? { transport } : {}),
           ...(userTurnMediaForPersistence.length > 0 ? { media: userTurnMediaForPersistence } : {}),
           ...(mediaImageLayout ? { mediaImageLayout } : {}),
-          // Persist the message's own arrival timestamp so the single
-          // LLM-boundary stamping site (normalizeMessagesForLlmBoundary) can
-          // derive a stable per-message `[DOW YYYY-MM-DD HH:MM TZ]` prefix that
-          // is identical whether this turn is sent as the current turn or
-          // replayed as history.
           ...(userTurnTimestamp ? { timestamp: userTurnTimestamp } : {}),
           sender: persistChannelSender ? buildChannelUserTurnSender(sessionCtx) : undefined,
         }
@@ -370,12 +412,8 @@ export async function executePreparedReplyRun(
     (userTurnInput
       ? createUserTurnTranscriptRecorder({
           input: userTurnInput,
-          // This recorder is made after the channel input's session initialization.
           inputAlreadyAccepted: true,
-          // An unstarted occurrence may be re-admitted after a policy publication.
-          // Existing completion custody permits that exact source input to resume.
           trackInputCompletion: opts?.internalEventExecution ? true : undefined,
-          // Durable ingress retries the same channel message under a fresh run ID.
           reclaimCancelledSourceTurn:
             sourceTurnId && !opts?.internalEventExecution ? true : undefined,
           target: () => ({
@@ -452,6 +490,7 @@ export async function executePreparedReplyRun(
   const replyThreading = isBareSessionReset
     ? { ...sessionCtx.ReplyThreading, implicitCurrentMessage: "deny" as const }
     : sessionCtx.ReplyThreading;
+  const groupRoundMessageId = groupTurn && groupTurn.round > 1 ? groupTurn.messageId : undefined;
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
@@ -472,7 +511,7 @@ export async function executePreparedReplyRun(
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,
       admissionRunId: sourceMessageId,
-      ingressProvider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
+      ingressProvider,
     }),
     personalBootstrapEligible,
     providerFailureAudience: resolveProviderFailureAudience(command, messageProvider),
@@ -505,10 +544,8 @@ export async function executePreparedReplyRun(
     ...(opts?.onFollowupQueueDisposition
       ? { onQueueDisposition: opts.onFollowupQueueDisposition }
       : {}),
-    messageId:
-      groupTurn && groupTurn.round > 1
-        ? groupTurn.messageId
-        : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid),
+    messageId: groupRoundMessageId ?? sessionCtx.MessageSidFull ?? sessionCtx.MessageSid,
+    messageIdChannel: groupRoundMessageId ? null : (ingressProvider ?? null),
     summaryLine: baseBodyTrimmedRaw,
     ...(queuedToolsAllow !== undefined ? { toolsAllow: queuedToolsAllow } : {}),
     ...(opts?.disableTools !== undefined ? { disableTools: opts.disableTools } : {}),
@@ -569,15 +606,12 @@ export async function executePreparedReplyRun(
         normalizeOptionalString(sessionCtx.GroupSubject),
       groupSpace: normalizeOptionalString(sessionCtx.GroupSpace),
       memberRoleIds: normalizeArrayBackedTrimmedStringList(sessionCtx.MemberRoleIds),
-      // Parent lineage authenticates inherited group policy for queued CLI/MCP runs.
       spawnedBy: normalizeOptionalString(preparedSessionState.sessionEntry?.spawnedBy),
       senderId: normalizeOptionalString(sessionCtx.SenderId),
       channelContext: ctx.ChannelContext ?? sessionCtx.ChannelContext,
       senderName: normalizeOptionalString(sessionCtx.SenderName),
       senderUsername: normalizeOptionalString(sessionCtx.SenderUsername),
       senderE164: normalizeOptionalString(sessionCtx.SenderE164),
-      // Queued system events are prompt content in the same trusted session;
-      // they do not rewrite the sender identity used by command/action auth.
       senderIsOwner,
       gitContributorProfileId: getRequesterProfile(ctx)?.id ?? readSessionInputProfileId(ctx),
       mcpRequesterProfileId:
@@ -610,8 +644,6 @@ export async function executePreparedReplyRun(
       hasSessionModelOverride: runHasSessionModelOverride,
       modelOverrideSource: runHasSessionModelOverride ? runModelOverrideSource : undefined,
       hasAutoFallbackProvenance: runHasAutoFallbackProvenance || undefined,
-      // Visible spawn children keep dashboard keys; declared spawn lineage routes
-      // them to the subagent fallback ladder like hidden subagent sessions.
       subagentSpawnLineage: (preparedSessionState.sessionEntry?.spawnDepth ?? 0) > 0,
       autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
       authProfileId,
@@ -634,6 +666,11 @@ export async function executePreparedReplyRun(
           model,
           agentId,
           sessionEntry: preparedSessionState.sessionEntry,
+          sessionModel: resolveSessionSpeedModelRef(
+            cfg,
+            preparedSessionState.sessionEntry,
+            agentId,
+          ),
         });
         return {
           fastMode: params.resolvedFastModeOverride
@@ -724,8 +761,8 @@ export async function executePreparedReplyRun(
     : undefined;
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;
-  const execute = () =>
-    runReplyAgent({
+  const execute = async () => {
+    const result = await runReplyAgent({
       ...params,
       steeringIntent: resolveReplySteeringIntent({
         directives: params.directives,
@@ -744,11 +781,12 @@ export async function executePreparedReplyRun(
       isActive,
       isRunActive,
       opts:
-        authorityRunId || cronCreatorAuthorityCapability
+        authorityRunId || cronCreatorAuthorityCapability || providerNotice
           ? {
               ...opts,
               ...(authorityRunId ? { runId: authorityRunId } : {}),
               ...(cronCreatorAuthorityCapability ? { cronCreatorAuthorityCapability } : {}),
+              ...(providerNotice ? { providerNotice } : {}),
             }
           : opts,
       sessionEntry: preparedSessionState.sessionEntry,
@@ -762,8 +800,14 @@ export async function executePreparedReplyRun(
       replyThreadingOverride: replyThreading,
       replyOperation: providedReplyOperation,
     });
-  // The scope surrounds the whole immediate turn, including provider fallbacks.
-  // If runReplyAgent queues this input, the scope settles before later drain/replay.
+    // A thrown terminal failure can bypass the runner's final payload builder.
+    if (!providerNotice || !result) {
+      return result;
+    }
+    return Array.isArray(result)
+      ? result.map((payload) => prepareProviderFailurePayload(payload, providerNotice))
+      : prepareProviderFailurePayload(result, providerNotice);
+  };
   return createdCronCreatorAuthorityCapability
     ? runWithCronCreatorAuthorityCapability(
         createdCronCreatorAuthorityCapability,

@@ -1,4 +1,3 @@
-// Kept byte-for-byte for recovery through published SQLite runtimes.
 export const MANAGED_HANDOFF_SQLITE_SOURCE = String.raw`function assertStateDatabaseWriteAllowed(database) {
   if (
     !params.stateDatabasePath ||

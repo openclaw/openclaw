@@ -38,7 +38,6 @@ const suite = createControlUiE2eSuite({
 });
 
 async function showDashboard(page: Page): Promise<void> {
-  // Every scenario starts in a fresh browser context; no saved views need merging.
   await page.addInitScript(
     ({ key, storageKey }) => {
       localStorage.setItem(
@@ -359,7 +358,6 @@ suite.define(() => {
     const more = preview.getByRole("button", { name: "Widget actions", exact: true });
     await pin.focus();
     await pin.hover();
-    // Hover keeps the toolbar visible after keyboard focus leaves it.
     await page.locator(".agent-chat__composer-combobox textarea").focus();
     await expectStyle(widgetActions, "opacity", "1");
     const geometry = await preview.evaluate((element) => {
@@ -405,7 +403,6 @@ suite.define(() => {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(() => conversation.count()).toBe(1);
       if (width !== 1440) {
-        // Mobile panels share the screen with the retained conversation.
         await expect.poll(() => conversation.isVisible()).toBe(true);
         await page.locator('.chat-mobile-host[data-mode="dock"]').waitFor();
         await expect.poll(() => page.locator(".board-session-surface").isVisible()).toBe(true);
@@ -444,7 +441,6 @@ suite.define(() => {
       featureMethods: ["board.update", "board.widget.grant", "board.widget.put"],
       historyMessages: canvasDocumentHistory("Stale release status", "cv_stale"),
       methodResponses: {
-        // Pin failure does not depend on widget scripting; keep the visible preview deterministic.
         "canvas.document.view": canvasView(
           "<!doctype html><html><body><p>Stale release status</p></body></html>",
         ),

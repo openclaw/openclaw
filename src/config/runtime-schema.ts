@@ -15,7 +15,6 @@ import {
   type ConfigSchemaResponse,
 } from "./schema.js";
 
-/** Builds one config schema from an exact manifest registry. */
 export function buildRuntimeConfigSchemaFromRegistry(
   registry: PluginManifestRegistry,
   config: OpenClawConfig,
@@ -45,7 +44,6 @@ export function invalidateGatewayRuntimeConfigSchema(): void {
   gatewaySchemaCache = null;
 }
 
-/** RPC and document readers share metadata for one prepared config and plugin generation. */
 function loadGatewaySchemaMetadata(config: OpenClawConfig) {
   const pluginRegistryVersion = getActivePluginRegistryVersion();
   if (

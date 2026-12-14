@@ -249,7 +249,6 @@ describe("MemoryImportPage", () => {
     );
     const context = createContext(request);
     const agents = createAgentCapability(context.gateway);
-    // The application shell owns the initial shared roster request.
     const initial = agents.ensureList();
     const page = await mountPage({ ...context, agents });
     try {
@@ -602,7 +601,6 @@ describe("MemoryImportPage", () => {
         };
       }
       context.notify();
-      // A retained button cannot submit the previous identity's confirmation before rendering catches up.
       confirm.click();
       expect(request.mock.calls.every(([method]) => method === "migrations.memory.plan")).toBe(
         true,

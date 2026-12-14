@@ -321,7 +321,6 @@ it.each([
 it("pairs each collected source's run-only image skip with the transcript facts", async () => {
   const q = trackedQueue();
   const shared = { path: "/tmp/shared.png", contentType: "image/png" };
-  // Same path in both sources: only the second one could not be read this turn.
   for (const [prompt, skipped] of [
     ["one", false],
     ["two", true],

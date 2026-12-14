@@ -75,7 +75,6 @@ describe("fetchWithRuntimeDispatcher", () => {
       body: form,
     });
 
-    // BodyInit and RuntimeFormData live in separate type namespaces.
     const body = sentInit.body as unknown as RuntimeFormData;
     expect(body).toBeInstanceOf(RuntimeFormData);
     expect(body.records.find((record) => record.name === "model")?.value).toBe("gpt-4o-transcribe");
@@ -84,7 +83,7 @@ describe("fetchWithRuntimeDispatcher", () => {
     const blob = file?.value;
     assert.instanceOf(blob, Blob);
     expect(blob.type).toBe("audio/ogg");
-    // This fixed three-byte upload Blob is not an untrusted HTTP response.
+
     // nosemgrep: security.opengrep.ghsa-p536-vvpp-9mc8.openclaw.web-fetch-or-media-unbounded-response-read
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
     const sentHeaders = new Headers(sentInit.headers);

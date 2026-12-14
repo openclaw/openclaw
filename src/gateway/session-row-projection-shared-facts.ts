@@ -104,7 +104,6 @@ export function prepareSessionRowSharedFacts({
       for (const [index, { prepared }] of sharedRows.entries()) {
         const sharedFacts = reply?.rows[index];
         if (prepared.worktree === undefined) {
-          // A missing registry record needs Git inspection. The selected conversation owns that read.
           prepared.worktree = sharedFacts?.worktree
             ? await reconcileSessionWorktreeAvailability(
                 sharedFacts.worktree,

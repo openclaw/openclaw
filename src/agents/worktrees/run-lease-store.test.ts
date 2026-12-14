@@ -57,7 +57,6 @@ it("settles exact lease deletions without host SQL or fsync and refuses a retire
   }
   sql.expectIdle();
   expect(sync).not.toHaveBeenCalled();
-  // Exit-only cleanup must publish synchronously, including the exact token tombstone.
   releaseWorktreeRunLeaseRow(env, "synthetic", "run-99");
   expect(deleted).toEqual(
     Array.from({ length: 100 }, (_, index) =>

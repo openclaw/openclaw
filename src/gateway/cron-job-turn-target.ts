@@ -5,10 +5,6 @@ import type { CronStoredJob } from "../cron/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
-/**
- * Capture the requester's reference; the event admits it when its work starts. A later job edit
- * applies from the next occurrence; it does not stop a turn that already started.
- */
 export async function captureCronJobTurnTarget(params: {
   job: CronStoredJob;
   agentId: string;
@@ -19,7 +15,6 @@ export async function captureCronJobTurnTarget(params: {
   const capture = async (options?: Parameters<typeof captureSessionEventTargetForHost>[2]) => {
     const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
       ...options,
-      // Fence the notice's subject, not its requester's already admitted authority.
       assertCurrent: () => {
         if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
           throw new Error("The automation for this notice no longer exists.");

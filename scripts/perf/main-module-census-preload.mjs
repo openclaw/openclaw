@@ -1,4 +1,3 @@
-// Benchmark IPC only: observing one main isolate must not load source runtime graphs.
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { getHeapCodeStatistics } from "node:v8";

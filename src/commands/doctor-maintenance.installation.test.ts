@@ -21,6 +21,7 @@ import { callGatewayCli } from "../gateway/call.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as processAncestry from "../infra/restart-stale-pids.js";
 import * as sqliteSnapshotSource from "../infra/sqlite-snapshot-source.js";
@@ -28,6 +29,7 @@ import { migrateDaemonRuntimePins } from "../infra/state-migrations.daemon-runti
 import { resolveManagedUpdateLeaseDatabasePath } from "../infra/update-managed-service-handoff-lease.js";
 import { readUpdateRunDriver } from "../infra/update-run-driver.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import * as updateRunReader from "../infra/update-run-reader.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { readSecretStoreValue } from "../secrets/store/secret-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -68,7 +70,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-process-membership.js")>()),
-  // This in-memory service places Doctor outside its synthetic process scope.
   inspectServiceProcessMembershipSync: (pid: number) =>
     pid === mocks.gatewayPid ? "outside" : "unknown",
 }));
@@ -129,7 +130,6 @@ vi.mock("./daemon-install-helpers.js", () => ({
     };
   },
 }));
-// Installation consent owns the launcher drift; runtime capability is a separate probe.
 vi.mock("../daemon/runtime-paths.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/runtime-paths.js")>()),
   resolveNodeRuntimeInfo: async () => ({
@@ -165,7 +165,6 @@ const ttyMock = createCliTtyMock([process.stdin]);
 beforeEach(() => {
   handoffBinding.assertPath(resolveManagedUpdateLeaseDatabasePath());
   vi.clearAllMocks();
-  // Synthetic service platforms cannot inspect the host's native process ancestry.
   vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockReturnValue({
     pids: new Set([process.pid, process.ppid, 1]),
     complete: true,
@@ -189,6 +188,8 @@ async function runInstallationCase(params: {
   windowsStartupEntry?: boolean;
   installFails?: boolean;
   stopFailsWithPairedDevice?: boolean;
+  stateBusyDuringStop?: boolean;
+  callerRevokedDuringStop?: boolean;
   tokenRecovery?: "success" | "writer-unavailable" | "no-consent";
   revoked?: "unchanged" | "restored" | "unclassified";
   initiallyStopped?: boolean;
@@ -326,6 +327,25 @@ async function runInstallationCase(params: {
             : [],
         }));
       }
+      let stopping = false;
+      let callerRevoked = false;
+      if (params.stateBusyDuringStop) {
+        const createReader = updateRunReader.createUpdateRunAdmissionReader;
+        vi.spyOn(updateRunReader, "createUpdateRunAdmissionReader").mockImplementation(
+          (...args) => {
+            const read = createReader(...args);
+            return () => {
+              if (stopping) {
+                throw new StateDatabaseOfflineMaintenanceError(
+                  resolveOpenClawStateSqlitePath(process.env),
+                  "Gateway startup holds offline maintenance during native stop",
+                );
+              }
+              return read();
+            };
+          },
+        );
+      }
       let running = !initiallyStopped;
       let enabled = params.nativePolicy !== "disabled-before";
       mocks.task.mockImplementation(() =>
@@ -367,7 +387,15 @@ async function runInstallationCase(params: {
           params.definitionRepair === "blocked"
             ? { kind: "unknown", reason: "unsafe-permissions", path: "/fixture/service.d" }
             : { kind: "writable" },
-        readCommand: async () => command,
+        readCommand: async (_env, options) =>
+          sourcePath && !params.windowsStartupEntry && options?.requireLoaded
+            ? {
+                ...command,
+                workingDirectory: path.dirname(sourcePath),
+                managedDefinition: command,
+                managedOverrides: {},
+              }
+            : command,
         readRuntime: async (env, opts) => {
           if (params.definitionRepair === "tampered" && events.includes("install")) {
             command.environment = { ...command.environment, FOREIGN_EDIT: "after-repair" };
@@ -416,12 +444,20 @@ async function runInstallationCase(params: {
             systemd: { managerUid: 2001 },
           };
         },
-        stop: async () => {
+        stop: async (args) => {
           events.push("stop");
           if (params.stopFailsWithPairedDevice) {
             throw new Error("Synthetic native stop failure");
           }
           running = false;
+          if (params.stateBusyDuringStop || params.callerRevokedDuringStop) {
+            stopping = true;
+            args.onMutation?.({ mode: "schtasks-stop" });
+            callerRevoked = params.callerRevokedDuringStop === true;
+            args.assertCurrent?.();
+            events.push("stop-settled");
+            stopping = false;
+          }
         },
         start: async () => {
           events.push("start");
@@ -433,7 +469,11 @@ async function runInstallationCase(params: {
           }
           await plan.beforeMutation?.();
           return await captureGatewayServiceRebind(
-            async () => command,
+            () =>
+              mocks.service().readCommand(process.env, {
+                requireEffective: true,
+                requireLoaded: params.platform === "win32",
+              }),
             () => plan.assertCurrent?.(),
             async () => {
               expect(getOpenClawDatabaseMaintenanceScope()).toBeUndefined();
@@ -597,7 +637,21 @@ async function runInstallationCase(params: {
             (!params.tokenRecovery || params.tokenRecovery === "no-consent"),
         },
         runtime,
+        assertCurrent: params.callerRevokedDuringStop
+          ? () => {
+              if (callerRevoked) {
+                throw new Error("Synthetic caller authority ended");
+              }
+            }
+          : undefined,
       });
+      if (params.callerRevokedDuringStop) {
+        await expect(admission).rejects.toThrow();
+        expect(events).toEqual(["stop"]);
+        expect(enabled).toBe(false);
+        expect(running).toBe(false);
+        return;
+      }
       if (params.updateInProgress) {
         await expect(admission).rejects.toThrow(oldRoot);
         expectOriginal([], true);
@@ -657,8 +711,6 @@ async function runInstallationCase(params: {
       const maintenance = await admission;
       if (params.inspectionScenario) {
         vi.spyOn(performance, "now").mockImplementation(() => inspectionClock);
-        // Charge every update-ledger read (fresh byte validation and fallback
-        // snapshots) made while native inspection runs.
         const readVersion = sqliteSnapshotSource.readSqliteSourceContentVersionSync;
         vi.spyOn(sqliteSnapshotSource, "readSqliteSourceContentVersionSync").mockImplementation(
           (pathname) => {
@@ -715,7 +767,6 @@ async function runInstallationCase(params: {
         }
         if (params.nativePolicy) {
           if (params.nativePolicy === "disabled-before" && params.platform === "win32") {
-            // A disabled Scheduled Task cannot run; Doctor names the start command instead.
             expect(finishError).toBeUndefined();
             expectOriginal(["stop", "repair-state"], false);
             expect(runtime.log).toHaveBeenCalledWith(
@@ -781,6 +832,9 @@ async function runInstallationCase(params: {
             expect(events).toContain("restart");
             expect(finishError).toBeUndefined();
             expect(running).toBe(true);
+            if (params.stateBusyDuringStop) {
+              expect(enabled).toBe(true);
+            }
             if (params.revoked) {
               expect(maintenance?.warnings).toContainEqual(
                 expect.stringContaining("Restoring the previously running service"),
@@ -849,8 +903,6 @@ async function runInstallationCase(params: {
           return;
         }
         if (params.inspectionScenario === "slow-admission") {
-          // Slow update-ledger reads stay out of native inspection: admission is
-          // reread before each native mutation, not at every inspection boundary.
           expect(installationInspectionElapsedMs.length).toBeGreaterThan(0);
           expect(installationInspectionElapsedMs.every((elapsed) => elapsed === 0)).toBe(true);
         }
@@ -939,6 +991,22 @@ it.each<InstallationCase>([
 ])("reconciles installation drift under maintenance authority (%j)", async (scenario) =>
   runInstallationCase({ ...scenario, mode: "maintenance" }),
 );
+
+it("retains native stop custody while Gateway startup owns state", async () =>
+  runInstallationCase({
+    platform: "win32",
+    mode: "maintenance",
+    definitionRepair: "not-needed",
+    stateBusyDuringStop: true,
+  }));
+
+it("retains the caller guard after native stop reports its effect", async () =>
+  runInstallationCase({
+    platform: "win32",
+    mode: "maintenance",
+    definitionRepair: "not-needed",
+    callerRevokedDuringStop: true,
+  }));
 
 it.each<InstallationCase>([
   { platform: "win32" },

@@ -137,7 +137,6 @@ export function installTranscriptDomMocks(): void {
   transcriptDomState.measuredRowHeight = 100;
   transcriptDomState.detachedRowHeight = 100;
   vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
-  // These geometry fixtures publish native offsets and observer receipts explicitly.
   vi.spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
   const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
   vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {

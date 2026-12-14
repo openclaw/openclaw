@@ -1,4 +1,3 @@
-// Outside-workspace store tests cover media storage outside project roots.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -25,7 +24,6 @@ async function expectOutsideWorkspaceStoreFailure(sourcePath: string, sourceErro
   } catch (error) {
     storeError = error;
   }
-  // SaveMediaSourceError is module-private; assert its stable structural contract.
   expect(storeError).toBeInstanceOf(Error);
   const err = storeError as Error & { code?: string };
   expect(err.name).toBe("SaveMediaSourceError");

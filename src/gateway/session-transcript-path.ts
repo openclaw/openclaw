@@ -1,4 +1,3 @@
-// Normalizes transcript paths for cache, history, and update matching.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveRealpathOrAbsolute } from "../infra/boundary-path.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
@@ -17,7 +16,6 @@ export function resolveTranscriptPathForComparison(value: string | undefined): s
   return resolveRealpathOrAbsolute(trimmed);
 }
 
-/** Share path resolution across a normalized event's synchronous listener fan-out. */
 export function resolveTranscriptUpdatePathForComparison(
   update: InternalSessionTranscriptUpdate,
   source: "sessionFile" | "storePath" = "sessionFile",
@@ -29,7 +27,6 @@ export function resolveTranscriptUpdatePathForComparison(
   const resolved = resolveTranscriptPathForComparison(
     source === "storePath" ? update.target?.storePath : update.sessionFile,
   );
-  // The emitter creates a fresh event per update; later updates retry missing paths.
   paths.set(update, resolved);
   return resolved;
 }
