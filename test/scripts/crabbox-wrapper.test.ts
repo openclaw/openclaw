@@ -101,6 +101,7 @@ const fakeRunValueOptionHelp = [
   "provider string",
   "require-artifact value",
   "script string",
+  "stop-after string",
   "target string",
   "ttl duration",
   "type string",
@@ -1170,7 +1171,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         ? [
             "--provider",
             blacksmith ? "blacksmith-testbox" : "aws",
-            "--keep",
+            ...(blacksmith ? ["--keep"] : []),
             "--timing-json",
             "--",
             "echo",
@@ -2247,6 +2248,22 @@ describe("scripts/crabbox-wrapper", () => {
     },
   );
 
+  it.each([
+    {
+      name: "disabled retention and a keep argument in the payload",
+      verb: "run",
+      args: ["--keep", "--keep=false", "--stop-after", "always", "--", "echo", "--keep"],
+    },
+    {
+      name: "reuse of an existing lease",
+      verb: "run",
+      args: ["--id", "cbx_abcdef123456", "--stop-after=never", "--", "echo", "ok"],
+    },
+    { name: "bounded warmup", verb: "warmup", args: ["--ttl", "15m"] },
+  ])("allows AWS orchestration with $name", ({ verb, args }) => {
+    runSuccessfulBrokerWrapper([verb, "--provider", "aws", ...args]);
+  });
+
   it.each<{
     name: string;
     help?: string;
@@ -2256,6 +2273,19 @@ describe("scripts/crabbox-wrapper", () => {
     excludes?: string[];
     matches?: RegExp[];
   }>([
+    ...[
+      { verb: "run", flags: ["--keep"], flag: "keep" },
+      { verb: "run", flags: ["--keep=false", "-keep=TRUE"], flag: "keep" },
+      { verb: "run", flags: ["--keep-on-failure=true"], flag: "keep-on-failure" },
+      { verb: "run", flags: ["--stop-after", "never"], flag: "stop-after" },
+      { verb: "run", flags: ["--stop-after=success"], flag: "stop-after" },
+      { verb: "run", flags: ["--stop-after=failure"], flag: "stop-after" },
+      { verb: "warmup", flags: ["--keep=true"], flag: "keep" },
+    ].map(({ verb, flags, flag }) => ({
+      name: `blocks AWS ${verb} retention via ${flags.join(" ")}`,
+      args: [verb, "--provider", "aws", ...flags, ...(verb === "run" ? ["--", "echo", "ok"] : [])],
+      includes: [`AWS orchestration disallows retention via --${flag}`],
+    })),
     {
       name: "requires the originating provider when reusing a workload-routed lease",
       args: ["run", "--workload", "interactive", "--id", "cbx_existing", "--", "echo ok"],
@@ -3301,7 +3331,13 @@ console.error = function (...args) {
       const decoyPath = fixture.claim(decoyClaim);
 
       const result = runDelegatedClaim(
-        runArgs(provider, "--keep", "--timing-json", "--", "echo ok"),
+        runArgs(
+          provider,
+          ...(provider === "aws" ? [] : ["--keep"]),
+          "--timing-json",
+          "--",
+          "echo ok",
+        ),
         {
           ...fixture.env,
           OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
@@ -3363,21 +3399,24 @@ console.error = function (...args) {
   );
 
   it.each(["blacksmith-testbox", "aws", "boat"])(
-    "restores a failed delegated %s claim kept on failure",
+    "restores a failed delegated %s claim when the lease still exists",
     (provider) => {
       const fixture = makeClaimFixture();
       const originalClaim = {
         leaseID: provider !== "blacksmith-testbox" ? "cbx_666666666666" : "tbx_created_failure",
         repoRoot,
-        metadata: { keepOnFailure: true },
+        metadata: provider === "aws" ? { cleanupPending: true } : { keepOnFailure: true },
       };
       const claimPath = fixture.claim(originalClaim);
 
-      const result = runDelegatedClaim(runArgs(provider, "--keep-on-failure", "--", "false"), {
-        ...fixture.env,
-        OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
-        OPENCLAW_FAKE_CRABBOX_RUN_STATUS: "7",
-      });
+      const result = runDelegatedClaim(
+        runArgs(provider, ...(provider === "aws" ? [] : ["--keep-on-failure"]), "--", "false"),
+        {
+          ...fixture.env,
+          OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
+          OPENCLAW_FAKE_CRABBOX_RUN_STATUS: "7",
+        },
+      );
 
       expect(result.status).toBe(7);
       expect(readJson(claimPath)).toEqual(originalClaim);

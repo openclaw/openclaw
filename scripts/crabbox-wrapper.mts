@@ -3895,6 +3895,28 @@ let normalizedArgs = ensureAwsMacOnDemandMarket(
 );
 normalizedArgs = ensureAwsBuildMemoryFloor(normalizedArgs, providerSelection);
 
+if (canonicalProvider === "aws" && ["run", "warmup"].includes(normalizedArgs[0] ?? "")) {
+  const { optionEntries } = parseCommandInvocation(help.text, normalizedArgs);
+  const retentionFlag = ["keep", "keep-on-failure"].find((name) => {
+    const option = optionEntries.findLast((entry) => entry.name === name);
+    return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
+  });
+  const stopAfter = optionEntries
+    .findLast(({ name }) => name === "stop-after")
+    ?.value.trim()
+    .toLowerCase();
+  const leavesNewLease =
+    normalizedArgs[0] === "run" &&
+    !optionEntries.findLast(({ name }) => name === "id")?.value.trim() &&
+    (stopAfter === "never" || stopAfter === "success" || stopAfter === "failure");
+  if (retentionFlag || leavesNewLease) {
+    console.error(
+      `[crabbox] AWS orchestration disallows retention via --${retentionFlag ?? "stop-after"}. Use automatic cleanup for a one-shot run, or use a bounded warmup --ttl and reuse the lease with run --id.`,
+    );
+    process.exit(2);
+  }
+}
+
 console.error(
   `[crabbox] bin=${displayBinary} version=${version} provider=${provider || "unknown"} providers=${providers.join(",") || "unknown"}`,
 );
