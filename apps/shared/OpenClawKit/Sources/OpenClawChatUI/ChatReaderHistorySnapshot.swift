@@ -36,17 +36,45 @@ final class ChatReaderHistorySnapshot: Equatable {
             self.interrupted = nil
             return rows
         }
+        self.rememberConfirmedRows(in: current, previous: source)
+        return current
+    }
 
-        // Avoid replacing the last confirmed edit with a temporary window that has
-        // no overlap. Withdrawn progress notes cannot establish continuity later.
-        if self.interrupted == nil, let last = self.messages.last(where: { !$0.isTransientNarration }),
-           let end = previous.lastIndex(where: { $0.id == last.id }), end > previous.startIndex
-        {
+    /// A row can get a fresh local UUID after leaving the model. Use the same
+    /// source as paging for saved rows. Split tool results can share a source.
+    private enum Identity: Hashable {
+        case local(UUID)
+        case saved(role: String, source: String)
+    }
+
+    private nonisolated static func identity(_ row: OpenClawChatMessage) -> Identity {
+        guard !row.isTransientNarration, row.streamSegmentID == nil, !row.isToolResult,
+              let source = OpenClawChatViewModel.historySourceIdentity(for: row)
+        else { return .local(row.id) }
+        return .saved(role: row.role, source: source)
+    }
+
+    /// A prepended page can include a newer edit even when its first row is
+    /// outside the pin. Remember just the confirmed rows through the boundary.
+    private func rememberConfirmedRows(in current: [OpenClawChatMessage], previous: [OpenClawChatMessage]) {
+        if self.interrupted == nil {
+            guard let last = self.messages.last(where: { !$0.isTransientNarration }) else { return }
+            let boundary = Self.identity(last)
+            guard let end = previous.lastIndex(where: { Self.identity($0) == boundary }), end > 0 else { return }
+            let pinned = Set(self.messages.lazy.map(Self.identity))
             self.interrupted = previous[...end].compactMap { row in
-                row.isTransientNarration ? nil : row.retiringPrivateCommandDisplay
+                guard !row.isTransientNarration, pinned.contains(Self.identity(row)) else { return nil }
+                return row.retiringPrivateCommandDisplay
             }
         }
-        return current
+        guard let interrupted, !current.isEmpty else { return }
+        let positions = Dictionary(
+            interrupted.indices.lazy.map { (Self.identity(interrupted[$0]), $0) },
+            uniquingKeysWith: min)
+        for row in current where !row.isTransientNarration {
+            guard let index = positions[Self.identity(row)] else { continue }
+            self.interrupted?[index] = row.retiringPrivateCommandDisplay
+        }
     }
 
     private func overlap(
@@ -61,7 +89,10 @@ final class ChatReaderHistorySnapshot: Equatable {
         for (index, row) in current.enumerated() {
             let segment = row.streamSegmentID
             let note = row.isTransientNarration || segment != nil
-            let match = note && index > 0 ? positions[row.id] : self.messages.firstIndex { $0.id == row.id }
+            let id = Self.identity(row)
+            let match = note && index > 0 ? positions[row.id] : self.messages.firstIndex {
+                $0.id == row.id || Self.identity($0) == id
+            }
             guard let prior = match else {
                 if note { continue }
                 break
@@ -84,20 +115,22 @@ final class ChatReaderHistorySnapshot: Equatable {
         var matched = 0
         var firstInsertion = current.endIndex
         for index in overlap..<self.messages.count {
-            let id = self.messages[index].id
-            while !self.messages[index].isTransientNarration, matched < current.count, current[matched].id != id,
+            let id = Self.identity(self.messages[index])
+            while !self.messages[index].isTransientNarration, matched < current.count,
+                  Self.identity(current[matched]) != id,
                   current[matched].isTransientNarration || current[matched].streamSegmentID != nil
             {
                 firstInsertion = min(firstInsertion, matched)
                 matched += 1
             }
-            if matched < current.count, current[matched].id == id {
+            if matched < current.count, Self.identity(current[matched]) == id {
                 matched += 1
             } else if !self.messages[index].isTransientNarration {
                 return nil
             }
         }
-        guard let boundary = previous.firstIndex(where: { $0.id == current[start].id }) else { return nil }
+        let first = Self.identity(current[start])
+        guard let boundary = previous.firstIndex(where: { Self.identity($0) == first }) else { return nil }
         let held = self.messages[..<overlap]
         let latest = previous[..<boundary]
         if start > 0 {
@@ -114,10 +147,10 @@ final class ChatReaderHistorySnapshot: Equatable {
         }) {
             return latest + current
         }
-        var captured = Set(held.lazy.map(\.id))
-        captured.subtract(appended.lazy.map(\.id))
+        var captured = Set(held.lazy.map(Self.identity))
+        captured.subtract(appended.lazy.map(Self.identity))
         var prefix = latest.compactMap { row -> OpenClawChatMessage? in
-            guard !row.isTransientNarration, captured.remove(row.id) != nil else { return nil }
+            guard !row.isTransientNarration, captured.remove(Self.identity(row)) != nil else { return nil }
             return row.retiringPrivateCommandDisplay
         }
         var next = prefix.startIndex

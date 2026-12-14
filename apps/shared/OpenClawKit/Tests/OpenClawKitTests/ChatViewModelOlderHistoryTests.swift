@@ -712,6 +712,39 @@ struct ChatViewModelOlderHistoryTests {
         #expect(model.historyOlderCursor == nil)
     }
 
+    @Test @MainActor
+    func `pinned history follows confirmed edits across an interrupted window`() async throws {
+        let original = historyRow("Original", id: "m1", seq: 1)
+        let kept = historyRow("Shared", id: "m2", seq: 2)
+        let tail = historyRow("Later", id: "m3", seq: 3)
+        let earlier = historyRow("Earlier", id: "m0", seq: 0)
+        let edit = historyRow("Corrected", id: "m1", seq: 1)
+        let (_, reader) = self.fixture(newest: [
+            historyPage([original, kept]),
+            historyPage([earlier, edit, kept]),
+            historyPage([kept], olderCursor: "more"),
+            historyPage([tail], olderCursor: "more"),
+            historyPage([kept, tail], olderCursor: "more"),
+        ], older: [:])
+        defer { reader.detachTransport() }
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        var previous = held.messages
+        let windows = [
+            ["Earlier", "Corrected", "Shared"], ["Corrected", "Shared"], ["Later"], ["Corrected", "Shared", "Later"],
+        ]
+        for expected in windows {
+            try #require(await reader.refreshHistoryAfterRun().applied)
+            previous = held.presentation(
+                current: reader.transcriptMessages,
+                deletionRevision: reader.readerHistoryDeletionRevision,
+                previous: previous)
+            #expect(previous.map(\.rawText) == expected)
+        }
+        #expect(previous.suffix(2).elementsEqual(reader.transcriptMessages))
+    }
+
     @Test(arguments: ["page", "refresh", "delayed", "ordinary", "unavailable"]) @MainActor
     func `an old reader prefix expires when a partial replacement reaches the first message`(end: String) async {
         let old = historyRow("old", id: "m1", seq: 1)
