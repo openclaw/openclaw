@@ -149,6 +149,7 @@ export function createCronPromptExecutor(
       : undefined;
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
+    let executionStarted = false;
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
     params.lifecycle.beginAttempt();
@@ -371,13 +372,15 @@ export function createCronPromptExecutor(
             requireExplicitMessageTarget: sourceDelivery.messageTool.requireExplicitTarget,
             messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault,
             scheduledToolPolicy,
-            onExecutionStarted: (info?: { lifecycleGeneration?: string }) =>
-              params.onExecutionStarted?.({
+            onExecutionStarted: (info?: { lifecycleGeneration?: string }) => {
+              executionStarted = true;
+              return params.onExecutionStarted?.({
                 ...info,
                 ...(runOptions.isFallbackRetry ? { isFallback: true } : {}),
                 provider: providerOverride,
                 model: modelOverride,
-              }),
+              });
+            },
             onExecutionPhase: (info) =>
               params.onExecutionPhase?.({
                 ...info,
@@ -582,6 +585,7 @@ export function createCronPromptExecutor(
       .catch((error: unknown) => {
         if (
           !isPreparedModelRuntimePublicationSupersededError(error) ||
+          executionStarted ||
           params.abortSignal?.aborted ||
           currentAttemptCommittedMedia()
         ) {

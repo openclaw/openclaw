@@ -6,6 +6,10 @@ import {
   PreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeSupersededBeforeRequestError,
 } from "../agents/prepared-model-runtime.errors.js";
+import {
+  runFallbackModelAttempt,
+  runInitialModelFallbackAttempt,
+} from "../agents/test-helpers/model-fallback-runner.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginRuntimeExecutionFrame } from "../plugins/runtime/execution-frame.js";
 import {
@@ -121,6 +125,61 @@ describe("isolated cron runtime readmission", () => {
     expect(result.status).toBe("error");
     expect(result.error).toContain("provider request failed");
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(["model request", "tool execution", "message delivery"])(
+    "does not replay a superseded run after %s started",
+    async (effect) => {
+      const execute = vi.fn();
+      h.runEmbeddedAgentMock.mockImplementation(async (request) => {
+        await request.onExecutionStarted?.();
+        execute(effect);
+        throw new PreparedModelRuntimePublicationSupersededError(
+          "Selected account catalog changed",
+        );
+      });
+
+      const result = await run();
+
+      expect(result.status).toBe("error");
+      expect(result.error).toContain("Selected account catalog changed");
+      expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledExactlyOnceWith(effect);
+      expect(h.dispatchCronDeliveryMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not readmit a before-request supersede after an earlier candidate executed", async () => {
+    const executeTool = vi.fn();
+    h.runEmbeddedAgentMock.mockImplementationOnce(async (request) => {
+      await request.onExecutionStarted?.();
+      executeTool();
+      throw new Error("provider request failed");
+    });
+    h.runEmbeddedAgentMock.mockRejectedValue(
+      new PreparedModelRuntimeSupersededBeforeRequestError(
+        new PreparedModelRuntimePublicationSupersededError("Selected account catalog changed"),
+      ),
+    );
+    h.runWithModelFallbackMock.mockImplementationOnce(async (params) => {
+      await expect(runInitialModelFallbackAttempt(params)).rejects.toThrow(
+        "provider request failed",
+      );
+      return {
+        result: await runFallbackModelAttempt(params, params.provider, params.model, "rate_limit"),
+        provider: params.provider,
+        model: params.model,
+        attempts: [],
+      };
+    });
+
+    const result = await run();
+
+    expect(result.status).toBe("error");
+    expect(result.error).toContain("Selected account catalog changed");
+    expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(h.dispatchCronDeliveryMock).not.toHaveBeenCalled();
   });
 
   it("does not replay a superseded run that committed media", async () => {
