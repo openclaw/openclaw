@@ -347,9 +347,10 @@ export function createSessionVisibilityRowChecker(params: SessionVisibilityCheck
   };
 }
 
-export async function createSessionVisibilityGuard(
-  params: SessionVisibilityCheckerParams & { callGateway?: GatewayCaller },
-): Promise<{
+type SessionVisibilityGuardParams = SessionVisibilityCheckerParams & {
+  callGateway?: GatewayCaller;
+};
+type SessionVisibilityGuard = {
   check: (targetSessionKey: string) => SessionAccessResult;
   /** Resolve scoped transcript grants against a selected row with known active archive status. */
   checkRow: (
@@ -358,7 +359,16 @@ export async function createSessionVisibilityGuard(
       archived?: boolean;
     },
   ) => Promise<SessionAccessResult>;
-}> {
+};
+type SessionVisibilityDeniedFallback = (
+  row: Parameters<SessionVisibilityGuard["checkRow"]>[0],
+  denied: Extract<SessionAccessResult, { allowed: false }>,
+) => Promise<SessionAccessResult>;
+
+async function createSessionVisibilityGuardWithFallback(
+  params: SessionVisibilityGuardParams,
+  onVisibilityDenied?: SessionVisibilityDeniedFallback,
+): Promise<SessionVisibilityGuard> {
   const spawnedKeys =
     params.action !== "list" && (params.visibility === "tree" || params.visibility === "all")
       ? await listSpawnedSessionKeysWithResult({
@@ -388,7 +398,7 @@ export async function createSessionVisibilityGuard(
         ? { allowed: true, ...scoped }
         : checker.checkVisibility(row.key, row.agentId, true);
       if (!access.allowed) {
-        return access;
+        return onVisibilityDenied ? onVisibilityDenied(row, access) : access;
       }
       return sessionEntryMatchesScopedAccess(row, access)
         ? { allowed: true }
@@ -401,6 +411,12 @@ export async function createSessionVisibilityGuard(
   };
 }
 
+export async function createSessionVisibilityGuard(
+  params: SessionVisibilityGuardParams,
+): Promise<SessionVisibilityGuard> {
+  return createSessionVisibilityGuardWithFallback(params);
+}
+
 export async function createSessionHistoryVisibilityGuard(params: {
   config: OpenClawConfig;
   requesterAgentId: string;
@@ -409,5 +425,8 @@ export async function createSessionHistoryVisibilityGuard(params: {
 }): Promise<Awaited<ReturnType<typeof createSessionVisibilityGuard>>> {
   const { createSessionHistoryVisibilityGuardRuntime } =
     await import("./session-visibility.runtime.js");
-  return createSessionHistoryVisibilityGuardRuntime(params);
+  return createSessionHistoryVisibilityGuardRuntime(
+    params,
+    createSessionVisibilityGuardWithFallback,
+  );
 }

@@ -16,7 +16,10 @@ import {
 } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
-import { createSessionHistoryVisibilityGuard } from "../../plugin-sdk/session-visibility.js";
+import {
+  createSessionHistoryVisibilityGuard,
+  createSessionVisibilityChecker,
+} from "../../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -209,6 +212,23 @@ test("registered sandbox read tools recall the requesting human's independent se
     try {
       await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
       await expect(boardAccess(crossAgent)).resolves.toEqual({ allowed: true });
+      const unregisterStaleShare = createSessionVisibilityChecker.registerScopedAccessProvider(
+        ({ action, requesterSessionKey, targetSessionKey }) =>
+          action === "history" &&
+          requesterSessionKey === requester &&
+          targetSessionKey === ownShared
+            ? { expectedSessionId: "retired-transcript" }
+            : undefined,
+      );
+      try {
+        await expect(boardAccess(ownShared)).resolves.toMatchObject({ allowed: false });
+        await expect(invoke("sessions_history", { sessionKey: ownShared })).rejects.toThrow(
+          "changed after access was granted",
+        );
+      } finally {
+        unregisterStaleShare();
+      }
+      await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
       for (const key of [otherShared, ...hubs, "current"]) {
         await expect.soft(boardAccess(key), key).resolves.toMatchObject({ allowed: false });
       }
