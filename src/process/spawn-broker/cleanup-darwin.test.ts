@@ -44,7 +44,7 @@ it("drains the private Darwin group even when inspecting unrelated processes wou
   expect(io.group).toHaveBeenCalledExactlyOnceWith(
     "/usr/bin/pgrep",
     ["-a", "-g", String(process.pid)],
-    expect.objectContaining({ timeout: 1000 }),
+    expect.objectContaining({ timeout: 500 }),
   );
   expect(io.inspect).toHaveBeenCalledOnce();
 });
@@ -98,4 +98,17 @@ it("requires a second native observation before signaling a selected group membe
   );
   expect(io.inspect).toHaveBeenNthCalledWith(2, expect.objectContaining({ pids: [child] }));
   expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([]);
+});
+
+it("reserves time for native inspection when the Darwin group lookup stalls", async () => {
+  mockProcessPlatform("darwin");
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  io.group.mockImplementation((_file, _args, { timeout }) => {
+    now += timeout;
+    return { error: Object.assign(new Error("lookup timed out"), { code: "ETIMEDOUT" }) };
+  });
+  io.inspect.mockReturnValue([owner]);
+  await drainCurrentBrokerProcessGroup();
+  expect(io.inspect).toHaveBeenCalledExactlyOnceWith({ timeoutMs: 500 });
 });

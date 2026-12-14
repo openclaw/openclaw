@@ -117,10 +117,10 @@ export async function readLinuxProcessGroupMemberAsync(pid: number) {
   };
 }
 
-function currentDarwinGroupPids(timeoutMs: number): number[] | undefined {
+function currentDarwinGroupPids(budgetMs: number): number[] | undefined {
   const result = spawnSync("/usr/bin/pgrep", ["-a", "-g", String(process.pid)], {
     encoding: "utf8",
-    timeout: timeoutMs,
+    timeout: Math.max(1, Math.floor(budgetMs / 2)),
   });
   if (
     result.error ||
