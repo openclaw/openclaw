@@ -4217,7 +4217,6 @@
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuRenderer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.60b1a7ac8e7d983d","source":"Update ready, restart now?"},
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuRenderer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.481fe78c79433753","source":"Verbose Logging (Main): Off"},
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuRenderer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e4e915d4e39eac95","source":"Verbose Logging (Main): On"},
-    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelAccountsPages.swift","kind":"ui-call","surface":"apple","id":"native.apple.f041285be3e05818","source":"Sign in again, or choose another account on the provider’s sign-in page."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelAccountsPages.swift","kind":"ui-call","surface":"apple","id":"native.apple.a5fb715a96705271","source":"You need administrator access to sign in from here."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelAccountsPages.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.addaba7d7374d016","source":"Cancel"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelAccountsPages.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c81b1c4da43da35d","source":"Confirm"},
