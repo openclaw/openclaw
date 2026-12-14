@@ -23,7 +23,6 @@ import { captureSkillLibraryAccess } from "./store-access.js";
 import { readSkillLibraryStore, type SkillLibraryAuthority } from "./store.js";
 const preparedSelections = new WeakMap<readonly SkillLibrarySelection[], () => void>();
 
-/** Only uncommitted human seeds carry this closure. Persisted session pins intentionally do not. */
 export function assertPreparedSkillLibrarySelection(
   selections?: readonly SkillLibrarySelection[],
 ): void {
@@ -48,7 +47,6 @@ function bindPreparedSelection(prepared: {
 
 const selectedEntryCache = new Map<string, SkillEntry[]>();
 
-/** Async preparation retains pin values even when a caller later edits its snapshot. */
 function captureSkillLibrarySelection(selections: readonly SkillLibrarySelection[]) {
   return selections.map(({ skillId, revision, name, ownerProfileId }) => ({
     skillId,
@@ -75,7 +73,6 @@ export function captureSkillLibraryPreparation(
   };
 }
 
-/** The session owner has already authorized this exact immutable pin. */
 export async function readSelectedSkillLibraryFiles(
   selection: SkillLibrarySelection,
   options: OpenClawStateDatabaseOptions = {},
@@ -88,7 +85,6 @@ export async function readSelectedSkillLibraryFiles(
   return await readSkillLibraryManifestTree(directory, metadata.files_json, selection.revision);
 }
 
-/** Called only by a fresh human-session admission, never from creator/assignee attribution. */
 export async function seedSkillLibrarySelection(
   authority: SkillLibraryAuthority,
   options: OpenClawStateDatabaseOptions = {},
@@ -104,7 +100,6 @@ export type PreparedSkillLibrarySession = SkillLibraryReadQueries["session"]["ou
   assertCurrent: () => void;
 };
 
-/** Human ingress consumes one snapshot for initial pins and authoring presentation. */
 export async function prepareSkillLibrarySession(
   authority: SkillLibraryAuthority,
   options: OpenClawStateDatabaseOptions = {},
@@ -120,7 +115,6 @@ export async function prepareSkillLibrarySession(
   };
 }
 
-/** Session mutation authorization is separate; retain library authority through its commit. */
 export async function changeSkillLibrarySelection(
   authority: SkillLibraryAuthority,
   current: readonly SkillLibrarySelection[],
@@ -141,7 +135,6 @@ export async function changeSkillLibrarySelection(
   return bindPreparedSelection(prepared);
 }
 
-/** v2026.9.8 synchronous command discovery and harness createToolSurface SDK compatibility; runtime prepares pins asynchronously. */
 export function loadSkillLibrarySelection(
   selections: readonly SkillLibrarySelection[],
   options: OpenClawStateDatabaseOptions = {},
@@ -169,7 +162,6 @@ export function loadSkillLibrarySelection(
   return cacheSkillLibrarySelection(cacheKey, entries);
 }
 
-/** Prepare immutable pins without borrowing a caller's synchronous database handle. */
 export async function prepareSkillLibrarySelection(
   inputSelections: readonly SkillLibrarySelection[],
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env">,

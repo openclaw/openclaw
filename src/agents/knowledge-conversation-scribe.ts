@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Run-local evidence only: the session tools still own every read, and Knowledge owns publication. */
 export class ConversationScribeWork {
   private readonly listed = new Map<string, number | undefined>();
   private readonly covered = new Map<string, number>();
@@ -138,7 +137,6 @@ export class ConversationScribeWork {
         }
       } else if (
         !error &&
-        // Activity-only recall did not read the conversation, even on its terminal page.
         data.view === undefined &&
         typeof data.sessionKey === "string" &&
         this.listed.has(data.sessionKey) &&
@@ -155,8 +153,6 @@ export class ConversationScribeWork {
         if (data.offset !== (this.nextHistoryOffset.get(key) ?? 0) || data.windowReset === true) {
           return;
         }
-        // A smaller complete page can report droppedMessages/truncated while its
-        // omitted rows remain behind nextOffset. Clipped content is not pagination.
         if (
           data.contentTruncated === true ||
           (data.truncated === true && data.contentTruncated !== false)
@@ -237,7 +233,6 @@ export class ConversationScribeWork {
   }
 
   check(allowIncomplete = false): string | undefined {
-    // Other attention states (for example, unavailable access) still end the run.
     if (allowIncomplete && !this.incompleteHistory.size) {
       return undefined;
     }

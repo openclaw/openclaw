@@ -38,7 +38,6 @@ describe("sandbox config merges", () => {
   });
 
   it("resolves docker binds and shared-scope override behavior", () => {
-    // Shared scope intentionally ignores agent-specific Docker overrides.
     const globalBind = "/var/run/docker.sock:/var/run/docker.sock";
     const agentBind = "/home/user/source:/source:rw";
     for (const [scope, globalBinds, agentBinds, expected] of [

@@ -48,7 +48,6 @@ async function compactWithHooks(overrides: Partial<ReturnType<typeof createTestP
 
 describe("runCodexAppServerAttempt authenticated hook context", () => {
   beforeEach(() => {
-    // Cold worker startup must not spend the scenario's execution budget.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   });
 

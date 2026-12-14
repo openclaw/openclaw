@@ -1,6 +1,3 @@
-// `update.run`: admit the request, record the run, answer with its ID, then prepare the
-// release in the background. A pending trial ends with a cooperative restart; the launcher
-// switches and the Gateway that starts next finishes the run (src/update/gateway-trial.ts).
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
@@ -94,7 +91,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
-  // A scheduled campaign pins its commit; a manual request applies that commit, as package installs do.
   const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
   );
@@ -125,7 +121,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     : isBrowserOperatorUiClient(client?.connect.client) || params.sessionKey
       ? "control-ui"
       : "api";
-  // Desktop and browser requests see the run outside the conversation, as package installs do.
   const publishAppUpdate = fromChat
     ? undefined
     : appUpdateNoticePublisher(request, requester?.channel);
@@ -149,8 +144,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   context.logGateway?.info(
     `update.run ${run.runId} ${formatControlPlaneActor(resolveControlPlaneActor(client))}`,
   );
-  // The requester hears that the update started; the Gateway after the switch sends the outcome.
-  // The notifier writes nothing for an app-surface run.
   const { createUpdateRunNotifier } = await import("../update-run-notice.runtime.js");
   const notify = await createUpdateRunNotifier(run, () => context.getRuntimeConfig(), context.deps);
   const ack = await notify(run, "ack");
@@ -194,14 +187,11 @@ async function runUpdateInBackground(
     root: string;
     installKind: StartupInstallStatus["status"]["installKind"];
     channel: ReturnType<typeof normalizeUpdateChannel>;
-    /** The checkout's tag and branch facts; a stable tag keeps a configless checkout on stable. */
     git?: { tag?: string | null; branch?: string | null };
     sha?: string;
     tag?: string;
-    /** The requester's overall budget (`timeoutMs`). */
     timeoutMs?: number;
     acceptCapabilities?: boolean;
-    /** The requester's `restartDelayMs`, as the package route honors it. */
     restartDelayMs?: number;
     sessionKey?: string;
   },
@@ -228,7 +218,6 @@ async function runUpdateInBackground(
     sessionKey: options.sessionKey,
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
-  // Core activation and changed plugins use the same process-replacing restart.
   if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
     scheduleGatewayRestart(restart);
     if (outcome.status === "pending") {
@@ -237,7 +226,6 @@ async function runUpdateInBackground(
   }
 }
 
-/** The install facts update admission and `update.status` already use. */
 async function readInstallStatus() {
   const lifecycle = currentUpdateCheckLifecycle();
   return await lifecycle.run((signal) =>
@@ -245,7 +233,6 @@ async function readInstallStatus() {
   );
 }
 
-/** All owned installs update through prepared releases. */
 export const routedUpdateHandlers: GatewayRequestHandlers = {
   ...updateStatusHandlers,
   "update.report": updateReportHandler,

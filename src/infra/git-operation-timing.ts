@@ -174,9 +174,7 @@ export function startGitOperationTiming(
             ),
           );
           state.omitted = 0;
-        } catch {
-          // Diagnostics must preserve the operation's result or original error.
-        }
+        } catch {}
       },
     };
   } catch {

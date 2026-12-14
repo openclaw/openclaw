@@ -365,7 +365,6 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
         payload.event_utf8_bytes,
         payload.navigation_json,
       );
-    // Marker cleanup never reads or validates the archive's payload artifact.
     transaction.db
       .prepare(`INSERT INTO session_transcript_cold_archives
       (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
@@ -416,7 +415,6 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
     expect(reads.counts.transcriptSelection).toBe(2);
     expect(largestDecodedBodyBytes).toBeLessThan(1_024);
 
-    // A later event must invalidate eligibility even when its payload has no marker.
     runOpenClawAgentWriteTransaction((transaction) => {
       transaction.db
         .prepare(

@@ -137,8 +137,6 @@ export async function startClickClackGatewayAccount(
       return;
     }
     const correlationId = normalizeClickClackCorrelationId(event.payload?.correlation_id);
-    // The event body is only a routing hint. Re-fetch the authoritative message
-    // under the same safe correlation id before dispatching any model work.
     const messageClient = correlationId
       ? createClickClackClient({
           baseUrl: account.apiEndpoint,
@@ -162,7 +160,6 @@ export async function startClickClackGatewayAccount(
       config,
       message,
     });
-    // Account shutdown can race either awaited lookup; retired generations must never start a turn.
     if (abortSignal.aborted) {
       return;
     }
@@ -221,13 +218,9 @@ export async function startClickClackGatewayAccount(
     while (!ctx.abortSignal.aborted) {
       if (!initialized) {
         const page = await client.eventPage(workspaceId, { includeTail: true });
-        // Newer servers capture this cursor before listing the page, so events
-        // created during startup remain eligible for websocket delivery.
         if (page.tailCursor !== undefined) {
           afterCursor = page.tailCursor;
         } else {
-          // Older servers omit tail_cursor; preserve the shipped one-page
-          // startup behavior instead of extending the history-skip window.
           for (const event of page.events) {
             afterCursor = event.cursor || afterCursor;
           }
@@ -276,8 +269,6 @@ export async function startClickClackGatewayAccount(
           resolve();
         };
         const finishAfterQueuedMessages = () => {
-          // The queue is scoped to this account/socket. Waiting here preserves
-          // its contiguous cursor without blocking unrelated account streams.
           void messageQueue.then(
             () => finishSocketCycle(),
             () => finishSocketCycle(),
@@ -296,8 +287,6 @@ export async function startClickClackGatewayAccount(
             );
           }
           if (!closing) {
-            // Keep the last successful cursor. Reconnect backlog will replay
-            // this event; a repeated failure there remains a surfaced error.
             closing = true;
             socket.close();
           }
@@ -310,10 +299,6 @@ export async function startClickClackGatewayAccount(
         removeAbortListener = () => ctx.abortSignal.removeEventListener("abort", abort);
         socket.on("open", () => {
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
-          // A network path that dies without a FIN never emits close; the missed
-          // pong ends this cycle so the reconnect replays the backlog. Start on
-          // open: the helper stops for good if its first tick finds the socket
-          // still connecting.
           stopKeepalive = startWebSocketKeepalive(socket, () => {
             ctx.log?.warn?.(
               `[${account.accountId}] ClickClack websocket heartbeat timed out; reconnecting`,
@@ -325,8 +310,6 @@ export async function startClickClackGatewayAccount(
           if (closing || settled) {
             return;
           }
-          // Preserve server event order and commit each cursor only after its
-          // handler succeeds, so reconnect backlog can retry a failed event.
           messageQueue = messageQueue.then(async () => {
             if (ctx.abortSignal.aborted) {
               return;
@@ -379,8 +362,6 @@ export async function startClickClackGatewayAccount(
       });
       if (!ctx.abortSignal.aborted) {
         try {
-          // The gateway abort owns both the active socket and its reconnect delay;
-          // otherwise shutdown can remain pending for the full configured backoff.
           await sleepWithAbort(account.reconnectMs, ctx.abortSignal);
         } catch (error) {
           if (!ctx.abortSignal.aborted) {

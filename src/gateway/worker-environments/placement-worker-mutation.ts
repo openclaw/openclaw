@@ -11,7 +11,6 @@ import type { DomainScope } from "../../state/openclaw-state-worker-store.types.
 
 type Publication = { commit(): void; rollback(): void; invalidate(): void };
 
-/** Admission fences precede the native commit; only its receipt publishes authority. */
 export function createPlacementWorkerMutation<Receipt>(params: {
   context: OpenClawStateWorkerContext;
   label: string;
@@ -100,8 +99,6 @@ export function createPlacementWorkerMutation<Receipt>(params: {
                   publication?.invalidate();
                   throw new Error(`${params.label} committed receipt is invalid`);
                 }
-                // Settlement-dependent waiters must not enqueue work on a transport whose reply
-                // can still fail; committed authority itself is already available to consumers.
                 install();
               });
               return { nativeLocations: [params.nativeLocation], admission };

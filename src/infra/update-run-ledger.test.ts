@@ -122,7 +122,6 @@ describe("update run ledger", () => {
       host: "\0".repeat(255),
       pid: Number.MAX_SAFE_INTEGER - index,
       startIdentity: "9".repeat(128),
-      // The longest boot namespace the recorded shape admits.
       namespace: JSON.stringify([
         "freebsd",
         "x".repeat(40),
@@ -146,7 +145,6 @@ describe("update run ledger", () => {
       options,
     );
     const retained = getUpdateRun(run.runId, options)!;
-    // Boot namespaces only skip a repair after a restart, so they yield before routing.
     const identities = drivers.map(({ namespace: _namespace, ...identity }) => identity);
     expect(retained.origin.driver).toStrictEqual(identities[0]);
     expect(retained.origin.previousDrivers).toStrictEqual(identities.slice(1));
@@ -173,7 +171,6 @@ describe("update run ledger", () => {
       pid: Number.MAX_SAFE_INTEGER - index,
       startIdentity: "9".repeat(128),
     });
-    // The longest boot namespace the recorded shape admits.
     const namespace = JSON.stringify([
       "freebsd",
       "x".repeat(40),
@@ -190,7 +187,6 @@ describe("update run ledger", () => {
       parent: identity(10, "\0".repeat(255)),
       helper: identity(11, "h".repeat(255)),
     };
-    // The longest checkout activation the recorded shape admits.
     const gitActivation = {
       sha: "f".repeat(64),
       buildId: "b".repeat(96),
@@ -210,7 +206,6 @@ describe("update run ledger", () => {
     );
 
     const retained = getUpdateRun(run.runId, options)!;
-    // Without namespaces a later update keeps explicit repair; the activation stays exact.
     expect(retained.origin.driver).toStrictEqual(drivers[0]);
     expect(retained.origin.previousDrivers).toStrictEqual(drivers.slice(1));
     expect(retained.origin.gitActivation).toStrictEqual(gitActivation);
@@ -221,7 +216,6 @@ describe("update run ledger", () => {
   it("keeps the closed cause enum exact when diagnostics overflow the origin budget", () => {
     const options = isolatedOptions();
     const detail = "d".repeat(1000);
-    // Just under the 16 KiB budget at creation, so only the terminal write overflows it.
     const checks = Array.from({ length: 15 }, (_, index) => ({
       name: `check-${index}`,
       status: "refuse" as const,
@@ -234,7 +228,6 @@ describe("update run ledger", () => {
       },
       options,
     );
-    // Compaction halves diagnostic strings; "disk-full" must not become an invalid "disk".
     finishUpdateRun(
       run.runId,
       { status: "failed", reason: "preflight-insufficient-space", nextAction: detail },
@@ -964,7 +957,6 @@ describe("update run ledger", () => {
         child.send("start");
       }
       await withinTest(allWritten, signal);
-      // Writes stay concurrent; handle retirement must not race another lifecycle writer.
       for (const { child, exited } of children) {
         child.send("close");
         await withinTest(exited, signal);

@@ -48,7 +48,6 @@ export class CodexNativeSubagentHistoryRecovery {
     if (this.knownChildren.has(threadId)) {
       return true;
     }
-    // A completed middle child may already be absent from the saved inventory.
     const response = await this.requestThreadRead(threadId, false);
     return response.thread.id === threadId && Boolean(readThreadParentThreadId(response.thread));
   }
@@ -64,8 +63,6 @@ export class CodexNativeSubagentHistoryRecovery {
   ): Promise<ThreadRecovery> {
     const { childThreadId } = assignment;
     const { recordedCompletion } = options;
-    // Fresh threads can expose lineage before includeTurns history is materialized.
-    // Register that lineage now so the normal child backoff owns later full reads.
     const response = await this.requestThreadRead(childThreadId, true).catch(() =>
       this.requestThreadRead(childThreadId, false),
     );
@@ -89,8 +86,6 @@ export class CodexNativeSubagentHistoryRecovery {
     let initialTurnId: string | undefined;
     if (options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion) {
       const forkedFromId = readString(thread, "forkedFromId");
-      // Fork history contains a parent's immutable prefix, not child results.
-      // Only an observed turn or native completion receipt can anchor that child.
       initialTurnId = forkedFromId
         ? undefined
         : readString(
@@ -136,8 +131,6 @@ export class CodexNativeSubagentHistoryRecovery {
     } else if (turnId) {
       const turns = rawTurns.filter(isJsonObject);
       let index = turns.findIndex((turn) => readString(turn, "id") === turnId);
-      // A missed resume notification can leave an unfinished assignment on an
-      // interrupted turn. Stop at its first terminal turn, before any later assignment.
       while (
         options.resumeInterrupted &&
         index >= 0 &&
@@ -164,8 +157,6 @@ export class CodexNativeSubagentHistoryRecovery {
       threadStatus === "systemerror" &&
       (!turnId || (threadState === "unavailable" && !recovery.completion))
     ) {
-      // The pinned protocol's paged history distinguishes the failed current
-      // turn from earlier persisted results.
       const turnsResponse = await this.client
         .request(
           "thread/turns/list",
@@ -203,8 +194,6 @@ export class CodexNativeSubagentHistoryRecovery {
         latestTurnStatus !== "inprogress" &&
         (!turnId || (!latestTurn && unresolvedCurrentAssignment))
       ) {
-        // A missing live snapshot must still settle: retry briefly, then report
-        // the current assignment's error without failing an older pending result.
         fallbackCompletion = systemErrorFallbackCompletion(childThreadId);
       }
     }
@@ -324,7 +313,6 @@ export function readTurnCompletion(
       ...timestamp,
     };
   }
-  // Interrupted subagents remain resumable until a later authoritative terminal turn.
   return undefined;
 }
 

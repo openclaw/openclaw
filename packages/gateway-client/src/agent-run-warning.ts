@@ -1,7 +1,6 @@
 import type { EventFrame } from "@openclaw/gateway-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** A connection can receive notices for multiple runs, even in the same session. */
 export function readAcceptedRunWarning(
   event: EventFrame,
   acceptedRunId?: string,

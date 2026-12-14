@@ -125,7 +125,6 @@ async function handleSessionGoalMutation(
     const assertTarget = (
       current: Awaited<ReturnType<typeof resolveSessionSharingTargetAsync>>,
     ) => {
-      // Reset can keep the same session ID. Fence the lifecycle and resolved store as well.
       if (
         !current ||
         current.agentId !== target.agentId ||
@@ -193,7 +192,6 @@ async function handleSessionGoalMutation(
           authorization.authorization?.takeRelease?.() ??
           authorization.authorization?.retain?.() ??
           authorization.authorization?.release;
-        // The ACK ends this request; accepted chat keeps both current-source owners.
         targetReadTransferred = true;
         return () => {
           try {

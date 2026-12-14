@@ -211,7 +211,6 @@ describe("embedded run ownership", () => {
     expect(queued.phase).toBe("queued");
     expect(prepareEmbeddedRunPermissionChange(target).kind).toBe("idle");
     queued.complete();
-    // A started run without live permission support finishes on its mode; the next turn reads the saved one.
     const running = setActiveEmbeddedRun(sessionId, createRunHandle());
     const runningTarget = getSessionControllerEntryForOperation(running).target;
     assert(runningTarget, "expected a physical permission target");
@@ -293,7 +292,6 @@ describe("embedded run ownership", () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
-    // Reentrant user abort must not replace the watchdog's failure attribution.
     const handle = createEmbeddedRunHandle({
       abort: () => {
         operation.abortByUser();

@@ -41,6 +41,10 @@ device folder.
 The session stays bound to that device and displays its folder path. Files stay
 on the device rather than being copied to or reconciled with the Gateway. See
 [session hosting](/nodes/session-hosting#work-in-an-existing-device-folder).
+If the Gateway refuses the first message, the session keeps its device folder
+and the message shows **Not sent · Retry · Discard**. **Discard** deletes only
+the unsent local copy, so you can write a corrected message and send it in the
+same session. Refer to files already in the folder by path.
 
 ## Navigation rail
 
@@ -717,6 +721,8 @@ child list incomplete. If the Gateway cannot return a complete child list after
 bounded retries, the sidebar still shows the list error and offers **Retry**.
 
 On the Sessions page, a row shows the person who created the session, with the agent in a smaller badge. If no creator is recorded, the row uses the human owner when available. Without an identified person, it shows just the agent.
+
+Expand a conversation on the Sessions page to open its loaded subagents. Subagents never appear as separate conversations, even when a search, filter, or page leaves out their parent. **Select all** selects conversations only.
 
 On the Sessions page, checkbox selections survive paging through the loaded list.
 When the list refreshes, sessions that have disappeared, left the current filter,

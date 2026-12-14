@@ -15,7 +15,6 @@ import {
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 
-/** The pending-input owner retires this receipt and appends its display report in one transaction. */
 export function appendLegacyOwedOutputInTransaction(
   database: OpenClawAgentDatabase,
   input: Extract<PendingInputMutation, { kind: "finish" }>,

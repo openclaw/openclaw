@@ -243,8 +243,6 @@ describe("findCutPoint", () => {
 });
 
 describe("findCutPoint with metadata before the selected message", () => {
-  // Gateway runs write these entries: a model snapshot inside a turn, and the bootstrap
-  // marker after each completed run, right before the next user message.
   const metadata = (index: number, customType: string): SessionTreeEntry => ({
     type: "custom",
     customType,

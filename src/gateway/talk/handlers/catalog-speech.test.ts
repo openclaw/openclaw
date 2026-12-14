@@ -53,7 +53,6 @@ function expectCatalog(result: unknown, kind: string, catalog: Record<string, un
   expect(result).toMatchObject({ ok: true, response: { [kind]: catalog } });
 }
 
-// Readiness timing is under test; the saved sign-ins it names are read from an empty store.
 vi.mock("../../../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../agents/auth-profiles/store-runtime.js")>()),
   loadAuthProfileStoreForRuntimeAsync: async () => ({ version: 1, profiles: {} }),
@@ -91,7 +90,6 @@ const client = createApprovalClient({
   scopes: ["operator.read"],
 });
 
-// Each read uses a new Gateway context, so it is the first read for its catalog key.
 function readCatalog(cfg: OpenClawConfig, params: Record<string, unknown> = {}) {
   const context = { getRuntimeConfig: () => cfg };
   return callGatewayHandlerOnce(talkHandlers, "talk.catalog", params, { context, client });
@@ -138,12 +136,41 @@ it.each([false, true])(
     ];
 
     const read = () => readCatalog(cfg);
-    expectCatalog(await read(), "speech", { providers: [{ id: "sample", configured: true }] });
+    expectCatalog(await read(), "speech", {
+      ready: talkOverride,
+      providers: [{ id: "sample", configured: true, transports: ["managed-room"] }],
+    });
     available = false;
     const later = await read();
-    expectCatalog(later, "speech", { providers: [{ id: "sample", configured: false }] });
+    expectCatalog(later, "speech", {
+      ready: false,
+      providers: [{ id: "sample", configured: false, transports: ["managed-room"] }],
+    });
     expect(JSON.stringify(later.response)).not.toContain("synthetic-speech-key");
     expect(JSON.stringify(later.response)).not.toContain("synthetic-talk-key");
+  },
+);
+
+it.each([undefined, "missing", "sample"])(
+  "does not use another configured speech provider when selection %s is unavailable",
+  async (selected) => {
+    const configured = vi.fn(async () => true);
+    const missingCredentials = vi.fn(async () => false);
+    registry.providers = [speechProvider(configured, "other"), speechProvider(missingCredentials)];
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      ...(selected ? { talk: { provider: selected, providers: { [selected]: {} } } } : {}),
+    };
+
+    expectCatalog(await readCatalog(cfg), "speech", {
+      ready: false,
+      providers: [
+        { id: "other", configured: true, transports: ["managed-room"] },
+        { id: "sample", configured: false, transports: ["managed-room"] },
+      ],
+    });
+    expect(configured).toHaveBeenCalledTimes(1);
+    expect(missingCredentials).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -186,7 +213,6 @@ it.each(["realtime", "transcription"] as const)("refreshes selected %s readiness
     providers: [{ id: "sample", configured: true }],
   });
   if (realtime) {
-    // Launch overrides must not replace discovery defaults in the picker.
     expectCatalog(await read({ model: "explicit-model" }), kind, {
       providers: [
         {
@@ -213,7 +239,6 @@ it("single-flights cold discovery and isolates owner/model snapshots", async () 
   const readAvailability = vi.fn(() => readiness.promise);
   registry.realtime = [realtimeProvider(readAvailability, "slow")];
   const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
-  // Concurrent first reads wait for one build and answer with its snapshot.
   const firstReads = Promise.all(Array.from({ length: 20 }, read));
   await vi.advanceTimersByTimeAsync(0);
   expect(readAvailability).toHaveBeenCalledTimes(1);
@@ -254,7 +279,6 @@ it("answers warming when the first build passes its deadline", async () => {
   const firstRead = read();
   await vi.advanceTimersByTimeAsync(5_000);
   expectWarming(await firstRead);
-  // Past the deadline, reads answer at once while the build keeps its single flight.
   expectWarming(await read());
   expect(readAvailability).toHaveBeenCalledTimes(1);
   readiness.resolve(true);

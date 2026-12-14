@@ -35,9 +35,6 @@ export function readAmbientTranscriptWatermarkFromEntry(
   key: string,
 ): AmbientTranscriptWatermark | undefined {
   const watermark = entry?.ambientTranscriptWatermarks?.[key];
-  // A watermark only vouches for rows in the transcript it was written against.
-  // After a session reset those rows live in an archived file the model never
-  // reads, so a cross-session (or legacy sessionId-less) watermark must not hide them.
   return watermark?.sessionId === entry?.sessionId ? watermark : undefined;
 }
 
@@ -53,7 +50,6 @@ export function projectAmbientTranscriptWatermark(
   entry: SessionEntry,
   input: AmbientTranscriptWatermarkUpdate,
 ): Partial<SessionEntry> | null {
-  // A completed append must never acknowledge rows on a reset successor.
   if (
     !entry.sessionId ||
     (input.expectedSessionId !== undefined && entry.sessionId !== input.expectedSessionId) ||

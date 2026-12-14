@@ -105,7 +105,6 @@ it("opens discussions through real agent storage, follows HTTP resets, and refus
     agent: {
       session: {
         resolveStorePath,
-        // Keep the released reader real so this regression fails on the old opening path on PostgreSQL.
         getSessionEntry: (params) => getSessionEntry({ storePath, ...params, env }),
         getSessionEntryAsync: (params) => getSessionEntryAsync({ storePath, ...params, env }),
       },

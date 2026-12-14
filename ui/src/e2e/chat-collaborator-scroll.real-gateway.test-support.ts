@@ -4,8 +4,6 @@ import type { Page } from "playwright";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 
-// Only inference is synthetic. Gateway traffic, custody, persistence and
-// renderer reconciliation are never intercepted or replaced.
 export async function startScrollInferenceFixture() {
   type Turn = {
     index: number;

@@ -1,4 +1,3 @@
-// Coverage for Google prompt-cache creation, reuse, and request rewriting.
 import crypto from "node:crypto";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -291,8 +290,6 @@ describe("google prompt cache", () => {
   });
 
   it("creates cached content from the system prompt and strips that prompt from live requests", async () => {
-    // Cached system prompts should move out of live request context and into the
-    // cachedContent option to avoid paying prompt tokens repeatedly.
     const now = 1_000_000;
     const expireTime = new Date(now + 3_600_000).toISOString();
     const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.\n").digest("hex");
@@ -685,9 +682,6 @@ describe("google prompt cache", () => {
       streamFn: innerStreamFn,
     });
 
-    // The TTL-refresh read swallows errors (.catch(() => null)) and falls back
-    // to the still-valid cached content, so the oversized body must be cancelled
-    // by the byte cap rather than fully buffered.
     await invoke(wrapped);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);

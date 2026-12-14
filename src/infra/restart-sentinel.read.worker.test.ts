@@ -34,7 +34,6 @@ it.each([
     );
   try {
     db.exec(getOpenClawStateFeatureSchemaSql("gateway_restart_sentinel"));
-    // Unrelated receipt rows must not affect the current notification or its floor.
     insert("latest-update-install", 100);
     if (scenario.current !== null) {
       insert("current", scenario.current, scenario.invalid ? 2 : 1);
