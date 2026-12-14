@@ -1,3 +1,4 @@
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasNodeErrorCode, isPathInside } from "@openclaw/fs-safe/path";
@@ -341,27 +342,41 @@ async function captureStateCleanupAncestors(
   lockDirs: readonly string[],
   stateDir: string,
 ): Promise<CleanupDirectoryIdentity[]> {
-  const directories = new Map<string, CleanupDirectoryIdentity>();
+  const lexicalDirectories = new Map<string, BigIntStats>();
+  // Resolving a lock ancestor first would hide a redirected ownership path.
+  // Validate the complete requested namespace before capturing canonical entries.
   for (const lockDir of lockDirs) {
-    const directory = (await captureCleanupPath(lockDir)).entry;
-    for (
-      let current = directory;
-      isCleanupEntryInside(stateDir, current);
-      current = path.dirname(current)
-    ) {
-      if (!directories.has(current)) {
+    for (let current = lockDir; isPathInside(stateDir, current); current = path.dirname(current)) {
+      if (!lexicalDirectories.has(current)) {
         const observed = await fs.lstat(current, { bigint: true });
         if (!observed.isDirectory()) {
           throw new Error(
             `Cannot remove OpenClaw state because its active lock directory is redirected or not a real directory: ${shortenHomeInString(current)}. Restore a real lock directory and retry.`,
           );
         }
-        directories.set(current, { path: current, dev: observed.dev, ino: observed.ino });
+        lexicalDirectories.set(current, observed);
       }
       if (current === stateDir) {
         break;
       }
     }
+  }
+  const directories = new Map<string, CleanupDirectoryIdentity>();
+  for (const [current, observed] of lexicalDirectories) {
+    const captured = await captureCleanupPath(current);
+    if (
+      !captured.stat?.isDirectory() ||
+      captured.stat.dev !== observed.dev ||
+      captured.stat.ino !== observed.ino ||
+      captured.stat.mode !== observed.mode
+    ) {
+      throw stateCleanupInterrupted();
+    }
+    directories.set(captured.entry, {
+      path: captured.entry,
+      dev: observed.dev,
+      ino: observed.ino,
+    });
   }
   return [...directories.values()].toSorted((left, right) => right.path.length - left.path.length);
 }

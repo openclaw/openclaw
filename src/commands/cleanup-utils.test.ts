@@ -318,8 +318,39 @@ describe("cleanup path removals", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "refuses external parent replacement before deleting selected state",
-    async () => {
+    "preserves workspaces below a traversable but non-listable ancestor",
+    async (context) => {
+      if (process.getuid?.() === 0) {
+        context.skip("Root bypasses directory read permissions.");
+        return;
+      }
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+      const workspace = path.join(stateDir, "workspace");
+      const notes = path.join(workspace, "notes.txt");
+      await fs.mkdir(workspace);
+      await fs.writeFile(notes, "Reachable workspace notes");
+      const mode = (await fs.stat(tmpRoot)).mode & 0o777;
+      await fs.chmod(tmpRoot, 0o111);
+      try {
+        await expect(fs.readdir(tmpRoot)).rejects.toMatchObject({ code: "EACCES" });
+        await expect(fs.realpath(stateDir)).resolves.toBe(stateDir);
+        await expect(fs.readFile(notes, "utf8")).resolves.toBe("Reachable workspace notes");
+        await expect(remove({}, { preserveDefaultWorkspaces: true, dryRun: true })).resolves.toBe(
+          true,
+        );
+        await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+        await expect(remove({}, { preserveDefaultWorkspaces: true })).resolves.toBe(true);
+        await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(fs.readFile(notes, "utf8")).resolves.toBe("Reachable workspace notes");
+      } finally {
+        await fs.chmod(tmpRoot, mode);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["retained child", "missing child"] as const)(
+    "refuses external parent replacement with %s before deleting selected state",
+    async (kind) => {
       const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
       const external = path.join(tmpRoot, "external");
       const retired = path.join(tmpRoot, "retired");
@@ -342,7 +373,9 @@ describe("cleanup path removals", () => {
           replaced = true;
           await fs.rename(external, retired);
           await fs.mkdir(external);
-          await fs.rename(path.join(retired, "workspace"), workspace);
+          if (kind === "retained child") {
+            await fs.rename(path.join(retired, "workspace"), workspace);
+          }
         }
         return stat;
       });
@@ -356,9 +389,11 @@ describe("cleanup path removals", () => {
       expect(replaced).toBe(true);
       await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
       await expect(fs.readFile(selected, "utf8")).resolves.toBe("Selected state");
-      await expect(fs.readFile(path.join(link, "notes.txt"), "utf8")).resolves.toBe(
-        "Retained workspace",
-      );
+      const notes =
+        kind === "retained child"
+          ? path.join(link, "notes.txt")
+          : path.join(retired, "workspace", "notes.txt");
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace");
     },
   );
 
