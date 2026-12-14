@@ -74,28 +74,11 @@
 
 ## Telegram API Ownership
 
-- Prefer grammY primitives and Telegram-native helpers when they model the
-  behavior directly. Avoid custom Bot API wrappers for behavior grammY already
-  owns.
-- Throttling is bot-token scoped. All Telegram API clients for the same token
-  share one limiter owned by `account-throttler.ts`. The limiter mirrors
-  grammY `apiThrottler()` defaults (upstream does not expose its Bottleneck
-  instances for disposal). Its group scheduler owns separate per-chat rolling
-  60-second windows of 20 new messages and 20 other calls, counted from when
-  each call settles. Telegram 429 backoff still applies to the whole bot token.
-  Retirement runs in the Gateway process: the
-  account lifecycle hooks (config change, removal, `stopAccount`) release the
-  throttler once its token is no longer configured, settling queued group
-  sends and chat actions that have not started transport I/O — including
-  pacing and authorization-backoff waits — before disconnecting limiters
-  while in-flight requests finish; the final dispatch boundary re-checks
-  retirement for DM and group actions alike. A token still configured
-  (unchanged reloads, manual stops) keeps its limiter. The CLI lifecycle
-  hooks release in the mutating process as well.
-- Do not silently retry failed topic sends without topic metadata. A
-  wrong-surface success is worse than a loud Telegram error.
-- DM topics and forum topics are distinct. `direct_messages_topic_id` and
-  `message_thread_id` are not interchangeable.
+- Prefer grammY and native helpers to wrappers. Share disposable `getOrCreateAccountThrottler` per token with `apiThrottler()` defaults. Only it handles outbound 429s. Its group scheduler, not Bottleneck, owns the group budget: one rolling 60-second window of 20 calls shared by new messages, edits and other calls, counted from when each call settles. Replaceable previews may use 15 of the 20. Each group starts one preview every 4 seconds, timed from network dispatch, and gives the slot to the topic that has waited longest, keeping its place until its reported retry. A fallback call inside the same preview does not wait for another turn. Pause all calls for `retry_after` (default 1 second). Concurrent pauses only extend.
+- Retry finals within `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS`. Skip replaceable previews and typing rather than queueing. A preview skipped by the scheduler retries its latest text after the reported wait; a real Telegram 429 never arms that retry. A real 429 also cancels a pending local retry. A stream releases its waiting turn when it stops, clears, is discarded or moves to a new message, and after a retry that does not wait again.
+- Gateway hooks retire only unconfigured tokens on change, removal or `stopAccount`. Keep limiters across unchanged reloads and manual stops. CLI hooks release in the mutating process too.
+- Recheck retirement at final DM/group dispatch. Before disconnecting, settle queued group sends and actions awaiting transport, including pacing and auth backoff. Let in-flight calls finish.
+- Preserve topics on retry. Never interchange DM `direct_messages_topic_id` and forum `message_thread_id`.
 
 ## Context And Authorization
 
