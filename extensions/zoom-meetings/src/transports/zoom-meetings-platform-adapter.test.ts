@@ -1,4 +1,5 @@
 import { runInNewContext } from "node:vm";
+import { JSDOM } from "jsdom";
 import { expect, it, vi } from "vitest";
 import { zoomMeetingPageScripts } from "./zoom-meetings-page-scripts.js";
 import { ZOOM_MEETINGS_PLATFORM_ADAPTER } from "./zoom-meetings-platform-adapter.js";
@@ -71,16 +72,18 @@ function statusDocument(params: Controls) {
     [/password|passcode/, kind === "passcode" ? challenge : undefined],
     [/recaptcha|captcha|data-sitekey/, kind === "captcha" ? challenge : undefined],
   ];
+  const scripts = JSDOM.fragment("");
+  if (params.scriptSrc) {
+    const script = scripts.ownerDocument.createElement("script");
+    script.setAttribute("src", params.scriptSrc);
+    scripts.append(script);
+  }
   return {
     body: { textContent: params.bodyText ?? "" },
     title: params.title ?? "Zoom",
     querySelector: (selector: string) => {
       if (selector.startsWith("script[")) {
-        const src = params.scriptSrc;
-        return src?.startsWith("/cdn-cgi/challenge-platform/") &&
-          src.includes("/orchestrate/chl_page/")
-          ? { src }
-          : undefined;
+        return scripts.querySelector(selector);
       }
       return rules.find(([pattern]) => pattern.test(selector))?.[1];
     },
@@ -216,6 +219,20 @@ it.each([
     currentUrl: URL,
     title: "Just a moment...",
     scriptSrc: "/cdn-cgi/challenge-platform/h/g/scripts/jsd/main.js",
+    blocked: false,
+  },
+  {
+    name: "script with an unrelated path prefix",
+    currentUrl: URL,
+    title: "Just a moment...",
+    scriptSrc: "/assets/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1",
+    blocked: false,
+  },
+  {
+    name: "matching script without the interstitial title",
+    currentUrl: URL,
+    title: "Zoom",
+    scriptSrc: "/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1",
     blocked: false,
   },
   {
