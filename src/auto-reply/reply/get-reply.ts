@@ -22,6 +22,7 @@ import { resolveSessionModelOverrideSource } from "../../config/sessions/model-o
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import type { PreparedLinkOutputs } from "../../link-understanding/apply.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
@@ -212,6 +213,7 @@ async function resolveReplyFromConfig(
     );
     const optsWithSkillFilter =
       mergedSkillFilter !== undefined ? { ...opts, skillFilter: mergedSkillFilter } : opts;
+    let queuedLinks: PreparedLinkOutputs | undefined;
     let extractedFileImages: ExtractedFileImage[] | undefined;
     let enableLocalPathSelfServe: ApplyMediaUnderstandingResult["enableLocalPathSelfServe"];
     const agentCfg = cfg.agents?.defaults;
@@ -427,6 +429,11 @@ async function resolveReplyFromConfig(
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
+          onPrepared: optsWithSkillFilter?.turnAdoptionLifecycle?.queuedMessage
+            ? (links) => {
+                queuedLinks = links;
+              }
+            : undefined,
           ctx: finalized,
           cfg,
           signal: optsWithSkillFilter?.abortSignal,
@@ -954,6 +961,7 @@ async function resolveReplyFromConfig(
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
       runPreparedReply({
         ...directiveResult.result,
+        queuedLinks,
         ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ctx,
         sessionCtx,

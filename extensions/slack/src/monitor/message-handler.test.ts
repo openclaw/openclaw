@@ -560,6 +560,150 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
+  it.each(["table", "caption", "stalled caption", "stalled mention", "stalled edit"])(
+    "refreshes a queued %s while keeping prepared attachments",
+    async (kind) => {
+      const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
+      const actions = await import("../actions.js");
+      const table = (text: string) => ({
+        blocks: [{ type: "table", rows: [[{ type: "raw_text", text }]] }],
+      });
+      const file = { id: "F123", name: "note.txt" };
+      const editedMention = kind === "stalled edit";
+      const mention = editedMention || kind === "stalled mention";
+      const text = mention ? "Ask <@U123>" : "Check";
+      const isFile = kind !== "table";
+      const message = makeMessage(isFile ? "51.002" : "51.001", text, {
+        channel: "D111",
+        files: isFile ? [file] : undefined,
+        attachments: isFile
+          ? undefined
+          : [table("old"), { is_share: true, author_name: "Ada", text: "Keep this" }],
+      });
+      const ctx = createContext();
+      const content = await resolveSlackMessageContent({
+        message,
+        isThreadReply: false,
+        threadStarter: null,
+        isBotMessage: false,
+        botToken: "unused",
+        mediaLimit: (await ctx.readRuntimeContext()).mediaLimit,
+        resolveUserName: async () => ({ name: "Ada" }),
+        preloadedMedia: new Map([
+          [file, { path: "/tmp/note.txt", size: 1, placeholder: "[Slack file: note.txt]" }],
+        ]),
+      });
+      const prepared = {
+        ctx,
+        message,
+        isDirectMessage: true,
+        renderedPrimaryText: content?.renderedPrimaryText,
+        renderedMentions: content?.renderedMentions,
+        ctxPayload: {
+          agentText: content?.rawBody,
+          rawText: content?.rawBody,
+          ChannelContext: { chat: { commandSourceText: content?.commandSourceText } },
+        },
+      };
+      prepareMock.mockResolvedValueOnce(prepared);
+      const upstream = { ...lifecycle(), onSettled: vi.fn() };
+      await testHandler({ ctx })(message, { turnAdoptionLifecycle: upstream });
+      await runOnFlush();
+      const queuedLifecycle = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
+      queuedLifecycle.onDeferred?.();
+      const lookup = vi.spyOn(actions, "readSlackMessages");
+      const stalled = kind.startsWith("stalled");
+      const started = createDeferred<void>();
+      const late = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
+      if (stalled) {
+        lookup.mockImplementationOnce(() => {
+          started.resolve();
+          return late.promise;
+        });
+        vi.useFakeTimers();
+      } else {
+        lookup.mockResolvedValueOnce({
+          messages: [
+            isFile
+              ? { ts: message.ts, user: message.user, files: [file], text: "" }
+              : { ts: message.ts, user: message.user, text: "Check", attachments: [table("new")] },
+          ],
+          hasMore: false,
+        });
+      }
+      const read = queuedLifecycle.queuedMessage!.read(new AbortController().signal);
+      if (stalled) {
+        try {
+          await started.promise;
+          if (!mention || editedMention) {
+            const [pending] = Array.from(ctx.queuedMessages!.values());
+            pending!.text = editedMention ? "Please ask <@U123>" : "";
+          }
+          await vi.advanceTimersByTimeAsync(3_000);
+          late.resolve({
+            messages: [{ ts: message.ts, user: message.user, text: "Check" }],
+            hasMore: false,
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+      const updated = await read;
+      await queuedLifecycle.onSettled?.();
+      if (editedMention) {
+        expect(updated).toBe("Please ask <@U123> (Ada)\n[Slack file: note.txt]");
+      } else if (mention) {
+        expect(content?.renderedPrimaryText).toBe("Ask <@U123> (Ada)");
+        expect(updated).toBeUndefined();
+      } else {
+        expect(updated).toBe(
+          isFile ? "[Slack file: note.txt]" : "Check\nnew\n[Forwarded message from Ada]\nKeep this",
+        );
+      }
+      expect(ctx.queuedMessages?.size).toBe(0);
+      expect(upstream.onSettled).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the newest queued revision across Slack reads and received edits", async () => {
+    const actions = await import("../actions.js");
+    const ctx = createContext();
+    const message = makeMessage("123.000001", "BLUE", { channel: "D111" });
+    const prepared = {
+      ctx,
+      message,
+      isDirectMessage: true,
+      renderedPrimaryText: "BLUE",
+      ctxPayload: { agentText: "BLUE", rawText: "BLUE" },
+    };
+    prepareMock.mockResolvedValueOnce(prepared);
+    await testHandler({ ctx })(message, { turnAdoptionLifecycle: lifecycle() });
+    await runOnFlush();
+    const queued = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
+    queued.onDeferred?.();
+    const [pending] = Array.from(ctx.queuedMessages!.values());
+    Object.assign(pending!, { text: "GREEN", editedAt: 123.000003 });
+    const lookup = vi.spyOn(actions, "readSlackMessages");
+    const read = (text: string, ts?: string) => {
+      const edited = ts ? { ts } : undefined;
+      const current = { ts: message.ts, user: message.user, text, edited };
+      lookup.mockResolvedValueOnce({ messages: [current], hasMore: false });
+      return queued.queuedMessage!.read(new AbortController().signal);
+    };
+    expect(await read("GOLD", "123.000002")).toBe("GREEN");
+    expect(await read("GOLD", "123.000004")).toBe("GOLD");
+    expect(await read("BLUE")).toBe("GOLD");
+    ctx.resolveUserName = async (id) => {
+      if (id === "U123") {
+        Object.assign(pending!, { text: "Tell <@U456>", editedAt: 123.000006 });
+        return { name: "Ada" };
+      }
+      return { name: "Ben" };
+    };
+    expect(await read("Ask <@U123>", "123.000005")).toBe("Tell <@U456> (Ben)");
+    await queued.onSettled?.();
+  });
+
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });
 

@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { PreparedLinkOutputs } from "../../link-understanding/apply.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -84,6 +85,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
 }
 
 export async function applyLinkUnderstandingIfNeeded(params: {
+  onPrepared?: (links: PreparedLinkOutputs) => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   signal?: AbortSignal;

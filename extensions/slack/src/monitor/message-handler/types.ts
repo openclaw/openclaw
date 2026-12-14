@@ -29,6 +29,8 @@ export type PreparedSlackMessage = {
   channelConfig: SlackChannelConfigResolved | null;
   replyTarget: string;
   ctxPayload: FinalizedMsgContext;
+  renderedPrimaryText?: string;
+  renderedMentions?: ReadonlyMap<string, string | null>;
   turn: {
     record: InboundReplyRecordOptions;
   };
