@@ -553,6 +553,7 @@ activate_git_checkout_cli() {
         installer_error "Git replacement failed CLI verification"
         return 1
     fi
+    publish_executable_wrapper "$3" "$node_bin" "$repo_dir/dist/entry.js" || return 1
     rm -f "$repo_dir/.openclaw-launcher" || return $?
     if [[ -d "$repo_dir/.git" ]]; then
         rm -f "$repo_dir/.git/openclaw-launcher" || return $?

@@ -3091,11 +3091,11 @@ resolve_installed_openclaw_bin() {
 publish_executable_wrapper() {
     local target="$1" target_dir="" temp=""
     target_dir="${target%/*}"
-    mkdir -p "$target_dir"
+    mkdir -p "$target_dir" || return 1
     temp="$(mktemp "${target_dir}/.openclaw-wrapper.XXXXXX")" || return 1
     TMPFILES+=("$temp")
-    cat > "$temp"
-    chmod +x "$temp"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nexec %q %q "$@"\n' "$2" "$3" > "$temp" || return 1
+    chmod +x "$temp" || return 1
     mv -f "$temp" "$target"
 }
 
@@ -3191,7 +3191,7 @@ install_openclaw_from_git() {
 
     ensure_user_local_bin_on_path
 
-    local node_bin="" node_bin_quoted="" entry_path_quoted=""
+    local node_bin=""
     node_bin="$(type -P node 2>/dev/null || true)"
     if [[ -n "$node_bin" && "$node_bin" != /* ]]; then
         local node_dir=""
@@ -3204,15 +3204,7 @@ install_openclaw_from_git() {
         ui_error "Node.js runtime not found after build"
         return 1
     fi
-    activate_git_checkout_cli "$node_bin" "$repo_dir" || return 1
-    printf -v node_bin_quoted "%q" "$node_bin"
-    printf -v entry_path_quoted "%q" "${repo_dir}/dist/entry.js"
-
-    publish_executable_wrapper "$HOME/.local/bin/openclaw" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-exec ${node_bin_quoted} ${entry_path_quoted} "\$@"
-EOF
+    activate_git_checkout_cli "$node_bin" "$repo_dir" "$HOME/.local/bin/openclaw" || return 1
     ui_success "OpenClaw wrapper installed to \$HOME/.local/bin/openclaw"
     ui_info "Manual builds need the checkout-pinned pnpm launcher; installer bootstrap is temporary: https://docs.openclaw.ai/install/installer#source-build-toolchain"
 }
@@ -4060,7 +4052,7 @@ function runtime() {
     const options = {encoding:"utf8", timeout:Number(seconds) * 1000};
     for (const domain of ["gui/" + process.getuid(), "system"]) {
       const probe = spawnSync("launchctl", ["print", domain + "/" + label], options);
-      if (probe.error || probe.status !== 113 || !/could not find service|no such process|not found/i.test(probe.stderr || probe.stdout)) process.exit(1);
+      if (probe.error || !probe.status || !/could not find service|no such process|not found/i.test(probe.stderr || probe.stdout)) process.exit(1);
     }
     const dir = "/Library/LaunchDaemons";
     if (fs.statSync(dir, {throwIfNoEntry:false})) {

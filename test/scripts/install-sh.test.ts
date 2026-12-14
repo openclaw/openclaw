@@ -3376,7 +3376,7 @@ JS
       install_openclaw_from_git "$repo"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
       printf '%s\\n' /dist /openclaw.mjs >> "$repo/.git/info/exclude"
-      printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "Could not find service" >&2\\nexit 113\\n' "$UID" > "$HOME/.local/bin/launchctl"
+      printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "No such process" >&2\\nexit 3\\n' "$UID" > "$HOME/.local/bin/launchctl"
       chmod +x "$HOME/.local/bin/launchctl"
       export PATH="$HOME/.local/bin:$PATH"
       unset OPENCLAW_LAUNCHD_LABEL OPENCLAW_PROFILE
@@ -3416,6 +3416,12 @@ JS
         printf '%s\\n' "$HOME/state-alias/git-install/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
         cp "$release/dist/entry.js" "$repo/dist/entry.js"
         export refuse=1
+        (
+          publish_executable_wrapper() { touch "$HOME/write-attempted"; return 1; }
+          gateway_before_install="" install_openclaw_from_git "$repo"
+        ) && exit 1
+        test -f "$HOME/write-attempted"
+        test -s "$repo/.git/openclaw-launcher"
         gateway_before_install="" install_openclaw_from_git "$repo"
         test ! -e "$repo/.git/openclaw-launcher"
       ) >&2
