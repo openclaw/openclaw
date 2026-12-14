@@ -11,6 +11,7 @@ import {
 
 const PROVIDER_ID = "comfy";
 const COMFY_MAX_INPUT_IMAGES = 1;
+const COMFY_MAX_IMAGE_INPUT_IMAGES = 10;
 
 type ComfyReadinessContext = Omit<Parameters<typeof isComfyCapabilityConfigured>[0], "capability">;
 
@@ -99,21 +100,24 @@ export default definePluginEntry({
         edit: {
           enabled: true,
           maxCount: 1,
-          maxInputImages: 1,
+          maxInputImages: COMFY_MAX_IMAGE_INPUT_IMAGES,
           supportsSize: false,
           supportsAspectRatio: false,
           supportsResolution: false,
         },
       },
       async generateImage(req) {
-        if ((req.inputImages?.length ?? 0) > 1) {
-          throw new Error("Comfy image generation currently supports at most one reference image");
+        if ((req.inputImages?.length ?? 0) > COMFY_MAX_IMAGE_INPUT_IMAGES) {
+          throw new Error(
+            `Comfy image generation supports at most ${COMFY_MAX_IMAGE_INPUT_IMAGES} reference images`,
+          );
         }
 
         const result = await runComfyWorkflow({
           ...req,
           capability: "image",
-          inputImage: req.inputImages?.[0],
+          inputImage: undefined,
+          inputImages: req.inputImages,
         });
 
         return {
@@ -143,6 +147,7 @@ export default definePluginEntry({
           ...req,
           capability: "music",
           inputImage: resolveInputImage(req.inputImages?.[0]),
+          inputImages: undefined,
         });
 
         return {
@@ -196,6 +201,7 @@ export default definePluginEntry({
           ...req,
           capability: "video",
           inputImage: toComfyInputImage(req.inputImages?.[0]),
+          inputImages: undefined,
         });
 
         return {
