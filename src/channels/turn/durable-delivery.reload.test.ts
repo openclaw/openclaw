@@ -10,6 +10,7 @@ import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pe
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TelegramAccountConfig } from "../../config/types.telegram.js";
+import * as deliveryAck from "../../infra/outbound/delivery-queue-ack.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
@@ -157,9 +158,18 @@ describe("final delivery after plugin replacement", () => {
     vi.unstubAllEnvs();
   });
 
-  it.each([false, true])(
-    "keeps one replay owner after an uncertain write (retain delivery=%s)",
-    async (retain) => {
+  it.each(["retained", "retired", "lost retirement receipt"])(
+    "keeps one replay owner after an uncertain write (%s)",
+    async (outcome) => {
+      const retain = outcome === "retained";
+      const retire = deliveryAck.retireUnsentDelivery;
+      using receipt = vi.spyOn(deliveryAck, "retireUnsentDelivery");
+      if (outcome === "lost retirement receipt") {
+        receipt.mockImplementationOnce(async (...args) => {
+          await retire(...args);
+          throw new SqliteWorkerError("retirement confirmation missing", "outcome-unknown");
+        });
+      }
       const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
       const releaseDedupe = vi.fn();
       const lane: ReplyInputLane = {

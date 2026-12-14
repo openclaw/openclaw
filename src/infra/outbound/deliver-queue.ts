@@ -595,11 +595,11 @@ async function runOutboundDeliveryWithQueue(
           } catch (error) {
             if (!input.lane.retainDelivery(error)) {
               const release = await queueOwner?.retireUnsent();
-              if (!release) {
+              if (queueOwner?.custody !== "released") {
                 throw error;
               }
               input.lane.releaseDedupe?.();
-              await release();
+              await release?.();
             }
             input.lane.adoptionFailure = { error };
             throw error;
