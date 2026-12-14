@@ -637,6 +637,25 @@ describe("updateSessionStoreAfterAgentRun", () => {
     });
   });
 
+  it("does not record a continuation's Fast refusal on a replacement session", async ({ s }) => {
+    await s.seed({ fastMode: true, lifecycleRevision: "original" });
+    await s.persist({
+      sessionId: "replacement-session",
+      updatedAt: 1,
+      lifecycleRevision: "replacement",
+      fastMode: true,
+    });
+    await s.update({
+      preserveUserFacingSessionModelState: true,
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+      }),
+    });
+    expect(s.read()).not.toHaveProperty("_fastModeDeclined");
+  });
+
   it("invalidates empty usage after compaction (#67667)", async ({ s }) => {
     await s.seed({ totalTokens: 0, totalTokensFresh: true });
     await s.update({

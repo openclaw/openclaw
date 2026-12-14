@@ -207,7 +207,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
     ? {
         updatedAt: next.updatedAt,
         ...(touchInteraction ? { lastInteractionAt: next.lastInteractionAt } : {}),
-        ...(fastModeDeclined ? { _fastModeDeclined: fastModeDeclined } : {}),
       }
     : next;
   const maintenanceConfig = resolveMaintenanceConfigFromInput(cfg.session?.maintenance);
@@ -231,6 +230,15 @@ export async function updateSessionStoreAfterAgentRun(params: {
         : projectSessionSnapshotChanges({ initial: entry, next, current: currentEntry });
       if (accessProgramRepair) {
         Object.assign(patch, reduceSessionBookkeeping(currentEntry, accessProgramRepair));
+      }
+      if (
+        preserveUserFacingRunState &&
+        fastModeDeclined &&
+        context.existingEntry &&
+        isSameSessionLifecycleOwner(context.existingEntry, entry)
+      ) {
+        // Bind the refusal to the session that ran the continuation, never its replacement.
+        patch._fastModeDeclined = fastModeDeclined;
       }
       if (updatesContext) {
         patch.totalTokens = next.totalTokens;
