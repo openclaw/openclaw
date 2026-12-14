@@ -45,31 +45,35 @@ describe("chat composer status localization", () => {
     );
   });
 
-  it("keeps the requested speed after the selected and active models", async () => {
+  it("omits the requested speed from the active fallback notice and its details", async () => {
     await i18n.setLocale("en");
     const view = mountSolid(() =>
       renderFallbackIndicatorSolid({
         selected: "provider/selected",
         active: "provider/active",
-        requestedFastMode: "auto",
-        attempts: [],
+        requestedFastMode: false,
+        reason: "rate limit",
+        attempts: ["provider/selected: rate limit"],
         occurredAt: 900,
       }),
     );
     const status = view.container.querySelector('[role="status"]');
-    expect(status?.textContent?.trim()).toBe("Fallback active: provider/active · Speed: Auto");
-    expect(status?.getAttribute("aria-label")).toBe(
-      "Selected: provider/selected · Active: provider/active · Speed: Auto",
-    );
+    const details =
+      "Selected: provider/selected • Active: provider/active • Reason: rate limit • Attempts: provider/selected: rate limit";
+    expect(status?.textContent?.trim()).toBe("Fallback active: provider/active");
+    expect(status?.getAttribute("aria-label")).toBe(details);
+    expect(view.container.querySelector("openclaw-tooltip")?.content).toBe(details);
   });
 
-  it("uses the active locale for automatic speed before opening preferences", async () => {
+  it("keeps localized automatic speed when the fallback clears", async () => {
     await i18n.setLocale("th");
     const view = mountSolid(() => (
       <>
         {renderFallbackIndicatorSolid({
+          phase: "cleared",
           selected: "provider/selected",
-          active: "provider/active",
+          active: "provider/selected",
+          previous: "provider/active",
           requestedFastMode: "auto",
           attempts: [],
           occurredAt: 900,

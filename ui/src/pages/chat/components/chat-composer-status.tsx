@@ -17,7 +17,7 @@ export function renderFallbackIndicatorSolid(status: FallbackStatus | null | und
   if (elapsed >= FALLBACK_TOAST_DURATION_MS) {
     return null;
   }
-  const speed = fallbackSpeedLabel(status.requestedFastMode);
+  const speed = phase === "cleared" ? fallbackSpeedLabel(status.requestedFastMode) : undefined;
   const details = [
     t("chat.composer.fallbackSelected", { model: status.selected }),
     t("chat.composer.fallbackCurrent", {
