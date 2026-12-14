@@ -47,6 +47,7 @@ type Case = {
   sameChat?: true;
   runConversationId?: string;
   thread?: number;
+  settleCwd?: "workspace" | "other";
   ordinary?: true;
   unattested?: true;
 };
@@ -60,7 +61,16 @@ const webchatBob: Case = {
 };
 
 it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
-  ["requester guides a public settle continuation", "accepted", {}],
+  [
+    "requester guides a public settle continuation from the default directory",
+    "accepted",
+    { settleCwd: "workspace" },
+  ],
+  [
+    "requester in a different working directory keeps a followup",
+    "deferred",
+    { settleCwd: "other" },
+  ],
   ["requester guides a public announce", "accepted", { sourceTool: "subagent_announce" }],
   ["requester guides a CLI settle continuation", "accepted", { backend: "cli" }],
   [
@@ -185,6 +195,10 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       ...(c.sameChat ? { conversationId, messageThreadId: threadId } : {}),
       ...(c.runConversationId ? { conversationId: c.runConversationId } : {}),
     });
+    if (c.settleCwd) {
+      run.run.cwd =
+        c.settleCwd === "workspace" ? state.workspaceDir : `${state.workspaceDir}/other`;
+    }
     run.toolsAllow = c.toolsAllow;
     await withSessionTurn({ ...address, sessionId: entry.sessionId }, async (operation) => {
       if (!operation) {
@@ -256,6 +270,7 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
         toolsAllow: undefined,
         run: {
           ...run.run,
+          cwd: undefined,
           messageProvider: ingress,
           senderId: c.sender ?? "alice",
           conversationId,
@@ -303,6 +318,9 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       try {
         if (outcome === "deferred") {
           expect(joined.kind).toBe("deferred");
+          if (c.settleCwd === "other") {
+            expect(joined).toMatchObject({ reason: "execution-settings-changed" });
+          }
           expect(delivered).not.toHaveBeenCalled();
           return;
         }
