@@ -45,6 +45,12 @@ const { clearSessionStoreCacheForTest } = requireHost(
 const { GATEWAY_STARTUP_MUTATED_ENV_KEYS } = requireHost(
   "./test-helpers.env.ts",
 ) as typeof import("./test-helpers.env.js");
+const { getRpcSource } = requireHost(
+  "../sessions/session-controller.rpc-sources.ts",
+) as typeof import("../sessions/session-controller.rpc-sources.js");
+const { captureSessionControllerSourceSettlement } = requireHost(
+  "../sessions/session-controller.mailbox.ts",
+) as typeof import("../sessions/session-controller.mailbox.js");
 
 async function startNativeGatewayWithClient(
   params: Pick<
@@ -200,6 +206,10 @@ module.exports = {
     const requests: ProviderRequest[] = [];
     const idleSiblingRequests: ProviderRequest[] = [];
     const primaryRequests: ProviderRequest[] = [];
+    const recoveryControls: string[] = [];
+    const wakeCompleted = createDeferred<string>();
+    let mainWakeArmed = false;
+    const finalRuns = new Set<string>();
     const siblingReceived = createDeferred<ProviderRequest>();
     const releaseSibling = createDeferred();
     const server = http.createServer((req, res) => {
@@ -212,6 +222,17 @@ module.exports = {
         const reply = (text: string, id: string) =>
           writeOpenAiResponsesText(res, { text, messageId: id, responseId: `${id}-response` });
         requests.push(request);
+        for (const marker of [
+          "RECOVERY_WAKE_CONTROL",
+          "RECOVERY_MAIN_SEED",
+          "RECOVERY_SIBLING_CONTROL",
+        ]) {
+          if (body.includes(marker)) {
+            recoveryControls.push(marker);
+            reply(`${marker}_OK`, `recovery-control-${recoveryControls.length}`);
+            return;
+          }
+        }
         if (body.includes("IDLE_SIBLING_CONTEXT")) {
           idleSiblingRequests.push(request);
           reply("IDLE_SIBLING_REPLY", `idle-${idleSiblingRequests.length}`);
@@ -341,6 +362,12 @@ module.exports = {
           return;
         }
         const { runId, stream, data } = payload;
+        if (event === "chat" && payload.state === "final") {
+          finalRuns.add(runId);
+          if (mainWakeArmed && payload.sessionKey === "agent:main:main") {
+            wakeCompleted.resolve(runId);
+          }
+        }
         if (event === "chat" && payload.state === "aborted") {
           abortedRuns.add(runId);
         }
@@ -481,6 +508,14 @@ module.exports = {
     }
     const beforeRecoveryProcesses = nativeProcesses.size;
     const continued = await start("Continue with changed instructions.", "second");
+    const source = shutdown === "cancelled" ? getRpcSource(continued.runId) : undefined;
+    let sourceSettled = false;
+    const sourceSettlement = source
+      ? captureSessionControllerSourceSettlement(source.input).then(() => {
+          sourceSettled = true;
+        })
+      : undefined;
+    void sourceSettlement?.catch(() => {});
     let abortRequest: ReturnType<typeof gateway.client.request> | undefined;
     if (exitGate) {
       await withTestTimeout(
@@ -498,6 +533,8 @@ module.exports = {
         await vi.waitFor(() => expect(abortedRuns.has(continued.runId)).toBe(true));
         expect(exitGate.child).toMatchObject({ exitCode: null, signalCode: null });
         expect(nodeProcess.kill(exitGate.pid, 0)).toBe(true);
+        assert(source && sourceSettlement, "canceled startup must retain its RPC source");
+        expect(sourceSettled).toBe(false);
       } else if (shutdown === "unconfirmed") {
         expect(await wait(continued.runId)).toMatchObject({
           status: "error",
@@ -522,6 +559,66 @@ module.exports = {
         expect(readyThreads.has(continued.runId)).toBe(false);
         expect(primaryRequests).toHaveLength(1);
         await assertOriginalBinding();
+        if (shutdown === "cancelled") {
+          assert(source && sourceSettlement, "canceled startup source must be observable");
+          await withTestTimeout(sourceSettlement, 10_000, "canceled source did not settle");
+          expect(source.input.phase).toBe("consumed");
+          expect(source.input.mailbox.entries).not.toContain(source.input);
+          const assertHistoryAnswer = async (key: string, answer: string) => {
+            const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+              sessionKey: key,
+              limit: 100,
+            });
+            const matches = history.messages.filter(
+              (message) =>
+                isRecord(message) &&
+                message.role === "assistant" &&
+                Array.isArray(message.content) &&
+                message.content.some(
+                  (block) => isRecord(block) && block.type === "text" && block.text === answer,
+                ),
+            );
+            expect(matches).toHaveLength(1);
+          };
+          const successor = await start("Continue after the cancelled startup.", "after-cancel");
+          expect(await wait(successor.runId)).toMatchObject({ status: "ok" });
+          await vi.waitFor(() => expect(finalRuns.has(successor.runId)).toBe(true));
+          const resumed = await ready(successor.runId);
+          expect(resumed).toMatchObject({ threadId: previous.threadId, action: "resumed" });
+          expect(resumed.clientId).not.toBe(previous.clientId);
+          expect(primaryRequests).toHaveLength(2);
+          expect(primaryRequests[1]?.body).toContain("HISTORY_ALPHA");
+          expect(primaryRequests[1]?.body).toContain("NEW_POLICY_BETA");
+          await assertHistoryAnswer(sessionKey, "HISTORY_ALPHA NEW_POLICY_BETA");
+          const sibling = await start(
+            "RECOVERY_SIBLING_CONTROL",
+            "after-cancel-sibling",
+            siblingSessionKey,
+          );
+          expect(await wait(sibling.runId)).toMatchObject({ status: "ok" });
+          await vi.waitFor(() => expect(finalRuns.has(sibling.runId)).toBe(true));
+          await assertHistoryAnswer(siblingSessionKey, "RECOVERY_SIBLING_CONTROL_OK");
+          const mainSeed = await start("RECOVERY_MAIN_SEED", "main-seed", "agent:main:main");
+          expect(await wait(mainSeed.runId)).toMatchObject({ status: "ok" });
+          await vi.waitFor(() => expect(finalRuns.has(mainSeed.runId)).toBe(true));
+          mainWakeArmed = true;
+          const wake = await gateway.client.request("wake", {
+            mode: "now",
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            text: "RECOVERY_WAKE_CONTROL",
+          });
+          expect(wake, JSON.stringify(wake)).toMatchObject({ ok: true });
+          await withTestTimeout(wakeCompleted.promise, 30_000, "main-session wake did not finish");
+          await assertHistoryAnswer("agent:main:main", "RECOVERY_WAKE_CONTROL_OK");
+          expect(recoveryControls).toEqual([
+            "RECOVERY_SIBLING_CONTROL",
+            "RECOVERY_MAIN_SEED",
+            "RECOVERY_WAKE_CONTROL",
+          ]);
+          expect(finalRuns.has(continued.runId)).toBe(false);
+          expect(exitGate.child.exitCode !== null || exitGate.child.signalCode !== null).toBe(true);
+        }
         return;
       }
     }
