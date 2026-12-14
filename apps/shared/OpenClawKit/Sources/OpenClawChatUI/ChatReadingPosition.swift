@@ -738,7 +738,7 @@ final class ChatReadingPosition {
     /// Reader-scroll state between SwiftUI's interacting and idle phases.
     weak var follow: ChatScrollFollowState?
     private weak var scroller: UICollectionView?
-    private var sentinel: Sentinel?
+    private weak var sentinel: Sentinel?
     private var observations: [NSKeyValueObservation] = []
     private var rows: [ChatReadingRowKey: WeakMarker] = [:]
     private var blocks: [ObjectIdentifier: WeakMarker] = [:]
@@ -807,6 +807,12 @@ final class ChatReadingPosition {
             return
         }
         self.policy.readerSettled(geometry, topRow: self.topRow(in: collection, geometry))
+    }
+
+    func timelineDidChange() {
+        guard self.policy.anchor != nil, self.policy.prepend == nil,
+              let collection = self.scroller, !self.readerOwnsScroll(collection) else { return }
+        self.sentinel?.setNeedsLayout()
     }
 
     func imageWillResize() {
