@@ -154,6 +154,15 @@ function quietRuntime(runtime = createNonExitingRuntime()) {
   return runtime;
 }
 
+async function uninstallWorkspaces() {
+  const runtime = quietRuntime();
+  try {
+    await uninstallCommand(runtime, { workspace: true, yes: true, nonInteractive: true });
+  } catch (cause) {
+    throw new Error(vi.mocked(runtime.error).mock.calls.flat().join("\n"), { cause });
+  }
+}
+
 function runCleanup(
   uninstall: boolean,
   runtime: ReturnType<typeof createNonExitingRuntime>,
@@ -400,9 +409,12 @@ it("settles both workspace identities when selected directories overlap", async 
     );
   }
   await state.writeConfig({
-    agents: { entries: { main: { workspace: parent }, other: { workspace: child } } },
+    agents: {
+      ownership: "explicit",
+      entries: { main: { workspace: parent }, other: { workspace: child } },
+    },
   });
-  await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+  await uninstallWorkspaces();
   await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
   for (const workspace of [parent, child]) {
     expect((await readWorkspaceStateSnapshot(workspace, { readOnly: true })).setupExists).toBe(
@@ -423,7 +435,7 @@ it.runIf(process.platform !== "win32")(
     await fs.symlink(target, alias, "dir");
     await mergeWorkspaceSetupState(target, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
     await state.writeConfig({ agents: { entries: { main: { workspace: alias } } } });
-    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    await uninstallWorkspaces();
     await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readFile(path.join(target, "AGENTS.md"), "utf8")).toBe("retained instructions");
     expect(
@@ -454,7 +466,7 @@ it.runIf(process.platform !== "win32")(
       await fs.writeFile(`${marker}.doctor-importing`, "openclaw-workspace-attestation:v1\n");
     }
     await expect(assertNoUnmigratedWorkspaceState({ workspaceDir: workspace })).rejects.toThrow();
-    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    await uninstallWorkspaces();
     for (const marker of markers) {
       await expect(fs.lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.lstat(`${marker}.doctor-importing`)).rejects.toMatchObject({
@@ -489,13 +501,14 @@ it.runIf(process.platform !== "win32").each([
     await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
     await state.writeConfig({
       agents: {
+        ownership: "explicit",
         entries: {
           main: { workspace: linkFirst ? alias : parent },
           other: { workspace: linkFirst ? parent : alias },
         },
       },
     });
-    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    await uninstallWorkspaces();
     await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await readWorkspaceStateSnapshot(target, { readOnly: true })).setupExists).toBe(false);
@@ -523,6 +536,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     await mergeWorkspaceSetupState(child, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
     await state.writeConfig({
       agents: {
+        ownership: "explicit",
         entries: {
           main: { workspace: selectedContainer },
           other: { workspace: requestedChild },
@@ -534,7 +548,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     for (const marker of [sibling, claim]) {
       await fs.writeFile(marker, "openclaw-workspace-attestation:v1\n");
     }
-    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    await uninstallWorkspaces();
     for (const removed of [selectedContainer, child, sibling, claim]) {
       await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
     }
@@ -567,10 +581,13 @@ it.runIf(process.platform !== "win32")(
     await replaceSessionEntry(session, entry);
     await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
     await state.writeConfig({
-      agents: { entries: { main: { workspace: loop }, other: { workspace: healthy } } },
+      agents: {
+        ownership: "explicit",
+        entries: { main: { workspace: loop }, other: { workspace: healthy } },
+      },
     });
     const configBefore = await fs.readFile(state.configPath);
-    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    await uninstallWorkspaces();
     for (const removed of [loop, healthy]) {
       await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
     }
