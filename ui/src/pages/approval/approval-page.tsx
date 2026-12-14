@@ -57,8 +57,9 @@ function approvalConversationHref(
   approval: ApprovalSnapshot,
   context: Pick<ApplicationContext, "basePath" | "gateway">,
 ): string | null {
+  const source = approval.status === "pending" ? undefined : approval.source;
   const sessionKey = (
-    approval.status === "pending" ? approval.sourceSessionKey : approval.source?.sessionKey
+    approval.status === "pending" ? approval.sourceSessionKey : source?.sessionKey
   )?.trim();
   if (!sessionKey) {
     return null;
@@ -69,7 +70,9 @@ function approvalConversationHref(
     sessionKey,
     basePath: context.basePath,
     fallbackAgentId:
-      parseAgentSessionKey(sessionKey)?.agentId ?? resolveUiDefaultAgentId({ hello }),
+      parseAgentSessionKey(sessionKey)?.agentId ??
+      source?.agentId ??
+      resolveUiDefaultAgentId({ hello }),
     mainKey: resolveUiConfiguredMainKey({ hello }),
     exactKey: true,
   }).href;

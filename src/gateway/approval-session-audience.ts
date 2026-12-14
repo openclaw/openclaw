@@ -15,7 +15,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
-import { OPERATOR_APPROVAL_MAX_AUDIENCE_SESSION_KEYS } from "./operator-approval-store.js";
+import {
+  OPERATOR_APPROVAL_MAX_AUDIENCE_SESSION_KEYS,
+  type OperatorApprovalRecord,
+} from "./operator-approval-store.js";
 import { resolveSessionStoreAgentId, resolveSessionStoreKey } from "./session-store-key.js";
 
 async function resolveApprovalSessionAudience(
@@ -181,4 +184,15 @@ export function resolveApprovalSourceStreamKey(
   return lowered === "global"
     ? `agent:${agentId}:global`
     : `agent:${agentId}:${normalizedSessionKey}`;
+}
+
+export function resolveApprovalRecordSourceStreamKey(
+  record: Pick<OperatorApprovalRecord, "audienceSessionKeys" | "source">,
+): string | null {
+  return (
+    record.audienceSessionKeys[0] ??
+    (record.source.sessionKey
+      ? resolveApprovalSourceStreamKey(record.source.sessionKey, record.source.agentId)
+      : null)
+  );
 }
