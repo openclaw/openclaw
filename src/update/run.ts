@@ -38,6 +38,10 @@ import type {
   UpdateRunStepInput,
 } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
+import {
+  hasPendingPluginActivation,
+  UPDATE_OWED_STEP_HISTORY,
+} from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
@@ -162,7 +166,18 @@ export async function prepareUpdate(params: {
       acceptCapabilities: params.acceptCapabilities,
     });
     // Repairs can replace serving code even when a removed install leaves no reload target.
-    const needsActivation = converged && plugins?.changed === true;
+    // A no-op disk pass cannot prove the serving Gateway loaded an earlier repair.
+    const pluginsChanged =
+      plugins?.changed === true ||
+      (converged &&
+        hasPendingPluginActivation(
+          await listUpdateRunsAsync(
+            { limit: UPDATE_OWED_STEP_HISTORY, excludeRunIds: [params.runId] },
+            { env },
+            { current: true },
+          ),
+        ));
+    const needsActivation = converged && pluginsChanged;
     await recordStep(
       needsActivation
         ? { ...step, status: "pending", endedAtMs: undefined }
@@ -176,7 +191,7 @@ export async function prepareUpdate(params: {
         : {}),
     });
     undoPinChannel = false;
-    return { status: "current", version, pluginsChanged: plugins?.changed === true };
+    return { status: "current", version, pluginsChanged };
   };
   const fail = async (
     reason: string,

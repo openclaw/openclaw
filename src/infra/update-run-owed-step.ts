@@ -87,6 +87,35 @@ export function selectUpdateOwedSteps(runs: readonly UpdateRunRecord[]): UpdateO
   });
 }
 
+// Newest first: a verified settlement supersedes older handoffs, but an
+// intervening attempt that did not activate plugins cannot cancel one.
+export function hasPendingPluginActivation(runs: readonly UpdateRunRecord[]): boolean {
+  for (const run of runs) {
+    if (!updateRunOwesSteps(run)) {
+      continue;
+    }
+    if (
+      run.steps.some(
+        (step) =>
+          step.step === `${OWED_STEP_PREFIX}plugin-convergence` && step.status === "completed",
+      )
+    ) {
+      return false;
+    }
+    if (
+      run.reason === "already-current" &&
+      run.after.version &&
+      run.steps.some(
+        (step) =>
+          step.step === "plugins" && (step.status === "pending" || step.status === "failed"),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function owesAutomaticPluginRetry(
   runs: readonly UpdateRunRecord[],
   version: string,

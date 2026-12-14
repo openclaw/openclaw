@@ -32,6 +32,17 @@ export function registerAlreadyCurrentUpdateTests() {
       'Retained linked plugin "irc" at extensions/irc; update this plugin at its source.';
 
     it.each([
+      ...[false, true].map((activated) => ({
+        name: activated
+          ? "an unchanged retry after activation"
+          : "an unchanged retry before activation",
+        result: pluginResult({ reloadTargets: [] }),
+        changed: !activated,
+        detail: undefined,
+        settles: activated,
+        activated,
+        exitCode: 0,
+      })),
       {
         name: "a change despite a runtime security warning",
         result: pluginResult({
@@ -152,6 +163,22 @@ export function registerAlreadyCurrentUpdateTests() {
         const prior = await createUpdateRunAsync({ trigger: "cli" });
         await finishUpdateRunAsync(prior.runId, { status: "succeeded" });
         await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+        if ("activated" in expected) {
+          const repair = await createUpdateRunAsync({ trigger: "cli" });
+          await recordUpdateRunStepAsync(repair.runId, { step: "plugins", status: "pending" });
+          await finishUpdateRunAsync(repair.runId, {
+            status: "skipped",
+            reason: "already-current",
+            after: { version: "2026.11.21" },
+          });
+          if (expected.activated) {
+            await recordUpdateRunStepAsync(repair.runId, {
+              step: "plugins",
+              status: "completed",
+              settlePluginConvergence: true,
+            });
+          }
+        }
         const run = await createUpdateRunAsync({
           trigger: "cli",
           before: { version: "2026.11.21" },
@@ -189,7 +216,7 @@ export function registerAlreadyCurrentUpdateTests() {
           expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         }
         expect(plugins?.detail).toBe(expected.detail);
-        const pending = selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }));
+        const pending = selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }));
         expect(pending).toEqual(
           !expected.settles
             ? [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })]
