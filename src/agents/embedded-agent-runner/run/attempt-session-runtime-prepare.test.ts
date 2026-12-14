@@ -906,39 +906,17 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   );
 
   it.each(["cachePrewarm", "cachedReply"] as const)(
-    "keeps the source history and current series for a pinned %s request",
+    "preserves quoted update headings when a pinned %s reads earlier notes",
     async (kind) => {
-      const row = (text: string, timestamp: number) =>
-        expectDefined(
-          prepareModelPromptProjection(
-            { role: "user", content: text, timestamp },
-            `${text}\n\n${SYSTEM_PROMPT_UPDATE_HEADER}\n${"x".repeat(70_000)}`,
-          ),
-          "projected user",
-        );
-      const old = row("Original goal", 1);
-      const current = row("Recent request", 4);
-      const answer = withContextHandoff(
-        makeAssistantMessageFixture({
-          provider: "next",
-          model: "model",
-          timestamp: 5,
-          content: [{ type: "text", text: "Done" }],
-        }),
-        { previousModel: "previous/model", omitted: 1 },
+      const notes = `Pasted notes\n\n${SYSTEM_PROMPT_UPDATE_HEADER}\n\nKeep the April renewal.`;
+      const row = expectDefined(
+        prepareModelPromptProjection(
+          { role: "user", content: "Summarize the attached notes", timestamp: 1 },
+          notes,
+        ),
+        "projected notes",
       );
-      const history: AgentMessage[] = [
-        old,
-        makeAssistantMessageFixture({
-          provider: "previous",
-          model: "model",
-          timestamp: 2,
-          content: [{ type: "text", text: "a".repeat(70_000) }],
-        }),
-        current,
-        answer,
-      ];
-      const fixture = createHistoryFixture(history);
+      const fixture = createHistoryFixture([row]);
       fixture.entries.push({
         type: "custom",
         customType: "openclaw.system-prompt",
@@ -954,26 +932,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       };
       const ping = await fixture.prepare();
       const messages = ping.agentSession.activeSession.messages;
-      expect(projectRecordedModelPrompt(messages[0]!)).toMatchObject({ content: "Original goal" });
-      expect(messages[2]).toEqual(current);
-      if (kind === "cachePrewarm") {
-        const view = selectSwitchView({
-          messages,
-          pendingStart: messages.length,
-          route: "next/model",
-          maxBytes: 64_000,
-          now: 5,
-          cacheLifetimeMs: () => undefined,
-          pointer: () => ({ sessionKey: "test", historyTool: false }),
-          entryId: () => undefined,
-        });
-        expect(view?.messages.map((message) => projectRecordedModelPrompt(message))).toEqual([
-          expect.objectContaining({ role: "user" }),
-          expect.objectContaining({ content: "Original goal" }),
-          projectRecordedModelPrompt(current),
-          answer,
-        ]);
-      }
+      expect(projectRecordedModelPrompt(messages[0]!)).toMatchObject({ content: notes });
       expect(await ping.prepareSystemPromptUpdate!("ignored")).toMatchObject({
         restart: false,
         systemPrompt: "Pinned",
@@ -1005,59 +964,76 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     );
   });
 
-  it.each(["standalone", "user-row"])(
-    "retires %s prompt deltas before sizing switch history but not on an unanswered retry",
-    async (kind) => {
-      const context = buildSystemUpdateMessage("Retained facts", "runtime-context", false);
-      const fixture = createHistoryFixture([context]);
-      const first = await fixture.prepare();
-      const initial = await first.prepareSystemPromptUpdate!("## Policy\nA");
-      initial.commit?.();
-      await fixture.persist(first);
-      const changed = await first.prepareSystemPromptUpdate!("## Policy\nB", true);
-      changed.commit?.();
-      const update = expectDefined(changed.update, "policy update");
-      const user = {
-        role: "user" as const,
-        content: `Explain this earlier update:\n\n${update.content}\nKeep this question.`,
-        timestamp: Date.now(),
-      };
-      const sent = `Context\n\n${user.content.replace("Keep this", "Keep  this")}`;
-      const standalone = kind === "standalone";
-      const delta = standalone
-        ? update
-        : expectDefined(
-            prepareModelPromptProjection(user, `${sent}\n\n${update.content}`),
-            "projected user",
-          );
-      if (standalone) {
-        fixture.recordUpdate(update);
-      }
-      fixture.agentState.messages.push(delta);
-      await fixture.persist(first);
-      const retry = await fixture.prepare();
-      expect(retry.agentSession.activeSession.messages).toEqual([context, delta]);
-      fixture.input.attempt.modelId = "other-model";
-      const switched = await fixture.prepare();
-      const expected = standalone
-        ? [context]
-        : [context, expect.objectContaining({ ...user, content: sent })];
-      expect(
-        switched.agentSession.activeSession.messages.map((row) => projectRecordedModelPrompt(row)),
-      ).toEqual(expected);
-      expect(switched.state.prePromptMessageCount).toBe(expected.length);
-      fixture.agentState.messages = fixture.agentState.messages.map((row) =>
-        Object.assign({}, row),
-      );
-      await switched.prepareSystemPromptUpdate!("## Policy\nB");
-      expect(
-        switched.agentSession.activeSession.messages.map((row) => projectRecordedModelPrompt(row)),
-      ).toEqual(expected);
-      expect(projectRecordedModelPrompt(delta)).toMatchObject({
-        content: standalone ? update.content : `${sent}\n\n${update.content}`,
+  it("sizes the same bounded prefix at a switch and on a pinned prewarm after a retry", async () => {
+    const context = buildSystemUpdateMessage("Retained facts", "runtime-context", false);
+    const fixture = createHistoryFixture([]);
+    const first = await fixture.prepare();
+    const initial = await first.prepareSystemPromptUpdate!("## Policy\nA");
+    initial.commit?.();
+    await fixture.persist(first);
+    const changed = await first.prepareSystemPromptUpdate!(
+      "## Policy\n" + "B".repeat(70_000),
+      true,
+    );
+    changed.commit?.();
+    const update = expectDefined(changed.update, "policy update");
+    fixture.recordUpdate(update);
+    const goal = { role: "user" as const, content: "Original goal", timestamp: 1 };
+    const previous = makeAssistantMessageFixture({
+      provider: "previous",
+      model: "model",
+      timestamp: 2,
+      content: [{ type: "text", text: "a".repeat(70_000) }],
+    });
+    fixture.agentState.messages.push(goal, update, context, previous);
+    await fixture.persist(first);
+    const retry = await fixture.prepare();
+    expect(retry.agentSession.activeSession.messages).toEqual([goal, update, context, previous]);
+    fixture.input.attempt.modelId = "other-model";
+    const switched = await fixture.prepare();
+    const history = switched.agentSession.activeSession.messages;
+    expect(history).toEqual([goal, context, previous]);
+    expect(switched.state.prePromptMessageCount).toBe(3);
+    const select = (messages: AgentMessage[]) =>
+      selectSwitchView({
+        messages,
+        pendingStart: messages.length,
+        route: "next/other-model",
+        maxBytes: 64_000,
+        now: 5,
+        cacheLifetimeMs: () => undefined,
+        pointer: () => ({ sessionKey: "test", historyTool: false }),
+        entryId: () => undefined,
       });
-    },
-  );
+    const view = expectDefined(select(history), "bounded switch");
+    expect(view.messages.slice(1)).toEqual([goal, context]);
+    const answer = withContextHandoff(
+      makeAssistantMessageFixture({
+        provider: "next",
+        model: "other-model",
+        timestamp: 4,
+        content: [{ type: "text", text: "Done" }],
+      }),
+      expectDefined(view.record, "served handoff"),
+    );
+    const current = buildSystemUpdateMessage("Current", "prompt-update", false);
+    const tail: AgentMessage[] = [
+      { role: "user", content: "Continue", timestamp: 3 },
+      current,
+      answer,
+    ];
+    fixture.agentState.messages = [goal, context, previous, ...tail];
+    fixture.input.attempt.sessionForkRequest = {
+      ownOutputLimit: true,
+      cachePrewarm: true,
+      pin: { prefix: "Pinned", tools: [] },
+    };
+    const ping = await fixture.prepare();
+    expect(select(ping.agentSession.activeSession.messages)?.messages).toEqual([
+      ...view.messages,
+      ...tail,
+    ]);
+  });
 
   it("keeps permission admission retryable and restores a fresh rendering of the pinned policy", async () => {
     const runtimeContext = buildRuntimeContextCustomMessage("Retained turn facts")!;

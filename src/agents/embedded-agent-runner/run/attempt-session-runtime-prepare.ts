@@ -1,6 +1,5 @@
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
-import { isUserMessage } from "../../../sessions/user-turn-transcript.message.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
@@ -315,7 +314,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   let projectedSystemPrompt: string | undefined;
   const sessionTools: { refresh?: () => void } = {};
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
-  const retiredProjections = new WeakSet<object>();
   const isPromptUpdate = (message: unknown) =>
     getOpenClawSystemUpdateKind(message) === "prompt-update";
   const promptSeriesInput = () => ({
@@ -378,7 +376,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               resources.session.agent.state.messages,
               series.entries,
               prepared.restart,
-              { retired: retiredProjections },
             );
           }
           projectedSystemPrompt = prepared.systemPrompt;
@@ -493,28 +490,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   );
   if (
     usesSystemPromptSeries &&
-    (!forkPin ||
-      attempt.sessionForkRequest?.cachePrewarm ||
-      attempt.sessionForkRequest?.cachedReply) &&
+    !forkPin &&
     (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
-    activeSession.messages.some(
-      (message) =>
-        isPromptUpdate(message) ||
-        (isUserMessage(message) && message["__openclaw"]?.modelPromptProjection !== undefined),
-    )
+    activeSession.messages.some(isPromptUpdate) &&
+    resolveSessionSystemPromptSeries({ ...promptSeriesInput(), state: { ...sessionPromptState } })
+      .restart
   ) {
-    const series = promptSeriesInput();
-    const restart =
-      !forkPin &&
-      resolveSessionSystemPromptSeries({
-        ...series,
-        state: { ...sessionPromptState },
-      }).restart;
-    activeSession.agent.state.messages = retireUserRowPromptUpdates(
-      activeSession.messages,
-      series.entries,
-      restart,
-      { beforeHistoryLimit: true, retired: retiredProjections },
+    activeSession.agent.state.messages = activeSession.messages.filter(
+      (message) => !isPromptUpdate(message),
     );
   }
   state.prePromptMessageCount = activeSession.messages.length;
