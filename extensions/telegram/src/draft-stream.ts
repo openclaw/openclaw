@@ -144,6 +144,7 @@ export function createTelegramDraftStream(params: {
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let previewGeneration = 0;
   const previewTurn = new TelegramPreviewTurn();
   const endPreviewWork = () => {
     clearTimeout(previewRetryTimer);
@@ -325,6 +326,7 @@ export function createTelegramDraftStream(params: {
     }
 
     const previousSentPreviewKey = lastSentPreviewKey;
+    const generationAtSend = previewGeneration;
     lastSentPreviewKey = renderedPreviewKey;
     const updateAtSend = requestedUpdates;
     const settleAuthorization = () => {
@@ -351,7 +353,11 @@ export function createTelegramDraftStream(params: {
       }
       lastSentPreviewKey = previousSentPreviewKey;
       if (!streamState.final && isTelegramRateLimitError(err)) {
-        if (isTelegramSkippedUpdateError(err)) {
+        if (generationAtSend !== previewGeneration) {
+          if (!previewRetryTimer) {
+            previewTurn.release();
+          }
+        } else if (isTelegramSkippedUpdateError(err)) {
           retrySkippedPreview(err);
         } else {
           endPreviewWork();
@@ -455,7 +461,11 @@ export function createTelegramDraftStream(params: {
     }
     if (!streamState.final) {
       finalPagePlan = undefined;
+      const generation = previewGeneration;
       const sent = await sendOrEditPlannedPage(firstPage, fullPreview);
+      if (!sent && generation !== previewGeneration) {
+        return true;
+      }
       if (sent) {
         lastDeliveredText = pages.length === 1 ? trimmed : firstPage.plainText.trimEnd();
       }
@@ -603,6 +613,7 @@ export function createTelegramDraftStream(params: {
     streamVisibleSinceMs = undefined;
     lastSentPreviewKey = "";
     if (!continueFinalPagination) {
+      previewGeneration += 1;
       endPreviewWork();
       finalPagePlan = undefined;
       lastRequestedText = "";
