@@ -182,12 +182,11 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     apply. The hosted OpenClaw catalog can update `compat.supportedServiceTiers`
     for the direct Responses route without updating OpenClaw. If both the model
     and the selected API account declare tiers, only tiers in both lists are
-    available. Standard remains available. If Fast is unavailable, a saved Fast
-    preference requests Standard (`service_tier: "default"`) without changing the saved choice. An unsupported
-    explicit `service_tier` stops locally. If
-    your saved Ultrafast speed is unavailable, the picker leaves the choices
-    unselected. Choose Standard or an available Fast speed to update the chat,
-    or keep your preference until Ultrafast returns. A model with no declaration
+    available. If your preferred speed is unavailable, the request uses the next
+    supported speed: Ultrafast → Fast → Standard. It never upgrades Fast to
+    Ultrafast. The saved preference is unchanged, so it applies again when
+    support returns. You don’t need to change the picker to keep chatting.
+    An unsupported explicit `service_tier` still stops locally. A model with no declaration
     keeps the existing route behavior. Custom endpoints
     and ChatGPT account catalogs retain their own tier policy.
 

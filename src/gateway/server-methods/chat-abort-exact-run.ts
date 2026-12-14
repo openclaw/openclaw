@@ -126,7 +126,11 @@ export async function stopExactClientRun(params: {
           assertCurrent,
           beforeKill: stopParent,
           parentStopAccepted: () => result.aborted,
-          stopSource: params.notifyStoppedSubagents ? "client-run" : undefined,
+          stopSource: accessLoss
+            ? undefined
+            : params.notifyStoppedSubagents
+              ? "client-run"
+              : "talk",
         });
         const settled = await Promise.allSettled([descendants, stopPreparing && stopParent()]);
         if (settled[0].status === "fulfilled") {

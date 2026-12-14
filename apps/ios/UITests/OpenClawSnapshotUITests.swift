@@ -1001,8 +1001,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         XCTAssertFalse(send.isEnabled)
         XCTAssertTrue(app.staticTexts[
-            "Sign-in failed for this model.",
+            "Sign-in failed for this model",
         ].waitForExistence(timeout: 3))
+        // The status strip says it once, with its own Sign in; no banner over the transcript.
+        XCTAssertTrue(app.buttons["Sign in again"].exists)
+        XCTAssertFalse(app.staticTexts["Something went wrong"].exists)
         // No row under the composer: the model chip is the recovery.
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         self.attachScreenshot(named: "chat-composer-model-auth-failed")
@@ -1163,7 +1166,7 @@ extension OpenClawSnapshotUITests {
         }
     }
 
-    func testChatActionsAndNewSessionOptionsHaveSeparateEntryPoints() throws {
+    func testChatActionsAndSlashNewOpenSeparateDestinations() throws {
         self.launchApp(for: Self.chatScreenshotTarget)
         let app = try XCTUnwrap(self.app)
         let actions = app.buttons["Chat actions"]
@@ -1186,21 +1189,14 @@ extension OpenClawSnapshotUITests {
         app.buttons["Rename…"].tap()
         app.alerts.buttons["Cancel"].tap()
 
-        // The keyboard is still up. Open the drawer with its native edge gesture.
-        try self.openSidebarWithSlowEdgeDrag()
-        try self.startNewChatFromSidebar()
-        let draft = self.chatMessageInput(in: app)
-        draft.tap()
-        draft.typeText("/new")
-        let options = app.buttons["chat-new-session-options"]
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
-        options.tap()
-        XCTAssertTrue(app.staticTexts["New Thread"].waitForExistence(timeout: 5))
-        let create = app.buttons["Create Thread"]
-        XCTAssertTrue(create.waitForExistence(timeout: 5))
-        self.waitForEnabled(create)
-        create.tap()
-        XCTAssertTrue(app.staticTexts["New Thread"].waitForNonExistence(timeout: 5))
+        // The keyboard is still up.
+        let identity = app.buttons["chat-agent-identity"]
+        XCTAssertTrue(identity.exists)
+        input.typeText("/new")
+        app.buttons["chat-send-message"].tap()
+        XCTAssertTrue(identity.waitForNonExistence(timeout: 5), "The saved chat header leaves for the new chat page")
+        XCTAssertEqual(self.chatMessageInput(in: app).value as? String ?? "", "")
+        XCTAssertFalse(app.staticTexts["New Thread"].exists)
     }
 
     func testLocalDeviceSettingsWorkWithoutDashboard() throws {
