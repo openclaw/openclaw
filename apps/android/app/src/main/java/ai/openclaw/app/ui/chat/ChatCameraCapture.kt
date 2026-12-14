@@ -61,7 +61,7 @@ internal fun rememberChatCameraCapture(
           file != null && file.isFile && file.length() > 0 &&
           file.parentFile == captureDirectory &&
           FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file) == uri
-      if (!validResult || lease == null || captureDirectory == null) {
+      if (!validResult || lease == null) {
         captureDirectory?.deleteRecursively()
         lease?.let { composer.cancelMediaAcquisition(it.authorizationId) }
         if (result.resultCode == Activity.RESULT_OK) failure = nativeString("Could not stage an attachment for sending.")
