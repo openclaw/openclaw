@@ -16,6 +16,10 @@ import {
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
 import * as processExec from "../../../process/exec.js";
+import {
+  prepareModelPromptProjection,
+  projectRecordedModelPrompt,
+} from "../../../sessions/user-turn-transcript.message.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import {
@@ -32,6 +36,7 @@ import {
   refreshNativeGitHubConfiguration,
 } from "../../github-read-identity.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
@@ -140,7 +145,7 @@ function createCheckpointWriter(entries: SessionEntry[], prefix: string) {
   };
 }
 
-function createHistoryFixture(messages?: ReturnType<typeof buildSystemUpdateMessage>[]) {
+function createHistoryFixture(messages?: AgentMessage[]) {
   const fixture = createFixture();
   const entries: SessionEntry[] = [];
   const appendCustomEntryAsync = createCheckpointWriter(entries, "marker");
@@ -894,6 +899,83 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         data: { prefix: "## Policy\nB", renderedPrefix: "## Policy\nB" },
       });
       expect(buildSessionContext(entries).messages).toEqual([]);
+    },
+  );
+
+  it("keeps the stored user text for an unreadable projection after the last restart", async () => {
+    const fixture = createHistoryFixture([]);
+    const first = await fixture.prepare();
+    const initial = await first.prepareSystemPromptUpdate!("## Policy\nA");
+    initial.commit?.();
+    await fixture.persist(first);
+    const row = {
+      role: "user" as const,
+      content: "Continue",
+      timestamp: Date.now(),
+      __openclaw: { modelPromptProjection: { version: 99 } },
+    };
+    fixture.agentState.messages.push(row);
+    const retry = await fixture.prepare();
+    expect(retry.agentSession.activeSession.messages).toEqual([row]);
+    fixture.input.attempt.modelId = "other-model";
+    const switched = await fixture.prepare();
+    expect(switched.agentSession.activeSession.messages).toEqual([row]);
+    await expect(switched.prepareSystemPromptUpdate!("## Policy\nB")).rejects.toThrow(
+      "Unsupported or invalid user-turn model prompt projection",
+    );
+  });
+
+  it.each(["standalone", "user-row"])(
+    "retires %s prompt deltas before sizing switch history but not on an unanswered retry",
+    async (kind) => {
+      const context = buildSystemUpdateMessage("Retained facts", "runtime-context", false);
+      const fixture = createHistoryFixture([context]);
+      const first = await fixture.prepare();
+      const initial = await first.prepareSystemPromptUpdate!("## Policy\nA");
+      initial.commit?.();
+      await fixture.persist(first);
+      const changed = await first.prepareSystemPromptUpdate!("## Policy\nB", true);
+      changed.commit?.();
+      const update = expectDefined(changed.update, "policy update");
+      const user = {
+        role: "user" as const,
+        content: `Explain this earlier update:\n\n${update.content}\nKeep this question.`,
+        timestamp: Date.now(),
+      };
+      const sent = `Context\n\n${user.content.replace("Keep this", "Keep  this")}`;
+      const standalone = kind === "standalone";
+      const delta = standalone
+        ? update
+        : expectDefined(
+            prepareModelPromptProjection(user, `${sent}\n\n${update.content}`),
+            "projected user",
+          );
+      if (standalone) {
+        fixture.recordUpdate(update);
+      }
+      fixture.agentState.messages.push(delta);
+      await fixture.persist(first);
+      const retry = await fixture.prepare();
+      expect(retry.agentSession.activeSession.messages).toEqual([context, delta]);
+      fixture.input.attempt.modelId = "other-model";
+      const switched = await fixture.prepare();
+      const expected = standalone
+        ? [context]
+        : [context, expect.objectContaining({ ...user, content: sent })];
+      expect(
+        switched.agentSession.activeSession.messages.map((row) => projectRecordedModelPrompt(row)),
+      ).toEqual(expected);
+      expect(switched.state.prePromptMessageCount).toBe(expected.length);
+      fixture.agentState.messages = fixture.agentState.messages.map((row) =>
+        Object.assign({}, row),
+      );
+      await switched.prepareSystemPromptUpdate!("## Policy\nB");
+      expect(
+        switched.agentSession.activeSession.messages.map((row) => projectRecordedModelPrompt(row)),
+      ).toEqual(expected);
+      expect(projectRecordedModelPrompt(delta)).toMatchObject({
+        content: standalone ? update.content : `${sent}\n\n${update.content}`,
+      });
     },
   );
 

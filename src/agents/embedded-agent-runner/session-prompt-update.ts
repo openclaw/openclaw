@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  isUserMessage,
   omitRecordedModelPrompt,
   prepareModelPromptProjection,
   readModelPromptProjection,
@@ -15,6 +16,7 @@ export function retireUserRowPromptUpdates(
   messages: AgentMessage[],
   entries: readonly SessionEntry[],
   restart: boolean,
+  options?: { beforeHistoryLimit?: boolean; retired: WeakSet<object> },
 ): AgentMessage[] {
   const rebuild = restart
     ? Infinity
@@ -33,22 +35,39 @@ export function retireUserRowPromptUpdates(
       changed = true;
       return [];
     }
-    if (message.role !== "user" || !(message.timestamp < rebuild)) {
+    if (!isUserMessage(message) || !(message.timestamp < rebuild)) {
       return [message];
     }
-    const projection = readModelPromptProjection(message);
+    const recorded = message["__openclaw"]?.modelPromptProjection;
+    if (isRecord(recorded) && options?.retired.has(recorded)) {
+      return [message];
+    }
+    let projection: string | undefined;
+    try {
+      projection = readModelPromptProjection(message);
+    } catch (error) {
+      if (options?.beforeHistoryLimit) {
+        return [message];
+      }
+      throw error;
+    }
     const at = projection?.lastIndexOf(`\n\n${SYSTEM_PROMPT_UPDATE_HEADER}`) ?? -1;
     if (projection === undefined || at < 0) {
       return [message];
     }
-    changed = true;
     const rest = projection.slice(0, at);
-    const retired = omitRecordedModelPrompt(message);
     const shown =
       typeof message.content === "string"
         ? message.content
         : message.content.find((block) => block.type === "text")?.text;
-    return [(rest === shown ? undefined : prepareModelPromptProjection(retired, rest)) ?? retired];
+    changed = true;
+    const retired = omitRecordedModelPrompt(message);
+    const next = rest === shown ? undefined : prepareModelPromptProjection(retired, rest);
+    const replacement = next?.["__openclaw"]?.modelPromptProjection;
+    if (isRecord(replacement)) {
+      options?.retired.add(replacement);
+    }
+    return [next ?? retired];
   });
   return changed ? retained : messages;
 }
