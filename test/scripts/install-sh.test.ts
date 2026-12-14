@@ -3458,6 +3458,9 @@ JS
         test -s "$repo/.git/openclaw-launcher"
         (publish_executable_wrapper() { return 1; }; gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         test -s "$repo/.git/openclaw-launcher"
+        git -C "$repo" branch -f main HEAD^
+        (gateway_before_install=verify-release checkout_git_openclaw_ref "$repo" main "$serviceNode" "$launcher") && exit 1
+        test "$(git -C "$repo" rev-parse HEAD)" = "$OPENCLAW_VERSION" || { echo "Refused retry moved checkout"; exit 1; }
         : > "$repo/dist/entry.js"
         touch "$HOME/loaded"
         echo 'await import(process.env.release + "/dist/entry.js");' > "$repo/openclaw.mjs"

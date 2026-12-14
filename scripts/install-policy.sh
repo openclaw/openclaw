@@ -448,10 +448,22 @@ checkout_git_openclaw_ref() {
         fi
         installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
         local checkout_args=(main)
+        local main_ref=refs/heads/main
         if [[ -n "$branch_worktree" ]]; then
             checkout_args=(--detach refs/heads/main)
         elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
             checkout_args=(-b main refs/remotes/origin/main)
+            main_ref=refs/remotes/origin/main
+        fi
+        if [[ "${gateway_before_install:-}" == verify-release ]]; then
+            if [[ "$GIT_UPDATE" == 1 ]] && ! git -C "$repo_dir" merge-base --is-ancestor origin/main "$main_ref"; then
+                if ! git -C "$repo_dir" merge-base --is-ancestor "$main_ref" origin/main; then
+                    installer_error "Local main has diverged. Retry with --version and the Git commit already running."
+                    return 1
+                fi
+                main_ref=refs/remotes/origin/main
+            fi
+            select_git_install_revision "$repo_dir" "$ref" "$main_ref" "${3:-}" "${4:-}" || return 1
         fi
         installer_step "Checking out main" git -C "$repo_dir" checkout "${checkout_args[@]}"
         if [[ "$GIT_UPDATE" == "1" ]]; then
@@ -469,7 +481,9 @@ checkout_git_openclaw_ref() {
                 return 1
             fi
         fi
-        select_git_install_revision "$repo_dir" "$ref" HEAD "${3:-}" "${4:-}" || return 1
+        if [[ "${gateway_before_install:-}" != verify-release ]]; then
+            select_git_install_revision "$repo_dir" "$ref" HEAD "${3:-}" "${4:-}" || return 1
+        fi
         GIT_REF_KIND="moving"
         return 0
     fi
