@@ -194,6 +194,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       notice
         ? dispatchErrorLifecycle.recordUnstartedFailure({ error, notice })
         : dispatchErrorLifecycle.recordCommittedFailure(),
+    settleCommittedMedia: replyDispatch.settleBoundCommittedMedia,
   });
   const injectionDisposition = createChatSendInjectionDisposition(
     {

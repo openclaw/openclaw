@@ -36,16 +36,14 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 
-export type UpdateTarget =
-  | { kind: "git"; checkout: string; sha: string; version: string; replayedRoot?: string }
-  | {
-      kind: "package";
-      spec: string;
-      version: string;
-      engines?: { node?: string };
-      schemaVersions?: OpenClawSchemaVersions;
-      archivePath?: string;
-    };
+export type UpdateTarget = {
+  version: string;
+  engines?: { node?: string };
+  schemaVersions?: OpenClawSchemaVersions;
+} & (
+  | { kind: "git"; checkout: string; sha: string; replayedRoot?: string }
+  | { kind: "package"; spec: string; archivePath?: string }
+);
 
 export function resolveGitReleaseTag({
   tag,
@@ -401,8 +399,15 @@ export async function resolveTarget(params: {
   };
   const revision =
     !explicit && params.channel === "dev" ? await resolveLocalDevRevision() : { sha: upstream };
-  const manifest: { version: string } = JSON.parse(
+  const manifest: { version: string; engines?: { node?: string } } = JSON.parse(
     await git(["show", `${revision.sha}:package.json`]),
   );
-  return { kind: "git", checkout, ...revision, version: manifest.version };
+  return {
+    kind: "git",
+    checkout,
+    ...revision,
+    version: manifest.version,
+    engines: manifest.engines,
+    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+  };
 }

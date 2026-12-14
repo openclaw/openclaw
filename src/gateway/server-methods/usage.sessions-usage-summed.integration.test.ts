@@ -487,6 +487,15 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               : summed.sessions.length) + (order.selectedSessions?.length ?? 0),
           );
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
+          if (order.selectedSessions?.includes("agent:opus:dashboard:summed-opus-9")) {
+            expect(summed.overview?.selectedRows, label).toContainEqual(
+              expect.objectContaining({
+                key: "agent:opus:dashboard:summed-opus-9",
+                modelProvider: "openai",
+                model: "gpt-a",
+              }),
+            );
+          }
         }
       }
       const families = await readUsage({ ...request, groupBy: "family" });
@@ -668,6 +677,13 @@ it.each([false, true])(
           await refresh();
           const before = (await readUsage(request)).totals;
           expect(before.totalTokens).toBe(123);
+          const profile = await readUsage({
+            ...request,
+            creatorKey: JSON.stringify(["profile", ada.id]),
+            projection: "activity",
+          });
+          expect(profile).not.toHaveProperty("sessions");
+          expect(creatorTokens(profile)).toEqual({ [ada.id]: 103 });
           expect(before.totalCost).toBeCloseTo(0.03, 9);
           expect(await readCost()).toBe(123);
           if (withFiles) {
@@ -1068,6 +1084,21 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
                 comparable(await perSession(params, client)),
               );
               expect(summed.creatorOptions?.length, boundary.name).toBeGreaterThan(0);
+              if (groupBy === "instance" && range === "7d") {
+                const creatorKey = JSON.stringify(["profile", bob.id]);
+                const profile = { ...params, projection: "activity", creatorKey };
+                const expectedCreator = summed.aggregates.byCreator?.filter(
+                  (row) => row.key === creatorKey,
+                );
+                for (const read of [summedRead, perSession]) {
+                  const result = await read(profile, client);
+                  expect(settled(result.aggregates), boundary.name).toEqual(
+                    settled({ byCreator: expectedCreator }),
+                  );
+                  expect(result).not.toHaveProperty("sessions");
+                  expect(result).not.toHaveProperty("creatorOptions");
+                }
+              }
               for (const { key: creatorKey } of summed.creatorOptions ?? []) {
                 const picked = { ...params, creatorKey };
                 expect(comparable(await summedRead(picked, client)), boundary.name).toEqual(

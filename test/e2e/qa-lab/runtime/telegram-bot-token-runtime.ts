@@ -1,4 +1,3 @@
-// Telegram startup evidence launches the real Gateway product path through getMe.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -233,8 +232,6 @@ export async function runTelegramBotTokenRuntime(
             },
           },
         },
-        // The isolated Gateway inherits VITEST, where bundled plugins are not
-        // implicitly enabled. Activate the product plugin this proof exercises.
         plugins: {
           allow: ["telegram"],
           entries: { telegram: { enabled: true } },
@@ -244,9 +241,6 @@ export async function runTelegramBotTokenRuntime(
         OPENCLAW_SKIP_CHANNELS: undefined,
         OPENCLAW_SKIP_PROVIDERS: undefined,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-        // Keep the isolated named account authoritative. A generic token would
-        // also activate the implicit default account and make Gateway readiness
-        // depend on an unrelated getMe probe.
         TELEGRAM_BOT_TOKEN: undefined,
       },
       startTimeoutMs: options.startupTimeoutMs,
