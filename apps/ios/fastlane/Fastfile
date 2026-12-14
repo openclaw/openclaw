@@ -271,7 +271,7 @@ def require_idle_screenshot_simulators!
   UI.user_error!("Screenshot capture requires idle simulators; shut down the #{active} active simulator(s) and retry. Unrelated simulators were left unchanged.")
 end
 
-def require_exclusive_screenshot_simulator!(udid, diagnostics)
+def require_exclusive_screenshot_simulator!(udid, diagnostics, after_capture: false)
   devices = available_simulator_devices
   active = devices.select { |device| device.fetch("state") != "Shutdown" }
   diagnostics.events.last["activeSimulatorCount"] = active.length if diagnostics
@@ -282,6 +282,8 @@ def require_exclusive_screenshot_simulator!(udid, diagnostics)
   end
   # `simctl bootstatus -b` can exit 0 after CoreSimulator ends a boot.
   state = devices.find { |device| device.fetch("udid") == udid }&.fetch("state") || "missing"
+  return if after_capture && state == "Shutdown"
+
   UI.user_error!("Task-owned screenshot simulator #{udid} is #{state}, not Booted; CoreSimulator ended its session.") unless state == "Booted"
 end
 
@@ -459,7 +461,7 @@ def with_screenshot_simulator(template = nil, watch_name: nil, diagnostics: nil)
       require_exclusive_screenshot_simulator!(udid, diagnostics)
     end
     result = yield udid, template
-    require_exclusive_screenshot_simulator!(udid, diagnostics)
+    require_exclusive_screenshot_simulator!(udid, diagnostics, after_capture: true)
     result
   ensure
     primary_error = $!
