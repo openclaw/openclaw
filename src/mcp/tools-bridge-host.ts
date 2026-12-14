@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -18,13 +18,10 @@ type ToolsBridgeAuthority = Readonly<{
   sessionKey: string;
 }>;
 
-type ToolsBridgeHost = {
-  socketPath: string;
-  authorities: Map<string, ToolsBridgeAuthority>;
-  tokens: Map<string, string>;
-};
+type ToolsBridgeHost = Readonly<{ socketPath: string; secret: Buffer }>;
 
-const MAX_TOKEN_LINE_BYTES = 256;
+const MAX_TOKEN_LINE_BYTES = 8192;
+const MAX_SOCKET_PARENT_LENGTH = 64;
 let host: ToolsBridgeHost | undefined;
 
 export function mintToolsBridgeMcpServer(params: {
@@ -39,24 +36,15 @@ export function mintToolsBridgeMcpServer(params: {
   if (!context.sessionKey || !context.agentId) {
     throw new Error("OpenClaw tools bridge requires a session owner");
   }
-  const authority = {
-    server: params.server,
-    agentId: context.agentId,
-    sessionKey: context.sessionKey,
-  };
   const bridge = ensureToolsBridgeHost();
-  const key = JSON.stringify([authority.server, authority.agentId, authority.sessionKey]);
-  let token = bridge.tokens.get(key);
-  if (!token) {
-    token = randomBytes(32).toString("hex");
-    bridge.tokens.set(key, token);
-    bridge.authorities.set(token, authority);
-  }
+  const payload = Buffer.from(
+    JSON.stringify([params.server, context.agentId, context.sessionKey]),
+  ).toString("base64url");
   const shim = resolveRuntimeProcessEntrypointUrl("toolsBridgeShim");
   const env = {
     ...resolveRuntimeWorkerEnv(shim, {}),
     OPENCLAW_TOOLS_BRIDGE_SOCKET: bridge.socketPath,
-    OPENCLAW_TOOLS_BRIDGE_TOKEN: token,
+    OPENCLAW_TOOLS_BRIDGE_TOKEN: `${payload}.${sign(bridge.secret, payload).toString("base64url")}`,
   };
   return {
     command: process.execPath,
@@ -67,37 +55,71 @@ export function mintToolsBridgeMcpServer(params: {
   };
 }
 
+function sign(secret: Buffer, payload: string): Buffer {
+  return createHmac("sha256", secret).update(payload).digest();
+}
+
+function admitToolsBridgeToken(secret: Buffer, token: string): ToolsBridgeAuthority | undefined {
+  const separator = token.lastIndexOf(".");
+  const payload = token.slice(0, separator);
+  const mac = Buffer.from(token.slice(separator + 1), "base64url");
+  const expected = sign(secret, payload);
+  if (separator < 1 || mac.length !== expected.length || !timingSafeEqual(mac, expected)) {
+    return undefined;
+  }
+  const [server, agentId, sessionKey] = JSON.parse(
+    Buffer.from(payload, "base64url").toString("utf8"),
+  ) as [ToolsBridgeServer, string, string];
+  return { server, agentId, sessionKey };
+}
+
 function ensureToolsBridgeHost(): ToolsBridgeHost {
   if (host) {
     return host;
   }
+  const tmp = os.tmpdir();
   const directory =
     process.platform === "win32"
       ? undefined
-      : fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-tools-"));
+      : fs.mkdtempSync(
+          path.join(tmp.length > MAX_SOCKET_PARENT_LENGTH ? "/tmp" : tmp, "openclaw-tools-"),
+        );
   const socketPath = directory
     ? path.join(directory, "bridge.sock")
     : `\\\\.\\pipe\\openclaw-tools-${randomBytes(16).toString("hex")}`;
-  const authorities = new Map<string, ToolsBridgeAuthority>();
+  const created: ToolsBridgeHost = { socketPath, secret: randomBytes(32) };
+  const removeDirectory = () => {
+    if (directory) {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
   runInDetachedAsyncContext(() => {
     const server = net.createServer((socket) => {
-      void serveToolsBridgeConnection(socket, authorities);
+      void serveToolsBridgeConnection(socket, created.secret);
     });
-    server.on("error", (error) => {
+    const fail = (error: unknown) => {
       logWarn(`openclaw tools bridge: ${formatErrorMessage(error)}`);
-    });
+      if (host === created) {
+        host = undefined;
+      }
+      server.close();
+      removeDirectory();
+    };
+    server.on("error", fail);
     server.listen(socketPath, () => {
-      if (directory) {
-        fs.chmodSync(socketPath, 0o600);
+      try {
+        if (directory) {
+          fs.chmodSync(socketPath, 0o600);
+        }
+      } catch (error) {
+        fail(error);
       }
     });
     server.unref();
   });
-  if (directory) {
-    process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
-  }
-  host = { socketPath, authorities, tokens: new Map() };
-  return host;
+  process.once("exit", removeDirectory);
+  host = created;
+  return created;
 }
 
 function readToolsBridgeToken(socket: net.Socket): Promise<string | undefined> {
@@ -130,13 +152,10 @@ function readToolsBridgeToken(socket: net.Socket): Promise<string | undefined> {
   });
 }
 
-async function serveToolsBridgeConnection(
-  socket: net.Socket,
-  authorities: ReadonlyMap<string, ToolsBridgeAuthority>,
-): Promise<void> {
+async function serveToolsBridgeConnection(socket: net.Socket, secret: Buffer): Promise<void> {
   socket.on("error", () => socket.destroy());
   const token = await readToolsBridgeToken(socket);
-  const authority = token === undefined ? undefined : authorities.get(token);
+  const authority = token === undefined ? undefined : admitToolsBridgeToken(secret, token);
   if (!authority) {
     socket.destroy();
     return;

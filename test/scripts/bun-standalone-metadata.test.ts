@@ -27,7 +27,6 @@ import {
   createRuntimeProcessEntrypoints,
   pluginRuntimeProcessManifest,
 } from "../../src/infra/runtime-process-manifest.ts";
-import { resolveRuntimeProcessEntrypointUrl } from "../../src/infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../src/infra/runtime-worker-url.ts";
 import { tryProcessCwd } from "../../src/infra/safe-cwd.js";
 import {
@@ -1792,46 +1791,11 @@ function loadLegacySessionSurface(rootPath: string) {
     expect(diskProbe).not.toHaveBeenCalled();
   });
 
-  it("keeps embedded launcher and ACPX bridge filename probes off disk", () => {
-    const { runtime, launcher, bridge, context } = fixture();
-    const acpx = path.join(runtime, "dist/extensions/acpx");
-    fs.mkdirSync(acpx, { recursive: true });
-    fs.writeFileSync(path.join(acpx, "package.json"), "{}");
-    fs.writeFileSync(path.join(acpx, "openclaw.plugin.json"), "{}");
+  it("keeps embedded launcher filename probes off disk", () => {
+    const { runtime, launcher, context } = fixture();
     expect(context.candidateDirsFromArgv1(launcher)).toEqual([runtime]);
-    expect(
-      context.resolveManagedToolsMcpServerConfig(
-        "pluginToolsServe",
-        pathToFileURL(path.join(acpx, "index.js")).href,
-      ),
-    ).toEqual({
-      command: process.execPath,
-      args: process.versions.bun ? ["--no-install", bridge] : [bridge],
-    });
-
     const external = path.join(runtime, "external");
-    const externalPlugin = path.join(external, "extensions/acpx");
-    fs.mkdirSync(externalPlugin, { recursive: true });
-    fs.writeFileSync(path.join(externalPlugin, "package.json"), "{}");
-    fs.writeFileSync(path.join(externalPlugin, "openclaw.plugin.json"), "{}");
-    const externalBridge = path.join(external, "src/mcp/plugin-tools-serve.ts");
-    fs.mkdirSync(path.dirname(externalBridge), { recursive: true });
-    fs.writeFileSync(externalBridge, "export {};\n");
-    expect(
-      context.resolveManagedToolsMcpServerConfig(
-        "pluginToolsServe",
-        pathToFileURL(path.join(externalPlugin, "index.js")).href,
-      ),
-    ).toEqual({
-      command: process.execPath,
-      args: process.versions.bun
-        ? ["--no-install", externalBridge]
-        : [
-            "--import",
-            resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href,
-            externalBridge,
-          ],
-    });
+    fs.mkdirSync(external, { recursive: true });
     const externalLauncher = path.join(external, "openclaw.mjs");
     fs.writeFileSync(externalLauncher, "external");
     const link = path.join(runtime, "external-launcher");

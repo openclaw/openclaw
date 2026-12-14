@@ -84,7 +84,7 @@ export function bridgedMcpServers() {
       args: expect.arrayContaining([expect.stringMatching(/tools-bridge-shim\.m?js$/)]),
       env: expect.arrayContaining([
         { name: "OPENCLAW_TOOLS_BRIDGE_SOCKET", value: expect.any(String) },
-        { name: "OPENCLAW_TOOLS_BRIDGE_TOKEN", value: expect.stringMatching(/^[0-9a-f]{64}$/) },
+        { name: "OPENCLAW_TOOLS_BRIDGE_TOKEN", value: expect.stringMatching(/^[\w-]+\.[\w-]+$/) },
       ]),
     })),
   ];
