@@ -11,6 +11,7 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { asSafeIntegerInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getIMessageRuntime } from "../runtime.js";
+import type { createIMessageGroupHistory } from "./group-history.js";
 import { parseIMessageNotification } from "./parse-notification.js";
 import type { IMessagePayload } from "./types.js";
 
@@ -102,9 +103,11 @@ function decodeIMessageIngressPayload(
 function deserializeIMessageIngress(
   body: IMessageIngressBody,
   eventId: string,
+  discard?: (guid: string) => void,
 ): IMessageIngressRaw {
   const message = parseIMessageNotification(body.raw);
   if (!message) {
+    discard?.(eventId);
     throw new IMessageIngressPayloadError(`iMessage ingress payload ${eventId} is invalid.`);
   }
   return {
@@ -143,7 +146,7 @@ export function createIMessageDurableIngress(options: {
   accountId: string;
   queue?: ChannelIngressQueue<IMessageIngressPayload>;
   dispatch: IMessageIngressDispatch;
-  onEdit?: (message: IMessagePayload) => void;
+  groupHistory?: ReturnType<typeof createIMessageGroupHistory>;
   dispatchPriority?: IMessageIngressDispatch;
   runtime: Pick<RuntimeEnv, "error" | "log">;
   onDurableEnqueue?: (facts: IMessageIngressFacts) => void | Promise<void>;
@@ -182,7 +185,8 @@ export function createIMessageDurableIngress(options: {
         raw: event.raw,
         ...(event.catchup ? { catchup: true } : {}),
       }),
-      deserialize: (body, { claim }) => deserializeIMessageIngress(body, claim.id),
+      deserialize: (body, { claim }) =>
+        deserializeIMessageIngress(body, claim.id, options.groupHistory?.discard),
       encode: ({ body }) => ({ version: IMESSAGE_INGRESS_PAYLOAD_VERSION, ...body }),
       decode: (payload, { claim }) => decodeIMessageIngressPayload(payload, claim.id),
       createClaimError: (_kind, claim) =>
@@ -194,30 +198,26 @@ export function createIMessageDurableIngress(options: {
       }
       const message = event.message;
       const receivedAt = event.receivedAt;
-      if (lifecycle.abortSignal.aborted) {
-        throw lifecycle.abortSignal.reason;
-      }
-      const priorityResult = await priorityDispatchQueue.enqueue(
-        record.laneKey ?? record.id,
-        async () =>
-          await options.dispatchPriority?.(
-            message,
-            lifecycle,
-            receivedAt,
-            event.catchup ? { catchup: true } : {},
-          ),
-      );
-      if (priorityResult) {
-        return priorityResult;
-      }
-      return await dispatchAdmissionQueue.enqueue(record.laneKey ?? record.id, async () => {
-        return await options.dispatch(
-          message,
-          lifecycle,
-          receivedAt,
-          event.catchup ? { catchup: true } : {},
+      const lane = record.laneKey ?? record.id;
+      const provenance = event.catchup ? { catchup: true } : {};
+      let deferred = false;
+      try {
+        lifecycle.abortSignal.throwIfAborted();
+        const priority = await priorityDispatchQueue.enqueue(lane, async () =>
+          options.dispatchPriority?.(message, lifecycle, receivedAt, provenance),
         );
-      });
+        const result =
+          priority ??
+          (await dispatchAdmissionQueue.enqueue(lane, async () =>
+            options.dispatch(message, lifecycle, receivedAt, provenance),
+          ));
+        deferred = result?.kind === "deferred";
+        return result;
+      } finally {
+        if (!deferred) {
+          options.groupHistory?.discard(record.id);
+        }
+      }
     },
     pollIntervalMs: IMESSAGE_INGRESS_DRAIN_INTERVAL_MS,
     retention: {
@@ -244,14 +244,27 @@ export function createIMessageDurableIngress(options: {
 
   return {
     receive: async (raw: unknown, receiveOpts?: { catchup?: boolean }) => {
-      if (rawMessageRecord(raw)?.type === "edited") {
+      const row = rawMessageRecord(raw);
+      if (row?.type === "edited") {
         const message = parseIMessageNotification(raw);
         if (message && !receiveOpts?.catchup) {
-          options.onEdit?.(message);
+          options.groupHistory?.edit(message);
         }
         return;
       }
-      await monitor.admit({ raw, ...(receiveOpts?.catchup ? { catchup: true } : {}) });
+      const discard = row && !receiveOpts?.catchup ? options.groupHistory?.buffer(row) : undefined;
+      try {
+        const result = await monitor.admit({
+          raw,
+          ...(receiveOpts?.catchup ? { catchup: true } : {}),
+        });
+        if (result.queueResult?.kind !== "accepted") {
+          discard?.();
+        }
+      } catch (error) {
+        discard?.();
+        throw error;
+      }
     },
     start: monitor.start,
     stop: () => {

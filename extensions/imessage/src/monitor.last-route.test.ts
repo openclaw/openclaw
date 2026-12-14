@@ -1300,7 +1300,9 @@ describe("iMessage monitor last-route updates", () => {
         messages: { groupChat: { mentionPatterns: ["@openclaw"] } },
       },
       onClose: async (notify) => {
-        notify(row);
+        notify({ ...row, text: "Wednesday" });
+        const early = { ...row, type: "edited", text: "Thursday" };
+        notify(early);
         notify({ ...row, id: 12, guid: "question", text: "@openclaw when?" });
         const { ctx, replyOptions } = await withinTest(queued.promise, signal);
         const entries = ctx.InboundHistory ?? [];

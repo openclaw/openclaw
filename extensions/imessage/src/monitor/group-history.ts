@@ -13,12 +13,22 @@ export function createIMessageGroupHistory() {
   const histories = new Map<string, IMessageHistoryEntry[]>();
   const retained = new Set<{ key: string; rows: IMessageHistoryEntry[] }>();
   const owner = Symbol("imessage-group-history");
-  const buffered = new Map<string, { original: IMessagePayload; text?: string }>();
+  const buffered = new Map<string, IMessagePayload>();
 
-  function buffer(message: IMessagePayload) {
-    if (message.guid) {
-      buffered.set(message.guid, { original: message });
+  function buffer(message: Record<string, unknown>) {
+    const { guid, id, chat_id, sender } = message;
+    if (
+      typeof guid !== "string" ||
+      typeof id !== "number" ||
+      typeof chat_id !== "number" ||
+      typeof sender !== "string" ||
+      message.is_from_me ||
+      buffered.has(guid)
+    ) {
+      return undefined;
     }
+    buffered.set(guid, { guid, id, chat_id, sender });
+    return () => buffered.delete(guid);
   }
 
   function release(entries: readonly { message: IMessagePayload }[], flushed = false) {
@@ -26,13 +36,10 @@ export function createIMessageGroupHistory() {
       if (!message.guid) {
         continue;
       }
-      const item = buffered.get(message.guid);
-      if (item?.original !== message) {
-        continue;
-      }
+      const original = buffered.get(message.guid);
       buffered.delete(message.guid);
-      if (flushed && item.text !== undefined) {
-        edit({ ...message, text: item.text });
+      if (flushed && original?.text != null) {
+        edit(original);
       }
     }
   }
@@ -50,14 +57,14 @@ export function createIMessageGroupHistory() {
     }
     const key = String(message.chat_id);
     const sender = normalizeIMessageHandle(message.sender);
-    const item = buffered.get(message.guid);
+    const original = buffered.get(message.guid);
     if (
-      item &&
-      item.original.id === message.id &&
-      item.original.chat_id === message.chat_id &&
-      normalizeIMessageHandle(item.original.sender ?? "") === sender
+      original &&
+      original.id === message.id &&
+      original.chat_id === message.chat_id &&
+      normalizeIMessageHandle(original.sender ?? "") === sender
     ) {
-      item.text = message.text;
+      original.text = message.text;
     }
     const rows = new Set(histories.get(key));
     for (const window of retained) {
@@ -105,5 +112,12 @@ export function createIMessageGroupHistory() {
       },
     };
   }
-  return { histories, edit, pending, buffer, release };
+  return {
+    histories,
+    edit,
+    pending,
+    buffer,
+    release,
+    discard: (guid: string) => buffered.delete(guid),
+  };
 }

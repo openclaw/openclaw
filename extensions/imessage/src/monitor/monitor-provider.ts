@@ -380,17 +380,13 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         return false;
       }
 
-      const debounce = shouldDebounceTextInbound({
+      return shouldDebounceTextInbound({
         text: msg.text,
         cfg,
         hasMedia: Boolean(
           msg.attachments?.some((attachment) => !isIMessagePluginPayloadAttachment(attachment)),
         ),
       });
-      if (debounce) {
-        groupHistory.buffer(msg);
-      }
-      return debounce;
     },
     onFlush: (entries, createFlush) => {
       const { lifecycle, settle, abandon } = fanInChannelIngressLifecycles(
@@ -1066,7 +1062,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   };
 
   const ingress = createIMessageDurableIngress({
-    onEdit: groupHistory.edit,
+    groupHistory,
     accountId: accountInfo.accountId,
     runtime,
     dispatchPriority: async (message, _lifecycle, receivedAt, provenance) => {
