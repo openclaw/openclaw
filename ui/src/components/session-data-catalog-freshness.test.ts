@@ -209,7 +209,7 @@ it("reads discovery IDs once and requests selected cursors in catalog order", as
     { id: "c", rows: [], cursor: "c-next" },
     { id: "d", rows: [] },
   );
-  page.catalogs[0]!.requiresFreshList = false;
+  delete page.catalogs[0]!.requiresFreshList;
   const request = createGatewayRequestMock()
     .mockResolvedValueOnce(page)
     .mockResolvedValueOnce({ catalogs: [] });
