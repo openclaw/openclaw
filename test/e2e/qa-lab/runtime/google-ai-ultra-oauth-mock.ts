@@ -8,7 +8,10 @@ import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import type { AuthProfileCredential } from "../../../../src/agents/auth-profiles/types.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { messageText, sendChat, waitForRun } from "./gateway-recovery.test-support.js";
-import { startGooglePlanObserver } from "./google-ai-ultra-oauth-mock-observer.mjs";
+import {
+  startGooglePlanObserver,
+  summarizeGooglePlanWireEvents,
+} from "./google-ai-ultra-oauth-mock-observer.mjs";
 import {
   GOOGLE_PLAN_QA_CLIENT,
   GOOGLE_PLAN_QA_PROMPT,
@@ -243,27 +246,12 @@ async function runProof(repoRoot: string) {
       const replyVerified = history.messages.some(
         (message) => message.role === "assistant" && messageText(message) === expectedReply,
       );
-      const events = observer.readEvents();
-      const [challenge, refreshed, ...turns] = events;
-      if (
-        !replyVerified ||
-        challenge !== "nonce-challenge" ||
-        refreshed !== "refresh-ok" ||
-        turns.length === 0 ||
-        turns.some((event) => event !== "plan-turn-ok")
-      ) {
-        throw new Error(
-          "Google plan QA expected a nonce challenge, refresh, authenticated turn and exact reply (reply verified: " +
-            replyVerified +
-            ")",
-        );
-      }
+      if (!replyVerified) throw new Error("Google plan QA did not return the exact fixture reply");
+      const wire = summarizeGooglePlanWireEvents(observer.readEvents());
       return {
         scenarioId: SCENARIO_ID,
         replyVerified,
-        refreshRequests: 2,
-        planTurns: turns.length,
-        unexpectedRequests: 0,
+        ...wire,
         executionBoundary: networkContainer
           ? "isolated-frozen-gateway"
           : candidateRoot

@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createReleaseCheckSelection } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { validateGooglePlanMockQa } from "../../scripts/validate-google-plan-mock-qa.mjs";
 import {
+  startGooglePlanObserver,
+  summarizeGooglePlanWireEvents,
+} from "../e2e/qa-lab/runtime/google-ai-ultra-oauth-mock-observer.mjs";
+import {
   createGooglePlanFixtureFetch,
   GOOGLE_PLAN_INTERACTIONS_URL,
   GOOGLE_PLAN_QA_PROMPT,
@@ -207,4 +211,71 @@ describe("Google plan QA process dispatch", () => {
     );
     expect(record.mock.calls).toEqual([["refresh-ok"], ["plan-turn-ok"]]);
   });
+});
+
+describe("trusted Google plan refresh observer", () => {
+  it.each([false, true])(
+    "rejects only the extra failed refresh (extra failure: %s)",
+    async (extraFailure) => {
+      const refreshToken = "mock-refresh-qa";
+      const upstream = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(null, { status: 400, headers: { "dpop-nonce": "fixture-nonce" } }),
+        );
+      if (extraFailure) upstream.mockResolvedValueOnce(new Response(null, { status: 400 }));
+      upstream.mockResolvedValueOnce(Response.json({ access_token: "mock-access-qa" }));
+      upstream.mockResolvedValueOnce(Response.json({ outputs: [] }));
+      const observer = await startGooglePlanObserver({
+        origin: "http://127.0.0.1:9876",
+        refreshToken,
+        fetchImpl: upstream,
+      });
+      try {
+        const refresh = () =>
+          fetch(observer.origin + "/token", {
+            method: "POST",
+            headers: { dpop: "fixture-proof" },
+            body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
+          });
+        const initial = await refresh();
+        expect(initial.headers.get("dpop-nonce")).toBe("fixture-nonce");
+        await initial.arrayBuffer();
+        if (extraFailure) {
+          const rejected = await refresh();
+          expect(rejected.status).toBe(400);
+          expect(rejected.headers.has("dpop-nonce")).toBe(false);
+          await rejected.arrayBuffer();
+        }
+        const accepted = await refresh();
+        expect(accepted.ok).toBe(true);
+        await accepted.arrayBuffer();
+        const turn = await fetch(observer.origin + new URL(GOOGLE_PLAN_INTERACTIONS_URL).pathname, {
+          method: "POST",
+          headers: { authorization: "Bearer mock-access-qa", "content-type": "application/json" },
+          body: JSON.stringify({ input: GOOGLE_PLAN_QA_PROMPT }),
+        });
+        expect(turn.ok).toBe(true);
+        await turn.arrayBuffer();
+        const events = observer.readEvents();
+        expect(events.filter((event) => event === "refresh-attempt")).toHaveLength(
+          extraFailure ? 3 : 2,
+        );
+        expect(events.at(-1)).toBe("plan-turn-ok");
+        if (extraFailure) {
+          expect(() => summarizeGooglePlanWireEvents(events)).toThrow(
+            /exactly one challenged refresh/u,
+          );
+        } else {
+          expect(summarizeGooglePlanWireEvents(events)).toEqual({
+            refreshRequests: 2,
+            planTurns: 1,
+            unexpectedRequests: 0,
+          });
+        }
+      } finally {
+        await observer.close();
+      }
+    },
+  );
 });

@@ -10,17 +10,38 @@ const targets = new Map(
   [GOOGLE_PLAN_TOKEN_URL, GOOGLE_PLAN_INTERACTIONS_URL].map((url) => [new URL(url).pathname, url]),
 );
 
+export function summarizeGooglePlanWireEvents(events) {
+  const [initial, challenge, retry, refreshed, ...turns] = events;
+  if (
+    initial !== "refresh-attempt" ||
+    challenge !== "nonce-challenge" ||
+    retry !== "refresh-attempt" ||
+    refreshed !== "refresh-ok" ||
+    turns.length === 0 ||
+    turns.some((event) => event !== "plan-turn-ok")
+  ) {
+    throw new Error(
+      "Google plan QA requires exactly one challenged refresh and one successful retry before the authenticated turn",
+    );
+  }
+  return {
+    refreshRequests: events.filter((event) => event === "refresh-attempt").length,
+    planTurns: turns.length,
+    unexpectedRequests: events.filter((event) => event === "unexpected").length,
+  };
+}
+
 // This listener belongs to the trusted scenario host. The Gateway can send requests,
 // but it cannot write observations or choose the upstream fixture or target URL.
-export async function startGooglePlanObserver({ origin, refreshToken }) {
+export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl = fetch }) {
   const events = [];
   const record = (event) => events.push(event);
-  const forward = createGooglePlanFixtureFetch({ origin, refreshToken, record, fetchImpl: fetch });
+  const forward = createGooglePlanFixtureFetch({ origin, refreshToken, record, fetchImpl });
   const server = createServer(async (req, res) => {
-    const initialCount = events.length;
     try {
       const target = targets.get(req.url);
       if (!target || req.method !== "POST") throw new Error("Unexpected route");
+      if (target === GOOGLE_PLAN_TOKEN_URL) record("refresh-attempt");
       const chunks = [];
       let bytes = 0;
       for await (const chunk of req) {
@@ -50,7 +71,7 @@ export async function startGooglePlanObserver({ origin, refreshToken }) {
       }
       res.writeHead(result.status).end(Buffer.from(await result.arrayBuffer()));
     } catch {
-      if (events.length === initialCount || events.at(-1) !== "unexpected") record("unexpected");
+      record("unexpected");
       if (!res.headersSent) res.writeHead(400);
       res.end();
     }
