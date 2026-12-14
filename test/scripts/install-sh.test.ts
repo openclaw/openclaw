@@ -3347,7 +3347,7 @@ if (command === "update" && flag === "--sha") {
   require("node:child_process").execFileSync("git", ["-C", root, "update-ref", "refs/remotes/origin/release-fix", "HEAD"]);
   fs.writeFileSync(root + "/dist/build-info.json", JSON.stringify({commit, buildId:"selected"}));
 } else {
-  const service = {loaded:true, runtime:{status:"running"}, layout:{packageRootReal:root},
+  const service = {loaded:true, runtime:{status:process.env.fixtureRuntime || "running"}, layout:{packageRootReal:root},
     command:{programArguments:[process.env.serviceNode, process.env.OPENCLAW_STATE_DIR+"/git-install/openclaw-launcher.mjs", "gateway"]}};
   console.log(JSON.stringify({service, rpc:{ok:true,server:{buildId:process.env.serving || "selected"}}}));
 }
@@ -3367,6 +3367,7 @@ JS
       OS=macos
       (
         checkout_git_openclaw_ref() { echo "Unexpected checkout $2"; exit 92; }
+        (fixtureRuntime=unknown install_openclaw_from_git "$repo") && exit 1
         npm() { return 1; }
         (OPENCLAW_VERSION=latest install_openclaw_from_git "$repo") && exit 1
         exit 0

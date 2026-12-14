@@ -4065,8 +4065,8 @@ async function runtime() {
     return "absent";
   }
   const { service, config } = JSON.parse(status);
-  if (method === "git" && typeof service?.loaded !== "boolean") process.exit(1);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
+  if (method === "git" && state !== "running" && state !== "stopped") process.exit(1);
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
   const root = service?.layout?.packageRootReal;
