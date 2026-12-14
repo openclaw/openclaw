@@ -84,6 +84,7 @@ async function postNextcloudTalkBot(params: {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...(params.requireExactTarget ? { Accept: "application/json" } : {}),
         "OCS-APIRequest": "true",
         "X-Nextcloud-Talk-Bot-Random": random,
         "X-Nextcloud-Talk-Bot-Signature": signature,

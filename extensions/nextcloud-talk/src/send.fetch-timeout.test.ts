@@ -222,6 +222,39 @@ it.each([false, true])(
   },
 );
 
+it("requests the JSON OCS acknowledgment for exact Talk posts", async () => {
+  const accepts: Array<string | undefined> = [];
+  await withServer(
+    (request, response) => {
+      request.resume();
+      accepts.push(request.headers.accept);
+      if (request.headers.accept !== "application/json") {
+        response.writeHead(201, { "content-type": "application/xml" });
+        response.end(
+          "<ocs><meta><status>ok</status><statuscode>201</statuscode></meta><data/></ocs>",
+        );
+        return;
+      }
+      response.writeHead(201, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({ ocs: { meta: { status: "ok", statuscode: 201 }, data: null } }),
+      );
+    },
+    async (baseUrl) => {
+      const plain = await send("message", baseUrl);
+      const exact = await send("message", baseUrl, true);
+      expect(accepts).toHaveLength(2);
+      expect(accepts[0]).not.toBe("application/json");
+      expect(accepts[1]).toBe("application/json");
+      expect(plain).not.toHaveProperty("target");
+      expect(exact).toMatchObject({
+        target: { kind: "room", id: "abc123", acknowledgedWithoutId: true },
+        receipt: { platformMessageIds: [] },
+      });
+    },
+  );
+});
+
 it.each([
   { code: 201, status: "ok", statuscode: 201, data: null, exact: true, accepted: true },
   { code: 201, status: "ok", statuscode: 201, data: null, exact: false, accepted: false },
