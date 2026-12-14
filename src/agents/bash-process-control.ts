@@ -122,7 +122,9 @@ export function cancelBackgroundExecSession(sessionId: string): boolean {
   return true;
 }
 
-export function isConfirmedRequestedStop(session: ProcessSession): boolean {
+export function isConfirmedRequestedStop(
+  session: Pick<ProcessSession, "cancellationRequested" | "exitReason" | "finalizationFailed">,
+): boolean {
   return (
     session.cancellationRequested === true &&
     session.exitReason === "manual-cancel" &&

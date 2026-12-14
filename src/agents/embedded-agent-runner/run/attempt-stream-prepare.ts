@@ -17,6 +17,7 @@ import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-co
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
 import { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { cancelPendingAgentQuestionForSession } from "../../harness/gateway-question.js";
@@ -50,6 +51,7 @@ import {
   createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "./attempt-queue-message.js";
+import { deliverRunJobResults } from "./attempt-run-jobs.js";
 import {
   withEmbeddedAttemptSteeringAdmission,
   type EmbeddedAttemptSteeringAdmission,
@@ -101,9 +103,10 @@ function prepareStream(
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
   const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
-  const onBeforeTerminalDelivery: Parameters<
+  type BeforeTerminalDelivery = Parameters<
     typeof subscribeEmbeddedAgentSession
-  >[0]["onBeforeTerminalDelivery"] =
+  >[0]["onBeforeTerminalDelivery"];
+  const finalizeBeforeTerminalDelivery: BeforeTerminalDelivery =
     shouldRunBeforeAgentFinalize || completionCheck
       ? async (
           event,
@@ -305,6 +308,37 @@ function prepareStream(
               admission.accepting = true;
             }
           }
+        }
+      : undefined;
+  const runJobScopeKey = attempt.sessionKey?.trim() || attempt.sessionId;
+  const onBeforeTerminalDelivery: BeforeTerminalDelivery =
+    finalizeBeforeTerminalDelivery || attempt.oneShotCliRun
+      ? async (event) => {
+          const outcome = await finalizeBeforeTerminalDelivery?.(event);
+          const state = input.getRunState();
+          if (
+            outcome ||
+            !attempt.oneShotCliRun ||
+            event.willRetry ||
+            event.isError ||
+            isRunStopped() ||
+            state.yieldDetected ||
+            state.promptError ||
+            state.timedOut ||
+            activeSession.agent.hasQueuedMessages()
+          ) {
+            return outcome;
+          }
+          const delivered = await deliverRunJobResults({
+            scopeKey: runJobScopeKey,
+            signal: input.runAbortController.signal,
+            watchdogAttempt: input.diagnosticOwner.watchdogAttempt,
+            contextWindowTokens: () =>
+              attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
+            hookContext: { agentId: input.hookAgentId, sessionKey: attempt.sessionKey },
+            send: (message) => activeSession.sendCustomMessage(message, { deliverAs: "followUp" }),
+          });
+          return delivered ? { continueCurrentTurn: true } : undefined;
         }
       : undefined;
 

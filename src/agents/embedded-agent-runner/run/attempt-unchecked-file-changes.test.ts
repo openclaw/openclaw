@@ -4,6 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentTool } from "../../../../packages/agent-core/src/types.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { addSession, appendOutput, markExited } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -46,6 +49,7 @@ type RunKind = {
   trigger?: "user" | "cron";
   spawnedBy?: string;
   terminalReplyExpectation?: "result-required";
+  contextTokenBudget?: number;
 };
 const oneShotCli: RunKind = {
   oneShotCliRun: true,
@@ -149,6 +153,9 @@ async function runScript(
       (message) =>
         message.role === "custom" && message.customType === "openclaw.unchecked-file-changes",
     ),
+    jobResults: session.messages.filter(
+      (message) => message.role === "custom" && message.customType === "openclaw.run-job-results",
+    ),
   };
 }
 
@@ -171,6 +178,37 @@ it("sends one notice when a file changed after the last command, then lets the r
   expect(result.payloads.at(-1)).toBe(
     "Re-ran the tests after the edit; then tweaked the parser again (untested).",
   );
+});
+
+it("sends the unchecked-file notice once, then the finished job's result, before a one-shot run ends", async () => {
+  const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+  Object.assign(job, { scopeKey: "agent:main:main", runWaitsForExit: true });
+  addSession(job);
+  appendOutput(job, "stdout", "BUILD_JOB_DONE");
+  markExited(job, 0, null, "completed");
+  try {
+    const result = await runScript(
+      [
+        call("test-1", "exec", { command: "pytest" }),
+        call("patch-1", "apply_patch", { input: "patch" }),
+        "Fixed it.",
+        call("test-2", "exec", { command: "pytest" }),
+        "Verified: all tests pass.",
+      ],
+      { ...oneShotCli, contextTokenBudget: 128_000 },
+    );
+
+    expect(result.notices).toHaveLength(1);
+    expect(result.jobResults).toHaveLength(1);
+    expect(result.followUps).toHaveLength(2);
+    expect(result.followUps[0]).toContain("1 file changed after your last command ran");
+    expect(result.followUps[1]).toContain("BUILD_JOB_DONE");
+    expect(result.followUps[1]).toContain("Process exited with code 0.");
+    expect(result.requests).toBe(6);
+    expect(result.payloads.at(-1)).toBe("Verified: all tests pass.");
+  } finally {
+    resetProcessRegistryForTests();
+  }
 });
 
 it("finishes without a notice or extra model call when a command ran after the last change", async () => {

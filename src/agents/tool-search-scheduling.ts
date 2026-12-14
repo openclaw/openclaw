@@ -1,6 +1,6 @@
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { AsyncContext } from "../shared/async-context.js";
-import { AsyncWorkScopeClosedError, type AsyncWorkScope } from "../shared/async-work-scope.js";
+import { AsyncWorkScope, AsyncWorkScopeClosedError } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { ToolInputError } from "./tool-input-error.js";
 import type {
@@ -30,6 +30,17 @@ const inFlightExec = new AsyncContext<{ work: AsyncWorkScope; pending?: Deferred
 
 export function runWithInFlightExecWork<T>(work: AsyncWorkScope, run: () => T): T {
   return inFlightExec.run({ work }, run);
+}
+
+/** Resolves once every exec this run accepted (including Code Mode calls still starting) has settled. */
+export function waitForInFlightExecWorkIdle(): Promise<void> {
+  const work = inFlightExec.getStore()?.work;
+  return work
+    ? AsyncWorkScope.runWhenAllIdle(
+        () => [work],
+        () => undefined,
+      )
+    : Promise.resolve();
 }
 
 export async function trackInFlightExecWork<T>(run: () => Promise<T>): Promise<T> {

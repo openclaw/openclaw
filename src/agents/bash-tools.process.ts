@@ -7,6 +7,8 @@ import { createAbortError as createNamedAbortError } from "../infra/abort-signal
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
+import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
 import {
@@ -17,8 +19,10 @@ import {
   getFinishedSession,
   getSession,
   listFinishedSessions,
+  listRunJobs,
   listRunningSessions,
   prepareSessionPoll,
+  waitForExecSession,
   waitForSessionPoll,
 } from "./bash-process-registry.js";
 import { createProcessToolScope } from "./bash-process-scope.js";
@@ -49,6 +53,7 @@ import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pt
 import type { AgentToolResult } from "./runtime/index.js";
 import { markShellPollResult } from "./shell-call-receipt.js";
 import { PROCESS_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
+import { waitForInFlightExecWorkIdle } from "./tool-search-scheduling.js";
 import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
 import { failText, textResult } from "./tools/tool-results.js";
 
@@ -189,7 +194,12 @@ function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
   };
 }
 
-function finishedSessionText(finished: ProcessSession): string {
+type FinishedStatusFacts = Pick<
+  ProcessSession,
+  "exitCode" | "exitSignal" | "exitReason" | "cancellationRequested" | "finalizationFailed"
+>;
+
+function finishedSessionText(finished: FinishedStatusFacts): string {
   if (finished.exitReason === "memory-limit") {
     return "Process killed for exceeding its host memory bound. Reduce concurrency or input size, or split the work.";
   }
@@ -200,6 +210,10 @@ function finishedSessionText(finished: ProcessSession): string {
     `Process exited with ${renderExecExitLabel(finished)}.` +
     (finished.finalizationFailed ? " Cleanup failed; use process log for details." : "")
   );
+}
+
+export function renderFinishedProcessStatus(finished: FinishedStatusFacts): string {
+  return appendExecTimeoutRetryGuidance(finishedSessionText(finished), finished.exitReason);
 }
 
 export function collectFinishedProcess(
@@ -216,21 +230,67 @@ export function collectFinishedProcess(
       ? "[earlier output is omitted from this poll; use action=log with offset and limit to inspect retained output]\n\n"
       : "[earlier output is omitted from this poll; omitted output is no longer available through action=log]\n\n"
     : "";
-  const text = appendExecTimeoutRetryGuidance(
-    renderExecDroppedOutputNote(finished) +
-      retainedOutputNote +
-      (output || "(no new output)") +
-      `\n\n${finishedSessionText(finished)}`,
-    finished.exitReason,
-  );
+  const body =
+    renderExecDroppedOutputNote(finished) + retainedOutputNote + (output || "(no new output)");
+  const status = renderFinishedProcessStatus(finished);
   return {
-    text,
+    text: `${body}\n\n${status}`,
+    output: body,
+    status,
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
       acknowledgeNotifyOnExitFrom(finished, reader);
     },
   };
+}
+
+/** Unless told not to wait, waits for accepted exec work to settle or a run job to exit; then collects every exited one. */
+export async function awaitRunJobs(
+  scopeKey: string,
+  params: {
+    signal?: AbortSignal;
+    watchdogAttempt?: SessionControllerWatchdogAttempt;
+    wait?: boolean;
+  } = {},
+): Promise<ReturnType<typeof collectFinishedProcess>[]> {
+  const { signal } = params;
+  const exited = () =>
+    listRunJobs(scopeKey).filter((session) => session.exited && !session.finalizing);
+  if (params.wait !== false && !signal?.aborted) {
+    const wait = params.watchdogAttempt?.beginWait({
+      kind: "runtime_owned",
+      isCurrent: () => signal?.aborted !== true,
+    });
+    const aborted = createDeferredCore();
+    const onAbort = () => aborted.resolve();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await Promise.race([aborted.promise, waitForInFlightExecWorkIdle()]);
+      const running = listRunJobs(scopeKey).filter(
+        (session) => !session.exited || session.finalizing,
+      );
+      if (exited().length === 0 && running.length > 0 && !signal?.aborted) {
+        await Promise.race([aborted.promise, ...running.map(waitForExecSession)]);
+      }
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      wait?.close();
+    }
+  }
+  if (signal?.aborted) {
+    return [];
+  }
+  return exited().map((session) => {
+    const result = collectFinishedProcess(session, undefined, {});
+    const { acknowledge } = result;
+    return Object.assign(result, {
+      acknowledge: () => {
+        delete session.runWaitsForExit;
+        acknowledge();
+      },
+    });
+  });
 }
 
 function finishedPollResult(
