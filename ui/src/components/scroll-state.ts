@@ -1,4 +1,6 @@
-export function revealInlineInScrollRegion(region: Element, option: Element | Range): void {
+export type InlineScrollTarget = { getBoundingClientRect(): Pick<DOMRect, "left" | "right"> };
+
+export function revealInlineInScrollRegion(region: Element, option: InlineScrollTarget): void {
   const bounds = region.getBoundingClientRect();
   const item = option.getBoundingClientRect();
   const style = getComputedStyle(region);

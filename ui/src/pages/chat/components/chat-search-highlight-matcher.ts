@@ -2,6 +2,7 @@ import {
   getRenderedMarkdownMathSource,
   isTransparentMarkdownMathColor,
 } from "../../../components/markdown-math-element.ts";
+import type { InlineScrollTarget } from "../../../components/scroll-state.ts";
 import { phraseQueryPattern } from "../../../lib/text-match.ts";
 
 type SearchTarget = Text | HTMLElement;
@@ -278,7 +279,34 @@ function matchText(
 }
 
 type MathRevealRange = { range: Range; clip: Element };
-type FindMatch = { range: Range; clip: Element | null; mathClips?: MathRevealRange[] };
+type FindMatch = {
+  range: Range;
+  clip: Element | null;
+  mathClips?: MathRevealRange[];
+  inlineTarget?: InlineScrollTarget;
+};
+
+function radicalInlineTarget(node: HTMLElement, range: Range): InlineScrollTarget | undefined {
+  const wrapper = node.firstElementChild?.firstElementChild?.firstElementChild;
+  const radicand = wrapper?.lastElementChild;
+  if (
+    !wrapper?.classList.contains("svg-align") ||
+    !(radicand instanceof HTMLElement) ||
+    !radicand.style.paddingLeft
+  ) {
+    return undefined;
+  }
+  return {
+    getBoundingClientRect() {
+      const advance = Number.parseFloat(getComputedStyle(radicand).paddingLeft);
+      if (!(advance > 0)) {
+        return range.getBoundingClientRect();
+      }
+      const { left } = radicand.getBoundingClientRect();
+      return { left, right: left + advance };
+    },
+  };
+}
 
 function mathRevealRanges(matches: NodeMatches[]): MathRevealRange[] {
   const ranges: MathRevealRange[] = [];
@@ -441,6 +469,15 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
                 range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0)))
         ) {
           first = { range, clip };
+          if (
+            clip &&
+            matches.length === 1 &&
+            match?.node instanceof HTMLElement &&
+            match.node.matches(ROOT_BODY) &&
+            "√".search(pattern) === 0
+          ) {
+            first.inlineTarget = radicalInlineTarget(match.node, range);
+          }
           if (
             content.rendered &&
             clip?.matches(MATH_SCROLL_REGION) &&

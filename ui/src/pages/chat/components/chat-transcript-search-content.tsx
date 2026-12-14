@@ -142,6 +142,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     pendingReveal = undefined;
                     const { match } = first;
                     const { range } = match.mathClips?.[0] ?? match;
+                    const inlineTarget = match.inlineTarget ?? range;
                     let { clip } = match;
                     let { rect } = first;
                     if (match.mathClips) {
@@ -153,7 +154,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     }
                     while (clip) {
                       const before = clip.scrollLeft;
-                      revealInlineInScrollRegion(clip, range);
+                      revealInlineInScrollRegion(clip, inlineTarget);
                       if (clip instanceof HTMLElement && clip.scrollHeight > clip.clientHeight) {
                         revealInScrollRegion(clip, range);
                         rect = range.getBoundingClientRect();

@@ -293,6 +293,35 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("sin30");
   });
 
+  it("keeps or brings a wide equation’s standalone radical sign into view", async () => {
+    const label = "Calibrated reference signal for a narrow panel ".repeat(8).trim();
+    const prefix = "Earlier reference measurements for this experiment ".repeat(7);
+    const search = compileTranscriptSearch("√");
+    const signInView: boolean[] = [];
+    for (const leadingText of ["", prefix]) {
+      const content = String.raw`\(\text{${leadingText}}\sqrt{\text{${label}}}\)`;
+      const host = mount(content);
+      host.className = "chat-text";
+      host.style.width = "180px";
+      await typeset(host);
+      await document.fonts.ready;
+      const viewport = host.querySelector(".markdown-math-inline-group")!;
+      const sign = host.querySelector(".katex-html .mord.sqrt svg")!;
+      const bounds = viewport.getBoundingClientRect();
+      const leadingEdgeIsVisible = () => {
+        const { left } = sign.getBoundingClientRect();
+        return left >= bounds.left - 1 && left < bounds.right;
+      };
+      expect(leadingEdgeIsVisible()).toBe(!leadingText);
+      expect(search.matches!({ role: "assistant", content })).toBe(true);
+      const match = search.highlightMatcher!.firstMatch(host)!;
+      expect(match.clip).toBe(viewport);
+      revealInlineInScrollRegion(viewport, match.inlineTarget ?? match.range);
+      signInView.push(leadingEdgeIsVisible());
+    }
+    expect(signInView).toEqual([true, true]);
+  });
+
   it("finds a displayed unary minus without joining binary subtraction", async () => {
     await loadMarkdownMath();
     const search = compileTranscriptSearch("−1");
