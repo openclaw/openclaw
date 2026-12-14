@@ -12,7 +12,10 @@ export function iMessageHistoryParts(message: IMessagePayload) {
   return parts.get(message) ?? [{ id: message.id, guid: message.guid, text: message.text }];
 }
 
-export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePayload {
+export function combineIMessagePayloads(
+  payloads: IMessagePayload[],
+  source: "incoming" | "history" = "incoming",
+): IMessagePayload {
   if (payloads.length === 0) {
     throw new Error("combineIMessagePayloads: cannot combine empty payloads");
   }
@@ -23,7 +26,7 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
 
   const seenTexts = new Set<string>();
   const textParts: string[] = [];
-  const historyParts: IMessagePayload[] = [];
+  const historyParts: IMessagePayload[] | undefined = source === "incoming" ? [] : undefined;
   const allAttachments: IMessageAttachment[] = [];
   let textLength = 0;
   let latestCreatedAt: string | undefined;
@@ -44,8 +47,9 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
     if (!keepContent) {
       continue;
     }
-    const text = (payload.text ?? "").trim();
-    historyParts.push({
+    const raw = payload.text ?? "";
+    const text = source === "incoming" ? raw.trim() : raw;
+    historyParts?.push({
       id: payload.id,
       guid: payload.guid,
       text: text.slice(0, MAX_COALESCED_TEXT_CHARS + 1),
@@ -87,6 +91,8 @@ export function combineIMessagePayloads(payloads: IMessagePayload[]): IMessagePa
     reply_to_text: reply.reply_to_text ?? null,
     reply_to_sender: reply.reply_to_sender ?? null,
   };
-  parts.set(combined, historyParts);
+  if (historyParts) {
+    parts.set(combined, historyParts);
+  }
   return combined;
 }

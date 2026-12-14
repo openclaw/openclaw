@@ -99,7 +99,7 @@ export function createIMessageGroupHistory() {
       const part = row.parts.find((p) => p.id === message.id && p.guid === message.guid);
       if (part) {
         part.text = message.text.trim();
-        const text = combineIMessagePayloads(row.parts).text;
+        const text = combineIMessagePayloads(row.parts, "history").text;
         row.body = [text, row.placeholder].filter(Boolean).join("\n");
       }
     }
