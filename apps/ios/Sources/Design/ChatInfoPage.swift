@@ -13,6 +13,7 @@ struct ChatInfoPage: View {
     @State private var newName = ""
     @State private var confirmsReset = false
     @State private var showsContext = false
+    @State private var showsChanges = false
     @State private var transcriptShareItem: TranscriptShareItem?
     @State private var transcriptExportTask: Task<Void, Never>?
 
@@ -122,7 +123,22 @@ struct ChatInfoPage: View {
             }
             if let environment = self.visit.environment {
                 ChatInfoSection("Environment") {
-                    ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                    if self.visit.reviewsChanges {
+                        Button { self.showsChanges = true } label: {
+                            ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(Text("Shows the changed files"))
+                        .accessibilityIdentifier("chat-info-changes-open")
+                        .sheet(isPresented: self.$showsChanges) {
+                            ChatChangesSheet(read: ChatChangesRead(
+                                target: self.visit.catalogTarget,
+                                gatewayID: self.visit.catalogGatewayID))
+                        }
+                    } else {
+                        ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                    }
                 }
             }
             if let pullRequests = self.visit.pullRequests {
