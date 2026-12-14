@@ -228,9 +228,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     cfg: run.config,
     toolOverrides: agentToolOverrides,
   });
-  const { staticServers } = partitionMcpServersByConnectionScope(
-    mergedBundleMcp.config.mcpServers,
-  );
+  const { staticServers } = partitionMcpServersByConnectionScope(mergedBundleMcp.config.mcpServers);
   const ordinaryProjectableMcpServers = {
     ...Object.fromEntries(
       Object.entries(staticServers).filter(

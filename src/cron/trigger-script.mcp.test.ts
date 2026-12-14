@@ -10,11 +10,11 @@ import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
 import { loadSessionMcpConfig } from "../agents/agent-bundle-mcp-runtime-config.js";
 import * as agentTools from "../agents/agent-tools.async.js";
+import { prepareCliBundleMcpConfig } from "../agents/cli-runner/bundle-mcp.js";
 import {
   cliNativeMcpPolicyContext,
   prepareNativeMcpTestConfig,
 } from "../agents/cli-runner/bundle-mcp.test-support.js";
-import { prepareCliBundleMcpConfig } from "../agents/cli-runner/bundle-mcp.js";
 import * as mcpClientLifecycle from "../agents/mcp-client-lifecycle.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
