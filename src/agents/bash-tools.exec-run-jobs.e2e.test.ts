@@ -1,6 +1,12 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { stopSessionExecProcesses } from "./bash-process-control.js";
 import {
   addSession,
@@ -13,10 +19,30 @@ import {
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
-import { nodeCommand, runningSession } from "./bash-tools.lifecycle.test-support.js";
+import {
+  completionConfig,
+  nodeCommand,
+  runningSession,
+} from "./bash-tools.lifecycle.test-support.js";
 import { awaitRunJobs, createProcessTool } from "./bash-tools.process.js";
 
 const scopeKey = "agent:main:one-shot-jobs";
+let state: OpenClawTestState;
+
+beforeAll(async () => {
+  state = await createOpenClawTestState({
+    label: "one-shot-run-jobs",
+    env: { OPENCLAW_TEST_FAST: "0" },
+  });
+  const config = completionConfig(state.workspaceDir);
+  setRuntimeConfigSnapshot(config);
+  await state.writeConfig(config);
+  openOpenClawStateDatabase();
+});
+
+afterAll(async () => {
+  await state?.cleanup();
+});
 
 afterEach(async () => {
   await stopSessionExecProcesses([scopeKey], () => {});
