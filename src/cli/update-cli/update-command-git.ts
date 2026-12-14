@@ -8,6 +8,7 @@ import {
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
 import { DEV_BRANCH, type UpdateChannel } from "../../infra/update-channels.js";
 import {
+  isFullGitObjectId,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../../infra/update-dev-target.js";
@@ -222,10 +223,19 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     revision = resolved.revision ?? null;
   } else if (params.devTarget) {
     const selected = resolveDevUpdateTargetRevision(params.devTarget);
-    if (!/^[0-9a-f]{40,64}$/iu.test(selected)) {
+    if (!isFullGitObjectId(selected)) {
       return { metadataUnreadable: "the explicit symbolic Git target requires a fetch to verify" };
     }
-    revision = `${selected}^{commit}`;
+    const object = await runReadOnlyGitCommand({
+      runCommand,
+      root,
+      timeoutMs: params.timeoutMs,
+      args: ["cat-file", "-t", selected],
+    });
+    if (object?.code !== 0 || object.stdout.trim() !== "commit") {
+      return { metadataUnreadable: "the selected Git object is not a locally available commit" };
+    }
+    revision = selected;
   } else {
     const branch = await readBranchName(runCommand, root, params.timeoutMs);
     const resolved = await resolveCurrentRemoteBranchRevision({
