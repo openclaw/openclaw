@@ -619,6 +619,25 @@ it.each([
   });
 });
 
+it.each([{ payloadText: "run " }, { everyAmount: "60", everyUnit: "seconds" }] as const)(
+  "keeps equivalent edits out of the description patch: %j",
+  async (fields) => {
+    const { submit } = editFields(
+      { schedule: { kind: "every", everyMs: 60_000 } },
+      { description: "Notes", ...fields },
+    );
+    expect(patchOf(await submit())).toEqual({ description: "Notes" });
+  },
+);
+
+it("submits a changed prompt alongside description edits", async () => {
+  const { submit } = editFields({}, { description: "Notes", payloadText: "Check the garden" });
+  expect(patchOf(await submit())).toMatchObject({
+    description: "Notes",
+    payload: { kind: "agentTurn", message: "Check the garden" },
+  });
+});
+
 it("preserves inherited alert fields while editing a command with hidden alert controls", async () => {
   const { submit } = editFields({
     payload: { kind: "command", argv: ["node", "report.mjs"] },

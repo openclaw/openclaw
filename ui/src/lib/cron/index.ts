@@ -237,30 +237,8 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
   });
 }
 
-function isDescriptionOnlyEdit(job: CronJob, form: CronFormState): boolean {
-  if (form.description.trim() === (job.description ?? "")) {
-    return false;
-  }
-  const original: Record<string, unknown> = jobToForm(job, form);
-  return Object.entries(form).every(
-    ([key, value]) =>
-      key === "description" || key === "originalScheduleAt" || original[key] === value,
-  );
-}
-
 export async function addCronJob(state: CronState): Promise<CronSaveResult> {
-  let result: CronSaveResult = { saved: false };
-  await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
-    const form = normalizeCronFormState(state.cronForm);
-    if (form !== state.cronForm) {
-      state.cronForm = form;
-    }
-    const fieldErrors = validateCronForm(form, state.cronEditingJob);
-    state.cronFieldErrors = fieldErrors;
-    if (hasCronFormErrors(fieldErrors)) {
-      return;
-    }
-
+  function buildJob(form: CronFormState) {
     const editingJob = state.cronEditingJob;
     const sourceJob = editingJob ?? state.cronCloningJob;
     const sourcePayload = sourceJob?.payload ?? null;
@@ -400,13 +378,38 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     if (payload) {
       job.payload = payload;
     }
+    return { job, agentId };
+  }
+
+  let result: CronSaveResult = { saved: false };
+  await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
+    const form = normalizeCronFormState(state.cronForm);
+    if (form !== state.cronForm) {
+      state.cronForm = form;
+    }
+    const fieldErrors = validateCronForm(form, state.cronEditingJob);
+    state.cronFieldErrors = fieldErrors;
+    if (hasCronFormErrors(fieldErrors)) {
+      return;
+    }
+
+    const editingJob = state.cronEditingJob;
+    const { job, agentId } = buildJob(form);
     if (editingJob) {
+      let patch = job;
+      if (job.description !== (editingJob.description ?? "")) {
+        const original = buildJob(jobToForm(editingJob, form)).job;
+        original.description = job.description;
+        if (JSON.stringify(original) === JSON.stringify(job)) {
+          patch = { description: job.description };
+        }
+      }
       if (
         !(await updateCronJobDefinition(
           state,
           client,
           editingJob,
-          isDescriptionOnlyEdit(editingJob, form) ? { description: job.description } : job,
+          patch,
           "save",
           isCurrent,
           reportFeedback,
