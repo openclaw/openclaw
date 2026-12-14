@@ -402,6 +402,8 @@ Each entry lists the package, distribution route, and description.
 
 - **[typesafe](/plugins/reference/typesafe)** (`@openclaw/typesafe`) - npm or ClawHub: `@openclaw/typesafe`. Typed decision provider for hosted Jev and local System One models.
 
+- **[upstage](/plugins/reference/upstage)** (`@openclaw/upstage-provider`) - npm or ClawHub: `@openclaw/upstage-provider`. OpenClaw Upstage provider plugin.
+
 - **[venice](/plugins/reference/venice)** (`@openclaw/venice-provider`) - npm or ClawHub: `@openclaw/venice-provider`. Adds Venice model provider support to OpenClaw.
 
 - **[vercel-ai-gateway](/plugins/reference/vercel-ai-gateway)** (`@openclaw/vercel-ai-gateway-provider`) - npm or ClawHub: `@openclaw/vercel-ai-gateway-provider`. Adds Vercel AI Gateway model provider support to OpenClaw.

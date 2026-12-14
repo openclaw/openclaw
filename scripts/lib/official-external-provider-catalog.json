@@ -1020,6 +1020,48 @@
       }
     },
     {
+      "name": "@openclaw/upstage-provider",
+      "description": "OpenClaw Upstage provider plugin.",
+      "source": "official",
+      "kind": "provider",
+      "openclaw": {
+        "plugin": {
+          "id": "upstage",
+          "label": "Upstage"
+        },
+        "providers": [
+          {
+            "id": "upstage",
+            "name": "Upstage",
+            "docs": "/providers/upstage",
+            "categories": ["cloud", "llm"],
+            "envVars": ["UPSTAGE_API_KEY"],
+            "authChoices": [
+              {
+                "method": "api-key",
+                "choiceId": "upstage-api-key",
+                "choiceLabel": "Upstage API key",
+                "groupId": "upstage",
+                "groupLabel": "Upstage",
+                "groupHint": "OpenAI-compatible Upstage API",
+                "optionKey": "upstageApiKey",
+                "cliFlag": "--upstage-api-key",
+                "cliOption": "--upstage-api-key <key>",
+                "cliDescription": "Upstage API key",
+                "onboardingScopes": ["text-inference"]
+              }
+            ]
+          }
+        ],
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/upstage-provider",
+          "npmSpec": "@openclaw/upstage-provider",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.6.8"
+        }
+      }
+    },
+    {
       "name": "@openclaw/meta-provider",
       "description": "OpenClaw Meta provider plugin.",
       "source": "official",

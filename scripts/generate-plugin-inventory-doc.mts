@@ -208,6 +208,7 @@ function humanizeId(value: string) {
     ["tts", "TTS"],
     ["twitch", "Twitch"],
     ["ui", "UI"],
+    ["upstage", "Upstage"],
     ["vllm", "vLLM"],
     ["whatsapp", "WhatsApp"],
     ["xai", "xAI"],

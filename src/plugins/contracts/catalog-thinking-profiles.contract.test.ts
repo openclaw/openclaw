@@ -66,6 +66,18 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     levels: ["off", "minimal", "low", "medium", "high"],
     defaultLevel: "high",
   },
+  "upstage/solar-pro-4": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "off",
+  },
+  "upstage/solar-pro-4-contributor": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "off",
+  },
+  "upstage/solar-mini-4-5": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "off",
+  },
   "xai/grok-4.7": { levels: ["low", "medium", "high", "xhigh"], defaultLevel: "high" },
   "xai/grok-4.6": { levels: ["low", "medium", "high", "xhigh"], defaultLevel: "high" },
   "xai/grok-4.5": { levels: ["low", "medium", "high"], defaultLevel: "high" },

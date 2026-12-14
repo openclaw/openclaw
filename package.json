@@ -401,6 +401,7 @@
     "!dist/extensions/tlon/**",
     "!dist/extensions/twitch/**",
     "!dist/extensions/typesafe/**",
+    "!dist/extensions/upstage/**",
     "!dist/extensions/venice/**",
     "!dist/extensions/vercel-ai-gateway/**",
     "!dist/extensions/visitor-access/**",
