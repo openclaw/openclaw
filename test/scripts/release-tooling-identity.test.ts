@@ -834,10 +834,17 @@ describe("npm qualification", () => {
         outputDir: join(tempDirs.make("sealed-preflight-"), "qualified"),
         token: "test-artifact-token",
         runGh: reader({}, metadata),
-        fetchImpl: async (url) =>
-          String(url).endsWith("/zip")
+        fetchImpl: async (requestTarget) => {
+          const url =
+            typeof requestTarget === "string"
+              ? requestTarget
+              : requestTarget instanceof URL
+                ? requestTarget.href
+                : requestTarget.url;
+          return url.endsWith("/zip")
             ? new Response(new Uint8Array(archive))
-            : Response.json(metadata),
+            : Response.json(metadata);
+        },
       });
       if (admitted) {
         await expect(download).resolves.toMatchObject({ descriptor });

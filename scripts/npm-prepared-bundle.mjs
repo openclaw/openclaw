@@ -115,7 +115,7 @@ function writeJson(path, value) {
 export function verifyBuildOnlyNpmLocks(directory, manifest, releaseTag, releaseSha) {
   const dir = join(directory, "dependency-evidence");
   const evidence = readJson(join(dir, "dependency-evidence-manifest.json"));
-  const digest = hash(
+  const lockDigest = hash(
     readBoundedRegularFile(join(dir, "npm-package-locks.json"), {
       label: "npm-package-locks.json",
       maxBytes: MAX_SDK_EVIDENCE_BYTES,
@@ -125,8 +125,8 @@ export function verifyBuildOnlyNpmLocks(directory, manifest, releaseTag, release
     evidence.mode !== "locks-only" ||
     evidence.releaseTag !== releaseTag ||
     evidence.releaseSha !== releaseSha ||
-    evidence.npmPackageLocksSha256 !== digest ||
-    manifest.npmPackageLocksSha256 !== digest
+    evidence.npmPackageLocksSha256 !== lockDigest ||
+    manifest.npmPackageLocksSha256 !== lockDigest
   ) {
     throw new Error("Invalid build-only npm lock evidence.");
   }
