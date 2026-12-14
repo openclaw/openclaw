@@ -24,16 +24,15 @@ function groundedSentence(text: string, value: string, sentences: readonly strin
   if (sentences.filter((sentence) => sentence === text).length !== 1) {
     return false;
   }
-  const tokens =
-    text.match(
-      /(?<![\p{L}\d-])\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d-])/gu,
-    ) ?? [];
-  if (tokens.length !== 1) {
+  const [match, extra] = text.matchAll(
+    /(?<![\p{L}\d-])\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d-])/gu,
+  );
+  if (!match || extra) {
     return false;
   }
-  const token = tokens[0]!;
+  const [token] = match;
   if (token.length === 4) {
-    const preceding = text.slice(0, text.indexOf(token)).trimEnd().split(/\s+/u).at(-1);
+    const preceding = text.slice(0, match.index).trimEnd().split(/\s+/u).at(-1);
     const month = preceding ? months.indexOf(preceding) : -1;
     if (month >= 0) {
       return value === token + "-" + String(month + 1).padStart(2, "0");
@@ -48,9 +47,12 @@ export function memoryImportDates(
   learning: MemoryImportLearning,
   entries: readonly string[] | undefined,
 ): RememberItem[] {
-  const sentences = entries?.flatMap((line) =>
-    Array.from(segmenter.segment(line), (s) => s.segment.trim()),
-  );
+  const sentences = entries
+    ?.join("\n")
+    .split(/\n(?:[ \t]*\n|(?=[ \t]*(?:[-*+]|#{1,6}|\d+[.)])\s))/u)
+    .flatMap((paragraph) =>
+      Array.from(segmenter.segment(paragraph.replaceAll("\n", " ")), (s) => s.segment.trim()),
+    );
   return learning.items.map(({ occurred_at, due_at, valid_from, expires_at, ...rest }) => {
     const item: RememberItem = rest;
     const proposed = { occurred_at, due_at, valid_from, expires_at };
@@ -73,7 +75,7 @@ export function memoryImportDates(
       item.kind === "event" &&
       (entries.includes(value + " — " + item.text) ||
         entries.includes("- " + value + " — " + item.text));
-    if (structured || groundedSentence(item.text, value, sentences)) {
+    if (structured || groundedSentence(item.text.replace(/\r?\n/gu, " "), value, sentences)) {
       item[key] = value;
     }
     return item;

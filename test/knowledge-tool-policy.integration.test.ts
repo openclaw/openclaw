@@ -159,8 +159,9 @@ it("keeps a completion authored alongside the last page pending until a later re
 it("keeps a proposed date on its own Memory sentence and preserves its precision", async () => {
   const closed = "The gallery closed.";
   const opened = "Alice and Bob opened the gallery on 2025-04-01.";
-  const month = "The café opened in April 2025.";
+  const month = "Gallery2025 opened in April 2025.";
   const year = "The museum opened in 2025.";
+  const wrapped = "The café opened on\n2025-04-01.";
   const imprecise = "The library opened in March 2025.";
   const due = "The annual report is due on 2026-12-16.";
   const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
@@ -170,6 +171,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     { kind: "event", text: closed, occurred_at: "2025-04-01" },
     { kind: "event", text: opened, occurred_at: "2025-04-01" },
     { kind: "event", text: month, occurred_at: "2025-04" },
+    { kind: "event", text: wrapped, occurred_at: "2025-04-01" },
     { kind: "event", text: year, occurred_at: "2025" },
     { kind: "event", text: imprecise, occurred_at: "2025" },
     { kind: "commitment", text: due, due_at: "2026-12-16" },
@@ -202,6 +204,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     [closed]: {},
     [opened]: { event: "2025-04-01" },
     [month]: { event: "2025-04" },
+    [wrapped]: { event: "2025-04-01" },
     [year]: { event: "2025" },
     [imprecise]: {},
     [due]: { due: "2026-12-16" },
@@ -378,6 +381,21 @@ it.each([true, false])(
     const replay = await save();
     expect(replay.unresolvedDate).toBe(initial.unresolvedDate);
     expect(await claims()).toEqual(original);
+    if (!available) {
+      const batch = await f.tool(progress, {
+        operation: "save",
+        file: { path: file.path },
+        result: {
+          excerpt,
+          items: [
+            { kind: "event", text, occurred_at: "2025-04-01" },
+            { kind: "fact", text: "There is a gallery." },
+          ],
+        },
+      });
+      expect(batch).toMatchObject({ saved: 1, alreadyKnown: 1, unresolvedDate: true });
+      expect(await claims()).toHaveLength(2);
+    }
   },
 );
 

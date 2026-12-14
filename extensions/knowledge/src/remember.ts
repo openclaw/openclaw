@@ -344,6 +344,29 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
+      if (submitted && item.kind === "event" && r.metadata.attribution !== input.attribution) {
+        continue;
+      }
+      if (
+        submitted &&
+        item.occurred_at &&
+        !occurrence &&
+        recorded === assertionKey({ assertion_origin: item.origin }) &&
+        r.metadata.attribution === input.attribution &&
+        r.body.trim() === item.text.trim() &&
+        input.importSource &&
+        occurrenceEvidence(r.metadata)?.sha256 === input.importSource.hash &&
+        !input.items.some(
+          (other) =>
+            other.text === item.text &&
+            other.kind === item.kind &&
+            other.occurred_at &&
+            other.occurred_at !== item.occurred_at,
+        )
+      ) {
+        retained = retained === undefined ? r : null;
+        continue;
+      }
       if (submitted && !item.occurred_at && (item.kind === "event" || recorded !== assertion)) {
         if (r.metadata.attribution !== input.attribution || r.body.trim() !== item.text.trim()) {
           continue;
@@ -412,7 +435,8 @@ export function planRemember(
         correction = correction === undefined ? r : null;
       }
     }
-    const existing = current ?? retained ?? correction ?? otherAttribution;
+    const existing = current ?? correction ?? otherAttribution ?? retained;
+    const unresolved = retained && retained === existing ? Boolean(item.occurred_at) : omitted;
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
     const key = JSON.stringify([item.kind, text, entities, assertion, passage]),
@@ -420,7 +444,7 @@ export function planRemember(
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);
     planned.push({
       ...resolution,
-      ...(omitted && (!retained || current !== undefined) ? { unresolvedDate: true as const } : {}),
+      ...(unresolved ? { unresolvedDate: true as const } : {}),
       ...(existing ? { duplicateOf: existing.id } : earlier >= 0 ? { sameAs: earlier } : {}),
     });
   }
