@@ -490,13 +490,18 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "reads the latest edit on immediate delivery after direct input (consumed=%s)",
-  async (consumed) => {
-    const key = `agent:main:whatsapp:group:direct-history-${consumed}`;
+it.each([
+  { consumed: true, waiting: false },
+  { consumed: false, waiting: false },
+  { consumed: false, waiting: true },
+])(
+  "reads the latest edit on immediate delivery after direct input (consumed=$consumed, waiting=$waiting)",
+  async ({ consumed, waiting }) => {
+    const key = `agent:main:whatsapp:group:direct-history-${consumed}-${waiting}`;
     const policy = { mode: "steer", cap: 1, dropPolicy: "new", debounceMs: 0 } as const;
     const note = { sender: "Alice", body: "Delivery: Thursday" };
     let body = note.body;
+    const retain = vi.fn(() => () => body);
     const { text, pendingGroupHistory } = buildInboundUserContext(
       { ChatType: "group", InboundHistory: [note] },
       undefined,
@@ -508,7 +513,7 @@ it.each([true, false])(
         limit: 1,
         senders: new WeakMap([[note, ["alice"]]]),
         includesSender: () => true,
-        retainQueuedRows: () => () => body,
+        retainQueuedRows: retain,
       },
     );
     const run = createRun({ prompt: "ask", currentInboundContext: { text } });
@@ -520,22 +525,29 @@ it.each([true, false])(
         delivered.resolve(turn.currentInboundContext?.text);
       })!;
       await expect(reservation.admit()).resolves.toBe("steer");
-      const direct = reserveSessionControllerSource(key, {
-        target: run.controllerInput!.mailbox.owner.target,
-        policy,
-      });
+      const options = { target: run.controllerInput!.mailbox.owner.target, policy };
+      const direct = reserveSessionControllerSource(key, options);
       const injection = beginSessionControllerSourceInjection(direct, { keepOrderOnDecline: true });
       const admission = injection.admit();
       reservation.fallback();
       await expect(admission).resolves.toBe(true);
+      const later = waiting
+        ? beginSessionControllerSourceInjection(reserveSessionControllerSource(key, options))
+        : undefined;
+      const admitted = later?.admit();
       body = "Delivery: Friday";
       injection.finish(consumed);
+      const result = await delivered.promise;
       if (!consumed) {
         retireSessionControllerInput(direct);
       }
-      const result = await delivered.promise;
+      if (later) {
+        await expect(admitted).resolves.toBe(true);
+        later.finish(true);
+      }
       expect(result).toContain("Delivery: Friday");
       expect(result).not.toContain("Thursday");
+      expect(retain).toHaveBeenCalledOnce();
     } finally {
       clearFollowupQueue(key, "reset");
     }
