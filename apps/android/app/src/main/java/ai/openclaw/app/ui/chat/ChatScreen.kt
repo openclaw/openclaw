@@ -3840,7 +3840,7 @@ internal fun ChatEffortSliderControl(
       SliderState(
         value = selectedPosition.optionIndex.coerceAtLeast(0).toFloat(),
         steps = (options.size - 2).coerceAtLeast(0),
-        valueRange = 0f..options.lastIndex.coerceAtLeast(0).toFloat(),
+        trackRange = 0f..options.lastIndex.coerceAtLeast(0).toFloat(),
       )
     }
   var active by remember(sliderState) { mutableStateOf(true) }
