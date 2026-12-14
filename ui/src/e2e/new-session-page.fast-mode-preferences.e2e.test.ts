@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import {
   controlUiBundledGatewayUrl,
+  createControlUiMockBootstrapConfig,
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
 import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
@@ -71,6 +72,83 @@ suite.define(() => {
       expect(request.params).not.toHaveProperty("fastMode", "ultrafast");
     });
   });
+
+  it.each(["browser", "identity"] as const)(
+    "starts an untouched restored Ultrafast draft without erasing the %s preference",
+    async (source) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const preference = { model: "openai/speed-fixture", fastMode: "ultrafast" };
+        const storageKey = `openclaw.new-session.preferences.v1:${gatewayOriginScope(controlUiBundledGatewayUrl(suite.server.baseUrl))}`;
+        if (source === "browser") {
+          await page.addInitScript(
+            ({ key, saved }) =>
+              localStorage.setItem(key, JSON.stringify({ agents: { main: saved } })),
+            { key: storageKey, saved: preference },
+          );
+        }
+        const gateway = await installMockGateway(page, {
+          agentModel: "openai/default-fixture",
+          models: [
+            {
+              id: "speed-fixture",
+              name: "Speed fixture",
+              provider: "openai",
+              available: true,
+              supportsFastMode: true,
+              serviceTiers: ["default", "priority"],
+            },
+          ],
+          ...(source === "identity"
+            ? { presenceUsers: [{ self: true, id: "sample-user", name: "Sample User" }] }
+            : {}),
+          featureMethods: [
+            "chat.metadata",
+            "chat.startup",
+            "sessions.create",
+            ...(source === "identity" ? ["users.prefs.get", "users.prefs.set"] : []),
+          ],
+          sessions: [],
+          methodResponses: {
+            "users.prefs.get": {
+              status: "ok",
+              entries: { "new-session.migration.v1": true, [preferenceKey]: preference },
+            },
+            "users.prefs.set": { status: "ok" },
+            "sessions.create": { key: "agent:main:restored-speed-proof", runStarted: true },
+          },
+        });
+        await page.route("**/control-ui-config.json", (route) =>
+          route.fulfill({
+            json: { ...createControlUiMockBootstrapConfig(), newSessionModelDefaults: "last-used" },
+          }),
+        );
+        await page.goto(`${suite.server.baseUrl}new`);
+        await expect
+          .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+          .toContain("Speed fixture");
+        await page.locator(".new-session-page__message").fill("Restored speed proof");
+        await page.getByRole("button", { name: "Start session" }).click();
+        const { params } = await gateway.waitForRequest("sessions.create");
+        expect(params).toMatchObject({ model: preference.model, message: "Restored speed proof" });
+        expect(params).not.toHaveProperty("fastMode");
+        await waitForCommittedChatRoute(page);
+        expect(
+          await page.evaluate(
+            (key) => JSON.parse(localStorage.getItem(key) ?? "null")?.agents?.main,
+            storageKey,
+          ),
+        ).toMatchObject(preference);
+        for (const write of await gateway.getRequests("users.prefs.set")) {
+          if (isRecord(write.params) && isRecord(write.params.entries)) {
+            const saved = write.params.entries[preferenceKey];
+            if (isRecord(saved) && Object.hasOwn(saved, "fastMode")) {
+              expect(saved.fastMode).toBe("ultrafast");
+            }
+          }
+        }
+      });
+    },
+  );
 
   it.each(["browser", "identity"] as const)(
     "remembers authenticated Access and enabled or disabled Fast mode with reasoning across new sessions (%s)",

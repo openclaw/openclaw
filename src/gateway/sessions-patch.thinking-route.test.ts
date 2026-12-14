@@ -28,7 +28,7 @@ test.each(["create", "switch"])(
           })[MAIN_SESSION_KEY]
         : undefined;
     const before = structuredClone(existingEntry);
-    const selectSpeed = (fastMode: true | "ultrafast") =>
+    const selectSpeed = (fastMode?: true | "ultrafast") =>
       projectSessionsPatchEntry({
         cfg: { agents: { defaults: { model: "openai/speed-fixture" } } },
         storeKey: MAIN_SESSION_KEY,
@@ -41,6 +41,7 @@ test.each(["create", "switch"])(
     expectPatchError(await selectSpeed("ultrafast"), "Ultrafast is not supported");
     expect(existingEntry).toEqual(before);
     expect(expectPatchOk(await selectSpeed(true)).fastMode).toBe(true);
+    expect(expectPatchOk(await selectSpeed()).fastMode).toBeUndefined();
   },
 );
 

@@ -2,6 +2,7 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/bro
 import type { UserModelAccount } from "@openclaw/gateway-protocol";
 import type {
   CyberAccessProgram,
+  FastMode,
   GatewayAgentRow,
   ModelCatalogEntry,
   ModelCatalogResult,
@@ -38,6 +39,8 @@ import {
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
+  resolveDraftModelTarget,
+  resolveDraftDefaultModelTarget,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -457,6 +460,27 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       requested: this.cyberAccessProgram,
       ...this.metadataState,
     });
+  }
+
+  fastModeForSubmission(): FastMode | undefined {
+    if (
+      this.fastModeSelected ||
+      this.fastMode !== "ultrafast" ||
+      !this.ownsMetadata() ||
+      this.metadataState.status !== "ready" ||
+      this.metadataState.displayOnly
+    ) {
+      return this.fastMode;
+    }
+    const target =
+      resolveDraftModelTarget(this.effectiveModel, undefined, this.catalog, this.agentRuntime) ??
+      resolveDraftDefaultModelTarget({
+        agent: this.pendingAgent,
+        defaults: this.pendingContext?.sessions.state.result?.defaults,
+        modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
+        catalog: this.catalog,
+      });
+    return target?.entry?.serviceTiers?.includes("ultrafast") === false ? undefined : this.fastMode;
   }
 
   modelForSubmission(): string {

@@ -715,6 +715,81 @@ it.each(["model", "runtime"] as const)(
   },
 );
 
+it.each(["unsupported", "supported", "unknown", "runtime"] as const)(
+  "submits a restored Ultrafast preference without rewriting it (%s)",
+  async (route) => {
+    const model = "openai/speed-fixture";
+    const { context } = contextWith([
+      testModel("openai", "speed-fixture", {
+        supportsFastMode: true,
+        ...(route === "unknown"
+          ? {}
+          : { serviceTiers: route === "supported" ? ["ultrafast"] : ["default", "priority"] }),
+        ...(route === "runtime"
+          ? {
+              serviceTiers: ["ultrafast"],
+              runtimeChoices: [
+                {
+                  agentRuntime: { id: "codex", source: "model" },
+                  supportsFastMode: true,
+                  serviceTiers: ["default", "priority"],
+                },
+              ],
+            }
+          : {}),
+      }),
+    ]);
+    context.config.current.newSessionModelDefaults = "last-used";
+    const { state, persistModelPreference } = createRepositoryFixture();
+    const control = managed.track(state.modelControl);
+    const preference = {
+      model,
+      fastMode: "ultrafast" as const,
+      ...(route === "runtime" ? { agentRuntime: "codex" } : {}),
+    };
+    control.load(context, "main", true, { preference });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    const params = buildSelectedSessionCreateParams(state, {
+      message: "Restored speed proof",
+      visibility: "normal",
+    });
+    expect(params.model).toBe(model);
+    if (route === "unsupported" || route === "runtime") {
+      expect(params).not.toHaveProperty("fastMode");
+    } else {
+      expect(params.fastMode).toBe("ultrafast");
+    }
+    expect(control.fastMode).toBe("ultrafast");
+    expect(preference.fastMode).toBe("ultrafast");
+    expect(persistModelPreference).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a fresh explicit speed choice in the create request after catalog refresh", async () => {
+  const model = testModel("openai", "speed-fixture", {
+    available: true,
+    supportsFastMode: true,
+    serviceTiers: ["default", "ultrafast"],
+  });
+  const { context, request } = contextWith([model]);
+  const { state } = createRepositoryFixture();
+  const control = managed.track(state.modelControl);
+  control.load(context, "main", true);
+  await control.metadataRead;
+  control.selectModel("openai/speed-fixture");
+  controlElement(renderControl(control, context, "main"), "speed-option", "ultrafast")!.click();
+  request.mockResolvedValue({ models: [{ ...model, serviceTiers: ["default", "priority"] }] });
+  control.invalidate();
+  control.load(context, "main", true);
+  await control.metadataRead;
+  expect(
+    buildSelectedSessionCreateParams(state, {
+      message: "Explicit speed proof",
+      visibility: "normal",
+    }),
+  ).toMatchObject({ model: "openai/speed-fixture", fastMode: "ultrafast" });
+});
+
 it("clears speed when switching to a provider without a wire mapping", async () => {
   const { context, control, find } = setup([
     { ...luna, reasoning: true },
