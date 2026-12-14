@@ -2,12 +2,15 @@ import { createCipheriv, createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as containerEnvironment from "../../infra/container-environment.js";
 import { cleanScratch, closeScratchCleanupCursor } from "../../infra/scratch-cleanup.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -38,11 +41,18 @@ const git = (repo: string, ...args: string[]) =>
     env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
     executionIntent: "agent-tool",
   });
+let containerGateway: MockInstance<typeof containerEnvironment.isContainerEnvironment>;
 beforeEach(() => {
   env = { ...process.env, OPENCLAW_STATE_DIR: tempDirs.make("worktree-pack-state-") };
   setRuntimeConfigSnapshot({});
+  containerGateway = vi
+    .spyOn(containerEnvironment, "isContainerEnvironment")
+    .mockReturnValue(false);
 });
-afterEach(() => clearRuntimeConfigSnapshot());
+afterEach(() => {
+  containerGateway.mockRestore();
+  clearRuntimeConfigSnapshot();
+});
 
 it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git", async () => {
   const directory = tempDirs.make("worktree-pack-limit-");
@@ -419,8 +429,8 @@ it("uses configured nested read-only mounts but not inherited Gateway binds for 
   const writable = (repoRoot: string) => isSandboxWritableWorktreeSource({ repoRoot }, config, env);
 
   expect(await writable(configured)).toBe(false);
-  expect(await writable(sibling)).toBe(true);
-  expect(await writable(inherited)).toBe(true);
+  expect(await writable(sibling)).toBe("writable");
+  expect(await writable(inherited)).toBe("writable");
   expect(await isSandboxWritableWorktreeSource({ repoRoot: inherited }, {}, env)).toBe(false);
 
   // Pure launch projection with a fixture Gateway mount table, not a live Docker daemon.
@@ -445,6 +455,86 @@ it("uses configured nested read-only mounts but not inherited Gateway binds for 
     { hostPath: "/host/projects", containerPath: "/workspace", readOnly: false },
     { hostPath: "/host/reference", containerPath: "/workspace/inherited", readOnly: true },
   ]);
+});
+
+it("defers background work for unmapped writable Docker binds only in a containerized Gateway", async () => {
+  const workspace = await fs.realpath(tempDirs.make("worktree-container-binds-"));
+  const sibling = await initRepo(path.join(workspace, "sibling"));
+  const configured = await initRepo(path.join(workspace, "configured"));
+  const unrelated = await initRepo(tempDirs.make("worktree-container-unrelated-"));
+  const agent = (sandbox: AgentSandboxConfig): OpenClawConfig => ({
+    agents: {
+      entries: {
+        main: { workspace, sandbox: { mode: "all", workspaceAccess: "rw", ...sandbox } },
+      },
+    },
+  });
+  const hostBind = agent({ docker: { binds: [`${unrelated}:/data:rw`] } });
+  const readOnlyOrMasked = agent({
+    docker: {
+      binds: [
+        `${path.join(workspace, "configured")}:/workspace/configured:ro`,
+        "/srv/team/data:/data:rw",
+      ],
+      tmpfs: ["/data"],
+    },
+  });
+  const inactive: OpenClawConfig = {
+    agents: {
+      entries: {
+        off: { workspace, sandbox: { mode: "off", docker: { binds: ["/srv/team/app:/app:rw"] } } },
+        remote: {
+          workspace,
+          sandbox: { mode: "all", backend: "ssh", docker: { binds: ["/srv/team/app:/app:rw"] } },
+        },
+      },
+    },
+  };
+  const classify = (repoRoot: string, config: OpenClawConfig) =>
+    isSandboxWritableWorktreeSource({ repoRoot }, config, env);
+  const dockerHostBind = agent({ docker: { binds: ["/srv/team/app:/app:rw"] } });
+  expect(await classify(unrelated, dockerHostBind)).toBe(false);
+  containerGateway.mockReturnValue(true);
+  expect(await classify(unrelated, dockerHostBind)).toBe("unmapped-bind");
+  containerGateway.mockReturnValue(false);
+  expect(await classify(unrelated, hostBind)).toBe("writable");
+  expect(await classify(configured, readOnlyOrMasked)).toBe(false);
+
+  containerGateway.mockReturnValue(true);
+  expect(await classify(sibling, hostBind)).toBe("writable");
+  expect(await classify(unrelated, hostBind)).toBe("unmapped-bind");
+  expect(await classify(configured, hostBind)).toBe("writable");
+  expect(await classify(sibling, readOnlyOrMasked)).toBe("writable");
+  expect(await classify(configured, readOnlyOrMasked)).toBe(false);
+  expect(await classify(unrelated, readOnlyOrMasked)).toBe(false);
+  expect(await classify(unrelated, inactive)).toBe(false);
+
+  await insertRegistryWorktree(env, makeWorktreeRecord(unrelated, "container-bind"));
+  const automatic = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(
+    env,
+    () => hostBind,
+  )({
+    automatic: true,
+    progress: automatic,
+  });
+  expect(automatic.result.issues).toEqual([
+    {
+      id: unrelated,
+      stage: "git-maintenance",
+      outcome: "deferred",
+      reason:
+        "Automatic Git maintenance skipped: this Gateway runs in a container and a sandbox has a writable Docker bind whose host path cannot be mapped to Gateway paths; run openclaw worktrees gc to maintain it on request",
+    },
+  ]);
+  const requested = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(
+    env,
+    () => hostBind,
+  )({
+    progress: requested,
+  });
+  expect(requested.result.issues).toEqual([]);
 });
 
 it("preserves shared packs across local clones and stops rewriting private packs", async () => {

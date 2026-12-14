@@ -522,8 +522,12 @@ async function consolidatePacks(
   };
 }
 
-const SANDBOX_WRITABLE_SOURCE_DEFERRAL =
-  "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request";
+const SANDBOX_WRITABLE_SOURCE_DEFERRAL = {
+  writable:
+    "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request",
+  "unmapped-bind":
+    "Automatic Git maintenance skipped: this Gateway runs in a container and a sandbox has a writable Docker bind whose host path cannot be mapped to Gateway paths; run openclaw worktrees gc to maintain it on request",
+} as const;
 
 export function createWorktreeGitMaintenance(
   env?: NodeJS.ProcessEnv,
@@ -562,12 +566,17 @@ export function createWorktreeGitMaintenance(
         continue;
       }
       if (params.automatic) {
-        if (await isSandboxWritableWorktreeSource({ repoRoot }, getConfig(), env ?? process.env)) {
+        const writable = await isSandboxWritableWorktreeSource(
+          { repoRoot },
+          getConfig(),
+          env ?? process.env,
+        );
+        if (writable) {
           assertCurrent();
           progress.record(
             "git-maintenance",
             "deferred",
-            SANDBOX_WRITABLE_SOURCE_DEFERRAL,
+            SANDBOX_WRITABLE_SOURCE_DEFERRAL[writable],
             repoRoot,
           );
           continue;

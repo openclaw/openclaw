@@ -5,12 +5,13 @@ import {
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-type SandboxHostMount = { hostRoot: string; containerRoot: string; writable: boolean };
+type SandboxHostMount = { hostRoot: string | null; containerRoot: string; writable: boolean };
 type SandboxHostLayout = { mounts: SandboxHostMount[]; containerOnlyMounts: string[] };
 
 async function physicalPath(target: string): Promise<string> {
@@ -107,12 +108,16 @@ async function sandboxHostLayouts(
             (mount) => mount.source !== "workspace" && mount.source !== "agent",
           ),
         ];
+    const dockerHostBinds = isContainerEnvironment();
     for (const selected of selections) {
       layouts.push({
         containerOnlyMounts,
         mounts: await Promise.all(
           selected.map(async (mount) => ({
-            hostRoot: await physicalPath(resolveUserPath(mount.hostPath, env)),
+            hostRoot:
+              dockerHostBinds && mount.source === "bind"
+                ? null
+                : await physicalPath(resolveUserPath(mount.hostPath, env)),
             containerRoot: mount.containerPath,
             writable: !mount.readOnly,
           })),
@@ -129,8 +134,8 @@ async function sandboxHostLayouts(
   };
 }
 
-function projectedContainerPath(mount: SandboxHostMount, target: string): string {
-  const relative = path.relative(mount.hostRoot, target).split(path.sep).join(path.posix.sep);
+function projectedContainerPath(mount: SandboxHostMount, hostRoot: string, target: string) {
+  const relative = path.relative(hostRoot, target).split(path.sep).join(path.posix.sep);
   return path.posix.join(mount.containerRoot, relative);
 }
 
@@ -138,20 +143,39 @@ export async function isSandboxWritableWorktreeSource(
   source: { repoRoot: string; commonDir?: string },
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-): Promise<boolean> {
+): Promise<false | "writable" | "unmapped-bind"> {
   const repoRoot = await physicalPath(source.repoRoot);
   const gitDir = await physicalPath(source.commonDir ?? path.join(source.repoRoot, ".git"));
   const { layouts, visibleMount } = await sandboxHostLayouts(cfg, env, [repoRoot, gitDir]);
   const writableAt = (layout: SandboxHostLayout, mount: SandboxHostMount, target: string) =>
-    mount.writable && visibleMount(layout, projectedContainerPath(mount, target)) === mount;
+    mount.writable &&
+    mount.hostRoot !== null &&
+    visibleMount(layout, projectedContainerPath(mount, mount.hostRoot, target)) === mount;
+  if (
+    layouts.some((layout) =>
+      layout.mounts.some((mount) => {
+        const { hostRoot } = mount;
+        return (
+          hostRoot !== null &&
+          ((isPathInside(hostRoot, repoRoot) && writableAt(layout, mount, repoRoot)) ||
+            (isPathInside(hostRoot, gitDir) && writableAt(layout, mount, gitDir)) ||
+            (isPathInside(gitDir, hostRoot) && writableAt(layout, mount, hostRoot)))
+        );
+      }),
+    )
+  ) {
+    return "writable";
+  }
   return layouts.some((layout) =>
     layout.mounts.some(
       (mount) =>
-        (isPathInside(mount.hostRoot, repoRoot) && writableAt(layout, mount, repoRoot)) ||
-        (isPathInside(mount.hostRoot, gitDir) && writableAt(layout, mount, gitDir)) ||
-        (isPathInside(gitDir, mount.hostRoot) && writableAt(layout, mount, mount.hostRoot)),
+        mount.hostRoot === null &&
+        mount.writable &&
+        visibleMount(layout, mount.containerRoot) === mount,
     ),
-  );
+  )
+    ? "unmapped-bind"
+    : false;
 }
 
 export async function usesSourceOnlyWorktreeGit(
