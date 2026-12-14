@@ -321,17 +321,7 @@ export async function hasLegacyStateSources(
     throw error;
   });
 
-  if (!hasLegacySource) {
-    const sessionStores = [
-      ...resolveConfiguredSessionStoreTargets(config, env).map((target) => target.storePath),
-      ...(await resolveAgentSessionDirs(stateDir)).map((dir) => path.join(dir, "sessions.json")),
-    ];
-    hasLegacySource = sessionStores.some(
-      (storePath) =>
-        listExistingRetiredStateFiles([storePath]).length > 0 ||
-        listUnreferencedJsonlFiles(storePath, []).length > 0,
-    );
-  }
+  hasLegacySource ||= await hasLegacySessionSources(stateDir, config, env);
   if (!hasLegacySource) {
     const authSources = resolveSharedAuthMigrationSources(config, env);
     hasLegacySource =
@@ -401,6 +391,22 @@ export async function hasLegacyStateSources(
     }
   }
   return hasLegacySource;
+}
+
+export async function hasLegacySessionSources(
+  stateDir: string,
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const sessionStores = [
+    ...resolveConfiguredSessionStoreTargets(config, env).map((target) => target.storePath),
+    ...(await resolveAgentSessionDirs(stateDir)).map((dir) => path.join(dir, "sessions.json")),
+  ];
+  return sessionStores.some(
+    (storePath) =>
+      listExistingRetiredStateFiles([storePath]).length > 0 ||
+      listUnreferencedJsonlFiles(storePath, []).length > 0,
+  );
 }
 
 export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>

@@ -26,6 +26,7 @@ import {
   discoverDatabases,
   expectedVersion,
   floorRaisingDatabases,
+  hasLegacySessionSources,
   isUpgradeRestorePath,
   outdatedDatabases,
   stateUpgradeRefusal,
@@ -462,7 +463,11 @@ export async function upgradeStateDirectory(params: {
         const [
           { backupDoctorMigrationDatabases, captureFreshDoctorMigrationTables },
           { recordDoctorMigrationFullBackup, runWithDoctorMigrationBackup },
-          { logStateMigrationResult, throwIfDoctorStateMigrationRefused },
+          {
+            formatStartupMigrationFailure,
+            logStateMigrationResult,
+            throwIfDoctorStateMigrationRefused,
+          },
           { closeOpenClawStateDatabaseAsync },
           { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION },
           { openOpenClawStateDatabaseForDoctor, prepareOpenClawStateDatabaseSchema },
@@ -634,7 +639,7 @@ export async function upgradeStateDirectory(params: {
                     "legacy-apply",
                     autoMigrateLegacyState,
                     {
-                      reuseCleanCloseIntegrity: true,
+                      invocationPurpose: "startup",
                       cfg: mandatoryConfig,
                       env,
                       doctorOnlyStateMigrations: true,
@@ -644,23 +649,41 @@ export async function upgradeStateDirectory(params: {
                   );
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
-                  const { noteSessionTranscriptHealth } =
-                    await import("../commands/doctor-session-transcripts.js");
-                  await measureStateUpgradeStep("transcripts-apply", noteSessionTranscriptHealth, {
-                    cfg: mandatoryConfig,
-                    env,
-                    shouldRepair: true,
-                    ...(legacy.postSessionPluginMigration
-                      ? { postSessionPluginMigration: legacy.postSessionPluginMigration }
-                      : {}),
-                    postSessionPluginMigrationPlanBound: true,
-                    onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
-                    onWarnings: (warnings) => {
-                      for (const warning of warnings) {
-                        log.warn(warning);
-                      }
-                    },
-                  });
+                  const postSessionPluginMigration = legacy.postSessionPluginMigration;
+                  if (
+                    (postSessionPluginMigration &&
+                      postSessionPluginMigration.step.requiredness !== "not-required") ||
+                    (await hasLegacySessionSources(stateDir, mandatoryConfig, env))
+                  ) {
+                    const { noteSessionTranscriptHealth } =
+                      await import("../commands/doctor-session-transcripts.js");
+                    await measureStateUpgradeStep(
+                      "transcripts-apply",
+                      noteSessionTranscriptHealth,
+                      {
+                        cfg: mandatoryConfig,
+                        env,
+                        shouldRepair: true,
+                        invocationPurpose: "startup",
+                        postSessionPluginMigration,
+                        postSessionPluginMigrationPlanBound: true,
+                        onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
+                        onWarnings: (warnings) => {
+                          for (const warning of warnings) {
+                            log.warn(warning);
+                          }
+                        },
+                      },
+                    );
+                  }
+                } else if (legacyState.agentDir.hasInspectionFailures) {
+                  logStateMigrationResult({ ...legacyState, changes: [] }, log);
+                  if (legacyState.warningDisposition !== "recoverable") {
+                    return {
+                      status: "refused",
+                      reason: formatStartupMigrationFailure(legacyState.warnings),
+                    };
+                  }
                 }
               }
             } finally {
@@ -847,9 +870,6 @@ function hasRealLegacyWork(
   inspectSharedAuthLegacySourceFile: typeof import("../agents/auth-profiles/shared-store-bootstrap.js").inspectSharedAuthLegacySourceFile,
   hasPendingSharedAuthCleanup: typeof import("../agents/auth-profiles/shared-store-bootstrap.js").hasPendingSharedAuthCleanup,
 ): boolean {
-  if (detected.agentDir.hasInspectionFailures) {
-    return true;
-  }
   for (const [kind, source] of Object.entries(detected)) {
     if (
       kind !== "sharedAuthStore" &&

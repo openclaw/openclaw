@@ -2309,7 +2309,6 @@ async function executeLegacyStateMigrations(
       agentDatabaseTargets,
       agentDatabaseMigrationDiscovery,
       integrityCheck: params.integrityCheck,
-      reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
       inspectedSessionEntryPaths: params.inspectedSessionEntryPaths,
       orphanSessionStores: overrides?.orphanSessionStores,
       pluginSessionStoreAgentIds:
@@ -2560,7 +2559,10 @@ async function executeLegacyStateMigrations(
       env,
     });
   }
-  const preparationPreludeSteps = [configMachineStateStep, agentTargetDiscoveryStep];
+  const preparationPreludeSteps =
+    mode === "doctor" && invocationPurpose === "startup"
+      ? [configMachineStateStep]
+      : [configMachineStateStep, agentTargetDiscoveryStep];
   const preparationPreludeSources: MigrationMessages[] = [];
   const preludeReceipts: LegacyStateMigrationStepReceipt[] = [];
   for (const [index, step] of preparationPreludeSteps.entries()) {
