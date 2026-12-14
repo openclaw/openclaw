@@ -124,7 +124,8 @@ function pool() {
     () =>
       new WorkerTaskPool({
         workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.skillsDiscovery),
-        workerClass: "singleton",
+        workerClass: "file-reader",
+        workerOptions: { resourceLimits: { maxYoungGenerationSizeMb: 16 } },
       }),
   ));
 }

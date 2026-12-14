@@ -207,10 +207,10 @@ async function copySkillTree(
       await fsp.mkdir(destination, { mode: stat.mode | 0o700 });
     }
     await ensureWritableSkillDirectories(target, relativePath, assertCurrent, stat.mode);
-    const children = await fsp.readdir(source);
+    const children = await fsp.readdir(source, { withFileTypes: true });
     if (destinationStat) {
       const expected = new Set(
-        children.filter((name) => shouldSyncSkillPath(path.join(source, name))),
+        children.filter(({ name }) => shouldSyncSkillPath(name)).map(({ name }) => name),
       );
       const existing = await fsp.readdir(destination);
       for (const name of existing) {
@@ -219,14 +219,29 @@ async function copySkillTree(
         }
       }
     }
-    for (const name of children) {
-      await copySkillTree(
-        path.join(source, name),
-        path.join(destination, name),
-        target,
-        reconcile,
-        assertCurrent,
-      );
+    for (let index = 0; index < children.length; index++) {
+      const child = children[index]!;
+      const childSource = path.join(source, child.name);
+      const childDestination = path.join(destination, child.name);
+      if (!destinationStat && child.isFile() && shouldSyncSkillPath(child.name)) {
+        const next = children[index + 1];
+        if (next?.isFile() && shouldSyncSkillPath(next.name)) {
+          index++;
+          const copies = await Promise.allSettled([
+            copySkillFile(childSource, childDestination, target),
+            copySkillFile(path.join(source, next.name), path.join(destination, next.name), target),
+          ]);
+          for (const result of copies) {
+            if (result.status === "rejected") {
+              throw result.reason;
+            }
+          }
+        } else {
+          await copySkillFile(childSource, childDestination, target);
+        }
+      } else {
+        await copySkillTree(childSource, childDestination, target, reconcile, assertCurrent);
+      }
     }
   } else if (stat.isSymbolicLink()) {
     const link = await fsp.readlink(source);
@@ -239,10 +254,16 @@ async function copySkillTree(
       targetStat?.isDirectory() ? "dir" : "file",
     );
   } else {
-    await target.copyIn(`.${path.sep}${relativePath}`, source, {
-      preserveSourceMode: true,
-      sourceHardlinks: "allow",
-      durable: false,
-    });
+    await copySkillFile(source, destination, target);
   }
+}
+
+function copySkillFile(source: string, destination: string, target: Root) {
+  const relativePath = path.relative(target.rootDir, destination);
+  return target.copyIn(`.${path.sep}${relativePath}`, source, {
+    mkdir: false,
+    preserveSourceMode: true,
+    sourceHardlinks: "allow",
+    durable: false,
+  });
 }

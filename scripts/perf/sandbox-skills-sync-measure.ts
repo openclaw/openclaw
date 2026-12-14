@@ -65,6 +65,7 @@ const ownerPath = values.owner
       new URL("../../src/skills/loading/workspace-skill-sync.runtime.ts", import.meta.url),
     );
 const Worker = workerThreads.Worker;
+let workerReplacements = 0;
 if (values.worker) {
   const worker = pathToFileURL(path.resolve(values.worker));
   workerThreads.Worker = class extends Worker {
@@ -72,10 +73,11 @@ if (values.worker) {
       filename: ConstructorParameters<typeof Worker>[0],
       options?: workerThreads.WorkerOptions,
     ) {
-      super(
-        String(filename).endsWith("/discovery.worker.ts") ? worker : filename,
-        String(filename).endsWith("/discovery.worker.ts") ? { ...options, execArgv: [] } : options,
-      );
+      const replace = String(filename).endsWith("/discovery.worker.ts");
+      super(replace ? worker : filename, replace ? { ...options, execArgv: [] } : options);
+      if (replace) {
+        workerReplacements++;
+      }
     }
   };
   syncBuiltinESMExports();
@@ -83,6 +85,7 @@ if (values.worker) {
 const owner = (await import(pathToFileURL(ownerPath).href)) as {
   syncWorkspaceSkills: typeof syncWorkspaceSkills;
 };
+const { getTrackedWorkerLifecycleSnapshot } = await import("../../src/infra/worker-cpu.js");
 const { buildSkillSnapshot } = await import("../../src/skills/loading/workspace-skill-prompt.js");
 const { withDiagnosticsTimelineObserver } = await import("../../src/infra/diagnostics-timeline.js");
 const { getSkillsSnapshotVersion, markSkillsSupportingFilesChanged } =
@@ -410,8 +413,14 @@ try {
       observer.disconnect();
     }
   }
+  if (values.worker) {
+    assert(workerReplacements > 0, "The requested discovery worker was not started");
+  }
   const result = {
     runtime: process.version,
+    workerReplacements,
+    peakRssKiB: process.resourceUsage().maxRSS,
+    workers: getTrackedWorkerLifecycleSnapshot().workerLifecycle,
     untraced: values.untraced,
     ownerPath,
     skillCount,

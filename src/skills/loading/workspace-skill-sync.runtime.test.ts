@@ -2,12 +2,18 @@ import { execFile } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { createNestedGitEnv } from "../../../test/helpers/temp-repo.js";
+import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-filesystem-block.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -172,6 +178,45 @@ describe("syncWorkspaceSkills", () => {
       expect(await modeOf(path.join(directory, "skill", "references"))).toBe(0o755);
     },
   );
+
+  describe("independent destinations", () => {
+    const block = useWorkspaceFilesystemBlock("lstat");
+
+    it("finishes another copy while a revoked destination is blocked", async ({ signal }) => {
+      const { source, target } = await setupSkills(["alpha"]);
+      const other = await newDir("other");
+      await fs.mkdir(skillPath(target));
+      await skillsRefresh.closeSkillsWatchers();
+      const parallelism = vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      syncBuiltinESMExports();
+      const entered = block.arm(skillPath(target), 1);
+      const refusal = new Error("first destination revoked");
+      let revoked = false;
+      const first = sync(source, target, {
+        assertCurrent: () => {
+          if (revoked) {
+            throw refusal;
+          }
+        },
+      });
+      let second: ReturnType<typeof sync> | undefined;
+      try {
+        await withinTest(awaitGateBeforeSettlement(entered, first, "Skipped target lstat"), signal);
+        revoked = true;
+        second = sync(source, other);
+        await withinTest(second, signal);
+        expect(await readText(skillPath(other, "alpha", "SKILL.md"))).toContain("alpha skill");
+      } finally {
+        block.release();
+        await Promise.allSettled([first, second]);
+        parallelism.mockRestore();
+        syncBuiltinESMExports();
+        await skillsRefresh.closeSkillsWatchers();
+      }
+      await expect(first).rejects.toBe(refusal);
+      expect(await fs.readdir(skillPath(target))).toEqual([]);
+    });
+  });
 
   it("attributes a queued sync to waiting rather than directory or copy work", async () => {
     const { source, target } = await setupSkills(["alpha"]);
