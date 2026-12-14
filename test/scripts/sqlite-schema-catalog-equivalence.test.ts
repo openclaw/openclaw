@@ -57,7 +57,6 @@ describe("generated SQLite schema catalogs", () => {
       database.exec(sql);
       const generated = readGeneratedSqliteCatalog(sql);
       const fingerprint = readGeneratedSqliteFingerprint(sql);
-      // Native per-object PRAGMAs are independent of the batched runtime reader.
       const nativeCatalog = readNativeCatalog(database);
       expect(generated).toEqual(nativeCatalog);
       expect(
@@ -78,11 +77,9 @@ describe("generated SQLite schema catalogs", () => {
       OPENCLAW_AGENT_SCHEMA_SQL,
       DAEMON_RUNTIME_PIN_SCHEMA_SQL,
     ];
-    // Include pre-v8 non-session stores as well as released session layouts.
     for (let version = 1; version <= OPENCLAW_AGENT_SCHEMA_VERSION; version += 1) {
       expected.push(getOpenClawAgentMigrationSchema(version));
     }
-    // Runtime projections depend on these flags, not individual migration versions.
     for (const includeVersionLazyAdditiveTables of [false, true]) {
       for (const includeAgentDeletionJournal of [false, true]) {
         expected.push(
@@ -107,7 +104,6 @@ describe("generated SQLite schema catalogs", () => {
     ["runtime 1/0", "537b715e8837d0ad7ba5c85a331e69c24f2d4e3594d5b2ce84dffd909f000242"],
     ["runtime 1/1", "df787440d666b59909bf906a96936af7f802c1e747e5928f8863de00aea0b9c1"],
   ])("serves the pre-Workshop-activity %s catalog after a build swap", (_layout, hash) => {
-    // An installed reader supplies the hash of its original SQL to the replacement assets.
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });

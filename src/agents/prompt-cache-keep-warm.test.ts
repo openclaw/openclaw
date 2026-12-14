@@ -410,6 +410,10 @@ describe("keep-warm eligibility", () => {
         },
         stopReason: "stop",
         timestamp: earlierAt + turn * 2 + 1,
+        // The current model's first request after another model's answer was served a switch view.
+        ...(turn === 1 && params.firstAnswer
+          ? { __openclaw: { contextHandoff: { previousModel: "anthropic/gpt-5.6", omitted: 1 } } }
+          : {}),
       });
     }
     for (const [index, delegation] of delegations.entries()) {

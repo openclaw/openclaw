@@ -106,7 +106,6 @@ syncBuiltinESMExports();`,
         .mockImplementationOnce((command, args, options) =>
           actual.spawnSync(command, ["--import", hook, ...(args ?? [])], options),
         );
-      // Force worker admission; missing rows must not shift file identity after recovery.
       const inventory = Array.from({ length: 600 }, (_, index) => ({
         file: ["first.ts", "missing.ts", "last.ts"][index % 3]!,
         parseImports: true,
