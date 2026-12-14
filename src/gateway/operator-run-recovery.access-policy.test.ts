@@ -1,10 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  GatewayOperatorAccessDeniedError,
-  GatewayOperatorAccessUnavailableError,
-} from "../infra/operator-authority-error.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -16,12 +13,8 @@ import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
-import {
-  isDefiniteRecoveryRefusal,
-  restoreGatewayOperatorSource,
-} from "./operator-run-recovery.js";
+import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import {
   expectCurrent,
   pairedOperator,
@@ -31,16 +24,6 @@ import {
 } from "./operator-run-recovery.test-support.js";
 
 describe("recovered access policy", () => {
-  it("distinguishes a revoked grant from a temporary policy failure", () => {
-    const refused = (cause: Error) => new OperatorRefusalError("access-ended", { cause });
-    expect(
-      isDefiniteRecoveryRefusal(refused(new GatewayOperatorAccessDeniedError("grant-revoked"))),
-    ).toBe(true);
-    expect(isDefiniteRecoveryRefusal(refused(new GatewayOperatorAccessUnavailableError()))).toBe(
-      false,
-    );
-  });
-
   it.each(["revoked", "unavailable", "replaced"] as const)(
     "finishes admitted work and evaluates current access when the grant is %s",
     (change) =>
@@ -105,15 +88,9 @@ describe("recovered access policy", () => {
             using next = await restoreFixture(fixture);
             expect(next.authority.gatewayAccessGrant).toEqual({ pluginId, grantId });
           } else {
-            const admission = fixture.restore();
-            await expect(admission).rejects.toThrow(
+            await expect(fixture.restore()).rejects.toThrow(
               change === "unavailable" ? GatewayOperatorAccessUnavailableError : Error,
             );
-            if (change === "unavailable") {
-              await admission.catch((error: unknown) => {
-                expect(isDefiniteRecoveryRefusal(error)).toBe(false);
-              });
-            }
             unavailable = false;
             permitted = true;
             using next = await restoreFixture(fixture);

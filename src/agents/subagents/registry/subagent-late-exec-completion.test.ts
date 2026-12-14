@@ -92,9 +92,13 @@ describe("late command completion", () => {
     const persisted = () =>
       expectDefined(loadSubagentRegistryFromSqlite().get(run.runId), "saved assignment");
     const original = persisted();
-    const bind = (continuationRunId: string, childSessionId = "child-session") =>
+    const bind = (
+      continuationRunId: string,
+      childSessionId = "child-session",
+      sourceRunId = run.runId,
+    ) =>
       bindLateExecCompletion({
-        sourceRunId: run.runId,
+        sourceRunId,
         continuationRunId,
         childSessionKey: run.childSessionKey,
         childSessionId,
@@ -116,14 +120,14 @@ describe("late command completion", () => {
   }
 
   it.each([
-    { secondContinuation: true, restart: false },
-    { secondContinuation: false, restart: false },
-    { secondContinuation: false, restart: true },
+    { sources: ["original-task", "C1"], failedFirst: undefined, restart: false },
+    { sources: ["original-task", "original-task"], failedFirst: "failed" as const, restart: false },
+    { sources: ["original-task", "C1", "C1"], failedFirst: "aborted" as const, restart: true },
   ])(
-    "delivers network provenance (second continuation=$secondContinuation, restart=$restart)",
-    async ({ secondContinuation, restart }) => {
+    "delivers network provenance (sources=$sources, intermediate=$failedFirst, restart=$restart)",
+    async ({ sources, failedFirst, restart }) => {
       const f = await setup();
-      const finalRunId = secondContinuation ? "C2" : "C1";
+      const finalRunId = `C${sources.length}`;
       const answer = vi
         .spyOn(output, "readSubagentRunFinalAnswerEvidence")
         .mockImplementation(async (run) => {
@@ -190,15 +194,31 @@ describe("late command completion", () => {
       expect(answer).not.toHaveBeenCalled();
       expect(dispatch).not.toHaveBeenCalled();
 
-      await f.childState(finalRunId, "done");
-      if (secondContinuation) {
-        await f.bind(finalRunId);
+      if (failedFirst) {
+        await f.childState("C1", failedFirst);
+        await f.deliver();
+        expect(f.persisted().lateExecCompletion?.settled).not.toBe(true);
       }
+      for (let index = 1; index < sources.length; index++) {
+        if (restart) {
+          await closeOpenClawStateDatabaseAsync();
+          subagentRuns.clear();
+          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        }
+        const runId = `C${index + 1}`;
+        await f.childState(runId, "waiting");
+        await f.bind(runId, "child-session", sources[index]);
+        expect(f.persisted().lateExecCompletion?.runId).toBe(runId);
+        await f.deliver();
+        expect(dispatch).not.toHaveBeenCalled();
+      }
+      await f.childState(finalRunId, "done");
       await f.deliver();
       expect(dispatch).toHaveBeenCalledOnce();
       const frozen = f.persisted().lateExecCompletion;
       expect(frozen).toMatchObject({ runId: finalRunId, turnTainted: true });
       expect(frozen?.pendingMessage).toContain("Verified command result");
+      expect(frozen).not.toHaveProperty("previousRunIds");
       await f.bind("C3");
       expect(f.persisted().lateExecCompletion).toEqual(frozen);
 
@@ -230,6 +250,8 @@ describe("late command completion", () => {
     await f.childState("unrelated-latest-run", "done");
     await f.deliver();
     expect(answer).not.toHaveBeenCalled();
+    await f.bind("unrelated-success", "child-session", "unrelated-latest-run");
+    expect(f.persisted().lateExecCompletion?.runId).toBe("C1");
 
     const other = {
       ...f.run,

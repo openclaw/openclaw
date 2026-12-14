@@ -82,7 +82,13 @@ export async function bindLateExecCompletion(params: {
   childSessionId: string;
   assertCurrent: () => void;
 }): Promise<void> {
-  const source = subagentRuns.get(params.sourceRunId);
+  const sources = [...getSubagentRunsForChildSession(params.childSessionKey)].filter(
+    (entry) =>
+      entry.runId === params.sourceRunId ||
+      entry.lateExecCompletion?.runId === params.sourceRunId ||
+      entry.lateExecCompletion?.previousRunIds?.includes(params.sourceRunId),
+  );
+  const source = sources.length === 1 ? sources[0] : undefined;
   if (
     !source ||
     !permitsLateExecCompletion(source) ||
@@ -95,11 +101,21 @@ export async function bindLateExecCompletion(params: {
     source,
     (current) => {
       const correction = current.lateExecCompletion;
-      return correction?.pendingMessage ||
+      if (
+        correction?.pendingMessage ||
         correction?.settled ||
+        correction?.runId === params.continuationRunId ||
+        correction?.previousRunIds?.includes(params.continuationRunId) ||
         !permitsLateExecCompletion(current)
-        ? correction
-        : { runId: params.continuationRunId };
+      ) {
+        return correction;
+      }
+      return {
+        runId: params.continuationRunId,
+        ...(correction
+          ? { previousRunIds: [...(correction.previousRunIds ?? []), correction.runId] }
+          : {}),
+      };
     },
     params.assertCurrent,
   );
@@ -130,34 +146,30 @@ export async function deliverLateExecCompletion(
   let childCurrent: Awaited<ReturnType<typeof captureRequesterSessionEntryCurrent>> | undefined;
   let controllerInput: SessionControllerInput | undefined;
   let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
+  const isCurrent = () => {
+    const current = subagentRuns.get(observed.runId);
+    return (
+      current !== undefined &&
+      isSameSubagentRunOwner(current, observed) &&
+      current.lateExecCompletion?.runId === correction.runId &&
+      !current.lateExecCompletion.settled &&
+      resolveGatewayContext() === gateway &&
+      !isGatewayRestartDraining()
+    );
+  };
+  const assertCurrent = () => {
+    assertSubagentRegistryWriteSourceCurrent(context);
+    if (!isCurrent()) {
+      throw new Error("Late subagent completion owner changed");
+    }
+  };
+  const settle = () =>
+    updateLateExecCompletion(
+      observed,
+      () => ({ runId: correction.runId, settled: true }),
+      assertCurrent,
+    );
   try {
-    const isCurrent = () => {
-      const current = subagentRuns.get(observed.runId);
-      return (
-        current !== undefined &&
-        isSameSubagentRunOwner(current, observed) &&
-        current.lateExecCompletion?.runId === correction.runId &&
-        !current.lateExecCompletion.settled &&
-        resolveGatewayContext() === gateway &&
-        !isGatewayRestartDraining()
-      );
-    };
-    const assertCurrent = () => {
-      assertSubagentRegistryWriteSourceCurrent(context);
-      if (!isCurrent()) {
-        throw new Error("Late subagent completion owner changed");
-      }
-    };
-    const settle = () =>
-      updateLateExecCompletion(
-        observed,
-        () => ({ runId: correction.runId, settled: true }),
-        assertCurrent,
-      );
-    const mayDeliver = () => {
-      const entry = subagentRuns.get(observed.runId);
-      return isCurrent() && entry !== undefined && permitsLateExecCompletion(entry);
-    };
     assertCurrent();
     const current = subagentRuns.get(observed.runId)!;
     if (
@@ -179,6 +191,7 @@ export async function deliverLateExecCompletion(
     ]);
     assertCurrent();
     const parent = requester.entry;
+    const childAuthority = resolveSubagentChildAuthority(observed, child.entry);
     if (
       !parent ||
       !requester.agentId ||
@@ -187,7 +200,7 @@ export async function deliverLateExecCompletion(
       parent.lifecycleRevision !== observed.completionRequesterLifecycleRevision ||
       !child.entry ||
       child.entry.archivedAt !== undefined ||
-      resolveSubagentChildAuthority(observed, child.entry).status !== "verified"
+      childAuthority.status !== "verified"
     ) {
       await settle();
       return;
@@ -196,12 +209,6 @@ export async function deliverLateExecCompletion(
     let turnTainted = correction.turnTainted;
     if (!message) {
       if (child.entry.status !== "done" || child.entry.lastRunId !== correction.runId) {
-        if (
-          child.entry.lastRunId === correction.runId &&
-          ["failed", "aborted"].includes(child.entry.status ?? "")
-        ) {
-          await settle();
-        }
         return;
       }
       const answer = await readSubagentRunFinalAnswerEvidence({
@@ -219,7 +226,7 @@ export async function deliverLateExecCompletion(
       ].join("\n");
       turnTainted = answer.turnTainted;
       const frozen = message;
-      const staged = await updateLateExecCompletion(
+      await updateLateExecCompletion(
         observed,
         (entry) =>
           permitsLateExecCompletion(entry)
@@ -229,18 +236,10 @@ export async function deliverLateExecCompletion(
                 ...(turnTainted ? { turnTainted } : {}),
               }
             : undefined,
-        () => {
-          assertCurrent();
-          if (!mayDeliver()) {
-            throw new Error("Late subagent completion can no longer deliver");
-          }
-        },
+        assertCurrent,
       );
-      if (!staged) {
-        return;
-      }
     }
-    const frozenMessage: string = message;
+    const frozenMessage = message;
     parentCurrent = await captureRequesterSessionEntryCurrent(
       observed.requesterSessionKey,
       observed.requesterAgentId,
@@ -250,105 +249,95 @@ export async function deliverLateExecCompletion(
       observed.childAgentId,
     );
     const sourceCurrent = () => {
+      const entry = subagentRuns.get(observed.runId);
       const currentParent = parentCurrent?.readCurrent();
       const currentChild = childCurrent?.readCurrent();
       return (
-        mayDeliver() &&
+        isCurrent() &&
+        entry !== undefined &&
+        permitsLateExecCompletion(entry) &&
         currentParent?.sessionId === observed.completionRequesterSessionId &&
         currentParent?.lifecycleRevision === observed.completionRequesterLifecycleRevision &&
-        typeof currentChild?.sessionId === "string" &&
-        typeof currentChild.lifecycleRevision === "string" &&
-        resolveSubagentChildAuthority(observed, {
-          sessionId: currentChild.sessionId,
-          lifecycleRevision: currentChild.lifecycleRevision,
-        }).status === "verified"
+        currentChild?.sessionId === childAuthority.sessionIdentity.sessionId &&
+        currentChild?.lifecycleRevision === childAuthority.sessionIdentity.lifecycleRevision
       );
     };
     if (!sourceCurrent()) {
       return;
     }
     const deliveryKey = subagentLateExecCompletionRunId(current)!;
-    try {
-      admitted = await restoreGatewayQueuedOperatorRecovery({
-        agentId: requester.agentId,
-        source: current.requesterOperatorSource,
-        context: gateway,
-        assertCurrent,
-      });
-      const { authority, authenticatedUserProfile } = admitted;
-      const requesterSessionOrigin = isInternalMessageChannel(current.requesterOrigin?.channel)
-        ? { channel: current.requesterOrigin?.channel }
-        : undefined;
-      const reservedInput = await withPluginRuntimeGatewayContextResolver(
-        resolveGatewayContext,
-        () =>
-          reserveSubagentControllerSource(
-            current,
-            subagentLateExecCompletionSourceId(current)!,
-            deliveryKey,
+    admitted = await restoreGatewayQueuedOperatorRecovery({
+      agentId: requester.agentId,
+      source: current.requesterOperatorSource,
+      context: gateway,
+      assertCurrent,
+    });
+    const { authority, authenticatedUserProfile } = admitted;
+    const requesterSessionOrigin = isInternalMessageChannel(current.requesterOrigin?.channel)
+      ? { channel: current.requesterOrigin?.channel }
+      : undefined;
+    const reservedInput = await reserveSubagentControllerSource(
+      current,
+      subagentLateExecCompletionSourceId(current)!,
+      deliveryKey,
+      {
+        deliveryRoute: requesterSessionOrigin,
+        run: (dispatch) =>
+          withOperatorToolGatewayAuthority(
             {
-              deliveryRoute: requesterSessionOrigin,
-              run: (dispatch) =>
-                withOperatorToolGatewayAuthority(
-                  {
-                    operatorRunAuthority: authority,
-                    authenticatedUserProfile,
-                    operatorRoleActor: { kind: "system" },
-                    scopes: authority.scopes,
-                    assertCurrent,
-                  },
-                  dispatch,
-                ),
+              operatorRunAuthority: authority,
+              authenticatedUserProfile,
+              operatorRoleActor: { kind: "system" },
+              scopes: authority.scopes,
+              assertCurrent,
             },
-            { requester },
+            dispatch,
           ),
-      );
-      if (!reservedInput) {
-        return;
-      }
-      controllerInput = reservedInput;
-      if (turnTainted) {
-        markNetworkChildResult(reservedInput);
-      }
-      if (reservedInput.custody.rpcAdopted) {
-        return;
-      }
-      const delivered = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
-        sendSubagentAnnounceDirectly({
-          requesterSessionKey: observed.requesterSessionKey,
-          targetRequesterSessionKey: observed.requesterSessionKey,
-          requesterAgentId: requester.agentId,
-          requesterIsSubagent: requester.canonicalKey.includes(":subagent:"),
-          requesterSessionOrigin,
-          sourceSessionKey: observed.childSessionKey,
-          completionTarget: "parent",
-          expectsCompletionMessage: false,
-          triggerMessage: frozenMessage,
-          sourceTool: "subagent_settle",
-          directIdempotencyKey: deliveryKey,
-          resolveGatewayContext,
-          controllerInput: reservedInput,
-          signal: reservedInput.abortSignal,
-          isSourceSessionAdmissionAllowed: sourceCurrent,
-          isSourceSessionEffectsAllowed: sourceCurrent,
-          onDeliveryError: (error) => {
-            if (isDefiniteRecoveryRefusal(error)) {
-              throw error;
-            }
-          },
-        }),
-      );
-      if (delivered.delivered || delivered.reason === "delivery_suppressed") {
-        await settle();
-      }
-    } catch (error) {
-      if (!isDefiniteRecoveryRefusal(error)) {
-        throw error;
-      }
+      },
+      { requester },
+    );
+    if (!reservedInput) {
+      return;
+    }
+    controllerInput = reservedInput;
+    if (turnTainted) {
+      markNetworkChildResult(reservedInput);
+    }
+    if (reservedInput.custody.rpcAdopted) {
+      return;
+    }
+    const delivered = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+      sendSubagentAnnounceDirectly({
+        requesterSessionKey: observed.requesterSessionKey,
+        targetRequesterSessionKey: observed.requesterSessionKey,
+        requesterAgentId: requester.agentId,
+        requesterIsSubagent: requester.canonicalKey.includes(":subagent:"),
+        requesterSessionOrigin,
+        sourceSessionKey: observed.childSessionKey,
+        completionTarget: "parent",
+        expectsCompletionMessage: false,
+        triggerMessage: frozenMessage,
+        sourceTool: "subagent_settle",
+        directIdempotencyKey: deliveryKey,
+        resolveGatewayContext,
+        controllerInput: reservedInput,
+        signal: reservedInput.abortSignal,
+        isSourceSessionAdmissionAllowed: sourceCurrent,
+        isSourceSessionEffectsAllowed: sourceCurrent,
+        onDeliveryError: (error) => {
+          if (isDefiniteRecoveryRefusal(error)) {
+            throw error;
+          }
+        },
+      }),
+    );
+    if (delivered.delivered || delivered.reason === "delivery_suppressed") {
       await settle();
     }
   } catch (error) {
-    if (!isGatewayRestartDraining()) {
+    if (isDefiniteRecoveryRefusal(error)) {
+      await settle();
+    } else if (!isGatewayRestartDraining()) {
       subagentRegistryLog.warn("late subagent completion remains pending", {
         runId: observed.runId,
         error,

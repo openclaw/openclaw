@@ -180,6 +180,7 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   watchdogStopped?: true;
   lateExecCompletion?: {
     runId: string;
+    previousRunIds?: string[];
     pendingMessage?: string;
     turnTainted?: true;
     settled?: true;
