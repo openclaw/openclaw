@@ -890,8 +890,15 @@ export async function runAcpHarnessAttempt(params: {
     const excludeCurrent = (message: AgentMessage) =>
       !admission?.idempotencyKey ||
       Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey;
+    const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
+    const roomBytes =
+      promptByteRoom -
+      Buffer.byteLength(fixedText) -
+      separatorBytes -
+      Buffer.byteLength(CONTEXT_HEADER);
     // A switch or fallback into a fresh session of this agent seeds a bounded view, sized as the
-    // text it sends. A resumed session keeps its own context and the missed-history budget.
+    // text it sends within the room left after fixed input. A resumed session keeps its own
+    // context and the missed-history budget.
     const switched =
       lastRequestId ||
       handoffRoute ||
@@ -907,19 +914,13 @@ export async function runAcpHarnessAttempt(params: {
             searchTool: targetToolNames.includes("sessions_search"),
             contextTokens: windowTokens,
             config: input.config,
+            maxBytes: Math.max(0, roomBytes),
             messageBytes: (message) =>
               Buffer.byteLength(serializeMessages([message])) + separatorBytes,
           });
     handoffRecord = switched?.record;
-    const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
     // The switch cap also bounds the attachment text restored for that history.
-    const textAllowanceBytes = Math.min(
-      promptByteRoom -
-        Buffer.byteLength(fixedText) -
-        separatorBytes -
-        Buffer.byteLength(CONTEXT_HEADER),
-      switched?.maxBytes ?? Number.POSITIVE_INFINITY,
-    );
+    const textAllowanceBytes = Math.min(roomBytes, switched?.maxBytes ?? Number.POSITIVE_INFINITY);
     const textAllowanceTokens =
       promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const previous =

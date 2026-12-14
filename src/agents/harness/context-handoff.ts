@@ -900,7 +900,10 @@ export function selectNativeSwitchHistory(params: {
   searchTool?: boolean;
   contextTokens?: number;
   config?: OpenClawConfig;
-  /** The consumer's remaining history allowance, when smaller than the switch cap. */
+  /**
+   * The consumer's remaining history allowance. A view that cannot fit it, such as a recorded
+   * view whose later turns outgrew it, yields undefined so the consumer keeps its own bounded seed.
+   */
   maxBytes?: number;
   /** Size of one message as this consumer sends it, separators included. */
   messageBytes?: (message: AgentMessage) => number;
@@ -911,6 +914,7 @@ export function selectNativeSwitchHistory(params: {
     params.maxBytes ?? Number.POSITIVE_INFINITY,
   );
   const { messageBytes } = params;
+  const measure = messageBytes ?? (params.maxBytes === undefined ? undefined : replayMessageBytes);
   let kept = Infinity;
   for (let maxBytes = cap; ;) {
     const view = selectSwitchView({
@@ -933,10 +937,14 @@ export function selectNativeSwitchHistory(params: {
       return undefined;
     }
     // The pointer is reserved as text; in the consumer's form it can be a little larger. Stop
-    // once shrinking keeps no fewer messages (a pinned summary may exceed the cap by design).
-    const over = messageBytes
-      ? view.messages.reduce((sum, message) => sum + messageBytes(message), 0) - cap
+    // once shrinking keeps no fewer messages (a pinned summary or a recorded view's later turns
+    // are kept whole).
+    const over = measure
+      ? view.messages.reduce((sum, message) => sum + measure(message), 0) - cap
       : 0;
+    if (over > 0 && view.messages.length >= kept && params.maxBytes !== undefined) {
+      return undefined;
+    }
     if (over <= 0 || view.messages.length >= kept) {
       return {
         messages: view.messages,
