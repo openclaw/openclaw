@@ -118,11 +118,7 @@ describePosix("published correction continuation through the canonical wrapper",
 
   beforeAll(() => {
     f = createBaselineFixture(dirs.make("openclaw-pr-continuation-"), 1);
-    // Publish through the real owner to a private Git remote. GitHub is the only
-    // external adapter; the fixture does not manufacture publication receipts.
     incoming = f.publish();
-    // A new signed fix follows the already published correction. The fresh
-    // hosted review deliberately disagrees with the historical READY verdict.
     writeFileSync(join(f.worktree, f.product[0]!), "later correction\n");
     git("commit", "-qam", "fix: later correction");
     head = git("rev-parse", "HEAD");
@@ -240,7 +236,6 @@ describePosix("published correction continuation through the canonical wrapper",
   });
 
   it("revalidates authority after the live read, preserves partial retirement, and recovers only its exact journal", () => {
-    // Inject I/O failures at real effects rather than adding a production seam.
     const hook = f.local("continuation-io.mjs");
     writeFileSync(
       hook,
@@ -291,7 +286,6 @@ if (phase === 'apply') {
     expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-operation-locks/42")).toBe(foreign);
     absent("review-transition.json");
     assertOldAuthority();
-    // Only the synthetic replacement ref belongs to this fixture cleanup.
     f.git(f.repo, "update-ref", "-d", "refs/openclaw/pr-operation-locks/42", foreign);
     const freshReview = read("review.json");
     expect(rejected(args, { ...extra, FIXTURE_EFFECT: "review-drift" })).toContain(
@@ -339,8 +333,6 @@ if (phase === 'apply') {
     ]) {
       absent(name);
     }
-    // Historical hosted READY cannot admit the new candidate; a newly
-    // initialized candidate review must resolve the fresh incoming finding.
     write("correction-review.json", authority["correction-review.json"]!);
     const staleReady = f.run("prepare-gates");
     expect(staleReady.status).not.toBe(0);

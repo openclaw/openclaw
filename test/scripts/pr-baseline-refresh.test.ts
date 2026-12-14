@@ -254,7 +254,6 @@ describePosix("native correction baseline refresh", () => {
       "topic/PREP_BASELINE_REFRESH_OID",
       "fix: preserve the complete correction\n\nCo-authored-by: Prose only <prose@example.invalid>\nThis paragraph is not a trailer block.\n\nCo-authored-by: Ada Example <ada@example.invalid>\nco-authored-by: Renée Example\n <renee@example.invalid>\nReviewed-by: Reviewer <reviewer@example.invalid>\nBaseline-Refresh: 1111111111111111111111111111111111111111",
     );
-    // Parsing must not execute configured trailer commands or inherit separators.
     f.git("config", "trailer.separators", "%");
     f.git("config", "trailer.co-authored-by.command", "touch .local/trailer-command-called");
     pass(f.refresh());

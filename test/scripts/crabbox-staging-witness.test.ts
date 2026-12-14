@@ -87,7 +87,6 @@ function fixture(bytes = 0) {
     deleted: ["history.txt"],
   };
   if (bytes) {
-    // Sparse sizing exercises the large-store budget without allocating 4 GiB.
     const sizing = join(repository, ".git/objects/info/sizing");
     writeFileSync(sizing, "");
     truncateSync(sizing, bytes);

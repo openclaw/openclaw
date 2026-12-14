@@ -49,7 +49,6 @@ it("keeps transitive platform payloads optional when npm reloads a global bundle
     ...original,
     optionalDependencies: { existing: "^3.0.0", ...nativeVersions },
   });
-  // Recovery must use captured bytes, even if registry/lock generation is unavailable.
   vi.mocked(generateNpmPackageLock).mockImplementation(() => {
     throw new Error("registry unavailable");
   });
