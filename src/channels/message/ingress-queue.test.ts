@@ -294,6 +294,8 @@ describe("channel ingress queue", () => {
           expect(append("b", "next", 150)).toMatchObject({ claim_owner: null, received_at: 201 });
           expect(append("a", "ordered", 50, false)).toMatchObject({ received_at: 103 });
           expect(append("b", "ordered", 50, false)).toMatchObject({ received_at: 202 });
+          expect(append("a'東京", "ordered", 1, false)).toMatchObject({ received_at: 1 });
+          expect(append("a", "after-other-account", 50, false)).toMatchObject({ received_at: 104 });
           expect(compile).not.toHaveBeenCalled();
         },
         { env: { OPENCLAW_STATE_DIR: stateDir } },

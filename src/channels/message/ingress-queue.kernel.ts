@@ -170,7 +170,13 @@ function receiptQuery(db: EngineConnection, queueName: Expression<string>) {
   return getQueue(db)
     .selectFrom("channel_ingress_events")
     .select("received_at")
-    .where("queue_name", "=", queueName)
+    .where((eb) =>
+      eb(
+        "queue_name",
+        "=",
+        isPostgresSqlConnection(db) ? queueName : eb.cast<string>(queueName, "text"),
+      ),
+    )
     .limit(1);
 }
 
@@ -182,10 +188,15 @@ const latestReceipt = createSqliteQueryCache((db) => {
         getQueue(db)
           .selectFrom("channel_ingress_events")
           .select((eb) => eb.fn.max<number>("received_at").as("received_at"))
-          .where(
-            "queue_name",
-            "=",
-            bind((name) => name),
+          .where((eb) =>
+            eb(
+              "queue_name",
+              "=",
+              eb.cast<string>(
+                bind((name) => name),
+                "text",
+              ),
+            ),
           )
           .where("status", "in", ["pending", "claimed"]),
     );
@@ -271,7 +282,7 @@ const insertOrderedEvent = createSqliteQueryCache((db) =>
             getQueue(db)
               .selectFrom("channel_ingress_events")
               .select((eb) => eb(eb.fn.max<number>("received_at"), "+", 1).as("next_receipt"))
-              .where("queue_name", "=", queueName)
+              .where((eb) => eb("queue_name", "=", eb.cast<string>(queueName, "text")))
               .where("status", "in", ["pending", "claimed"]),
             receivedAt,
           ),
