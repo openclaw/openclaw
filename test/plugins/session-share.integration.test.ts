@@ -293,7 +293,6 @@ describe("session-share node commands", () => {
 
   it("publishes selected root sessions while denying grouped subagents, with stable paging", async () => {
     await withCommands(async (fixture) => {
-      // Keep the tied fixture fresh: subsequent writes prune ancient unarchived sessions.
       const recency = Date.now();
       for (const [key, patch] of [
         [

@@ -7,7 +7,6 @@ import {
 } from "./failure-causes.js";
 export type { ProviderFailureRecovery } from "./failure-causes.js";
 
-/** Facts from the failure classifier, not a second classifier of the displayed text. */
 export type ProviderFailure = {
   provider: string;
   model?: string;
@@ -32,27 +31,21 @@ export function resolveProviderFailure(facts: {
     : undefined;
 }
 
-/** Presentation returned by the settings owner, not a second registry of destinations. */
 export type ProviderFailureSetting = {
-  /** Verb phrase used as the link label, e.g. "set up a fallback model". */
   label: string;
-  /** Human location used when there is no externally reachable Gateway address. */
   place: string;
   url?: string;
 };
 
 export type ProviderFailureNotice = {
   sentence: string;
-  /** An action opens a control or offers a chat command; it never sends the failed message. */
   recovery?: ProviderFailureRecovery;
   setting?: ProviderFailureSetting;
 };
 
-/** Shared by channel notices and the Control UI; clients draw controls, not command prose. */
 export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {
-    /** Authored names from the provider/model owners; never pass raw ids as a fallback. */
     names?: { provider?: string; model?: string };
     surface?: "control-ui";
     allowedRecovery?: readonly ProviderFailureRecovery[];
@@ -78,9 +71,7 @@ export function resolveProviderFailureNotice(
         timeZone: options.timeZone ?? "UTC",
       }).format(resetAt);
       deadline = " until " + reset;
-    } catch {
-      // An invalid display preference must not suppress the cause sentence.
-    }
+    } catch {}
   }
   const values = {
     provider: options.names?.provider || "the model provider",
@@ -107,7 +98,6 @@ const CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
   sign_in: "send /login to sign in again",
 };
 
-/** One grammar for rich links, plain addresses, and words-only notices. */
 export function renderProviderFailureChannelText(
   notice: ProviderFailureNotice,
   linkStyle: "anchor" | "address" = "address",

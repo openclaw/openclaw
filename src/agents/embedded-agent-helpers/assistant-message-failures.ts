@@ -48,8 +48,6 @@ export function resolveAssistantFailoverFacts(
   if (!msg || msg.stopReason !== "error" || isTerminalAssistantError(msg)) {
     return undefined;
   }
-  // Runtime preparation carries the resolved owner here so packaged runs do
-  // not rediscover provider policy through a source-relative loader.
   const providerOwner = opts?.providerOwner;
   const nowMs = Date.now();
   const signal = buildAssistantFailoverSignal(msg, {

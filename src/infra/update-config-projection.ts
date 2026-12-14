@@ -16,7 +16,6 @@ import { validateConfigObjectRawWithPlugins } from "../config/validation.js";
 import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 
-/** The deployment controller owns backup, journaling and publication after its managed stop. */
 export async function projectUpdateConfig() {
   return await withArtifactPreservingStateReads(async () => {
     const snapshot = await createConfigIO({

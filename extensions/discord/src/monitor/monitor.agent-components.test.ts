@@ -78,7 +78,6 @@ beforeEach(() => {
   });
 });
 
-/** Renders one core-marked presentation the way a message action sends it, through the send parser. */
 function sendMarked(blocks: Record<string, unknown>[]) {
   const { presentation } = stampAgentControls({ presentation: { blocks } });
   const spec = readDiscordComponentSpec(
@@ -103,7 +102,6 @@ const controlIds = (components: ReturnType<typeof sendMarked>) =>
     ),
   );
 
-/** Routes a tap to the registered control the way the Discord client resolves it. */
 async function tap(params: {
   components: ReturnType<typeof sendMarked>;
   customId: string;
@@ -167,7 +165,6 @@ it.each([
 
   expect(reply).not.toHaveBeenCalled();
   expect(lastBody).toBe(`callback_data: ${value}`);
-  // Single use: the tap disables the controls and keeps the rest of the message.
   expect(update).toHaveBeenCalledExactlyOnceWith({
     components: [
       expect.objectContaining({
@@ -294,7 +291,6 @@ it("starts a tapped turn under the sender's ingress decision bound to it", async
         MessageSid: "interaction-1",
         ReplyThreading: { implicitCurrentMessage: "deny" },
       });
-      // Without it the host never attaches the sender's linked profile or role to the turn.
       expect(
         consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(turn!)),
       ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });

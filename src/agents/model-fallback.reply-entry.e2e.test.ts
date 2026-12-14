@@ -1,5 +1,3 @@
-// Routing/retry and delivery are covered by the fallback and reply-runner suites;
-// keep the returned-failure payload contract at its owner.
 import { expect, it } from "vitest";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { buildEmbeddedRunnerAssistant } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";

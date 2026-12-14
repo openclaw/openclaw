@@ -343,7 +343,6 @@ export function registerAbortHandoffCases({
         async () => {
           earlyResult = await prepared.isCurrent();
           if (pathKind === "fast") {
-            // Fast Stop checks after child preparation; extend its existing async-check await.
             preparationReached.resolve();
             await releasePreparation.promise;
           }
@@ -379,7 +378,6 @@ export function registerAbortHandoffCases({
         await preparationReached.promise;
         expect(earlyResult).toBe(true);
         if (rebound) {
-          // A real worker commit changes only the competing row, after the early check.
           await replaceSessionEntry(
             { ...scope, sessionKey: `${sessionKey}:thread:123.456` },
             {
@@ -394,7 +392,6 @@ export function registerAbortHandoffCases({
         releasePreparation.resolve();
         const outcome = await stopping;
         if (rebound) {
-          // These effects are checked before the rejection so baseline fails on real harm.
           expect(cancel).not.toHaveBeenCalled();
           expect(operation.abortSignal.aborted).toBe(false);
           expect(cancelChild).not.toHaveBeenCalled();

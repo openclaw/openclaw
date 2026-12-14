@@ -171,13 +171,6 @@ export class SessionParticipationTracker {
       }
       return blocked;
     }
-    // The selected session has no row. Absence is NOT a revocation signal:
-    // filtering, search, pagination, and deletion all remove a row the caller
-    // can still write to, so inferring a block would wrongly disable a valid
-    // session. Block only on a positively observed restricted state above.
-    // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. A
-    // session hidden from a non-owner needs an explicit revocation signal.
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }

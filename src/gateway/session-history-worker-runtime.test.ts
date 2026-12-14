@@ -692,7 +692,6 @@ it.each([
     queued[0]!.prepare();
     const cancelled = new Error("caller closed");
     controller.abort(cancelled);
-    // The cancelled callback remains retained by the shared promise until its job settles.
     await expect(readSessionHistoryPageInWorker(request())).rejects.toMatchObject({
       code: "overloaded",
     });
@@ -729,7 +728,6 @@ it.each([
           result.status === "fulfilled" ? [result.value] : [],
         );
         for (const result of pages) {
-          // A coalesced page transfers its immutable wire buffer only once.
           expect(result.encodedResponse?.messages).toBe(bytes);
           expect(result.encodedResponse?.activity).toBe(activity);
           expect(result.encodedMessagesDeflate).toBe(deflated);

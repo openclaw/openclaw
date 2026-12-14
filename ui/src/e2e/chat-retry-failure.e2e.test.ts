@@ -222,10 +222,20 @@ suite.define(() => {
           const held = Promise.withResolvers<void>();
           const release = Promise.withResolvers<void>();
           let requests = 0;
+          let assetUnavailable = false;
+          let failedAfterReload = 0;
+          const unavailable = Promise.withResolvers<void>();
           const recovered = page.waitForResponse(
             (response) => chunk(new URL(response.url())) && response.ok(),
           );
           await page.route(chunk, async (route) => {
+            if (assetUnavailable) {
+              await route.abort("connectionreset");
+              if (++failedAfterReload === 2) {
+                unavailable.resolve();
+              }
+              return;
+            }
             if (++requests === 1) {
               await route.abort("connectionreset");
               return;
@@ -289,6 +299,17 @@ suite.define(() => {
           await paragraph(page, partial).waitFor();
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           await capture("mounted-after-reload");
+
+          assetUnavailable = true;
+          await page.reload({ waitUntil: "domcontentloaded" });
+          await unavailable.promise;
+          await row(inlineTitle).waitFor();
+          expect(await mounted.count()).toBe(0);
+          expect(await thread.getByText(richTitle, { exact: true }).count()).toBe(0);
+          expect(await thread.locator(".lazy-view-error__action").count()).toBe(0);
+          await paragraph(page, partial).waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await capture("reopened-without-asset");
         },
       );
     },
@@ -664,7 +685,7 @@ suite.define(() => {
       await composer.fill(parked);
       await composer.press("Enter");
       await steer.waitFor({ state: "attached" });
-      await gateway.setMethodDelay("chat.abort", "forever");
+      await gateway.setMethodDelay("sessions.abort", "forever");
       await stop.click();
       await page.getByText("Queue paused", { exact: true }).waitFor();
       const failedAt = await page.evaluate(() => Date.now());
@@ -688,7 +709,7 @@ suite.define(() => {
         }),
       ]);
       await chat(gateway, runId, "error", { errorMessage: summary });
-      await gateway.setMethodDelay("chat.abort", null);
+      await gateway.setMethodDelay("sessions.abort", null);
       const offer = page.getByRole("button", { name: /^Try at / });
       await offer.waitFor();
       await gateway.setMethodDelay("sessions.messages.subscribe", "forever");
@@ -835,7 +856,6 @@ suite.define(() => {
 
   it("preserves restart partials and the ordinary resume input through reload", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
-      // Synthetic Gateway I/O: this proves the UI contract, not an actual Gateway restart.
       const { gateway, runId } = await openRun(page);
       const successorRunId = "restart-recovery-successor";
       const now = Date.now();
@@ -875,7 +895,6 @@ suite.define(() => {
       expect(await partialOutput.count()).toBe(1);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
 
-      // Recovery is admitted by the Gateway's durable system input, never a UI retry/send.
       await gateway.setHistoryMessages(historyMessages.slice(0, 3));
       await receipt(gateway, successorRunId, historyMessages[2], "restart-recovery-input", 3);
       const notice = thread.locator(".chat-notice", { hasText: resumeText });
@@ -930,7 +949,6 @@ suite.define(() => {
         },
       });
       const status = page.locator(".chat-working-indicator__status");
-      // The first live event can load its owner before scheduling the presentation frame.
       await expect
         .poll(async () => {
           await page.clock.runFor(32);

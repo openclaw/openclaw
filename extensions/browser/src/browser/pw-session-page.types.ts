@@ -1,4 +1,3 @@
-/** A created page and the exact cleanup operation transferred to its adopting owner. */
 export type PlaywrightOwnedPage = {
   targetId: string;
   title: string;

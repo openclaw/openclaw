@@ -154,9 +154,11 @@ it.each([false, true])(
     }
     acquire.mockRejectedValueOnce(refusal);
     const onAttemptStart = vi.fn();
-    await expect(run({ onAttemptStart })).rejects.toBe(refusal);
+    const releaseUnstartedProbe = vi.fn();
+    await expect(run({ onAttemptStart, releaseUnstartedProbe })).rejects.toBe(refusal);
     expect(acquire).toHaveBeenCalledTimes(committed ? 2 : 1);
     expectCalls(committed ? 1 : 0, onAttemptStart, attempt);
+    expect(releaseUnstartedProbe).toHaveBeenCalledTimes(committed ? 0 : 1);
   },
 );
 
@@ -217,8 +219,11 @@ it.each([
   }
   acquire.mockRejectedValueOnce(refusal);
   const onAttemptStart = vi.fn();
+  const releaseUnstartedProbe = vi.fn();
   await expect(
-    withPreparedModelRuntimePluginGenerationScope(inherited, () => run({ onAttemptStart })),
+    withPreparedModelRuntimePluginGenerationScope(inherited, () =>
+      run({ onAttemptStart, releaseUnstartedProbe }),
+    ),
   ).rejects.toBe(refusal);
   expect(acquire.mock.calls.map(([, options]) => options?.pluginGeneration)).toEqual(
     {
@@ -230,6 +235,7 @@ it.each([
     }[shape],
   );
   expectCalls(shape === "refresh-continuation" ? 1 : 0, onAttemptStart, attempt);
+  expect(releaseUnstartedProbe).toHaveBeenCalledTimes(shape === "owner-refusal" ? 1 : 0);
 });
 
 it("publishes the persisted writer before initial model admission can fail", async () => {
@@ -413,7 +419,6 @@ it("reacquires generations while preserving run authority, committed work, and o
     await import("../../plugins/runtime/gateway-request-scope.js");
   const { withPluginRuntimeGenerationScope } =
     await import("../../plugins/runtime/generation-scope.js");
-  // Load alongside the scope after the integration harness resets its module graph.
   const { getPluginRuntimeGenerationRegistry } =
     await import("../../plugins/runtime/generation-state.js");
   const {
@@ -428,7 +433,6 @@ it("reacquires generations while preserving run authority, committed work, and o
   const onUserMessagePersisted = vi.fn();
   const onAgentEvent = vi.fn();
   const base = await acquireRuntime();
-  // Distinct registries prove that an old ambient owner cannot supply the next generation.
   // oxlint-disable-next-line no-map-spread -- Every generation needs an independent registry, not mutations of its predecessor.
   const snapshots = ["first", "next", "final"].map((policyHash) => ({
     ...base.snapshot,
@@ -469,7 +473,6 @@ it("reacquires generations while preserving run authority, committed work, and o
       return { ...base, snapshot, [Symbol.asyncDispose]: releases[index]! };
     });
     attempt.mockImplementationOnce(async (params) => {
-      // This fixture replaces attempt execution; the real embedded consumer is covered by the agent loop tests.
       params.registerPluginRuntimeRefreshConsumer?.(() => true);
       if (index === 0) {
         admittedOwner = getAgentRunContext(params.runId)?.delegatedAuthority;

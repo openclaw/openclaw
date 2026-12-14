@@ -2,9 +2,6 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "./lib/record-shared.mjs";
 const DEFAULT_LABELS = ["duplicate", "close:duplicate", "dedupe:child"];
-// Duplicate PR closure performs multiple sequential gh API reads and writes.
-// Keep enough headroom for GitHub latency while preventing one stalled request
-// from blocking the surrounding workflow job.
 const GH_COMMAND_TIMEOUT_MS = 60_000;
 function usage() {
   return `Usage: node scripts/close-duplicate-prs-after-merge.mjs --landed-pr <number> --duplicates <numbers> [--repo owner/repo] [--apply]

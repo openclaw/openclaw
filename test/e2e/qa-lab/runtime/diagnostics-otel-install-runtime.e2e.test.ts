@@ -47,7 +47,6 @@ async function stopChild(
     return;
   }
   const { child, exited } = owned;
-  // The grace only escalates termination; cleanup still joins the retained exit.
   const escalation = setTimeout(() => child.kill("SIGKILL"), 5_000);
   escalation.unref();
   try {
@@ -102,8 +101,6 @@ function runOtelTestFixture(
     context.signal.throwIfAborted();
     await body();
   }, close);
-  // Vitest cancels its wrapper before the body finishes unwinding. Retain that
-  // original lifetime so suite teardown cannot remove the packed seed early.
   context.onTestFinished(async () => {
     await completed.catch(() => {});
     await close();
@@ -264,7 +261,6 @@ async function restartWithOtelConfig(params: {
   });
 }
 
-// The caller retains the owner before startup and every later installation step.
 async function startInstallGateway(params: {
   owner: ReturnType<typeof createQaGatewayChild>;
   envTraceEndpoint: string;
@@ -430,8 +426,6 @@ describe("managed diagnostics-otel install runtime", () => {
         }
         return undefined;
       }, 15_000);
-      // BatchSpanProcessor starts its timer on the first ended span. The first
-      // export's earliest end timestamp is the boundary that must observe the clamp.
       const firstRequestEndTimes = sampledInExport.spans.flatMap((span) =>
         span.endTimeMs === undefined ? [] : [span.endTimeMs],
       );
@@ -491,8 +485,6 @@ describe("managed diagnostics-otel install runtime", () => {
           "@opentelemetry/sdk-node/package.json",
         ),
       );
-      // Resolve through the root-owned SDK without relying on dependency hoisting.
-      // The installed plugin remains independently packed without sdk-node.
       for (const packageName of ["sdk-node", "exporter-trace-otlp-proto"]) {
         await symlink(
           path.dirname(requireFromSdk.resolve(`@opentelemetry/${packageName}/package.json`)),

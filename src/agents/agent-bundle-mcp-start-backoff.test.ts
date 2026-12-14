@@ -447,7 +447,6 @@ it("doubles background retry intervals to ten minutes and resets after recovery"
     expect((await discover(runtime)).waitedMs).toBe(0);
     if (delay === 60_000) {
       expect(initializes).toBe(2);
-      // A new session must not join an in-flight retry after its cooldown expires.
       await vi.advanceTimersByTimeAsync(25_000);
       expect((await discover(makeRuntime())).waitedMs).toBe(0);
       await vi.advanceTimersByTimeAsync(5_000);

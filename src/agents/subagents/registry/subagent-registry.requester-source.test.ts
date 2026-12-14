@@ -36,7 +36,6 @@ afterEach(async () => {
   vi.mocked(onAgentEvent).mockReset();
 });
 
-// Restart recovery re-admits this saved source for the woken parent turn.
 it("saves the spawning requester's restart source on the registered run", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     setRuntimeConfigSnapshot({});

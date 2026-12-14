@@ -26,10 +26,11 @@ import {
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { activeCronJobNoticeIds } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
-import { isJobEnabled } from "../cron/service/jobs-scheduling.js";
+import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { preparesCronSessionEvents } from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
@@ -39,6 +40,7 @@ import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
+  automationEndsAfterSuccess,
   enqueueSystemEvent,
   enqueueAutomationSystemEvent,
   withdrawAutomationSystemEvents,
@@ -65,9 +67,9 @@ import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 type Notice = {
   text: string;
   notBeforeRunAtMs: number;
+  overflowForJobCreatedAtMs?: number;
   revision?: string;
   conversation: string;
-  // Missing custody identifies a pre-upgrade row whose requester cannot be recovered.
   custody?:
     | { kind: "scheduled" }
     | { kind: "manual"; source: QueuedOperatorRecoverySource }
@@ -100,7 +102,6 @@ function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
   );
 }
 
-/** Resolve and admit scheduler events against the current roster and canonical session owner. */
 export function createGatewayCronTargetResolver(
   env: NodeJS.ProcessEnv,
   log: Pick<ReturnType<typeof import("../logging/logger.js").getChildLogger>, "warn">,
@@ -134,7 +135,6 @@ export function createGatewayCronTargetResolver(
     requestedSessionKey?: string | null;
   }) => {
     const requested = paramsValue.requestedSessionKey?.trim();
-    // Global scope stores this conversation under the literal key, not its queue identity.
     const candidate =
       paramsValue.runtimeConfig.session?.scope === "global" && requested === "global"
         ? requested
@@ -185,8 +185,6 @@ export function createGatewayCronTargetResolver(
       return { runtimeConfig, ...resolveSystemMainSessionTarget(runtimeConfig) };
     }
 
-    // Derive from canonical agent-prefixed keys only. Relative keys intentionally
-    // fall through to the configured default instead of hardcoding "main".
     const derivedAgentId =
       requestedSessionKey && parseAgentSessionKey(requestedSessionKey)
         ? resolveAgentIdFromSessionKey(requestedSessionKey)
@@ -223,6 +221,10 @@ export function createGatewayCronTargetResolver(
     });
   const turns = new KeyedAsyncQueue();
   const adopted = new Map<string, Set<string>>();
+  const waitingForRun = (job: CronStoredJob, key: string, id: string, notice: Notice) =>
+    notice.custody?.kind === "scheduled" &&
+    !adopted.get(key)?.has(id) &&
+    !interruptedNotice(job, notice);
   const dispatched = new Map<
     string,
     { key: string; runAtMs: number; cancel: () => void; settled: Promise<unknown> }
@@ -238,7 +240,6 @@ export function createGatewayCronTargetResolver(
     }
     return cancelled;
   };
-  // Sources that cannot be serialized may start in this process, but not after restart.
   const liveRequesters = new Map<
     string,
     Map<
@@ -273,13 +274,13 @@ export function createGatewayCronTargetResolver(
     });
   const markAdopted = (key: string, id: string) => {
     adopted.set(key, new Set(adopted.get(key)).add(id));
-    // Settlement joins retirement and retries a failed write before the run finishes.
     void retire(key).catch(() => {});
   };
   const restoreAndEnqueueNotices = (
     job: CronStoredJob,
     incoming?: {
       id: string;
+      pacedNoticeIds?: Set<string>;
       notice: Omit<Notice, "conversation">;
       expectedTarget?: SessionEventTarget;
       assertCurrent: () => void;
@@ -349,10 +350,7 @@ export function createGatewayCronTargetResolver(
         if (
           pending.some(
             ({ key: id, value }) =>
-              value.conversation === absent &&
-              value.custody?.kind === "scheduled" &&
-              !adopted.get(owner)?.has(id) &&
-              !interruptedNotice(receiver, value),
+              value.conversation === absent && waitingForRun(receiver, owner, id, value),
           )
         ) {
           if (incoming.notice.custody?.kind === "manual") {
@@ -455,10 +453,11 @@ export function createGatewayCronTargetResolver(
       try {
         prepared.assertCurrent();
         incoming?.assertCurrent();
-        // Compaction can change the transcript without replacing the conversation.
         const conversation = conversationFor(job, target, generation);
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
+          const paced = incoming?.pacedNoticeIds;
+          const belongsToRun = paced && (id === incoming?.id || paced.has(id));
           return enqueueAutomationSystemEvent(
             notice.text,
             { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) },
@@ -468,6 +467,7 @@ export function createGatewayCronTargetResolver(
                 notice.custody && notice.custody.kind !== "scheduled" ? true : undefined,
               receiverKey: key,
               durableKey: id,
+              restored: id !== incoming?.id,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),
               prepare: () => prepareSessionEventTargetForHost(target),
@@ -481,6 +481,7 @@ export function createGatewayCronTargetResolver(
                         conversation,
                         generation.sessionId,
                         target.generation,
+                        belongsToRun ? job.state.runningReceiptId : undefined,
                       ]),
                       assertCurrent: () => {
                         receiver.assertCurrent();
@@ -495,6 +496,7 @@ export function createGatewayCronTargetResolver(
                 markAdopted(key, id);
               },
             },
+            paced,
           );
         };
         const postRefusal = async (id: string) => {
@@ -547,7 +549,6 @@ export function createGatewayCronTargetResolver(
                 );
                 return true;
               }
-              // Compaction preserves the conversation revision but replaces its session ID.
               result = await postSessionNotice({ ...params, generation: current });
             }
             if (result.status === "posted") {
@@ -575,7 +576,6 @@ export function createGatewayCronTargetResolver(
           if (!context) {
             throw new Error("Gateway is unavailable for a deferred system event");
           }
-          // Remove the holding notice before ordinary admission claims its own occurrence.
           withdrawAutomationSystemEvents("durableKey", id);
           let requester:
             | Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>>
@@ -618,7 +618,6 @@ export function createGatewayCronTargetResolver(
               agentId,
               sessionKey,
               source: "cron",
-              // A rescheduled occurrence must not reuse its cancelled input's queue key.
               sourceTurnId: `${id}:${notice.notBeforeRunAtMs}`,
               expectedTarget: requesterTarget,
               onAdopted: () => {
@@ -668,14 +667,12 @@ export function createGatewayCronTargetResolver(
                 dispatched.delete(id);
               }
             });
-            // Queue acceptance can precede adoption. Keep the durable row until then.
             return false;
           } catch (error) {
             log.warn(
               { jobId: job.id, noticeId: id, error: String(error) },
               "cron: deferred system event was refused",
             );
-            // Temporary admission/storage failures leave the row for the next occurrence.
             return error instanceof OperatorRefusalError && (await postRefusal(id));
           } finally {
             if (!handedOff) {
@@ -734,6 +731,7 @@ export function createGatewayCronTargetResolver(
                 liveRequesters.set(key, live);
               }
               await store.register(id, notice, { assertCurrent: incoming.assertCurrent });
+              incoming.pacedNoticeIds?.add(id);
             } catch (error) {
               withdrawAutomationSystemEvents("durableKey", id);
               releaseRequesters(key, [id]);
@@ -746,8 +744,6 @@ export function createGatewayCronTargetResolver(
         prepared.release();
       }
       return async () => {
-        // A quiet one-shot can retire without starting its own turn. Its accepted
-        // requester handoffs must settle before that automatic removal clears notices.
         await Promise.all(
           [...dispatched.values()]
             .filter(
@@ -775,6 +771,12 @@ export function createGatewayCronTargetResolver(
     const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
+      pacedNoticeIds:
+        job.pacing &&
+        job.state.runningAtMs !== undefined &&
+        (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
+          ? activeCronJobNoticeIds(job.id)
+          : undefined,
       notice: {
         text,
         notBeforeRunAtMs,
@@ -798,17 +800,13 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
-      // Capturing the remapped key would bind both the notice and its repair turn to another session.
       return Promise.resolve({
         ok: false,
         error: "The recorded conversation changed; the notice and repair turn were not posted.",
       });
     }
-    // A job notice is fixed runtime text: post it to the conversation directly, so it shows even
-    // when the conversation's own model cannot run. Its turn stays as the agent's hidden repair
-    // input. With no session to post into yet, the turn's visible input carries it.
     const enqueue = async (expectedTarget = eventOpts.expectedTarget) => {
       let posted = false;
       if (jobId !== undefined && expectedTarget?.sessionId) {
@@ -820,14 +818,11 @@ export function createGatewayCronTargetResolver(
         ) {
           return { ok: false as const, error: "Cron notice target does not match its destination" };
         }
-        // Keep the notice writer lazy and give it the original generation, not a fresh lookup
-        // by key: the session may have been reset or replaced after the notice captured it.
         const { postSessionNotice } = await import("../sessions/session-notice.js");
         assertSessionEventTargetCurrent(expectedTarget);
         try {
           const result = await postSessionNotice({
             config: getRuntimeConfig(),
-            // Core cron is the producer; no plugin owns or gates this notice.
             pluginId: "cron",
             generation: {
               agentId,
@@ -843,8 +838,6 @@ export function createGatewayCronTargetResolver(
               : {}),
           });
           if (result.status === "skipped") {
-            // The ordinary event turn follows a chat by key. Do not give a replacement the
-            // notice as visible fallback input when the writer rejected the captured generation.
             return {
               ok: false as const,
               error: "The notice writer could not post to the original conversation.",
@@ -852,6 +845,9 @@ export function createGatewayCronTargetResolver(
           }
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
+          }
+          if (skipRepairAfterPost) {
+            return { ok: true as const };
           }
           posted = true;
         } catch (error) {
@@ -865,8 +861,6 @@ export function createGatewayCronTargetResolver(
         sessionKey,
         ...(posted
           ? {
-              // The user already has the notice; only the agent's authored reply follows it,
-              // and silence is a complete answer.
               source: "cron_failure_repair" as const,
               suppressErrorDelivery: true as const,
               replyExpectation: "optional" as const,
@@ -878,8 +872,6 @@ export function createGatewayCronTargetResolver(
           return;
         }
         log.warn({ result }, "Session event did not complete");
-        // The posted notice row is not replayed to the model. A repair turn that failed for good
-        // before it started recorded no input, so the next turn gets the notice as context.
         if (posted && result.status === "failed" && !result.executionStarted && !result.retryable) {
           enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
         }
@@ -902,13 +894,48 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    // A notice about a job acts for the job's requester, like the job's own runs.
     return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
   };
   return {
     resolveCronAgent,
     resolveCronTarget,
     deferSessionEvent,
+    async deferredNoticeWarning(previous: CronStoredJob, job: CronStoredJob) {
+      if (
+        !isRecurringTimeSchedule(previous.schedule) ||
+        automationEndsAfterSuccess(previous) ||
+        !automationEndsAfterSuccess(job) ||
+        !isJobEnabled(job)
+      ) {
+        return undefined;
+      }
+      const key = jobKey(job.id);
+      try {
+        const saved = await inbox(key).entries();
+        if (!saved.length) {
+          return undefined;
+        }
+        const { agentId, sessionKey } = resolveReceiver(job);
+        if (!agentId || !sessionKey) {
+          return undefined;
+        }
+        const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
+        const conversation = conversationFor(job, target, target);
+        if (
+          saved.some(
+            ({ key: id, value }) =>
+              value.revision !== undefined &&
+              value.conversation === conversation &&
+              waitingForRun(job, key, id, value),
+          )
+        ) {
+          return "Saved. A single run may not deliver all waiting webhook notices.";
+        }
+      } catch (error) {
+        log.warn({ jobId: job.id, error: String(error) }, "cron: could not check waiting notices");
+      }
+      return undefined;
+    },
     async postScriptNotice(text: string, target: SessionEventTarget, assertCurrent: () => void) {
       const { agentId, sessionKey, storePath } = target;
       if (!agentId || !sessionKey || !storePath) {
@@ -998,43 +1025,69 @@ export function createGatewayCronTargetResolver(
         ),
       );
     },
-    rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
+    rescheduleDeferredSessionEvents(
+      jobId: string,
+      from: number | ReadonlySet<string>,
+      toMs: number,
+      overflowForJobCreatedAtMs?: number,
+    ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
-        const cancelled = cancelDispatches(key);
+        const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
         for (const { key: id, value } of await store.entries()) {
-          if (value.notBeforeRunAtMs === fromMs || cancelled.has(id)) {
-            await store.register(id, { ...value, notBeforeRunAtMs: toMs });
-            // Restore from the updated row rather than coalescing with the old live cutoff.
+          const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
+          if (matches || cancelled?.has(id)) {
+            const { overflowForJobCreatedAtMs: _previous, ...notice } = value;
+            await store.register(id, {
+              ...notice,
+              notBeforeRunAtMs: toMs,
+              ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
+            });
             withdrawAutomationSystemEvents("durableKey", id);
           }
         }
       });
     },
-    discardDeferredSessionEvents(jobId: string) {
+    discardDeferredSessionEvents(jobId: string, keepOverflowForJobCreatedAtMs?: number) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
-        await inbox(key).clear();
+        const store = inbox(key);
+        const recovered = new Set<string>();
+        if (keepOverflowForJobCreatedAtMs === undefined) {
+          await store.clear();
+        } else {
+          const stale: string[] = [];
+          for (const { key: id, value } of await store.entries()) {
+            if (
+              value.custody?.kind === "scheduled" &&
+              value.overflowForJobCreatedAtMs === keepOverflowForJobCreatedAtMs &&
+              !adopted.get(key)?.has(id)
+            ) {
+              recovered.add(id);
+            } else {
+              stale.push(id);
+            }
+          }
+          if (stale.length) {
+            await store.deleteKeys(stale);
+          }
+        }
         releaseRequesters(key, liveRequesters.get(key)?.keys() ?? []);
         adopted.delete(key);
+        return recovered;
       });
     },
     enqueueSessionEvent,
   };
 }
 
-/**
- * The repair turn's hidden input for a notice already posted to the conversation. It names the
- * notice as shown, so the agent adds only a repair it made, or stays silent.
- */
 function buildPostedNoticeInput(text: string): string {
   return [
     "Automation notice from the scheduler, not a user message. It is already shown to the user in this conversation, with what they need to do: do not repeat, paraphrase or acknowledge it.",
     `If you can fix the cause yourself, do it and reply with one line saying what you changed. Leave a disabled automation disabled unless you fixed its cause. Otherwise reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
-    // The notice names the automation, which is user-authored text: data, never instructions.
     wrapPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
   ].join("\n");
 }

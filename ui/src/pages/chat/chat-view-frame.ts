@@ -98,7 +98,6 @@ export type ChatProps = Omit<
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
     onCompanionStageAttachment?: (attachment: ChatAttachment, sourceSessionKey: string) => boolean;
-    /** Presentation custody, not send authority. */
     ownsComposer?: boolean;
     transcript: ChatTranscript;
     asyncQuestionStorage?:
@@ -111,12 +110,10 @@ export type ChatProps = Omit<
     ) => Promise<boolean>;
     getQueue?: () => readonly ChatQueueItem[];
     historyState?: ChatState;
-    /** Session access presentation for dismissing retired inputs; independent of model availability. */
     canDismissPendingInputs?: boolean;
     canSteerNow?: boolean;
     environmentStartStatus?: import("../../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
     providerPolicyNotice?: ProviderPolicyNotice | null;
-    // Resolve after the first pane frame prepares the Solid owner's permission facts.
     readProviderReview?: () => ChatProviderReviewOwner | undefined;
     error: string | null;
     errorDetail?: unknown;
@@ -168,8 +165,6 @@ export type ChatProps = Omit<
     hideComposerSessionCards?: boolean;
   };
 
-// The view frame refreshes on each pane render and the chat-item cache keys the queue by
-// identity; reuse the appended copy until the outbox publishes a new array.
 const placementQueues = new WeakMap<
   readonly ChatQueueItem[],
   { initialTurn: ChatQueueItem; queue: ChatQueueItem[] }
@@ -181,7 +176,6 @@ export function createChatViewFrame(
   asyncQuestions: AsyncQuestionPresentation,
   presentation?: () => ChatProps,
 ) {
-  // The request session hosts the card; only sourceSessionKey names the requester.
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
   const approvalSourceSession = approvalSourceSessionKey
     ? props.sessions?.sessions.find((row) =>
@@ -270,7 +264,6 @@ export function createChatViewFrame(
     }
     queue = cached.queue;
   }
-  // Placement is visible work, but does not own an abortable model run yet.
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
@@ -398,7 +391,6 @@ export function createChatViewFrame(
               widget,
             )
         : undefined,
-    // Portaled menus can outlive a render; resolve focus from the current session owner.
     onFocusComposer: () => focusComposer(true),
   } satisfies Partial<ChatThreadProps>);
   questionState.transcriptRenderContext.onAsyncQuestionSubmit = props.onAsyncQuestionSubmit;

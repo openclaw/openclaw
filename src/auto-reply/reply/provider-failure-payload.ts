@@ -58,7 +58,6 @@ function resolveFallbackSetting(cfg: OpenClawConfig, agentId: string | undefined
   return { label: "set up a fallback model", place, url };
 }
 
-/** Replace diagnostics once, retaining the destination's presentation through delivery and mirroring. */
 export function prepareProviderFailurePayload(
   payload: ReplyPayload,
   options?: ProviderNoticeOptions,

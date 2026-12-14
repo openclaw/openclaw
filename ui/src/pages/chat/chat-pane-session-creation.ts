@@ -37,7 +37,6 @@ import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerSessionNavigationEnglish();
 
-/** Creates or resets a conversation while guarding its asynchronous ownership. */
 registerSessionOrganizationSharedEnglish();
 
 export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentation {
@@ -47,8 +46,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
 
   protected async continueCatalogSession(key: CatalogSessionKey) {
     const scope = this.captureConnectionScope();
-    // Attachments count as composed content: an image-only continuation must
-    // send, not silently no-op while the send button looks live.
     if (!scope || !this.history.catalogSession?.canContinue) {
       return;
     }
@@ -92,8 +89,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         state.lastError = formatUiError(error);
       }
     } finally {
-      // Loading and handoff can yield to a newer continuation or scoped send.
-      // Only the captured token may release its own unscoped sending flag.
       if (this.activeCatalogContinuation === continuation) {
         this.activeCatalogContinuation = null;
         if (state.chatSendingScopeKey == null && state.chatSending) {
@@ -105,7 +100,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
 
   protected catalogComposerReason(catalogKey: CatalogSessionKey | null) {
     const { catalogHost, catalogLoading, catalogSession } = this.history;
-    // Avoid flashing view-only while metadata loads; failed lookups still explain the gate.
     if (!catalogKey || catalogLoading || catalogSession?.canContinue === true) {
       return null;
     }
@@ -118,7 +112,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     if (catalogSession?.continuationUnavailableReason) {
       return { text: catalogSession.continuationUnavailableReason };
     }
-    // Archivable local Codex rows withhold continuation only when supervision is off.
     if (catalogKey.catalogId !== "codex" || catalogSession?.canArchive !== true) {
       return { text: t("chat.catalog.unsupportedViewOnly") };
     }
@@ -196,8 +189,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       };
     }
     if (this.state && this.isCurrentSessionArchivePending(this.state)) {
-      // Inside the Undo window nothing was sent, so Unarchive cancels the held archive
-      // like the notice's Undo. Once the archive is sending, it waits for the outcome.
       const sessionKey = params.selectedSession?.key ?? params.sessionKey;
       return {
         kind: "composer-replacement" as const,
@@ -340,7 +331,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
           }
           return false;
         }
-        // The composer's model, not the roster row: incognito chats are not in the roster.
         const selection = resolveChatModelSelectValues({
           activeSession: selectedChatSessionRow(state),
           agentDefaultModel: state

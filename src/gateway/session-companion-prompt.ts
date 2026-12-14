@@ -121,7 +121,6 @@ export function sanitizeAnswer(value: string, question: string): string {
   }
   const notice = "Side chat shortened this answer. Ask for a smaller section.";
   const prefix = truncateUtf8Prefix(redacted, budget - Buffer.byteLength(notice) - 2);
-  // Never turn the partial tail of a URL into a different clickable destination.
   let end = prefix.length;
   if (!/\s/u.test(redacted[end] ?? "")) {
     while (end > 0 && !/\s/u.test(prefix[end - 1]!)) {

@@ -92,7 +92,6 @@ function resolveZalouserGroupPolicyScope(params: ChannelGroupContext) {
     buildZalouserGroupCandidates({
       groupId: params.groupId,
       groupChannel: params.groupChannel,
-      // The adapter falls back to the "*" entry when no candidate matches.
       allowNameMatching: isDangerousNameMatchingEnabled(account.config),
     }),
   );
@@ -239,7 +238,6 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
             throw new Error("Zalouser react requires threadId (or to/chatId).");
           }
           const target = parseZalouserOutboundTarget(rawTarget);
-          // Core may materialize the ambient ID into `to`; trust only the matching channel context.
           const isGroup =
             typeof params.isGroup === "boolean"
               ? params.isGroup
@@ -488,9 +486,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
               accountId: account.accountId,
               profile: userInfo,
             });
-          } catch {
-            // ignore probe errors
-          }
+          } catch {}
           const statusSink = createAccountStatusSink(ctx);
           ctx.log?.info(`[${account.accountId}] starting zalouser provider${userLabel}`);
           const { monitorZalouserProvider } = await import("./monitor.js");

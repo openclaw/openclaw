@@ -17,8 +17,6 @@ import type { DoctorPrompter } from "./doctor-prompter.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
 const TRANSCRIPT_SCAN_CHUNK_BYTES = 64 * 1024;
-// Cap incomplete/complete JSONL records so a missing newline or huge line cannot
-// recreate full-file allocation after chunked reads. Oversized records fail closed.
 const TRANSCRIPT_RECORD_MAX_CHARS = 256 * 1024;
 
 type HeartbeatMainSessionStore =
@@ -46,7 +44,6 @@ function accumulateTranscriptHeartbeatMessage(
   }
 }
 
-// Chunked reads bound memory even for poisoned transcripts; oversized records decline repair.
 function scanTranscriptHeartbeatMessages(
   transcriptPath: string,
 ): TranscriptHeartbeatSummary | "record-too-large" | null {
@@ -97,7 +94,6 @@ function scanTranscriptHeartbeatMessages(
   return summary;
 }
 
-// Older stores can contain only heartbeat turns without the isolation marker.
 function resolveHeartbeatMainSessionRepairCandidate(params: {
   entry: SessionEntry | undefined;
   transcriptPath?: string;
@@ -120,7 +116,6 @@ function resolveHeartbeatMainSessionRepairCandidate(params: {
     return null;
   }
   if (summary.heartbeatUserMessages > 0 && summary.nonHeartbeatUserMessages === 0) {
-    // A human message must block repair; moving a real conversation would break resume semantics.
     return {
       reason: hasSyntheticHeartbeatOwnership
         ? "heartbeat metadata"
@@ -149,7 +144,6 @@ function resolveHeartbeatMainRecoveryKey(params: {
   return null;
 }
 
-// Recheck inside the update transaction so concurrent human activity prevents archival.
 export async function repairHeartbeatPoisonedMainSession(params: {
   mainKey: string;
   mainEntry?: SessionEntry;

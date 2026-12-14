@@ -20,7 +20,6 @@ export function projectLifecycleChatErrorDetail(
   return detail;
 }
 
-// Derived from ChatErrorEventSchema.errorKind (gateway-protocol); keep set in sync.
 export type ChatErrorKind = NonNullable<Extract<ChatEvent, { state: "error" }>["errorKind"]>;
 
 const CHAT_ERROR_KINDS = new Set<ChatErrorKind>([
@@ -31,7 +30,6 @@ const CHAT_ERROR_KINDS = new Set<ChatErrorKind>([
   "unknown",
 ]);
 
-/** A wire chat error kind, or undefined for anything else. */
 export function readChatErrorKind(value: unknown): ChatErrorKind | undefined {
   for (const kind of CHAT_ERROR_KINDS) {
     if (kind === value) {
@@ -41,7 +39,6 @@ export function readChatErrorKind(value: unknown): ChatErrorKind | undefined {
   return undefined;
 }
 
-// Refusal is a stop-reason fact; other badges use the canonical failover classification.
 export function resolveChatErrorKindFromError(error: unknown): ChatErrorKind | undefined {
   if (error === undefined) {
     return undefined;
@@ -61,7 +58,5 @@ export function resolveChatErrorKindFromError(error: unknown): ChatErrorKind | u
   if (reason === "context_overflow") {
     return "context_length";
   }
-  // FailoverReason "timeout" is the retryable-transient bucket and deliberately
-  // swallows generic 5xx; only genuinely timeout-shaped errors get the badge.
   return isTimeoutError(error) ? "timeout" : undefined;
 }

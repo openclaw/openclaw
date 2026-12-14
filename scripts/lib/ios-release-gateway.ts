@@ -76,7 +76,6 @@ async function sourceSha(version: string, signal: AbortSignal): Promise<string> 
 }
 
 async function npm(args: string[], cwd: string, signal: AbortSignal): Promise<string> {
-  // Package lifecycle scripts get task-owned state and public-registry access, never operator credentials.
   const home = await mkdtemp(path.join(path.dirname(cwd), ".ios-gateway-npm-"));
   let unjoined = false;
   try {
@@ -201,7 +200,6 @@ async function readSelection(options: SelectionOptions): Promise<Selection> {
   return selection;
 }
 
-/** The directory is the replayable input artifact; an incomplete existing selection never floats to latest. */
 export async function selectIOSReleaseGateway(options: SelectionOptions): Promise<Selection> {
   options.signal.throwIfAborted();
   if (!SHA.test(options.targetSha)) {

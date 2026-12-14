@@ -2,7 +2,8 @@ import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion"
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
 
-/** Run failure code: the harness runtime must be updated; clients may offer a new session elsewhere. */
+export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
+
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 
 const RUN_FAILURE_CAUSE_CODES = [
@@ -13,7 +14,6 @@ const RUN_FAILURE_CAUSE_CODES = [
   "item_conflict",
 ] as const;
 
-/** The provider fact that ended a run, as the run's error observation classified it. */
 export type RunFailureCause = {
   provider: string;
   model?: string;
@@ -61,7 +61,6 @@ export const STATE_CONTENTION_PRESENTATION = {
     "SQLite transaction admission remained busy. Execution may have occurred; check the recorded outcome before resending.",
 } satisfies RunFailurePresentation;
 
-/** A diagnostic-only display row owned by the settled run, not a model attempt. */
 export type RunFailureNotice = {
   runId: string;
   summary: string;

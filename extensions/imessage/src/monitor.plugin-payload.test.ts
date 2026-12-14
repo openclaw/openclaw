@@ -1,4 +1,3 @@
-// Imessage tests cover monitor.plugin payload plugin behavior.
 import path from "node:path";
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -151,8 +150,6 @@ describe("iMessage plugin payload attachments", () => {
 
       const dispatch = vi.fn<typeof dispatchReplyWithBufferedBlockDispatcher>(async (params) => {
         if (kind === "final") {
-          // Only model output is injected: preparation, final dispatch, durable sending,
-          // native RPC, receipts, message_sent, and echo persistence stay production-owned.
           return await dispatchReplyWithBufferedBlockDispatcher({
             ...params,
             replyResolver: async () => {
@@ -256,7 +253,6 @@ describe("iMessage plugin payload attachments", () => {
         }
         return nativeClient as never;
       });
-      // Only the host context builder comes from the plugin runtime; delivery stays real.
       const pluginRuntime = createPluginRuntimeMock().channel;
       const channelRuntime = {
         runtimeContexts: pluginRuntime.runtimeContexts,
@@ -299,7 +295,6 @@ describe("iMessage plugin payload attachments", () => {
         return;
       }
       expect(dispatch).toHaveBeenCalledOnce();
-      // Destination-history routing resolves chat_id selectors after the confirmed send.
       expect(nativeClient.request.mock.calls).toEqual([
         ["send", expect.objectContaining({ chat_id: 123, text }), expect.any(Object)],
         ["chats.list", { limit: 1000 }, expect.any(Object)],

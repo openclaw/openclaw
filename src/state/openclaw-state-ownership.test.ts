@@ -74,7 +74,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
       for (const directory of tempDirs.dirs) {
         retireFixtureAdmissions(directory);
       }
-      // Synchronous lease release unlinks locks before its heartbeat worker finishes closing them.
       await Promise.all(heartbeatExits);
       const openFiles = findOpenFixtureFiles(tempDirs.dirs);
       assert.deepEqual(openFiles, [], "Fixture files remain open after database cleanup");
@@ -118,7 +117,6 @@ function claimFixture(managerId = "gateway-supervisor") {
   return { databasePath, externalEnv, ownership, unmarkedEnv: withoutExternalMarker(externalEnv) };
 }
 
-// Compare snapshots with Node: Vitest expands every Buffer byte into a JavaScript entry.
 function snapshotSqliteFamily(databasePath: string) {
   const directory = path.dirname(databasePath);
   const entries = fs.readdirSync(directory).toSorted();
@@ -555,8 +553,6 @@ describe("external shared-state ownership", () => {
           JSON.stringify(transientOwnership),
           transientOwnership.claimedAt,
         );
-        // Fresh pages force cache misses even when SQLite's global cache retains existing rows.
-        // Use another B-tree after releasing the ownership cursor; rollback discards these pages.
         for (let index = 0; index < 256; index += 1) {
           insertPressure.run(payload);
         }
@@ -854,7 +850,6 @@ describe("external shared-state ownership", () => {
     closeOpenClawStateDatabaseForTest();
     retireSqliteDatabaseAdmissionForPath(database.path);
     assert.throws(() => fs.fstatSync(owner.descriptor), { code: "EBADF" });
-    // Persisted startup damage gets a new physical admission, not a live foreign edit.
     fs.copyFileSync(database.path, `${database.path}.startup`);
     fs.renameSync(`${database.path}.startup`, database.path);
 
@@ -902,7 +897,6 @@ describe("external shared-state ownership", () => {
 
   it("fences state repair and config health writes while allowing health reads", async () => {
     const fixture = claimFixture();
-    // Maintenance can discard derived seal proof before refusing a database write.
     invalidateSqliteDatabaseCleanClose(fixture.databasePath);
     if (process.platform !== "win32") {
       fs.chmodSync(fixture.databasePath, 0o666);

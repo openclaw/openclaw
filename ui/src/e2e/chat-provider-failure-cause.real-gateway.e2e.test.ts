@@ -104,7 +104,6 @@ const suite = createControlUiE2eSuite({
       config: {
         update: { checkOnStart: false },
         browser: { enabled: false },
-        // Without a name a provider shows its id; with one, the name the user gave it.
         models: {
           catalogRefresh: { enabled: false },
           providers: {
@@ -247,7 +246,6 @@ suite.define(() => {
         );
         expect(await page.locator("[data-run-failure]").count()).toBe(1);
         expect(await page.locator(".chat-error--reply").count()).toBe(0);
-        // Reloading reads the same cause back from the stored transcript.
         await openPrivateChatDocument(page, entryUrl);
         const stored = page.locator("[data-run-failure] .chat-run-failure").first();
         await stored.waitFor({ timeout: 30_000 });

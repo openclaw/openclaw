@@ -46,8 +46,6 @@ async function observeSendMotion(page: Page, prompt: string) {
     window.openclawSendMotion = probe;
     let firstBubble: HTMLElement | undefined;
     let frame = 0;
-    // Native smooth scrolling moves asynchronously. An immediate offset change
-    // exposes a competing instant command even if it happens between paints.
     thread.scrollTo = function (options?: ScrollToOptions | number, y?: number) {
       const before = this.scrollTop;
       const remaining = this.scrollHeight - before - this.clientHeight;
@@ -118,7 +116,6 @@ async function finishSendMotion(page: Page, reducedMotion: string) {
             !previous || (frame.y !== null && previous.y !== null && frame.y <= previous.y + 1)
           );
         }),
-        // Check commands rather than frame counts: a loaded browser may skip intermediate frames.
         smoothFromDistance: scrolls.some(
           (scroll) => scroll.behavior === "smooth" && scroll.remaining > 8,
         ),
@@ -243,7 +240,6 @@ suite.define(() => {
     const observed = await page.evaluate(() => window.openclawFirstWheel!);
     const before = observed.frames[0]!;
     expect(observed.trusted).toBe(true);
-    // A frame can compensate after a painted shift; include recent-input entries too.
     expect(observed.shifts).toEqual([]);
     expect(
       observed.frames.every(

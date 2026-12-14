@@ -621,7 +621,6 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
     Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent === "Start a new session",
     );
-  // Matching prose alone must not offer an update.
   drawNotice(item, recovery);
   expect(start()).toBeUndefined();
   const updateItem = {
@@ -669,8 +668,6 @@ it("keeps an update session incognito when the failed conversation was incognito
     },
     "gpt-6.2-sol needs a newer Codex.",
   );
-  // An ordinary session would persist the private conversation's error and follow-up; without
-  // the model and OpenClaw runtime it could rerun on the outdated Codex harness.
   expect(create.mock.calls[0]?.[0]).toMatchObject({
     agentId: "cx",
     incognito: true,

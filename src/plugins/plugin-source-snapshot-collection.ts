@@ -12,7 +12,6 @@ import {
   type PluginSourceSnapshotDescriptor,
 } from "./plugin-source-snapshot.types.js";
 
-/** Current reachability and pending rollback belong to the lifecycle owner; readers hold tokens. */
 export async function collectInstalledPluginSourceSnapshots(
   stateDir: string,
   unpublished: readonly Omit<PluginSourceSnapshotDescriptor, "installedRevision">[] = [],
@@ -107,7 +106,6 @@ export async function collectInstalledPluginSourceSnapshots(
       }
     });
   } catch (error) {
-    // Failed collection retains bytes; it must not hide an install or runtime result.
     process.emitWarning(`Plugin source snapshot collection deferred: ${String(error)}`);
   }
 }

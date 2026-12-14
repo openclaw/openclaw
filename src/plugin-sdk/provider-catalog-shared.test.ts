@@ -63,7 +63,6 @@ it("reports only cache sizes across pending, shared-value, and cleared states", 
   expect(await joined).toBe(payload);
   expect(load).toHaveBeenCalledOnce();
   await cache(["ANOTHER_PRIVATE_KEY"], async () => payload);
-  // Both entries retain one array: array + slot + UTF-16 string.
   expectRetained(2, 0, true);
   clearLiveCatalogCacheForTests();
   expectRetained(0, 0);
