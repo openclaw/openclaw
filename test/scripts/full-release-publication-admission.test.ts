@@ -90,7 +90,6 @@ type Workflow = {
 };
 const workflowSource = readFileSync(workflowPath, "utf8");
 const workflow = parse(workflowSource) as Workflow;
-// Retained pre-admission fixtures are explicit historical workflow sources.
 const historicalWorkflow = parse(
   workflowSource.replace(/^ {2}FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT:.*\n/mu, ""),
 ) as Workflow;
@@ -545,7 +544,6 @@ async function fixture(
   };
   writePlugins(target);
   if (options.nearLimitPack) {
-    // Binary README data stays inert; reserve raw space for trees and other metadata.
     for (let index = 0; index < 4; index += 1) {
       write(
         target,
@@ -587,15 +585,12 @@ async function fixture(
     git(target, "commit", "-qm", "non-utf8 fixture");
     targetSha = git(target, "rev-parse", "HEAD");
   }
-  // These faults delete individual loose blobs; other cases copy compact packed history.
   const template = ["tooling-object", "platform-helper-object", "worker-object"].includes(
     options.fault ?? "",
   )
     ? toolingTemplate.loose
     : toolingTemplate.packed;
   cpSync(template, tooling, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
-  // Retained main/cross-revision cases explicitly model a pre-admission workflow.
-  // The candidate case below keeps the current marker and full P proof.
   if (!options.qualification) {
     const path = join(tooling, workflowPath);
     writeFileSync(
@@ -636,8 +631,6 @@ async function fixture(
     },
   }));
   {
-    // This is committed trusted fixture code, not a candidate preload or a
-    // production injection flag. Every attempted public read stays in memory.
     write(
       tooling,
       "scripts/tsx.mjs",
@@ -996,8 +989,6 @@ process.stdout.write(${JSON.stringify(
       options.qualification,
     );
   }
-  // These commands start after the existing target-identity owner; retain its
-  // real version/context contract without claiming to exercise remote ancestry.
   check(resolveReleaseContextIdentity(inputs.target_context_ref, version)).not.toBeNull();
   const steps: Record<string, { outputs: Record<string, string>; outcome: string }> = {
     resolve: successfulStep({ sha: targetSha }),
@@ -1056,8 +1047,6 @@ process.stdout.write(${JSON.stringify(
     ),
     ...resolveTarget.steps.slice(start, end),
   ]) {
-    // These controls exercise publication after accepted C/D prerequisites.
-    // C/D's complete selected-contract fixture is maintained separately.
     if (
       (options.sameSha || options.registry) &&
       [
@@ -1112,8 +1101,6 @@ process.stdout.write(${JSON.stringify(
       continue;
     }
     if (step.name === "Provision trusted admission parser") {
-      // Installation is a separate prerequisite proof; this fixture exercises its
-      // actual selection predicate and the producer's verified runtime consumer.
       check(step["working-directory"]).toBe("workflow");
       check(step.run.trim()).toBe(
         "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
@@ -1268,8 +1255,6 @@ globalThis.Date = class extends OriginalDate {
   const workerBoundary = registryTrace.find((entry) => entry.kind === "worker-boundary");
   let scratchCleanedByOwner = true;
   if (options.registry === "parent-interrupt" && workerBoundary) {
-    // The admission parent settles only after its worker's close event; that joins
-    // the worker's synchronous exit record and exact process before the shell returns.
     check(registryTrace).toContainEqual(settledWorker);
     const proc = `/proc/${workerBoundary.pid}/stat`;
     const live = () => {
@@ -1441,7 +1426,6 @@ describe("FRV publication source metadata acquisition", () => {
         ),
         "publication metadata step",
       );
-      // Lazy fetches stay disabled, so success proves the batched prefetch supplied every blob.
       const result = await processFixture.run(
         workflowBash,
         ["-c", expectDefined(step.run, "publication metadata command")],
@@ -2415,7 +2399,6 @@ describe("publication source intent and durable binding", () => {
         { packages: [], platforms: [] },
         { version: stable, packages: [], platforms: [] },
       );
-      // beta.3 Q records this key even when no historical artifact source is selected.
       source.coverage.publication_artifact_source_json = "";
       refreshDigest(source);
       const bytes = publicationSourceJson(source);
