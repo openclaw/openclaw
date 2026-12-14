@@ -155,12 +155,12 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     render: typeof props.children;
   }) => {
     const slot = replyRun && "reply:" + replyRun;
-    const only = parts[0];
+    const first = parts[0];
     const reply =
-      slot && (only?.kind === "stream" || (only?.kind === "group" && ranges.has(slot)))
-        ? only
+      slot && (first?.kind === "stream" || (first?.kind === "group" && ranges.has(slot)))
+        ? first
         : undefined;
-    const keyFor = (part: BodyPart) => (slot && reply ? slot : part.kind + ":" + part.key);
+    const keyFor = (part: BodyPart) => (slot && part === reply ? slot : part.kind + ":" + part.key);
     const keys = new Set(parts.map(keyFor));
     for (const [key, range] of ranges) {
       if (!keys.has(key)) {
@@ -177,7 +177,7 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
         resume?.elapsed,
         resume?.receipt?.key,
       ];
-      const input = { part: value, options, resume, reply };
+      const input = { part: value, options, resume, reply: value === reply ? reply : undefined };
       const existing = ranges.get(key);
       if (existing) {
         if (!transcriptArraysEqual(existing.dependencies, dependencies)) {
@@ -337,23 +337,22 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     }
     stopped = partGroups.at(-1)?.messages.at(-1)?.message ?? stopped;
   }
+  const part = bodyParts[0];
   return {
     replyRun:
       !fragment &&
-      bodyParts.length === 1 &&
-      bodyParts.some(
-        (part) =>
-          (part.kind === "stream" && part.isStreaming && frame.outcome.kind === "active") ||
-          (part.kind === "group" &&
-            part.role === "assistant" &&
-            part.visibleContent === "text" &&
-            !part.isStreaming &&
-            part.messages.length === 1 &&
-            (part.messages[0] === actionOwner ||
-              (frame.outcome.kind === "active" &&
-                part.runId === frame.runId &&
-                persistedMessageEntryId(part.messages[0]?.message)))),
-      )
+      (bodyParts.length === 1 ||
+        (bodyParts.length === 2 && bodyParts[1]?.kind === "reading-indicator")) &&
+      ((part?.kind === "stream" && part.isStreaming && frame.outcome.kind === "active") ||
+        (part?.kind === "group" &&
+          part.role === "assistant" &&
+          part.visibleContent === "text" &&
+          !part.isStreaming &&
+          part.messages.length === 1 &&
+          (part.messages[0] === actionOwner ||
+            (frame.outcome.kind === "active" &&
+              part.runId === frame.runId &&
+              persistedMessageEntryId(part.messages[0]?.message)))))
         ? frame.key
         : undefined,
     shell,

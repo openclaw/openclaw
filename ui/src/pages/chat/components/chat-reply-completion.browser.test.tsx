@@ -72,6 +72,30 @@ it.each([
     const selection = window.getSelection()!;
     selection.setBaseAndExtent(text, 0, text, "Apples".length);
     expect(selection.toString()).toBe("Apples");
+    const stream = initial.parts[0];
+    if (stream?.kind !== "stream-run") {
+      throw new Error("Expected a live reply");
+    }
+    const working = {
+      ...initial,
+      parts: [
+        {
+          ...stream,
+          parts: [
+            ...stream.parts,
+            { kind: "reading-indicator" as const, key: "live", startedAt: 1, runId: "run" },
+          ],
+        },
+      ],
+    };
+    view.update({ frame: working });
+    expect(view.container.querySelectorAll(".chat-bubble")).toHaveLength(2);
+    expect(view.container.querySelectorAll(selector)).toHaveLength(1);
+    expect(selection.toString()).toBe("Apples");
+    view.update({ frame: initial });
+    expect(view.container.querySelector(".chat-bubble.streaming")).toBe(bubble);
+    expect(selection.toString()).toBe("Apples");
+    view.update({ frame: working });
     const item = {
       key: "final",
       hasVisibleContent: true,
