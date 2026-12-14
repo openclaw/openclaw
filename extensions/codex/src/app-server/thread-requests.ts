@@ -622,7 +622,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
     privateManagedHooksPresent?: boolean;
   },
   signal?: AbortSignal,
-): Promise<{ enableManagedHooks: boolean; fastModeDisabled?: true }> {
+): Promise<{ enableManagedHooks: boolean; requiredFastMode?: boolean }> {
   const requirements = await readCodexManagedRequirements(client, signal);
   const managedRequirementsFingerprint = buildCodexManagedRequirementsFingerprint(requirements);
   const managedRequirementsMatch =
@@ -642,7 +642,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
   }
   let hasManagedHooks = false;
   let requiredHooksEnabled: boolean | undefined;
-  let fastModeDisabled = false;
+  let requiredFastMode: boolean | undefined;
   if (options.restrictedToolSurface) {
     for (const key of ["hooks", "managedHooks", "managed_hooks"] as const) {
       const hooks = requirements[key];
@@ -695,7 +695,9 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         throw new Error("Codex configRequirements/read returned invalid feature requirements");
       }
       const canonicalFeature = CODEX_RING_ZERO_RESTRICTED_FEATURE_ALIASES.get(feature) ?? feature;
-      fastModeDisabled ||= canonicalFeature === "fast_mode" && !enabled;
+      if (canonicalFeature === "fast_mode" && requiredFastMode !== false) {
+        requiredFastMode = enabled;
+      }
       if (options.requiredNativeShell && canonicalFeature === "shell_tool" && !enabled) {
         throw new Error(
           "Codex native code mode requires shell_tool, but managed requirements disable it. Ask your administrator to allow the shell, or select a tool policy that disables native code mode; no automation authority was captured.",
@@ -721,7 +723,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
     }
   }
   return {
-    ...(fastModeDisabled && { fastModeDisabled }),
+    ...(requiredFastMode !== undefined && { requiredFastMode }),
     enableManagedHooks:
       managedHooksAllowed &&
       requiredHooksEnabled !== false &&

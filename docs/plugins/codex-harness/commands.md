@@ -70,7 +70,7 @@ If an OpenClaw-managed thread was deleted, the next turn starts a new one with t
 | `/fast default`                                      | Clears the session setting; lower defaults still apply  |
 | `/codex fast off`                                    | `flex` on later turns; doesn't change the shared policy |
 
-When Codex disables `fast_mode`, OpenClaw sends Standard instead of `priority` for new and resumed chats, including when Ultrafast falls back to Fast. Your saved speed applies again when Fast becomes available.
+When Codex disables `fast_mode`, OpenClaw sends Standard instead of `priority` for new and resumed chats, including when Ultrafast falls back to Fast. Your saved speed applies again when Fast becomes available. A managed `fast_mode` requirement overrides the local setting. Allowing Fast does not turn it on.
 
 Ultrafast needs an explicit shared selection, a model whose authenticated catalog lists the tier, and `appServer.enableUltrafast` not set to `false`. Fast, Auto, and a native `serviceTier: "ultrafast"` never upgrade to it. `/codex fast status` and `/codex binding` show the preference, not the tier OpenAI used for a finished request.
 

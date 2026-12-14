@@ -39,7 +39,9 @@ type ModeCase = {
   name: string;
   options: {
     supported?: boolean;
-    disableFast?: "config" | "managed";
+    localFast?: boolean;
+    managedFast?: boolean;
+    disableTools?: boolean;
     fastMode?: true | "ultrafast";
     enableUltrafast?: boolean;
     nativeLimit?: number;
@@ -81,19 +83,31 @@ export function registerCodexFastModeTests({
   it.each<ModeCase>([
     {
       name: "new thread with native Fast disabled",
-      options: { fresh: true, fastMode: true, disableFast: "config" },
+      options: { fresh: true, fastMode: true, localFast: false },
       tier: null,
       limit: undefined,
     },
     {
       name: "resumed thread with managed Fast disabled",
-      options: { fastMode: true, disableFast: "managed" },
+      options: { fastMode: true, managedFast: false },
       tier: null,
       limit: undefined,
     },
     {
+      name: "managed Fast disabled without native tools",
+      options: { fresh: true, fastMode: true, managedFast: false, disableTools: true },
+      tier: null,
+      limit: undefined,
+    },
+    {
+      name: "managed Fast enabled over a local opt-out",
+      options: { fastMode: true, localFast: false, managedFast: true },
+      tier: "priority",
+      limit: undefined,
+    },
+    {
       name: "unavailable Ultrafast with native Fast disabled",
-      options: { supported: false, disableFast: "config" },
+      options: { supported: false, localFast: false },
       tier: null,
       limit: undefined,
     },
@@ -163,13 +177,15 @@ export function registerCodexFastModeTests({
             model: nativeOwned === "metadata" ? "gpt-5.4-codex" : "previous-native-model",
           };
         }
-        if (method === "configRequirements/read" && options.disableFast === "managed") {
-          return { requirements: { featureRequirements: { fast_mode: false } } };
+        if (method === "configRequirements/read" && options.managedFast !== undefined) {
+          return { requirements: { featureRequirements: { fast_mode: options.managedFast } } };
         }
         if (method === "config/read") {
           return {
             config: {
-              ...(options.disableFast === "config" && { features: { fast_mode: false } }),
+              ...(options.localFast !== undefined && {
+                features: { fast_mode: options.localFast },
+              }),
               model_auto_compact_token_limit: nativeLimit,
               model_auto_compact_token_limit_scope: "body_after_prefix",
             },
@@ -200,6 +216,9 @@ export function registerCodexFastModeTests({
           );
       const params = createParams(sessionFile, workspaceDir);
       params.fastMode = fastMode;
+      if (options.disableTools) {
+        params.disableTools = true;
+      }
       const onAgentEvent = vi.fn();
       params.onAgentEvent = onAgentEvent;
       const run = runCodexAppServerAttempt(params, {
