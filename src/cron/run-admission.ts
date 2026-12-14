@@ -114,6 +114,7 @@ export function prepareCronRunAdmission(params: {
   const assertRunCurrent = composeSessionSourceAssertion([
     assertAdmittedRun,
     deliveryAttemptFence?.standingGrantAuthority?.assertCurrent ??
+      deliveryAttemptFence?.assertScheduledToolsCurrent ??
       deliveryAttemptFence?.assertCurrent,
   ]);
   const messageActionTurnCapability = deliveryAttemptFence
