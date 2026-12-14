@@ -47,40 +47,9 @@ and live-authority gates.
   Shared publication verifies signatures before checkout/evidence download,
   including recovery/republishing; lightweight, unsigned, and unverified tags
   are ineligible. Recover historical unsigned releases with a new signed version.
-- Never replace published npm versions or tags; fixes get new versions.
+- Never replace published versions or their tags; fixes get new versions.
+  Before publication, a release owner may authorize moving a tag or recreating one a human deleted.
   Retired alpha-only versions do not advance regular numbering.
-
-## Unpublished beta tags
-
-With scoped release-owner authorization, a release agent can move an
-unpublished `vYYYY.M.PATCH-beta.N` tag to a replacement candidate. The agent can
-also recreate that tag if a human deleted it. The authorization must name the
-exact tag and replacement source. Routine release authority is not enough.
-
-1. Confirm the exact version has not been published on npm, in GitHub
-   Releases, or on any selected publication surface. Check exact package
-   versions, not just npm dist-tags. Confirm no queued or in-flight writer
-   can still publish the old candidate or write to a selected surface.
-2. Retain the old signed tag object, its source commit SHA, and its receipts.
-   Before moving or recreating the remote tag, obtain fresh validation for
-   the exact replacement candidate or fresh build evidence for that candidate
-   under the fast-track policy. Do not replay an old candidate receipt.
-3. Recheck publication and writer status. Immediately before the update,
-   verify the exact remote tag ref, its tag object ID, and the commit it peels
-   to. For recreation after human deletion, confirm the exact remote ref is
-   absent instead.
-4. Use a newly signed annotated tag for the replacement candidate. Agents must
-   not delete a tag or bypass normal GitHub ref protections. After the update,
-   verify the exact remote ref, its new tag object ID, and the commit it peels
-   to.
-
-Stop if any required check is uncertain, the remote state differs from what
-you expect, or GitHub or the release tooling refuses the update. All normal
-signing, qualification, and publication approvals still apply.
-
-This exception does not apply to published releases or their tags, or to any
-final tag. Those are immutable. This is policy permission, not a guarantee
-that the current release tooling supports the update.
 
 ## Release cadence
 

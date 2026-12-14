@@ -84,9 +84,7 @@ runs still need full immutable evidence even with core npm disabled.
 Classify a failure before changing Git state:
 
 - Product defect: repair the release branch, freeze a new Code SHA, replace
-  downstream evidence, and follow the
-  [unpublished beta tag policy](../../../../docs/reference/RELEASING.md#unpublished-beta-tags)
-  if you already tagged the beta. A published release needs a new version.
+  downstream evidence; after publication use a new version.
 - Changelog-only defect: replace Release SHA and reuse Code SHA evidence only
   after proving the exact changelog delta.
 - Qualification harness/contract defect: a tooling-only repair can preserve C
@@ -172,10 +170,12 @@ deadline, the parent reports its URL and stops before verification judges the
 beta floor. Inspect that existing run before resuming; do not dispatch another
 sync merely because the parent's wait expired.
 
-Publication recovery keeps the original candidate and tag. Candidate replacement
-is a separate operation under the
-[unpublished beta tag policy](../../../../docs/reference/RELEASING.md#unpublished-beta-tags).
-For Mac-only packaging recovery, follow [platform publication](platform-publication.md).
+Publication recovery keeps the original candidate and tag. For pre-publication
+tag changes, follow the [release policy](../../../../docs/reference/RELEASING.md#version-naming).
+Routine release authority does not authorize destructive tag rewrites; an
+exceptional operator request must name its exact scope. Mac-only packaging
+recovery keeps the original tag and follows
+[platform publication](platform-publication.md).
 
 ## Interrupted preparation and publication
 

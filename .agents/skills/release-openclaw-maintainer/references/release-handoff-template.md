@@ -39,7 +39,6 @@ operator steering. Do not preserve superseded scope.
 - Retained request: `<private request path; original semantics preserved>`
 - Release SHA: `<same as Code SHA | notes-only descendant | exact extended-stable branch tip>`
 - tag: `v<version>`
-- unpublished beta tag replacement: `<none | authorization reference, old signed tag object and source SHA, new signed tag object and source SHA, pre/post remote ref readbacks, publication and writer checks, retained old receipts, and fresh validation or fast-track build receipts>`
 - main closeout SHA: `<exact merged closeout commit | pending>`
 - main closeout version: `<package.json version at that exact commit | pending>`
 - validation workflow ref: `<release-ci ref | canonical branch>`
@@ -137,9 +136,9 @@ reference for commands rather than redispatching the release parent.
 - regular changelog-only failure before tagging: change the selected release entry and only
   its permitted record/index paths, freeze a new Release SHA, and reuse green
   Code SHA evidence after `split-changelog-release-v1` delta proof
-- source fix after a pushed beta tag: follow the
-  [unpublished beta tag policy](../../../../docs/reference/RELEASING.md#unpublished-beta-tags)
-  and record both candidate identities and their receipts above
+- source fix after tagging: use a new version unless the release owner authorizes
+  a tag change under the [release policy](../../../../docs/reference/RELEASING.md#version-naming);
+  never rerun fresh candidate acceptance against the superseded tag target
 - extended-stable branch change: apply approved backports and release metadata
   directly to the canonical branch, not through a release-branch PR. New fixes
   follow [backports and new fixes](../SKILL.md#backports-and-new-fixes), with
