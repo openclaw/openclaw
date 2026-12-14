@@ -233,11 +233,13 @@ export async function findPinnedGatewayReleaseEntry(
   if (!program || !releases) {
     return undefined;
   }
-  const [id, name, ...parts] = path.relative(releases, program).split(path.sep);
+  const [id, ...parts] = path.relative(releases, program).split(path.sep);
+  const nested = parts[0] === "lib" && parts[1] === "node_modules";
+  const [name, ...entryParts] = nested ? parts.slice(2) : parts;
   if (!id || id === ".." || name !== "openclaw") {
     return undefined;
   }
-  const file = parts.join("/");
+  const file = entryParts.join("/");
   return file === runtimeProcessExternalPackageEntrypoints.cliLauncher ||
     runtimeProcessGatewayEntrypointNames.some(
       (key) => runtimeProcessExternalPackageEntrypoints[key] === file,

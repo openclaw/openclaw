@@ -13,6 +13,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as gatewayCall from "../gateway/call.js";
 import * as durability from "../infra/directory-durability.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -413,6 +414,55 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
 });
 
 describe("preparing the selected Git release", () => {
+  it("settles a retained receipt after both directory syncs fail", async () => {
+    const fixture = await selectedRelease(true);
+    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
+    const sync = durability.syncDirectoryIfSupported;
+    let failures = 0;
+    vi.spyOn(durability, "syncDirectoryIfSupported").mockImplementation(async (directory) => {
+      if (
+        directory === path.join(fixture.prefix, "releases") &&
+        (await readTrial())?.phase === "pending"
+      ) {
+        failures++;
+        throw Object.assign(new Error("Receipt directory sync failed"), { code: "EIO" });
+      }
+      return sync(directory);
+    });
+    const restart = vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection");
+    const report = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const { exitCode, execPath } = process;
+    try {
+      process.execPath = node;
+      await runReleaseUpdateCli({
+        runningRoot: fixture.checkout,
+        sha: fixture.targetSha,
+        restart: true,
+        json: true,
+        storedChannel: "dev",
+      });
+    } finally {
+      process.execPath = execPath;
+      process.exitCode = exitCode;
+    }
+    expect(failures).toBe(2);
+    expect(restart).not.toHaveBeenCalled();
+    const trial = await readTrial();
+    assert(trial);
+    expect(trial).toMatchObject({ phase: "pending", attempts: 0, buildId: fixture.targetSha });
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ runId: trial.runId }));
+    const entry = path.resolve(fixture.prefix, trial.target, "dist", "index.js");
+    expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(fixture.targetSha);
+    await settleTrialHistory(
+      { ...trial, phase: "committed", outcome: { status: "succeeded", at: Date.now() } },
+      { runningVersion: targetVersion, runningBuildId: fixture.targetSha, coreReady: true },
+    );
+    expect(await getUpdateRunAsync(trial.runId)).toMatchObject({
+      status: "succeeded",
+      after: { version: targetVersion, buildId: fixture.targetSha },
+    });
+  });
+
   it("records the checkout version after resolving a first local pin", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("GIT_COMMIT", "a".repeat(40));
@@ -455,7 +505,7 @@ describe("preparing the selected Git release", () => {
         const options = {
           runningRoot: fixture.updater,
           restart: mode === "nested restart",
-          ...(nested ? { channel: "dev" } : {}),
+          ...(nested ? { channel: "dev" as const } : {}),
           json: true,
           storedChannel: "dev",
         } as const;
@@ -896,7 +946,9 @@ describe("preparing the selected Git release", () => {
           const failure = vi
             .spyOn(fs, "rename")
             .mockImplementation((source, destination) =>
-              destination === slot && path.basename(source).startsWith(".openclaw.release-link-")
+              destination === slot &&
+              typeof source === "string" &&
+              path.basename(source).startsWith(".openclaw.release-link-")
                 ? Promise.reject(new Error("The release link could not be replaced"))
                 : rename(source, destination),
             );
@@ -1044,33 +1096,41 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "refuses a release-pinned systemd ExecStart before preparing until the launcher is restored",
-    async () => {
-      const { prefix, serving, updater, targetSha } = await selectedRelease();
+  it.runIf(process.platform === "linux").each(["canonical", "nested"])(
+    "refuses a %s release-pinned systemd ExecStart before preparing until the launcher is restored",
+    async (layout) => {
+      const nested = layout === "nested";
+      const { prefix, serving, updater, targetSha } = await selectedRelease(nested);
       const stateAlias = path.join(root, "state-alias");
       await fs.symlink(path.dirname(prefix), stateAlias);
       vi.stubEnv("OPENCLAW_STATE_DIR", stateAlias);
       const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
       await fs.writeFile(launcher, "// resident launcher fixture\n");
-      const current = path.relative(prefix, serving);
-      await writeTrial({
-        v: 2,
-        runId: "prior",
-        phase: "committed",
-        target: current,
-        previous: current,
-        version: servingVersion,
-        createdAt: 1,
-        attempts: 1,
-      });
+      const slot = nested
+        ? path.join(prefix, "lib/node_modules/openclaw")
+        : path.join(prefix, "openclaw");
+      if (!nested) {
+        const current = path.relative(prefix, serving);
+        await writeTrial({
+          v: 2,
+          runId: "prior",
+          phase: "committed",
+          target: current,
+          previous: current,
+          version: servingVersion,
+          createdAt: 1,
+          attempts: 1,
+        });
+      }
       const previousTrial = await readTrial();
       const releases = path.join(prefix, "releases");
       const previousReleases = await fs.readdir(releases);
       const pinned = path.join(serving, "dist", "index.js");
       await fs.writeFile(pinned, "");
-      const alias = path.join(root, "gateway-entry");
-      await fs.symlink(pinned, alias);
+      const alias = nested ? path.join(slot, "dist", "index.js") : path.join(root, "gateway-entry");
+      if (!nested) {
+        await fs.symlink(pinned, alias);
+      }
       const sourcePath = path.join(root, ".config/systemd/user/openclaw-gateway.service");
       const dropIn = sourcePath + ".d/operator.conf";
       const override = `[Service]\nExecStart=\nExecStart=${node} ${alias} gateway\n`;
@@ -1111,7 +1171,7 @@ describe("preparing the selected Git release", () => {
       expect(await fs.readdir(releases)).toEqual(previousReleases);
       expect(await readTrial()).toEqual(previousTrial);
       expect(await fs.readFile(sourcePath, "utf8")).toBe(baseUnit);
-      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(serving);
+      expect(await fs.realpath(slot)).toBe(serving);
       expect(await fs.readFile(dropIn, "utf8")).toBe(override);
       expect((await update(launcher)).result.status).toBe("pending");
       expect(await readTrial()).toMatchObject({

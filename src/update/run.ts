@@ -255,13 +255,10 @@ export async function prepareUpdate(params: {
           }
         }
       }
-      const gitTarget = resolveTargetKind("git", params.requestedChannel) === "git";
-      const legacyPin =
-        !trial &&
-        params.sha &&
-        !params.firstDevSwitch &&
-        gitTarget &&
-        (await readNestedGitSlot(prefix));
+      const firstSwitch = params.firstDevSwitch;
+      const gitPin =
+        params.sha && !firstSwitch && resolveTargetKind("git", params.requestedChannel) === "git";
+      const legacyPin = !trial && gitPin && (await readNestedGitSlot(prefix));
       serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
@@ -325,11 +322,7 @@ export async function prepareUpdate(params: {
           "No local Gateway can activate a release trial on this node-only installation. Nothing was staged. Rerun openclaw update to use its package installer.",
         );
       }
-      const ownership = {
-        root: runningRoot,
-        installKind: install.kind,
-        timeoutMs: remainingMs(),
-      };
+      const ownership = { root: runningRoot, installKind: install.kind, timeoutMs: remainingMs() };
       await assertGlobalUpdateOwner(ownership);
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
@@ -349,7 +342,6 @@ export async function prepareUpdate(params: {
       const releases = path.join(prefix, "releases");
       const globalPackage =
         targetKind === "package" && !runningRoot.startsWith(releases + path.sep);
-      const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
         const servingPackage =
           residentPackage && serving.selection
@@ -625,24 +617,14 @@ export async function prepareUpdate(params: {
               rebuilt.stderrTail,
             );
           }
-          const probe = await runCommandWithTimeout(
-            [node, path.join(rollbackRoot, "dist", "index.js"), "--version"],
-            {
-              cwd: rollbackRoot,
-              baseEnv: {
-                ...env,
-                OPENCLAW_LAUNCHER_IPC: undefined,
-                OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1",
-              },
-              timeoutMs: Math.min(30_000, remainingMs()),
-              killProcessTree: true,
-            },
+          const probe = await runReleaseCommand(
+            rollbackRoot,
+            node,
+            env,
+            ["--version"],
+            Math.min(30_000, remainingMs()),
           );
-          if (
-            probe.code !== 0 ||
-            probe.termination !== "exit" ||
-            (await readBuiltRuntimeCommit(rollbackRoot)) !== servingSha
-          ) {
+          if (probe.code !== 0 || (await readBuiltRuntimeCommit(rollbackRoot)) !== servingSha) {
             return await fail(
               "release-check-failed",
               "The rebuilt rollback version could not start as the running build.",
@@ -699,12 +681,10 @@ export async function prepareUpdate(params: {
           return recordStep({ step: "forwarding", status: "failed", detail });
         });
       }
-      const recordSha =
-        target.kind === "git" && (firstSwitch || (legacyPin && legacyPin.nested)) && target.sha;
       const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
-          ...(recordSha ? { sha: recordSha } : {}),
+          ...(target.kind === "git" && (firstSwitch || fallback) ? { sha: target.sha } : {}),
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
@@ -717,26 +697,34 @@ export async function prepareUpdate(params: {
             previous,
             version: prepared.version,
             buildId: prepared.buildId,
-            ...(params.acceptCapabilities !== undefined
-              ? { acceptCapabilities: params.acceptCapabilities }
-              : {}),
+            acceptCapabilities: params.acceptCapabilities,
           },
           prefix,
         );
       } catch (error) {
-        const receipt = firstSwitch || legacyPin ? await readTrial(prefix) : null;
-        if (receipt?.runId === params.runId && receipt.target === publishedTarget) {
-          if (legacyPin && (await syncTrial(prefix).catch(() => null))?.status !== "synced") {
-            const message =
-              "The receipt remains present but its durability could not be confirmed. No restart was requested. Check update status.";
-            return await fail("update-failed", message);
+        if ((await readTrial(prefix))?.target !== publishedTarget) {
+          if (!fallback) {
+            throw error;
           }
-        } else if (fallback) {
           const message =
             "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.";
           return await fail("update-failed", message, formatUncaughtError(error));
-        } else {
-          throw error;
+        }
+        undoPinChannel = undefined;
+        if (
+          !firstSwitch &&
+          (!legacyPin || (await syncTrial(prefix).catch(() => null))?.status !== "synced")
+        ) {
+          const message =
+            "The update is queued but saving it could not be confirmed. No restart was requested. Run `openclaw update status` before restarting.";
+          const step = { step: "trial-sync", status: "failed", detail: message } as const;
+          const saved = await recordStep(step).catch(() => undefined);
+          return {
+            status: "failed",
+            reason: "update-failed",
+            message,
+            record: saved ?? { ...record, steps: [...record.steps, step] },
+          };
         }
       }
       undoPinChannel = undefined;
@@ -778,9 +766,11 @@ export async function prepareUpdate(params: {
           await discardBuild(rollbackRoot);
         }
       }
-      await (undoPinChannel?.() ?? Promise.resolve()).finally(() =>
-        lock.release().catch(() => undefined),
-      );
+      try {
+        await undoPinChannel?.();
+      } finally {
+        await lock.release().catch(() => undefined);
+      }
     }
   } catch (error) {
     if (error instanceof ServingReleaseError) {
@@ -803,13 +793,8 @@ export async function runCheckRelease(
   if (leftMs <= 0) {
     return { ok: false, reason: "timed out", detail: "" };
   }
-  const result = await runReleaseCommand(
-    root,
-    node,
-    env,
-    ["--timeout", String(Math.ceil(leftMs / 1000)), "check-release", "--json"],
-    leftMs,
-  );
+  const args = ["--timeout", String(Math.ceil(leftMs / 1000)), "check-release", "--json"];
+  const result = await runReleaseCommand(root, node, env, args, leftMs);
   // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
   const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
   if (!parsed) {
@@ -914,12 +899,18 @@ async function runReleaseCommand(
 ) {
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
+  const probe = args[0] === "--version";
+  if (probe) {
+    childEnv.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
+  }
   const runReleaseChildCommand =
     args[0] === "plugins-on-boot"
       ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
       : runCommandWithTimeout;
   const result = await runReleaseChildCommand(
-    [node, path.join(root, "openclaw.mjs"), "update", ...args],
+    probe
+      ? [node, path.join(root, "dist", "index.js"), ...args]
+      : [node, path.join(root, "openclaw.mjs"), "update", ...args],
     { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
   let parsed: unknown;

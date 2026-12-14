@@ -419,6 +419,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           await saveChannel();
         });
     record = result;
+    const syncFailure = pendingSyncFailure(record);
+    if (syncFailure) {
+      process.exitCode = 1;
+      return opts.json ? defaultRuntime.writeJson(record) : defaultRuntime.error(syncFailure);
+    }
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channel);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
@@ -702,7 +707,7 @@ async function followRun(
         defaultRuntime.log(line);
         lastLine = line;
       }
-      if (record.status !== "running") {
+      if (record.status !== "running" || pendingSyncFailure(record)) {
         return record;
       }
     }
@@ -773,4 +778,10 @@ async function updateWithoutGateway(
 
 function isPendingActivation(record: UpdateRunRecord | undefined) {
   return record?.status === "running" && record.phase === "activating";
+}
+
+function pendingSyncFailure(record: UpdateRunRecord | undefined) {
+  return (
+    isPendingActivation(record) && record?.steps.find((step) => step.step === "trial-sync")?.detail
+  );
 }
