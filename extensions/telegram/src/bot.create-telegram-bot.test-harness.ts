@@ -18,8 +18,12 @@ import {
   resolveAmbientTranscriptWatermarkKey,
 } from "./bot-message-context.session.runtime.js";
 import type { TelegramBotFixtureMocks } from "./bot-module-mocks.test-support.js";
+import { runWithTelegramSpooledReplayUpdate } from "./bot-processing-outcome.js";
+import { makePrivateTextContext } from "./bot.create-telegram-bot.test-support.js";
 import {
   runTelegramChannelInboundEventWithHarness,
+  runTelegramTestMiddlewareChain,
+  type TelegramTestContext as TelegramMiddlewareTestContext,
   type TelegramTestMiddleware,
 } from "./bot.test-helpers.js";
 import {
@@ -691,3 +695,45 @@ beforeEach(() => {
 afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
+
+type TelegramMessageHandler = (ctx: TelegramMiddlewareTestContext) => Promise<void>;
+
+export async function dispatchPrivateText(
+  messageHandler: TelegramMessageHandler,
+  params: Parameters<typeof makePrivateTextContext>[0],
+): Promise<void> {
+  await runTelegramMiddlewareChain({
+    ctx: makePrivateTextContext(params),
+    finalHandler: messageHandler,
+  });
+}
+
+export async function dispatchSpooledPrivateText(
+  messageHandler: TelegramMessageHandler,
+  params: Parameters<typeof makePrivateTextContext>[0] & {
+    updateId: number;
+    replayUpdate?: "id" | "full";
+  },
+) {
+  const ctx = makePrivateTextContext(params);
+  const update = ctx.update ?? {};
+  const replayUpdate =
+    params.replayUpdate === "full" ? Object.assign({}, update, { message: ctx.message }) : update;
+  return await runWithTelegramSpooledReplayUpdate(replayUpdate, async () => {
+    await runTelegramMiddlewareChain({ ctx, finalHandler: messageHandler });
+  });
+}
+
+export async function runTelegramMiddlewareChain(params: {
+  ctx: TelegramMiddlewareTestContext;
+  finalHandler: (ctx: TelegramMiddlewareTestContext) => Promise<void>;
+}): Promise<void> {
+  await runTelegramTestMiddlewareChain(middlewareUseSpy, params.ctx, params.finalHandler);
+}
+
+export async function withTelegramSpooledReplayUpdate<T>(
+  update: object,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return (await runWithTelegramSpooledReplayUpdate(update, fn)).value;
+}

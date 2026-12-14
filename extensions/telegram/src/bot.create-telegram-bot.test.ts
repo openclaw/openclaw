@@ -44,6 +44,7 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/conversation-binding-runtime", { spy: true });
 
 const harness = await import("./bot.create-telegram-bot.test-harness.js");
+const debounce = await import("openclaw/plugin-sdk/channel-inbound-debounce");
 const pluginStateTestRuntime = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
 const conversationRuntime = await import("openclaw/plugin-sdk/conversation-runtime");
 const bindingRuntime = await import("openclaw/plugin-sdk/conversation-binding-runtime");
@@ -53,6 +54,8 @@ let previousStateDir: string | undefined;
 const {
   answerCallbackQuerySpy,
   commandSpy,
+  dispatchPrivateText,
+  dispatchSpooledPrivateText,
   editMessageReplyMarkupSpy,
   editMessageTextSpy,
   getLoadConfigMock,
@@ -62,9 +65,11 @@ const {
   middlewareUseSpy,
   onSpy,
   replySpy,
+  runTelegramMiddlewareChain,
   sendMessageSpy,
   telegramBotDepsForTest,
   throttlerSpy,
+  withTelegramSpooledReplayUpdate,
 } = harness;
 type BuildModelsProviderDataMock = ReturnType<
   typeof vi.fn<NonNullable<typeof telegramBotDepsForTest.buildModelsProviderData>>
@@ -154,32 +159,6 @@ function takeLatestTimerCallback(delayMs: number): () => void {
   );
 }
 
-async function dispatchPrivateText(
-  messageHandler: TelegramMessageHandler,
-  params: Parameters<typeof makePrivateTextContext>[0],
-): Promise<void> {
-  await runTelegramMiddlewareChain({
-    ctx: makePrivateTextContext(params),
-    finalHandler: messageHandler,
-  });
-}
-
-async function dispatchSpooledPrivateText(
-  messageHandler: TelegramMessageHandler,
-  params: Parameters<typeof makePrivateTextContext>[0] & {
-    updateId: number;
-    replayUpdate?: "id" | "full";
-  },
-) {
-  const ctx = makePrivateTextContext(params);
-  const update = ctx.update ?? {};
-  const replayUpdate =
-    params.replayUpdate === "full" ? Object.assign({}, update, { message: ctx.message }) : update;
-  return await runWithTelegramSpooledReplayUpdate(replayUpdate, async () => {
-    await runTelegramMiddlewareChain({ ctx, finalHandler: messageHandler });
-  });
-}
-
 async function createBufferedReplayPair(firstMessageId: number) {
   const handler = getMessageHandler();
   const replay = (messageId: number, text: string) =>
@@ -239,20 +218,6 @@ async function setupUpdateOffsetTracker(params: { lastUpdateId: number }) {
     run: (ctx: Record<string, unknown>, finalNext: () => Promise<void>) =>
       runTelegramTestMiddlewareChain(middlewareUseSpy, ctx, async () => finalNext()),
   };
-}
-
-async function runTelegramMiddlewareChain(params: {
-  ctx: TelegramMiddlewareTestContext;
-  finalHandler: (ctx: TelegramMiddlewareTestContext) => Promise<void>;
-}): Promise<void> {
-  await runTelegramTestMiddlewareChain(middlewareUseSpy, params.ctx, params.finalHandler);
-}
-
-async function withTelegramSpooledReplayUpdate<T>(
-  update: object,
-  fn: () => Promise<T>,
-): Promise<T> {
-  return (await runWithTelegramSpooledReplayUpdate(update, fn)).value;
 }
 
 async function flushTelegramTestMicrotasks() {
@@ -2157,6 +2122,33 @@ describe("createTelegramBot", () => {
     await runMiddlewareChain({ update: { update_id: 502 } }, async () => {});
     await flushTelegramTestMicrotasks();
     expect(onUpdateId.mock.calls.map((call) => call[0])).toEqual([501, 502]);
+  });
+
+  it("replays an immediate command once when the first flush cannot start", async () => {
+    configureOpenDm();
+    const create = debounce.createInboundDebouncer;
+    vi.spyOn(debounce, "createInboundDebouncer").mockImplementationOnce((params) =>
+      create({
+        ...params,
+        onFlush: vi.fn(params.onFlush).mockImplementationOnce(() => {
+          throw new Error("gateway draining");
+        }),
+      }),
+    );
+    const { onUpdateId } = await setupUpdateOffsetTracker({ lastUpdateId: 701 });
+    const handler = getMessageHandler();
+    const replay = (updateId: number) =>
+      dispatchSpooledPrivateText(handler, { updateId, messageId: 702, text: "/usage cost" });
+    replySpy.mockResolvedValue({ text: "recovered" });
+    const first = await replay(702);
+    await expect(first.deferredWork?.task).resolves.toMatchObject({ kind: "failed-retryable" });
+    expect(onUpdateId).not.toHaveBeenCalled();
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+    const retry = await replay(702);
+    await expect(retry.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+    await replay(703);
+    expect(replySpy).toHaveBeenCalledTimes(1);
+    expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual(["recovered"]);
   });
 
   it("retries a deferred spooled update after its queued turn is abandoned", async () => {
