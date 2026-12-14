@@ -127,7 +127,7 @@ it("keeps a fallback turn whole on later turns when the user steered after a too
 it("keeps a late attachment in its admitted turn on the switched model's later turns", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   // The attachment resolves after admission and is recorded as its own user row.
-  const pending = [
+  const pending: AgentMessage[] = [
     Object.assign(userTurn(`PENDING: review this ${"spec ".repeat(5_000)}`), {
       idempotencyKey: "k-1",
     }),
