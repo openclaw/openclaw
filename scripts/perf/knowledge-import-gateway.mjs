@@ -50,6 +50,7 @@ async function settle(work) {
 }
 assert(values["state-dir"], "--state-dir must name a new task-owned directory");
 const directory = path.resolve(values["state-dir"]);
+mkdirSync(path.dirname(directory), { recursive: true });
 mkdirSync(directory);
 
 if (values.base || values.candidate) {
@@ -542,7 +543,9 @@ function workerProbe() {
     }
     if (call) {
       let calls = pending.get(this);
-      if (!calls) pending.set(this, (calls = new Map()));
+      if (!calls) {
+        pending.set(this, (calls = new Map()));
+      }
       calls.set(message.id, call);
     }
     return post.call(this, message, ...rest);
