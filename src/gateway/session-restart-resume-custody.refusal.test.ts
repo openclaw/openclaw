@@ -2914,3 +2914,173 @@ it("closes Cael/Elliott scalar-origin ruling: child chain B never authorizes cha
       },
     });
   }));
+
+it("closes A17 ledger findings: P1a holds pending legacy scalar, P1b holds legacy 23 while paying only 7 in mixed annotation, P1c preserves 23 on pre-payment refusal, and P2 settles already-paid current delegate", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates, annotateQueuedDelegatesChainTokensFold } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const { listContinuationFoldCohorts } = await imp("src/auto-reply/continuation/custody/custody-store.js");
+         const { payContinuationFoldCohorts } = await imp("src/auto-reply/continuation/delegate-fold-payment.ts");
+         const { subagentRuns } = await imp("src/agents/subagents/registry/subagent-registry-memory.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (P1a) Pending queued predecessor scalar (23, no origin, no child) on fresh turn B -> must HOLD (0 debit, 0 receipts, 0 paid cohorts).
+         const p1aKey = "agent:main:dashboard:a17-p1a-pending";
+         const p1aUpdatedAt = 1797290000000;
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: p1aKey }, {
+           sessionId: "sess-p1a", lifecycleRevision: "rev-1", updatedAt: p1aUpdatedAt,
+           continuationChainId: "chain-B", continuationChainCount: 0, continuationChainTokens: 0,
+         });
+         const p1aEnqueued = await enqueuePendingDelegate(p1aKey, { task: "pending-legacy-23", createdAt: 1000, chainTokensFold: 23 });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [p1aKey] });
+         const p1aAfter = loadSessionEntry({ sessionKey: p1aKey, storePath, readConsistency: "latest" });
+         const p1aCohorts = (await listContinuationFoldCohorts({ ownerSessionKey: p1aKey, states: ["paid", "held", "unpaid", "paying"] }))
+           .filter((c) => c.ownerSessionKey === p1aKey);
+
+         // (P1b) Mixed 23 (origin-less legacy scalar) + 7 (legitimate new event for B):
+         // 23 must be HELD (requester-incarnation-unproven, target=null), ONLY 7 paid to B (0->7, 1 receipt).
+         const p1bKey = "agent:main:dashboard:a17-p1b-mixed";
+         const p1bChildKey = "agent:main:subagent:a17-p1b-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: p1bKey }, {
+           sessionId: "sess-p1b", lifecycleRevision: "rev-1", updatedAt: 1000,
+           continuationChainId: "chain-B", continuationChainCount: 0, continuationChainTokens: 0,
+         });
+         await enqueuePendingDelegate(p1bKey, { task: "mixed-23-plus-7", createdAt: 1000, chainTokensFold: 23 });
+         await annotateQueuedDelegatesChainTokensFold(p1bKey, 7, {}, "continuation-fold-event-a17-p1b-7", {
+           sessionId: "sess-p1b",
+           lifecycleRevision: "rev-1",
+           chainId: "chain-B",
+         });
+         const p1bClaimed = await consumePendingDelegates(p1bKey);
+         const p1bChildRunId = p1bClaimed[0].spawnAttempt.childRunId;
+         subagentRuns.set(p1bChildRunId, {
+           runId: p1bChildRunId,
+           childSessionKey: p1bChildKey,
+           childAgentId: "main",
+           requesterSessionKey: p1bKey,
+           requesterDisplayKey: p1bKey,
+           completionRequesterSessionId: "sess-p1b",
+           completionRequesterLifecycleRevision: "rev-1",
+           completionRequesterContinuationChainId: "chain-B",
+           task: "[continuation:chain-hop:1] mixed-23-plus-7",
+           cleanup: "keep",
+           createdAt: 1001,
+           execution: { status: "running", startedAt: 1001 },
+         });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [p1bKey] });
+         const p1bAfter = loadSessionEntry({ sessionKey: p1bKey, storePath, readConsistency: "latest" });
+         const p1bCohorts = (await listContinuationFoldCohorts({ ownerSessionKey: p1bKey, states: ["paid", "held", "unpaid", "paying"] }))
+           .filter((c) => c.ownerSessionKey === p1bKey);
+         const p1bHeld23 = p1bCohorts.find((c) => c.state === "held" && c.amount === 23);
+         const p1bPaid7 = p1bCohorts.find((c) => c.state === "paid" && c.amount === 7);
+
+         // (P1c) Pre-payment refusal returns targetMismatch: true so dispatch stops before clearing chainTokensFold.
+         const p1cKey = "agent:main:dashboard:a17-p1c-refusal";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: p1cKey }, {
+           sessionId: "sess-p1c", lifecycleRevision: "rev-1", updatedAt: 1000,
+           continuationChainId: "chain-B", continuationChainCount: 0, continuationChainTokens: 0,
+         });
+         await enqueuePendingDelegate(p1cKey, {
+           task: "refusal-keep-23", createdAt: 1000, chainTokensFold: 23,
+           chainTokensFoldOrigin: { sessionId: "sess-p1c", lifecycleRevision: "rev-1", chainId: "chain-A" },
+         });
+         const p1cClaimed = await consumePendingDelegates(p1cKey);
+         const p1cPay = await payContinuationFoldCohorts({
+           scope: { agentId: "main", sessionKey: p1cKey, storePath },
+           recordIds: [p1cClaimed[0].flowId],
+           expectedTarget: { sessionId: "sess-p1c", lifecycleRevision: "rev-1", chainId: "chain-A" },
+         });
+         const p1cRec = await getDelegateRecord(p1cClaimed[0].flowId);
+
+         // (P2) Already-paid current delegate (foldCohorts === [], projection chainTokensFold === 23) settles to succeeded.
+         const p2Key = "agent:main:dashboard:a17-p2-paid";
+         const p2ChildKey = "agent:main:subagent:a17-p2-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: p2Key }, {
+           sessionId: "sess-p2", lifecycleRevision: "rev-1", updatedAt: 1000,
+           continuationChainId: "chain-A", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await enqueuePendingDelegate(p2Key, { task: "already-paid-23", createdAt: 1000 });
+         await annotateQueuedDelegatesChainTokensFold(p2Key, 23, {}, "continuation-fold-event-a17-p2-23", {
+           sessionId: "sess-p2",
+           lifecycleRevision: "rev-1",
+           chainId: "chain-A",
+         });
+         const p2Claimed = await consumePendingDelegates(p2Key);
+         await payContinuationFoldCohorts({
+           scope: { agentId: "main", sessionKey: p2Key, storePath },
+           recordIds: [p2Claimed[0].flowId],
+         });
+         const p2ChildRunId = p2Claimed[0].spawnAttempt.childRunId;
+         subagentRuns.set(p2ChildRunId, {
+           runId: p2ChildRunId,
+           childSessionKey: p2ChildKey,
+           childAgentId: "main",
+           requesterSessionKey: p2Key,
+           requesterDisplayKey: p2Key,
+           completionRequesterSessionId: "sess-p2",
+           completionRequesterLifecycleRevision: "rev-1",
+           completionRequesterContinuationChainId: "chain-A",
+           task: "[continuation:chain-hop:2] already-paid-23",
+           cleanup: "keep",
+           createdAt: 1001,
+           execution: { status: "running", startedAt: 1001 },
+         });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [p2Key] });
+         const p2After = loadSessionEntry({ sessionKey: p2Key, storePath, readConsistency: "latest" });
+         const p2Rec = await getDelegateRecord(p2Claimed[0].flowId);
+         void p1aEnqueued;
+
+         console.log("A17_RESULT=" + JSON.stringify({
+           p1aTokens: p1aAfter?.continuationChainTokens ?? null,
+           p1aReceipts: p1aAfter?.continuationChainFoldReceipts?.length ?? 0,
+           p1aPaidCohorts: p1aCohorts.filter((c) => c.state === "paid").length,
+           p1bTokens: p1bAfter?.continuationChainTokens ?? null,
+           p1bReceipts: p1bAfter?.continuationChainFoldReceipts?.length ?? 0,
+           p1bHasHeld23: Boolean(p1bHeld23 && p1bHeld23.payer === "requester-incarnation-unproven" && !p1bHeld23.targetSessionId),
+           p1bHasPaid7: Boolean(p1bPaid7),
+           p1cTargetMismatch: Boolean(p1cPay.targetMismatch),
+           p1cScalarPreserved: p1cRec ? JSON.parse(p1cRec.stateJson).chainTokensFold : null,
+           p2Tokens: p2After?.continuationChainTokens ?? null,
+           p2Count: p2After?.continuationChainCount ?? null,
+           p2Receipts: p2After?.continuationChainFoldReceipts?.length ?? 0,
+           p2ClaimStatus: p2Rec?.status ?? null,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A17_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A17_RESULT=".length))).toEqual({
+      p1aTokens: 0,
+      p1aReceipts: 0,
+      p1aPaidCohorts: 0,
+      p1bTokens: 7,
+      p1bReceipts: 1,
+      p1bHasHeld23: true,
+      p1bHasPaid7: true,
+      p1cTargetMismatch: true,
+      p1cScalarPreserved: 23,
+      p2Tokens: 53,
+      p2Count: 2,
+      p2Receipts: 1,
+      p2ClaimStatus: "succeeded",
+    });
+  }));

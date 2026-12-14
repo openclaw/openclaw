@@ -216,6 +216,8 @@ export async function dispatchToolDelegates(
     string,
     Awaited<ReturnType<typeof readSubagentRunDurableWithRetry>>
   >();
+  const hasStandaloneScalar = (delegate: PendingContinuationDelegate): boolean =>
+    (delegate.chainTokensFold ?? 0) > 0 && delegate.foldCohorts === undefined;
   const unprovenAcceptedDelegates: ClaimedDelegate[] = [];
   const provableAcceptedDelegates: ClaimedDelegate[] = [];
   let recoveryExpectedPaymentTarget:
@@ -236,11 +238,8 @@ export async function dispatchToolDelegates(
     if (acceptedRunId) {
       acceptedRunCache.set(acceptedRunId, acceptedRun);
     }
-    const hasLegacyScalar =
-      (claimedAccepted.delegate.chainTokensFold ?? 0) > 0 &&
-      !(claimedAccepted.delegate.foldCohorts?.length ?? 0);
     let matchesCurrentRequester: boolean;
-    if (hasLegacyScalar) {
+    if (hasStandaloneScalar(claimedAccepted.delegate)) {
       // A child's registration chain is NOT provenance for an earlier scalar annotation.
       // Only a durable annotation-time origin recorded WITH the scalar may authorize payment;
       // legacy scalars without chainTokensFoldOrigin are always held for attended disposition.
@@ -270,16 +269,41 @@ export async function dispatchToolDelegates(
       provableAcceptedDelegates.push(claimedAccepted);
     }
   }
+  const unprovenPendingDelegates: PendingContinuationDelegate[] = [];
+  const provablePendingDelegates: PendingContinuationDelegate[] = [];
+  for (const delegate of pendingDelegates) {
+    if (params.persistBeforeTerminalCommit && hasStandaloneScalar(delegate)) {
+      const scalarOrigin = delegate.chainTokensFoldOrigin;
+      const matches = Boolean(
+        scalarOrigin &&
+        liveOwnerEntryForRecovery &&
+        matchesContinuationRequesterIncarnation(liveOwnerEntryForRecovery, scalarOrigin),
+      );
+      if (!matches) {
+        unprovenPendingDelegates.push(delegate);
+        continue;
+      }
+      if (scalarOrigin) {
+        recoveryExpectedPaymentTarget = scalarOrigin;
+      }
+    }
+    provablePendingDelegates.push(delegate);
+  }
   for (const { delegate } of unprovenAcceptedDelegates) {
     log.warn(
       `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding accepted recovery claim without requester write or fold payment`,
     );
   }
+  for (const delegate of unprovenPendingDelegates) {
+    log.warn(
+      `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding pending recovery claim with unproven legacy scalar without requester write or fold payment`,
+    );
+  }
   const delegateSlotsAvailable = Math.max(0, maxDelegatesPerTurn - acceptedDelegates.length);
   const delegatesWithinLimit: ClaimedDelegate[] = provableAcceptedDelegates.concat(
-    pendingDelegates.slice(0, delegateSlotsAvailable).map((delegate) => ({ delegate })),
+    provablePendingDelegates.slice(0, delegateSlotsAvailable).map((delegate) => ({ delegate })),
   );
-  const delegatesOverLimit = pendingDelegates.slice(delegateSlotsAvailable);
+  const delegatesOverLimit = provablePendingDelegates.slice(delegateSlotsAvailable);
   const isUnprovenRecoveryInterruptedClaim = (delegate: PendingContinuationDelegate): boolean =>
     Boolean(
       params.persistBeforeTerminalCommit &&
@@ -299,7 +323,7 @@ export async function dispatchToolDelegates(
     .map(({ delegate }) => delegate)
     .concat(
       provableInterruptedDelegates.map(({ delegate }) => delegate),
-      pendingDelegates,
+      provablePendingDelegates,
     );
   // Each distinct cohort the claimed rows carry is charged once, with its receipt, into the
   // session entry; one still owed (failed charge, paying by another claimant, or held) is
@@ -318,6 +342,17 @@ export async function dispatchToolDelegates(
         excludeCohortIds: params.chainTokensFoldCountedCohortIds ?? [],
         ...(recoveryExpectedPaymentTarget ? { expectedTarget: recoveryExpectedPaymentTarget } : {}),
       });
+      if (payment.targetMismatch) {
+        log.warn(
+          `[continuation:delegate-recovery-held-payment-target-mismatch] session=${sessionKey} stopping recovery before terminal chain-state write to preserve unpaid scalar debt`,
+        );
+        return {
+          dispatched: 0,
+          rejected: 0,
+          chainState,
+          chainStatePersistedBeforeTerminalCommit: false,
+        };
+      }
       addedChainTokensFold = payment.addedTokens;
       appliedChainTokensFold = payment.addedTokens + sumFoldCohorts(payment.uncharged);
       owedChainTokensFold = sumFoldCohorts(payment.uncharged) + sumFoldCohorts(payment.skippedOwed);

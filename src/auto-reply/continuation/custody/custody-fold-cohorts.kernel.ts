@@ -311,10 +311,40 @@ export function readBoundUnpaidCohorts(
     .map((cohort) => ({ cohortId: cohort.cohortId, amount: cohort.amount }));
 }
 
+function readRecordFoldOrigin(stateJson: string):
+  | {
+      sessionId: string;
+      lifecycleRevision: string;
+      chainId: string;
+    }
+  | undefined {
+  const state = parseState(stateJson);
+  const raw = state?.chainTokensFoldOrigin;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const sessionId = "sessionId" in raw ? raw.sessionId : undefined;
+  const lifecycleRevision = "lifecycleRevision" in raw ? raw.lifecycleRevision : undefined;
+  const chainId = "chainId" in raw ? raw.chainId : undefined;
+  if (
+    typeof sessionId === "string" &&
+    sessionId.length > 0 &&
+    typeof lifecycleRevision === "string" &&
+    lifecycleRevision.length > 0 &&
+    typeof chainId === "string" &&
+    chainId.length > 0
+  ) {
+    return { sessionId, lifecycleRevision, chainId };
+  }
+  return undefined;
+}
+
 /**
  * A fold with no bound cohort was written by an older build, or before cohorts
  * existed. It becomes its own cohort for this row revision, never a copy of a
- * cohort a stale membership once named.
+ * cohort a stale membership once named. Legacy scalars without a durable
+ * chainTokensFoldOrigin are always adopted as HELD (requester-incarnation-unproven)
+ * with no target fields so they are never bound to a later occupant.
  */
 function adoptUnidentifiedFold(db: EngineConnection, record: ContinuationRecord, now: number) {
   const fold = readRecordFold(record.stateJson);
@@ -322,9 +352,27 @@ function adoptUnidentifiedFold(db: EngineConnection, record: ContinuationRecord,
     return;
   }
   const cohortId = unidentifiedFoldCohortId(record.recordId, record.revision);
+  const origin = readRecordFoldOrigin(record.stateJson);
   insertCohort(
     db,
-    { cohortId, ownerSessionKey: record.ownerSessionKey, amount: fold, origin: "unidentified" },
+    origin
+      ? {
+          cohortId,
+          ownerSessionKey: record.ownerSessionKey,
+          amount: fold,
+          origin: "unidentified",
+          targetSessionId: origin.sessionId,
+          targetLifecycleRevision: origin.lifecycleRevision,
+          targetChainId: origin.chainId,
+        }
+      : {
+          cohortId,
+          ownerSessionKey: record.ownerSessionKey,
+          amount: fold,
+          origin: "unidentified",
+          initialState: "held",
+          initialPayer: "requester-incarnation-unproven",
+        },
     now,
   );
   bindMember(db, record, cohortId);
@@ -521,24 +569,11 @@ export function claimFoldPaymentInDatabase(
       skipped.push(cohort);
       continue;
     }
-    // For `event` cohorts, NEVER rebind a NULL target from a later occupant — an unnamed/unbound
-    // event cohort must fail closed (held). Only adopted legacy `unidentified` folds bind on claim.
-    const boundTargetSessionId =
-      cohort.origin === "event"
-        ? cohort.targetSessionId
-        : (cohort.targetSessionId ?? input.targetSessionId);
-    const boundTargetChainId =
-      cohort.origin === "event"
-        ? cohort.targetChainId
-        : cohort.targetSessionId !== undefined
-          ? cohort.targetChainId
-          : input.targetChainId;
-    const boundTargetLifecycleRevision =
-      cohort.origin === "event"
-        ? cohort.targetLifecycleRevision
-        : cohort.targetSessionId !== undefined
-          ? cohort.targetLifecycleRevision
-          : input.targetLifecycleRevision;
+    // NEVER bind a NULL target from a later occupant for any cohort (event or unidentified).
+    // Every unpaid cohort must already carry its own durable origin target.
+    const boundTargetSessionId = cohort.targetSessionId;
+    const boundTargetChainId = cohort.targetChainId;
+    const boundTargetLifecycleRevision = cohort.targetLifecycleRevision;
     executeSqliteQuerySync(
       db,
       custodyDb(db)

@@ -50,6 +50,8 @@ type ContinuationFoldPayment = {
   addedTokens: number;
   /** Committed token count read from the matching target entry before charging, if readable. */
   committedEntryTokens?: number;
+  /** True when caller-supplied expectedTarget did not match the live entry before claiming. */
+  targetMismatch?: boolean;
 };
 
 type ContinuationFoldChargeTarget = {
@@ -524,7 +526,7 @@ export async function payContinuationFoldCohorts(params: {
     !params.cohortIds?.length &&
     (!currentEntry || !targetMatchesEntry(currentEntry, params.expectedTarget))
   ) {
-    return NO_PAYMENT;
+    return { ...NO_PAYMENT, targetMismatch: true };
   }
   const targetSessionId = params.expectedTarget?.sessionId ?? currentEntry?.sessionId;
   const targetChainId = params.expectedTarget
