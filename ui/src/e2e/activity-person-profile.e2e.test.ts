@@ -475,6 +475,20 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it.each([null, maya.id])("scrolls from the bottom edge with person filter %s", (personId) =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1200, height: 600 } },
+      async ({ page }) => {
+        await openProfile(page, personId, "dark");
+        const feed = page.locator(".activity-feed__main");
+        const { width, height } = page.viewportSize()!;
+        await page.mouse.move(width / 2, height - 1);
+        await page.mouse.wheel(0, 160);
+        await expect.poll(() => feed.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      },
+    ),
+  );
+
   it("shows Activity as a title, the search row and Running and Recent groups", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
@@ -669,8 +683,8 @@ suite.define(() => {
         await settleUsage(page);
         const usage = await gateway.getRequests("sessions.usage");
         expect(usage.at(-1)?.params).toMatchObject({
-          projection: "overview",
-          limit: 1,
+          projection: "activity",
+          creatorKey: JSON.stringify(["profile", maya.id]),
           agentScope: "all",
         });
         const summary = profile.locator(".activity-profile__usage-summary");
@@ -826,7 +840,7 @@ suite.define(() => {
       },
     ));
 
-  it("recovers a timed-out report instead of showing zero for an active creator", () =>
+  it("recovers a partial report with one creator-filtered overview", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -844,7 +858,10 @@ suite.define(() => {
         const summary = page.locator(".activity-profile__usage-summary");
         await expect.poll(() => summary.textContent()).toMatch(/[1-9][\d.,]*[KMB]? tokens/i);
         const reads = await gateway.getRequests("sessions.usage");
+        expect(reads).toHaveLength(2);
+        expect(reads[0]?.params).toMatchObject({ projection: "activity" });
         expect(reads.at(-1)?.params).toMatchObject({
+          projection: "overview",
           creatorKey: JSON.stringify(["profile", priya.id]),
         });
         await page.locator(".activity-profile__curve-line").waitFor();
@@ -884,7 +901,18 @@ suite.define(() => {
       },
     ));
 
-  it("retries a failed usage read without leaving the profile", () =>
+  it.each([
+    { code: "UNAVAILABLE", message: "busy" },
+    { code: "FORBIDDEN", message: "not permitted" },
+    {
+      code: "INVALID_REQUEST",
+      message: "invalid sessions.usage params: at /projection: must be equal to constant",
+    },
+    {
+      code: "INVALID_REQUEST",
+      message: "invalid sessions.usage params: at /startDate: invalid date",
+    },
+  ])("requires a manual retry after $message without leaving the profile", (error) =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -893,17 +921,19 @@ suite.define(() => {
         await page.locator(".activity-feed__people-trigger").click();
         await page.locator(`[data-activity-person="${priya.id}"]`).click();
         await gateway.waitForRequest("sessions.usage");
-        await gateway.rejectDeferred("sessions.usage", { code: "UNAVAILABLE", message: "busy" });
+        await gateway.rejectDeferred("sessions.usage", error);
         const failed = page.locator(".activity-profile__usage-failed");
         await failed.waitFor();
         expect(await failed.textContent()).toContain("Usage unavailable");
         const reads = (await gateway.getRequests("sessions.usage")).length;
+        expect(reads).toBe(1);
         await failed.getByRole("button", { name: "Retry" }).click();
         await gateway.waitForRequest("sessions.usage", { after: reads });
         await page.locator(".activity-profile__curve-line").waitFor();
         expect(await page.locator("[data-activity-session]").count()).toBeGreaterThan(0);
       },
-    ));
+    ),
+  );
 
   async function resetWithPendingThumbnails(
     page: Page,

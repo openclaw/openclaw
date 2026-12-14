@@ -45,6 +45,7 @@ import { getCompat } from "./openai-transport-params.js";
 import {
   isOpenAICompletionsThinkingEnabled,
   log,
+  measureUtf8AppendBytes,
   parseOpenAICompletionsUsage,
   readOpenAICompletionsContentDeltas,
   readOpenAICompletionsReasoningBatch,
@@ -179,6 +180,7 @@ export async function processCompletionsStream(
   let suppressedReasoning = false;
   let pendingPostToolCallDeltas: CompletionsReasoningDelta[] = [];
   let pendingPostToolCallBytes = 0;
+  let pendingHighSurrogate = false;
   const toolCallBlocksByIndex = new Map<number, ToolCallBlock>();
   const toolCallBlocksById = new Map<string, ToolCallBlock>();
   const encryptedReasoning = createOpenAIEncryptedToolCallReasoningTracker();
@@ -206,24 +208,23 @@ export async function processCompletionsStream(
     });
   };
   const queuePostToolCallDelta = (next: CompletionsReasoningDelta) => {
-    const nextBytes = Buffer.byteLength(next.text, "utf8");
-    if (pendingPostToolCallBytes + nextBytes > MAX_POST_TOOL_CALL_BUFFER_BYTES) {
+    const previous = pendingPostToolCallDeltas.at(-1);
+    const coalesce =
+      previous !== undefined &&
+      (next.kind === "text"
+        ? previous.kind === "text" && previous.source === next.source
+        : previous.kind === "thinking" && previous.signature === next.signature);
+    const append = measureUtf8AppendBytes(coalesce && pendingHighSurrogate, next.text);
+    if (pendingPostToolCallBytes + append.bytes > MAX_POST_TOOL_CALL_BUFFER_BYTES) {
       throw new Error("Exceeded post-tool-call delta buffer limit");
     }
-    pendingPostToolCallBytes += nextBytes;
-    const previous = pendingPostToolCallDeltas[pendingPostToolCallDeltas.length - 1];
-    if (
-      !previous ||
-      previous.kind !== next.kind ||
-      (previous.kind === "text" && next.kind === "text" && previous.source !== next.source) ||
-      (previous.kind === "thinking" &&
-        next.kind === "thinking" &&
-        previous.signature !== next.signature)
-    ) {
+    pendingPostToolCallBytes += append.bytes;
+    pendingHighSurrogate = append.endsWithHighSurrogate;
+    if (coalesce) {
+      previous.text += next.text;
+    } else {
       pendingPostToolCallDeltas.push(next);
-      return;
     }
-    previous.text += next.text;
   };
   const appendContentDelta = (delta: CompletionsReasoningDelta) => {
     flushPendingPostToolCallDeltas();
@@ -275,6 +276,7 @@ export async function processCompletionsStream(
     const bufferedDeltas = pendingPostToolCallDeltas;
     pendingPostToolCallDeltas = [];
     pendingPostToolCallBytes = 0;
+    pendingHighSurrogate = false;
     for (const delta of bufferedDeltas) {
       if (delta.kind === "text" || emitReasoning) {
         appendContentDelta(delta);

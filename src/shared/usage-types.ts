@@ -109,6 +109,11 @@ export type SessionsUsageResult = {
   partial?: { reason: "time-budget" | "aggregate-boundary" | "summarizing"; message: string };
 };
 
+export type ActivityUsageResult = Pick<
+  SessionsUsageResult,
+  "updatedAt" | "startDate" | "endDate" | "cacheStatus" | "partial"
+> & { aggregates: Pick<SessionsUsageAggregates, "byCreator"> };
+
 export type UsageOverviewOptions = {
   limit?: number;
   offset?: number;
