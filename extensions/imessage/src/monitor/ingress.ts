@@ -203,6 +203,7 @@ export function createIMessageDurableIngress(options: {
       let deferred = false;
       try {
         lifecycle.abortSignal.throwIfAborted();
+        options.groupHistory?.buffer(message);
         const priority = await priorityDispatchQueue.enqueue(lane, async () =>
           options.dispatchPriority?.(message, lifecycle, receivedAt, provenance),
         );

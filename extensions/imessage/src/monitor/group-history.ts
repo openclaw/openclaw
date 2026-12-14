@@ -13,33 +13,24 @@ export function createIMessageGroupHistory() {
   const histories = new Map<string, IMessageHistoryEntry[]>();
   const retained = new Set<{ key: string; rows: IMessageHistoryEntry[] }>();
   const owner = Symbol("imessage-group-history");
-  const buffered = new Map<string, IMessagePayload & { watchChatId?: number }>();
+  const buffered = new Map<
+    string,
+    { id: number; chatId: number; sender: string; edits?: Map<number, string> }
+  >();
 
-  function buffer(message: Record<string, unknown>, delivered = false) {
+  function buffer(message: Record<string, unknown>) {
     const { guid, id, chat_id, sender } = message;
     if (
       typeof guid !== "string" ||
       typeof id !== "number" ||
       typeof chat_id !== "number" ||
       typeof sender !== "string" ||
-      message.is_from_me
+      message.is_from_me ||
+      buffered.has(guid)
     ) {
       return undefined;
     }
-    const original = buffered.get(guid);
-    if (original && !delivered) {
-      return undefined;
-    }
-    if (
-      original?.id === id &&
-      (original.chat_id === chat_id || original.chat_id === 0) &&
-      normalizeIMessageHandle(original.sender ?? "") === normalizeIMessageHandle(sender)
-    ) {
-      original.watchChatId = original.chat_id;
-      original.chat_id = chat_id;
-      return undefined;
-    }
-    buffered.set(guid, { guid, id, chat_id, sender });
+    buffered.set(guid, { id, chatId: chat_id, sender: normalizeIMessageHandle(sender) });
     return () => buffered.delete(guid);
   }
 
@@ -50,8 +41,18 @@ export function createIMessageGroupHistory() {
       }
       const original = buffered.get(message.guid);
       buffered.delete(message.guid);
-      if (flushed && original?.text != null) {
-        edit(original);
+      if (
+        flushed &&
+        original?.edits &&
+        original.id === message.id &&
+        message.chat_id != null &&
+        (original.chatId === 0 || original.chatId === message.chat_id) &&
+        original.sender === normalizeIMessageHandle(message.sender ?? "")
+      ) {
+        const text = original.edits.get(message.chat_id) ?? original.edits.get(original.chatId);
+        if (text !== undefined) {
+          edit({ ...message, text });
+        }
       }
     }
   }
@@ -73,10 +74,14 @@ export function createIMessageGroupHistory() {
     if (
       original &&
       original.id === message.id &&
-      (original.chat_id === message.chat_id || original.watchChatId === message.chat_id) &&
-      normalizeIMessageHandle(original.sender ?? "") === sender
+      (original.chatId === 0 || original.chatId === message.chat_id) &&
+      original.sender === sender
     ) {
-      original.text = message.text;
+      original.edits ??= new Map();
+      if (message.chat_id === 0) {
+        original.edits.clear();
+      }
+      original.edits.set(message.chat_id, message.text);
     }
     const rows = new Set(histories.get(key));
     for (const window of retained) {

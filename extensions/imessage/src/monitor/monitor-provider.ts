@@ -1101,7 +1101,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       if (await maybeHandleApprovalControl(repairedMessage)) {
         return { kind: "completed" };
       }
-      groupHistory.buffer(repairedMessage, true);
       await inboundDebouncer.enqueue({
         message: repairedMessage,
         ingressLifecycle,
