@@ -3159,7 +3159,15 @@ describe("ci workflow guards", () => {
     expect(runStep.run).not.toContain("qa-smoke-ci)");
     expect(runStep.run).toContain("contracts-plugins-ci-routing|ci-routing)");
     expect(runStep.run).toContain('if [[ "$TASK" == "contracts-plugins-ci-routing" ]]');
-    expect(fastCoreJob["runs-on"]).toContain("matrix.runner");
+    expect(
+      evaluateWorkflowExpression(fastCoreJob["runs-on"], {
+        eventName: "push",
+        repository: "openclaw/openclaw",
+        runAttempt: 1,
+        runnerBackend: "blacksmith",
+        matrix: { check_name: "checks-fast-runner-probe", runner: "blacksmith-8vcpu-ubuntu-2404" },
+      }),
+    ).toBe("blacksmith-8vcpu-ubuntu-2404");
     expect(smokeProfileJob.name).toBe("QA Smoke CI (${{ matrix.name }})");
     expect(smokeBuildStep.run).toContain("OPENCLAW_BUILD_PRIVATE_QA=1 pnpm build qaRuntime");
     expect(smokeBuildStep.run.match(/pnpm build qaRuntime/g)).toHaveLength(1);

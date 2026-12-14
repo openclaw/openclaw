@@ -15,6 +15,7 @@ import {
   BOAT_HOSTED_PREPARED_WORKSPACE,
   resolveBoatNodeTestCapacity,
 } from "./lib/ci-node-test-capacity.mts";
+import { createCiRunnerMap } from "./lib/ci-runner-routing.mjs";
 import { resolveSkillsPythonTargets } from "./lib/ci-skills-python-plan.mjs";
 import { resolveCiTestAuditConfig } from "./lib/ci-test-observations.mjs";
 import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
@@ -2499,6 +2500,34 @@ if (hybridHostedEligible) {
     `Hybrid hosted rows: ${manifest.hybrid_hosted_base_rows} base, ${manifest.hybrid_hosted_total_rows} total; optional offload ${hybridHostedOffload ? "admitted" : "retained on Blacksmith"}; measured checks ${hybridHostedChecks ? "admitted" : "retained on Blacksmith"}; main checks ${hybridHostedMainChecks ? "admitted" : "retained on Blacksmith"}`,
   );
 }
+
+manifest.runners = createCiRunnerMap(
+  {
+    eventName: workflowEventName,
+    repository: process.env.OPENCLAW_CI_REPOSITORY ?? "",
+    headRepository: process.env.OPENCLAW_CI_HEAD_REPOSITORY ?? "",
+    ref: process.env.GITHUB_REF ?? "",
+    runId: process.env.GITHUB_RUN_ID ?? "",
+    dispatchId: process.env.OPENCLAW_CI_DISPATCH_ID ?? "",
+    releaseRunnerGroup: process.env.OPENCLAW_CI_RELEASE_RUNNER_GROUP ?? "",
+    releaseGate: parseCiEnvFlag(process.env.OPENCLAW_CI_RELEASE_GATE),
+    outputs: {
+      ci_qualification: process.env.OPENCLAW_CI_QUALIFICATION,
+      qualification_runner_backend: process.env.OPENCLAW_CI_QUALIFICATION_RUNNER_BACKEND,
+      node_runner_backend: process.env.OPENCLAW_CI_NODE_RUNNER_BACKEND,
+      runner_profile: process.env.OPENCLAW_CI_RUNNER_PROFILE,
+      effective_runner_backend: process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND,
+      placement_runner_backend: process.env.OPENCLAW_CI_RUNNER_BACKEND,
+      boat_node_job_limit: process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT,
+      frozen_target: manifest.frozen_target,
+      compatibility_target: manifest.compatibility_target,
+      hybrid_hosted_offload: manifest.hybrid_hosted_offload,
+      hybrid_hosted_checks: manifest.hybrid_hosted_checks,
+      hybrid_hosted_main_checks: manifest.hybrid_hosted_main_checks,
+    },
+  },
+  manifest,
+);
 
 for (const [key, value] of Object.entries(manifest)) {
   appendFileSync(
