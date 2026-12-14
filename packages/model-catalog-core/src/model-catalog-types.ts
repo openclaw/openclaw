@@ -195,9 +195,19 @@ export function listMappedModelThinkingLevels(model: {
     return [];
   }
   const mapping = asOptionalRecord(compat?.reasoningEffortMap);
+  const accepted = Array.isArray(efforts)
+    ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
+    : undefined;
+  const canonical = new Map<string, string>();
+  for (const [level, effort] of Object.entries(mapping ?? {})) {
+    const key = level.trim().toLowerCase();
+    if (typeof effort === "string" && (level === key || !canonical.has(key))) {
+      canonical.set(key, effort.trim());
+    }
+  }
   const mapped = new Set(
-    Object.entries(mapping ?? {}).flatMap(([level, effort]) =>
-      typeof effort === "string" && effort.trim() ? [level.trim().toLowerCase()] : [],
+    [...canonical].flatMap(([level, effort]) =>
+      effort && (effort !== "none" || !accepted || accepted.includes(effort)) ? [level] : [],
     ),
   );
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => mapped.has(level));

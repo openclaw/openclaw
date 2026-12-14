@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import { resolveCatalogOwnedModelCompat } from "../../agents/model-compat-catalog.js";
 import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
@@ -19,6 +20,9 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
+  "mistral/mistral-large-4": { levels: ["low", "medium", "high"], defaultLevel: "high" },
+  "mistral/mistral-large-4-0": { levels: ["low", "medium", "high"], defaultLevel: "high" },
+  "mistral/mistral-large-latest": { levels: ["low", "medium", "high"], defaultLevel: "high" },
   "mistral/mistral-medium-3-5": mistralReasoning(),
   "mistral/mistral-small-2603": mistralReasoning(),
   "mistral/mistral-small-latest": mistralReasoning(),
@@ -26,6 +30,8 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     levels: ["low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
+  "mistral/zai-glm-5-3": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/zai-glm-5-3-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "openai/gpt-6.2-astra": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
@@ -142,6 +148,124 @@ it("resolves every row that owns its thinking profile to its recorded profile", 
   expect(actual).toEqual(EXPECTED);
 });
 
+it("preserves bundled Mistral choices when configuration lists the same wire efforts", () => {
+  const registry = {
+    providers: resolveProviderContractProvidersForPluginIds(["mistral"]).map((provider) => ({
+      provider,
+    })),
+  };
+  const route = { api: "openai-completions", baseUrl: "https://api.mistral.ai/v1" };
+  const rows = readRowsOwningThinking().filter((row) => row.provider === "mistral");
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    const supportedReasoningEfforts = [
+      ...new Set(
+        Object.values(row.thinkingLevelMap ?? {}).filter(
+          (value): value is string => typeof value === "string",
+        ),
+      ),
+    ];
+    const compat = resolveCatalogOwnedModelCompat({
+      catalogRoute: route,
+      configuredRoute: route,
+      catalogCompat: {
+        defaultThinkingLevel: row.compat?.defaultThinkingLevel,
+        thinkingLevels: row.compat?.thinkingLevels?.slice(),
+        adaptiveThinking: row.compat?.adaptiveThinking,
+        thinkingRequired: row.compat?.thinkingRequired,
+      },
+      configuredCompat: { supportedReasoningEfforts },
+    });
+    expect(compat?.defaultThinkingLevel).toBeUndefined();
+    expect(resolve({ ...row, compat }, registry), row.id).toEqual(EXPECTED[`mistral/${row.id}`]);
+  }
+});
+
+it("omits Mistral choices whose mapped wire effort is rejected", () => {
+  const registry = {
+    providers: resolveProviderContractProvidersForPluginIds(["mistral"]).map((provider) => ({
+      provider,
+    })),
+  };
+  const route = { api: "openai-completions", baseUrl: "https://api.mistral.ai/v1" };
+  const glm = expectDefined(
+    readRowsOwningThinking().find((row) => row.provider === "mistral" && row.id === "zai-glm-5-3"),
+    "bundled zai-glm-5-3",
+  );
+  const glmCompat = resolveCatalogOwnedModelCompat({
+    catalogRoute: route,
+    configuredRoute: route,
+    catalogCompat: {
+      defaultThinkingLevel: glm.compat?.defaultThinkingLevel,
+      thinkingLevels: glm.compat?.thinkingLevels?.slice(),
+    },
+    configuredCompat: {
+      supportedReasoningEfforts: ["low", "high"],
+      reasoningEffortMap: { max: "max" },
+    },
+  });
+  expect(resolve({ ...glm, compat: glmCompat }, registry).levels).toContain("max");
+  const otherProvider: ThinkingCatalogEntry = {
+    provider: "custom-openai",
+    id: "custom-reasoner",
+    reasoning: true,
+    api: "openai-completions",
+    baseUrl: "https://example.test/v1",
+    compat: { supportedReasoningEfforts: ["low", "high"], reasoningEffortMap: { max: "xhigh" } },
+  };
+  expect(resolve(otherProvider, registry).levels).toContain("max");
+  const custom: ThinkingCatalogEntry = {
+    provider: "mistral",
+    id: "custom-reasoner",
+    reasoning: true,
+    ...route,
+    compat: { supportedReasoningEfforts: ["low", "high"], reasoningEffortMap: { low: "none" } },
+  };
+  expect(resolve(custom, registry).levels).not.toContain("low");
+  expect(resolve(custom, registry).levels).toContain("high");
+  const onlyRejected = {
+    ...custom,
+    compat: { supportedReasoningEfforts: ["low"], reasoningEffortMap: { low: "none" } },
+  };
+  expect(resolve(onlyRejected, registry)).toEqual({ levels: ["off"], defaultLevel: "off" });
+  const adaptive = {
+    ...custom,
+    compat: {
+      adaptiveThinking: true,
+      supportedReasoningEfforts: ["low", "high"],
+      reasoningEffortMap: { low: "low", high: "high", adaptive: "high" },
+    },
+  };
+  expect(resolve(adaptive, registry).levels).not.toContain("adaptive");
+  const aliased = {
+    ...custom,
+    compat: {
+      supportedReasoningEfforts: ["high"],
+      reasoningEffortMap: { max: "none", " max ": "high" },
+    },
+  };
+  expect(resolve(aliased, registry).levels).not.toContain("max");
+  const large = expectDefined(
+    readRowsOwningThinking().find(
+      (row) => row.provider === "mistral" && row.id === "mistral-large-latest",
+    ),
+    "bundled mistral-large-latest",
+  );
+  const largeCompat = resolveCatalogOwnedModelCompat({
+    catalogRoute: route,
+    configuredRoute: route,
+    catalogCompat: {
+      defaultThinkingLevel: large.compat?.defaultThinkingLevel,
+      thinkingLevels: large.compat?.thinkingLevels?.slice(),
+    },
+    configuredCompat: { supportedReasoningEfforts: ["low"], reasoningEffortMap: { low: "none" } },
+  });
+  expect(resolve({ ...large, compat: largeCompat }, registry)).toEqual({
+    levels: ["off"],
+    defaultLevel: "off",
+  });
+});
+
 it("sends a row without a default thinking level to its provider hook", () => {
   const rows = readRowsOwningThinking();
   const row = expectDefined(rows[0], "a row that owns its thinking profile");
@@ -168,6 +292,7 @@ const PLUGINS_WITH_THINKING_HOOKS = new Set([
   "meta",
   "microsoft-foundry",
   "minimax",
+  "mistral",
   "moonshot",
   "ollama",
   "openai",
