@@ -9,6 +9,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   peekSystemEventEntries,
   peekSystemEvents,
@@ -405,9 +406,13 @@ describe("background completion notifications", () => {
     await state.cleanup();
   });
 
-  it.each([true, false])(
-    "keeps a hidden dashboard child waiting without an exit wake (notify=%s)",
-    async (notifyOnExit) => {
+  it.each([
+    { notifyOnExit: true, lookupFailure: false },
+    { notifyOnExit: false, lookupFailure: false },
+    { notifyOnExit: true, lookupFailure: true },
+  ])(
+    "keeps a hidden dashboard child waiting without an exit wake (%o)",
+    async ({ notifyOnExit, lookupFailure }) => {
       const child = "agent:main:dashboard:hidden-command";
       writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), child, {
         sessionId: "hidden-command",
@@ -416,6 +421,11 @@ describe("background completion notifications", () => {
         spawnedBy: sessionKey,
         spawnDepth: 1,
       });
+      if (lookupFailure) {
+        vi.spyOn(sessionReads, "readSessionEntriesFromStoreInWorker").mockRejectedValueOnce(
+          new Error("session worker unavailable"),
+        );
+      }
       const tool = createTool({ sessionKey: child, config: {}, notifyOnExit });
       let result: ReturnType<typeof execute> | undefined;
       await heldExit(async (exit) => {

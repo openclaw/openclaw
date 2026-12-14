@@ -400,7 +400,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         session?: ExecProcessHandle["session"],
       ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
-      let subagentSession: boolean;
+      let subagentSession: boolean | undefined;
       let returnAfterMs: number | undefined;
       try {
         if (elevatedRequested) {
@@ -513,7 +513,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           backgroundAvailable && (notifyOnExit || required) && (await resolveSubagentSession());
         const lifetime = resolveExecLifetime(
           params.timeoutSeconds,
-          startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec,
+          startsService ? serviceTimeoutSec(subagentSession === true) : defaultTimeoutSec,
           backgroundAvailable && !required && params.background !== true,
         );
         const timeoutSec = lifetime.killAfterSec;
@@ -697,9 +697,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (required && subagentSession) {
           run.session.requiredSubagentHandoff = true;
         }
-        const needsExitWake =
-          required && (subagentSession || isOneShotRunSessionKey(run.session.sessionKey));
-        if (!toolAborted && yieldWindow !== null && (!needsExitWake || hasExitWake(run.session))) {
+        const needsExitWake = subagentSession || isOneShotRunSessionKey(run.session.sessionKey);
+        const canHandOff =
+          !required ||
+          (subagentSession !== undefined && (!needsExitWake || hasExitWake(run.session)));
+        if (!toolAborted && yieldWindow !== null && canHandOff) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {
