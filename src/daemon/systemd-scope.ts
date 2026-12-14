@@ -65,6 +65,7 @@ import {
 import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
 import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
+  resolveSystemdUnitLoadDirectories,
   resolveSystemdUnitLoadPaths,
 } from "./systemd-unit-load-paths.js";
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
@@ -760,9 +761,7 @@ export async function findSystemdGatewayScope(
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
   const requiredDirs =
     accept && options?.requireExclusiveState
-      ? resolveSystemdUnitLoadPaths(env, resolveDaemonHomeDir(env)).systemRoots.map((root) =>
-          path.posix.join(root, "systemd/system"),
-        )
+      ? resolveSystemdUnitLoadDirectories(env, resolveDaemonHomeDir(env)).systemDirs
       : undefined;
   const directories =
     scope === "user" ? [undefined] : (requiredDirs ?? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS);
