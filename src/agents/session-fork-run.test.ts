@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -146,6 +147,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
+    routePeerId?: string;
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -190,6 +192,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
       });
       expect(anchor).toBeDefined();
 
+      if (params.routePeerId) {
+        vi.spyOn(
+          conversationRegistry,
+          "resolveCurrentSessionPrimaryConversation",
+        ).mockResolvedValue({ routeContext: { peerId: params.routePeerId } } as never);
+      }
       const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
         payloads: [],
         meta: {
@@ -232,6 +240,15 @@ describe("settled fork cache identity and fastMode propagation", () => {
       prefix: "Pinned system prompt",
       sessionId: sourceSessionId,
     });
+  });
+
+  it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "settled-route-peer",
+      boundaryCount: 1,
+      routePeerId: "direct:peer",
+    });
+    expect(capturedCall?.conversationRoutePeerId).toBe("direct:peer");
   });
 
   it("respects session-level fastMode: false over agents.defaults.fastModeDefault: true", async () => {
