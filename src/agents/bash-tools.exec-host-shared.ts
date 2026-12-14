@@ -67,6 +67,7 @@ type RegisteredExecApprovalRequestContext = {
   warningText: string;
   expiresAtMs: number;
   preResolvedDecision: string | null | undefined;
+  hasAlternateDeliveryRoute?: true;
   initiatingSurface: ExecApprovalInitiatingSurfaceState;
   sentApproverDms: boolean;
   unavailableReason: ExecApprovalUnavailableReason | null;
@@ -196,6 +197,7 @@ async function createAndRegisterDefaultExecApprovalRequest(
     warningText,
     expiresAtMs: registration.expiresAtMs ?? defaultExpiresAtMs,
     preResolvedDecision,
+    hasAlternateDeliveryRoute: registration.hasAlternateDeliveryRoute,
     initiatingSurface,
     sentApproverDms,
     unavailableReason,
