@@ -5,7 +5,6 @@ import type {
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 
-/** Preserve meaningful spacing while treating an all-whitespace draft as empty. */
 export function normalizeChatComposerDraft(value: string): string {
   return value.trim().length === 0 ? "" : value;
 }
@@ -17,8 +16,6 @@ export function chatAttachmentDraftSignature(
   mentions?: readonly HumanMention[],
   replyTarget?: ChatReplyTarget | null,
 ): string {
-  // Admission and recovery mint a new ID for each payload. Preview URLs and
-  // moving the same bytes between Blob/data-URL storage do not change that owner.
   return JSON.stringify([
     text,
     goalMode ?? null,

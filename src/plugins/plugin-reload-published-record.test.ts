@@ -42,7 +42,6 @@ it.each([false, true])(
           version: "2026.12.1",
           acceptedSurface,
           acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
-          // Npm's in-memory record can carry absent optional fields. JSON drops them.
           sourcePath: undefined,
         };
         await seedInstalledPluginIndex({ [pluginId]: record }, { config, env: state.env });

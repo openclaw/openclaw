@@ -12,7 +12,6 @@ import {
   readImmutableLayout,
 } from "./update-immutable-layout.js";
 
-/** Reconcile a durable rename intent before deciding whether any effect needs replay. */
 export function reconcileImmutablePointer(
   record: ImmutableInstallRecord,
   assertCurrent: () => void,
@@ -59,7 +58,6 @@ export function reconcileImmutablePointer(
   );
 }
 
-/** The caller proves stopped-service custody; this owner records intent before atomic publication. */
 export function publishImmutablePointer(
   record: ImmutableInstallRecord,
   target: "candidate" | "previous",
@@ -89,8 +87,6 @@ export function publishImmutablePointer(
   assertImmutableDescriptorCurrent(current.descriptor);
   let intent = operation.pointerIntent;
   if (!intent) {
-    // A crash can leave this operation's link before its intent commits.
-    // Reuse only its exact target; an unrelated object remains untouched.
     const existing = fs.lstatSync(temporary, { throwIfNoEntry: false });
     if (!existing) {
       fs.symlinkSync(`releases/${generation.sha}`, temporary);

@@ -133,8 +133,6 @@ async function readWikiPage(
   visibility: WikiPageVisibility | null,
   signal?: AbortSignal,
 ): Promise<QueryableWikiPage | null> {
-  // One page is read on the calling thread with the reader the worker runs, so an
-  // exact-path wiki_get or a digest claim read never waits behind a whole-vault scan.
   const { page } = await readWikiPagesTask(
     { rootDir, relativePaths: [relativePath], visibility, select: "page" },
     signal,
@@ -142,18 +140,15 @@ async function readWikiPage(
   return page;
 }
 
-/** The vault listing is a directory walk, so it stays on the calling thread like one-page reads. */
 async function listWikiPages(rootDir: string, signal?: AbortSignal): Promise<string[]> {
   return (await readWikiPagesTask({ select: "list", rootDir }, signal)).relativePaths;
 }
 
-/** Resolve one page by path, basename or id over the page keys the reader pool reads. */
 export async function readMemoryWikiPageByLookup(
   rootDir: string,
   lookup: string,
   options: {
     visibility?: WikiPageVisibility | null;
-    /** The pages to resolve over; the whole vault when absent. */
     relativePaths?: string[];
     signal?: AbortSignal;
   } = {},
@@ -182,7 +177,6 @@ export async function searchMemoryWiki(
   const agentId = resolveActiveMemoryAgentId(input);
   const params = agentId ? { ...input, agentId } : input;
   const protectedSessionRecall = params.conversationRecall?.corpus === "sessions";
-  // Recall scope is runtime-owned; model corpus/backend overrides cannot widen it.
   const effectiveConfig = applySearchOverrides(
     params.config,
     protectedSessionRecall
@@ -229,7 +223,6 @@ export async function searchMemoryWiki(
         },
         signal ? { signal } : {},
       );
-    // Each read returns its top maxResults; the merge below only ever consumes that many.
     const { results } = await search(
       candidatePaths.length > 0 ? { relativePaths: candidatePaths } : {},
     );
@@ -292,7 +285,6 @@ export async function getMemoryWikiPage(
   const fromLine = resolveIntegerOption(params.fromLine, 1, { min: 1 });
   const lineCount = resolveIntegerOption(params.lineCount, 200, { min: 1 });
   const sharedMemory = shouldSearchSharedMemory(effectiveConfig, params.appConfig);
-  // Only native providers issue reference lookups; legacy owners resolve every lookup as a path.
   const reference =
     sharedMemory &&
     isMemoryReferenceLookup(params.lookup) &&
@@ -309,18 +301,11 @@ export async function getMemoryWikiPage(
     const digestLookupPage = digestClaimPagePath
       ? await readWikiPage(rootDir, digestClaimPagePath, visibility, params.signal)
       : null;
-    // Claim IDs may themselves be paths; preserve their established lookup priority.
     const page =
       digestLookupPage ??
       (await resolveQueryableWikiPageForLookup({
         lookup: params.lookup,
         listFiles: () => listWikiPages(rootDir, params.signal),
-        // The owner reads the exact path and each path-tier candidate one page at a time,
-        // and the full read as one call over the listing. A one-page read runs on the
-        // calling thread; the full read is a worker scan over those pages that returns the
-        // page the lookup resolves to, or none. That is enough for the owner because its
-        // final resolve runs the same lookup over whatever this returns, so the result is
-        // the page a read of every listed page would pick.
         readPages: async (relativePaths) => {
           const [onlyPath] = relativePaths;
           if (onlyPath === undefined) {
@@ -336,12 +321,10 @@ export async function getMemoryWikiPage(
                 });
           return candidate ? [candidate] : [];
         },
-        // The reader already applies the session scope; this keeps the owner's contract whole.
         canReadPage: (candidate) => isWikiPageVisible(candidate, visibility),
       }));
     if (page) {
       const lines = page.parsed.body.split(/\r?\n/);
-      // A terminal newline closes the last line; its split sentinel is not another page.
       if (lines.at(-1) === "") {
         lines.pop();
       }

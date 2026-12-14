@@ -27,12 +27,9 @@ export function createPreparedEmbeddedAgentSettingsManager(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
-  /** Resolved context window budget so reserve-token floor can be capped for small models. */
   contextTokenBudget?: number;
 }): SettingsManager {
   const prepared = prepareAgentSettingsSnapshot(params);
-  // Validate both original scopes, including ignored project settings, as before.
-  // Native retry preparation must not inherit these embedded-only startup gates.
   try {
     requireSupportedSettings(prepared.globalSettings, "global");
     requireSupportedSettings(prepared.projectSettings, "project");
@@ -67,12 +64,9 @@ export function createPreparedEmbeddedAgentSettingsManager(params: {
       );
     }
   } catch (error) {
-    // A failed preparation never pinned invalid file contents before this split.
     clearPreparedEmbeddedAgentSettings([params.sessionId]);
     throw error;
   }
-  // File edits join the next session or explicit invalidation; attempt mutations
-  // and model-dependent compaction settings never flow back into the shared snapshot.
   const settingsManager = SettingsManager.inMemory(prepared.embeddedSnapshot);
   applyAgentCompactionSettingsFromConfig({
     settingsManager,
@@ -80,7 +74,6 @@ export function createPreparedEmbeddedAgentSettingsManager(params: {
     agentId: params.agentId,
     contextTokenBudget: params.contextTokenBudget,
   });
-  // The embedded runner owns retries; session auto-retry could replay tool calls.
   settingsManager.setRetryEnabled(false);
   return settingsManager;
 }

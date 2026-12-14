@@ -62,7 +62,6 @@ function errorFacts(error: unknown) {
     : { name: "Error", message: "Session actor command failed" };
 }
 
-/** Memory is authoritative until session close; it is never evicted into a database. */
 export function createMemorySessionActorOwner(
   options: MemoryOwnerOptions,
 ): MemorySessionActorOwner {
@@ -251,7 +250,6 @@ export function createMemorySessionActorOwner(
                   for (const evidence of authority.workspaceEvidence ?? []) {
                     await validateWorkspaceFilesystemEvidence(evidence);
                   }
-                  // This is the sole effect boundary; no asynchronous work runs inside it.
                   authority.authorize("commit", structuredClone(working.hot));
                   guards.assertAccepted();
                   current();

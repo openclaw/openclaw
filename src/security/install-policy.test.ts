@@ -104,7 +104,6 @@ function configWithPolicy(scriptPath: string, env: Record<string, string>): Open
 
 describe("runInstallPolicy", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  // Policy commands need trusted ancestors, independent of the host's TMPDIR.
   const tempRoot = process.platform === "win32" ? undefined : realpathSync("/tmp");
   let sourceDir: string;
   let scriptPath: string;
@@ -190,7 +189,6 @@ describe("runInstallPolicy", () => {
             if (delay === 1_000) {
               noOutputTimeout = () => callback(...args);
             }
-            // Neither policy deadline should race real process startup.
             const timer = nativeSetTimeout(() => undefined, delay);
             clearTimeout(timer);
             timer.refresh = () => timer;
@@ -211,7 +209,6 @@ describe("runInstallPolicy", () => {
           request: baseRequest(sourceDir),
         });
         void resultPromise.catch(() => undefined);
-        // The PID record precedes the receipt; operation settlement can win the socket race.
         const settled = resultPromise.then(
           () => {
             if (!existsSync(pidPath)) {
@@ -230,7 +227,6 @@ describe("runInstallPolicy", () => {
         expectDefined(noOutputTimeout, "no-output timeout")();
         const result = await withinTest(resultPromise, signal);
         expect(result?.blocked?.reason).toContain("policy command produced no output");
-        // The policy outcome does not expose the adopted descendant's native reap event.
         while (isPidAlive(childPid)) {
           await waitForReapTick(25, undefined, { signal }).catch((error: unknown) => {
             throw new Error(`Policy descendant ${childPid} stayed alive`, { cause: error });

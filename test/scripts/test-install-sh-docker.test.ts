@@ -259,8 +259,8 @@ exit "$FAKE_CURL_EXIT"
       nonroot
         ? `set -euo pipefail\nINSTALL_URL="https://installer.example.test/install.sh"\n${extractBetween(
             NONROOT_RUNNER_PATH,
-            'echo "==> Run installer (non-root user)"',
-            "\n\n# Ensure PATH",
+            'installer="$(mktemp)"',
+            "\nexport PATH=",
           )}`
         : `set -u\n${extractBetween(
             INSTALL_E2E_RUNNER_PATH,
@@ -642,7 +642,6 @@ http.createServer((request, response) => {
   fs.writeFileSync(process.env.SERVER_READY, "ready\\n");
 });
 `,
-        // Join actual listener readiness instead of spending the runner's startup sleep.
         sleep: '#!/bin/bash\nIFS= read -r ready < "$SERVER_READY"\n[[ "$ready" == ready ]]\n',
         docker: `#!/usr/bin/env node
 import fs from "node:fs";
@@ -1058,7 +1057,6 @@ printf 'status=%s\\n' "$status"
     [PODMAN_SETUP_PATH, "run_podman_build"],
     [PODMAN_RUN_PATH, "run_podman_detached"],
   ])("ships %s %s wired to the host timeout owner (static packaging contract)", (file, helper) => {
-    // This guards packaged adapter ownership; it does not measure timeout enforcement.
     const body = extractScript(file, new RegExp("(" + helper + "\\(\\) \\{[\\s\\S]*?\\n\\})", "u"));
     expect(body).toMatch(/openclaw_host_timeout_cmd "\$[A-Z_]+" (?:docker|podman) /u);
   });
@@ -1120,6 +1118,28 @@ printf 'status=%s\\n' "$status"
     }
   });
 
+  it("lets the candidate restore staged bundles from the served tarball", () => {
+    const { bin } = fixturePaths("install-smoke-update-spec");
+    writeCommands(bin, {
+      openclaw: `#!/usr/bin/env bash
+printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
+`,
+    });
+    const invocation = extractScript(
+      SMOKE_RUNNER_PATH,
+      /UPDATE_JSON="\$\(\n([\s\S]*?)\n {2}\)"\n {2}update_status=/u,
+    );
+    const result = runBash(
+      `run_with_heartbeat() { shift; "$@"; }\nupdate_stderr_file=/dev/null\n${invocation}\n`,
+      { ...process.env, PATH: `${bin}:${process.env.PATH}`, UPDATE_TAG_URL: UPDATE_URL },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      `${UPDATE_URL}|update --channel stable --tag ${UPDATE_URL} --yes --json`,
+    );
+  });
+
   it("packages and validates local updates through the trusted harness", () => {
     const script = readFileSync(SCRIPT_PATH, "utf8");
     expect(script).toContain('node "$HARNESS_ROOT/scripts/package-openclaw-for-docker.mjs"');
@@ -1129,7 +1149,6 @@ printf 'status=%s\\n' "$status"
   });
 
   it("ships a frozen-payload branch without local-build dependencies (static packaging contract)", () => {
-    // Dependency/branch wiring only, not proof of execution or filesystem mutation.
     const branch = extractScript(
       SCRIPT_PATH,
       /prepare_update_tarball\(\) \{[\s\S]*?if \[\[ -n "\$FROZEN_PAYLOAD_DIR" \]\]; then([\s\S]*?)elif/u,
@@ -1354,6 +1373,7 @@ printf 'command-status=%s\\n' "$command_result"
     { scenario: "idle", exitCode: 0, updateCount: 2 },
     { scenario: "resident activation", exitCode: 0, updateCount: 2 },
     { scenario: "resident rollback", exitCode: 1, updateCount: 1 },
+    { scenario: "resident wrong serving build", exitCode: 1, updateCount: 1 },
     { scenario: "candidate refusal", exitCode: 21, updateCount: 2 },
     { scenario: "live process", exitCode: 1, updateCount: 0 },
     { scenario: "service definition", exitCode: 1, updateCount: 0 },
@@ -1424,7 +1444,16 @@ if (args[0] === "--version") {
   }
 } else if (resident && args[0] === "update" && args[1] === "status") {
   if (fs.readFileSync(process.env.FAKE_VERSION_FILE, "utf8") === "2026.9.1") {
-    console.log(JSON.stringify({ lastRun: { runId, phase: "finished", status: "succeeded" } }));
+    console.log(JSON.stringify({
+      lastRun: { runId, phase: "finished", status: "succeeded" },
+      releaseStatus: {
+        selectedRelease: { version: "2026.9.1", build: "candidate-build" },
+        gateway: {
+          kind: "responding", version: "2026.9.1",
+          buildId: scenario === "resident wrong serving build" ? "wrong-build" : "candidate-build",
+        },
+      },
+    }));
   } else {
     console.log("{}");
   }
@@ -1460,7 +1489,6 @@ if (args[0] === "--version") {
 }
 `,
       });
-      // Simulate native /proc and service files; execute the complete shell runner and CLI boundary.
       writeFileSync(
         preload,
         `const fs = require("node:fs");
@@ -1556,6 +1584,10 @@ fs.readFileSync = (file, ...args) => {
         );
         if (scenario === "resident rollback") {
           expect(result.stderr).toContain("trial rolled back: fixture failed to start");
+        } else if (scenario === "resident wrong serving build") {
+          expect(result.stderr).toContain(
+            "selected or serving build did not match prepared candidate",
+          );
         } else {
           expect(result.stdout).toContain("installed build unchanged, no activation");
         }
@@ -1831,8 +1863,6 @@ describe("bun global install smoke", () => {
   ) => {
     const tempDir = tempDirs.make("openclaw-bun-global-force-kill-");
     const preloadPath = path.join(tempDir, "lifecycle.mjs");
-    // Drive both native-observed callback orders at the real CLI boundary.
-    // Only the child and clock are simulated; the helper owns all cleanup logic.
     writeFileSync(
       preloadPath,
       `import childProcess from "node:child_process";
@@ -2232,7 +2262,6 @@ setInterval(() => {}, 1000);`;
           fixtureReceipts.waitFor(readyPath, "ready"),
           fixtureReceipts.waitFor(descendantPidPath, "ready"),
         ]);
-        // Both fixtures commit their records before sending; exit may beat socket delivery.
         const settled = runnerExit.then(() => {
           if (
             !existsSync(readyPath) ||
@@ -2252,7 +2281,6 @@ setInterval(() => {}, 1000);`;
 
         expect(signalSent, output.stderr).toBe(true);
         expect(result, output.stderr).toEqual({ status: 143, signal: null });
-        // Status 143 is emitted only after the assertion runner observes its group gone.
         expect(isProcessAlive(descendantPid)).toBe(false);
       } finally {
         await cleanup();

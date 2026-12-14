@@ -92,7 +92,6 @@ export function registerTranscriptsCli(program: Command): void {
         storedSummary.markdown === undefined
           ? undefined
           : normalizeExportText(storedSummary.markdown);
-      // `show` is an explicit export boundary: keep the shipped summary path current.
       await store.materializeSessionArtifacts(entry.session, "summary");
       if (options.json) {
         writeJson({
@@ -132,6 +131,11 @@ export function registerTranscriptsCli(program: Command): void {
             ? "transcript"
             : "summary";
       const artifacts = await store.materializeSessionArtifacts(entry.session, kind);
+      if (kind === "all" && artifacts.unreadableSummaryJson) {
+        process.stderr.write(
+          "Skipped summary.json because the stored JSON is unreadable. Any existing copy is from an earlier export.\n",
+        );
+      }
       const selectedPath = kind === "all" ? artifacts.sessionDir : artifacts[`${kind}Path`];
       const exists = kind !== "summary" || artifacts.hasSummary;
       if (options.json) {

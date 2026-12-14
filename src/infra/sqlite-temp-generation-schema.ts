@@ -100,7 +100,6 @@ function prepareTranscriptIndexSchema(schema: SqliteTempTrackingSchema): {
       };
     }),
   );
-  // Update before the conflict-free insert preserves an outer INSERT OR REPLACE policy.
   const createSql = (existingTriggers: ReadonlySet<string>) =>
     [
       createTempObject(`TABLE IF NOT EXISTS ${statusTable}`),
@@ -145,7 +144,6 @@ function createTempObject(definition: string): string {
   return `CREATE TEMP ${definition};`;
 }
 
-/** Render connection-local trigger definitions, dropping existing names before replacement. */
 export function renderSqliteTempTriggers(
   triggers: readonly { name: string; definition: string }[],
   existingTriggers: ReadonlySet<string>,

@@ -240,7 +240,6 @@ describe("session row transcript backfill", () => {
           lastAssistantMessage: { text: notice },
         });
       });
-      // The same text is legitimate when a later turn accepts it as its reply.
       await sessionAccessor.persistSessionTranscriptTurn(params, {
         messages: [{ message: terminalAssistantMessage(quoted, "fixture") }],
         touchSessionEntry: false,
@@ -671,7 +670,6 @@ describe("session row transcript backfill", () => {
         lastMessagePreview: "Imported next",
       });
       expect(readFacts()?.transcriptPreview).toBe("Imported next");
-      // Legacy events without a message or record timestamp cannot rank an agent's reply.
       expect(readFacts()?.transcriptAssistantMessage).toBeNull();
     });
   });

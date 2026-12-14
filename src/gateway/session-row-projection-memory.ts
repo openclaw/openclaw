@@ -25,7 +25,6 @@ import {
 } from "./session-row-projection-record.js";
 import { withGatewaySessionStoreTarget } from "./session-utils-store-lookup.js";
 
-/** Private rows are detached display facts; membership is read at presentation. */
 export async function withMemorySessionRows<T>(
   binding: SessionActorStorageBinding | undefined,
   cfg: OpenClawConfig,
@@ -58,7 +57,6 @@ export async function withMemorySessionRows<T>(
         authority,
       )!;
       const { owner } = namespace;
-      // Queued publications outlive the turn handle, but never the session or caller's authority.
       const actor = await owner?.acquireExisting(query.key, {
         assertCurrent: () => authority.assertCurrent(),
         assertReadable: () => authority.assertCurrent(),
@@ -298,7 +296,6 @@ export async function withMemorySessionRows<T>(
   }
 }
 
-/** Exact incognito acquisition never admits an ephemeral store to the resident roster. */
 export function readIncognitoSessionRow(params: {
   assertCurrent: () => void;
   cfg: OpenClawConfig;

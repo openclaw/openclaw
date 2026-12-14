@@ -7,7 +7,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 
-/** Call only inside the owning, authorized session mutation's commit preparation. */
 export function prepareSessionPublicShareGrant(
   entry: SessionEntry,
   sessionKey: string,

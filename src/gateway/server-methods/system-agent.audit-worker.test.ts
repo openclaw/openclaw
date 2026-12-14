@@ -11,6 +11,7 @@ import {
 import type { SystemAgentOverview } from "../../system-agent/overview.js";
 import { readTranscriptTailAsync } from "../../system-agent/transcript-store.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient } from "./types.js";
 
@@ -104,6 +105,7 @@ function chatRequest() {
       systemAgentHandlers["openclaw.chat"],
       "chat handler",
     )({
+      req: gatewayRequest("audit", "openclaw.chat", params),
       params,
       client,
       context: { systemAgentSessions: sessions },

@@ -49,12 +49,9 @@ export async function archiveWorkspaceSetupSource(
   const archivePath =
     existingArchivePath ?? `${source.sourcePath}.migrated.${snapshot.sha256}.${randomUUID()}`;
   const relativePath = path.relative(source.rootDir, archivePath);
-  // The receipt publishes only a verified backup. A crash during creation leaves
-  // an unreferenced artifact, so the next attempt can safely use a fresh name.
   if (!existingArchivePath) {
     const parent = await pinDirectory(await sourceRoot.resolve(path.dirname(relativePath)));
     try {
-      // Buffered exclusive creation avoids native no-replace rename on FUSE.
       await sourceRoot.create(relativePath, snapshot.buffer, {
         mode: 0o600,
         renameIdentity: "verify-content-with-lock",

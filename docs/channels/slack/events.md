@@ -34,6 +34,8 @@ Which Slack events OpenClaw observes, and what it does with them.
 
 Define global or message shortcuts in your Slack app configuration and use any non-empty callback ID. OpenClaw acknowledges matching shortcut payloads, applies the same DM/channel sender policy as other Slack interactions, and queues the sanitized event for the routed agent session. Trigger IDs and response URLs are redacted from agent context.
 
+An explicit Slack channel `users` list governs generic shortcuts, buttons, and modals in that channel. Only configured `commands.ownerAllowFrom` owners can use these interactions without being on the channel's list. DM allowlist entries and pairing approvals do not grant that exception. Channels without a `users` list retain their existing behavior. Dedicated approval controls keep their own authorization rules.
+
 ### Presence events
 
 Slack does not send presence changes through the Events API or Socket Mode. OpenClaw can instead poll [`users.getPresence`](https://docs.slack.dev/reference/methods/users.getPresence/) for human participants whose messages passed normal Slack access and routing checks.

@@ -38,7 +38,7 @@ vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
     }
     return published.owner.modelCatalog.entries;
   },
-  withPreparedModelCatalogOwner: async <T>(
+  withPublishedPreparedModelCatalogOwner: async <T>(
     _params: unknown,
     read: (owner: PreparedModelRuntimeSnapshot) => T | Promise<T>,
   ) => {
@@ -83,13 +83,11 @@ it.each(["auto", "openclaw"])(
       pluginRegistry: registry,
       modelCatalog: {
         entries: [entry],
-        // The alternate harness is opt-in, not the native owner of this catalog row.
         routeVariants: [entry],
       },
     });
     bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
     published.owner = owner;
-    // The picker may offer a signed-in opt-in harness; the ordinary turn still uses the host.
     expect(await preparePublishedModelRuntimeChoice({ ...request, cfg })).toMatchObject({
       kind: "ready",
       runtimeId: "native-test",
@@ -292,8 +290,6 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
     runtime: { kind: "set", runtime: "claude-cli" },
   });
 
-  // The same runtime ID can be selected independently after a provider switch.
-  // That does not give the new route the retired pin's provenance or consent.
   const previous: SessionEntry = {
     sessionId: "previous-provider",
     updatedAt: 1,
@@ -647,7 +643,6 @@ it("validates off-catalog host routes without granting an incompatible runtime",
 it.each(["implicit", "configured"] as const)(
   "admits a %s native-only model for spawn with its catalog capabilities",
   async (routing) => {
-    // Only the native runtime lists this model; no API row can materialize it.
     const entry: ModelCatalogEntry = {
       provider: "fixture",
       id: "native-only",
@@ -709,7 +704,6 @@ it.each(["implicit", "configured"] as const)(
 );
 
 it("renews an implicit native observation only when catalog preparation is allowed", async () => {
-  // This choice also runs inside config write locks; native discovery there needs its own decision.
   const entry: ModelCatalogEntry = {
     provider: "fixture",
     id: "model",
@@ -727,7 +721,6 @@ it("renews an implicit native observation only when catalog preparation is allow
       label: "Native test",
       authBootstrap: "harness",
       supports: () => ({ supported: true }),
-      // Another agent's turn retired the client that produced this observation.
       readModelCatalogReadiness: () => (ready ? { accountType: "oauth" } : undefined),
       loadModelCatalog: async () => [entry],
       runAttempt: vi.fn(),

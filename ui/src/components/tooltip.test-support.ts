@@ -86,7 +86,6 @@ export function expectSharedTooltipSkin(tooltip: TooltipElement) {
           )
         : [],
     );
-    // WebKit serializes the `animation: none` shorthand as `animation: auto`.
     expect(animationNames).toContain("none");
   } else {
     expect(styles).toContain("animation: none");

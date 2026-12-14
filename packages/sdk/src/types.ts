@@ -32,7 +32,6 @@ export type {
 
 export type JsonObject = Record<string, unknown>;
 
-/** SDK request projection; additional GatewayClient lifecycle hooks stay client-owned. */
 export type GatewayRequestOptions = Pick<GatewayClientRequestOptions, "expectFinal" | "timeoutMs">;
 
 export type GatewayEvent = {
@@ -56,7 +55,6 @@ export type ConnectableOpenClawTransport = OpenClawTransport & {
   connect(): Promise<void>;
 };
 
-/** Desired runtime/harness selection for future per-run execution routing. */
 export type RuntimeSelection =
   | "auto"
   | { type: "embedded"; id: "openclaw" | "codex" | (string & {}) }
@@ -64,7 +62,6 @@ export type RuntimeSelection =
   | { type: "acp"; harness: "claude" | "cursor" | "gemini" | "opencode" | (string & {}) }
   | { type: "managed"; provider: "local" | "node" | "testbox" | "cloud" | (string & {}) };
 
-/** Desired execution environment selection for future per-run routing. */
 export type EnvironmentSelection =
   | { type: "local"; cwd?: string }
   | { type: "gateway"; url?: string; cwd?: string }
@@ -72,7 +69,6 @@ export type EnvironmentSelection =
   | { type: "managed"; provider: string; repo?: string; ref?: string }
   | { type: "ephemeral"; provider: string; repo?: string; ref?: string };
 
-/** SDK-friendly environment type suggestions over the protocol's open string. */
 export type SDKEnvironmentType =
   | "local"
   | "gateway"
@@ -81,10 +77,8 @@ export type SDKEnvironmentType =
   | "ephemeral"
   | (string & {});
 
-/** Closed SDK projection of the protocol's runtime-validated status string. */
 export type SDKEnvironmentStatus = "available" | "unavailable" | "starting" | "stopping" | "error";
 
-/** Closed SDK projection of the protocol's runtime-validated trust string. */
 export type SDKEnvironmentTrust = "persistent" | "disposable";
 
 export type NodeWorkerBundleStatus = NonNullable<GatewayEnvironmentSummaryType["workerBundle"]>;
@@ -98,7 +92,6 @@ export type SDKEnvironmentSummary = Omit<
   trust?: SDKEnvironmentTrust;
 };
 
-/** Compatibility name retained for the SDK environment projection. */
 export type EnvironmentSummary = SDKEnvironmentSummary;
 
 export type EnvironmentCreateParams = GatewayEnvironmentsCreateParamsType;
@@ -110,7 +103,6 @@ export type SDKWorkerEnvironmentProfileSummary = Omit<
   trust?: SDKEnvironmentTrust;
 };
 
-/** Compatibility name retained for the SDK worker profile projection. */
 export type WorkerEnvironmentProfileSummary = SDKWorkerEnvironmentProfileSummary;
 
 export type SDKEnvironmentsListResult = Omit<
@@ -121,7 +113,6 @@ export type SDKEnvironmentsListResult = Omit<
   profiles?: SDKWorkerEnvironmentProfileSummary[];
 };
 
-/** Compatibility name retained for the SDK environment list projection. */
 export type EnvironmentsListResult = SDKEnvironmentsListResult;
 
 export type WorkspaceSelection = {
@@ -147,12 +138,7 @@ export type SDKMessage = {
   toolCallId?: string;
 };
 
-/**
- * SDK artifact projection retained for pre-protocol consumers.
- * Wire responses satisfy this shape, while legacy sparse summaries remain assignable.
- */
 export type SDKArtifactSummary = Omit<GatewayArtifactSummaryType, "type" | "title" | "download"> & {
-  /** SDK-friendly artifact type suggestions over the protocol's open string. */
   type:
     | "file"
     | "patch"
@@ -165,42 +151,36 @@ export type SDKArtifactSummary = Omit<GatewayArtifactSummaryType, "type" | "titl
     | "workspace"
     | (string & {});
   title?: GatewayArtifactSummaryType["title"];
-  /** The SDK remains forward-compatible with future artifact delivery modes. */
   download?: { mode: GatewayArtifactSummaryType["download"]["mode"] | (string & {}) };
   sessionId?: string;
   createdAt?: string;
   expiresAt?: string;
 };
 
-/** Compatibility name retained for the SDK artifact projection. */
 export type ArtifactSummary = SDKArtifactSummary;
 
 type ArtifactScopeKey = "sessionKey" | "runId";
 type ScopedArtifactQuery<Key extends ArtifactScopeKey> = Omit<GatewayArtifactsListParamsType, Key> &
   Required<Pick<GatewayArtifactsListParamsType, Key>>;
 
-/** SDK query projection requiring at least one artifact ownership scope. */
 export type ArtifactQuery = ScopedArtifactQuery<"sessionKey"> | ScopedArtifactQuery<"runId">;
 
 export type SDKArtifactsListResult = Omit<GatewayArtifactsListResultType, "artifacts"> & {
   artifacts: SDKArtifactSummary[];
 };
 
-/** Compatibility name retained for the SDK artifact list projection. */
 export type ArtifactsListResult = SDKArtifactsListResult;
 
 export type SDKArtifactsGetResult = Omit<GatewayArtifactsGetResultType, "artifact"> & {
   artifact: SDKArtifactSummary;
 };
 
-/** Compatibility name retained for the SDK artifact get projection. */
 export type ArtifactsGetResult = SDKArtifactsGetResult;
 
 export type SDKArtifactsDownloadResult = Omit<GatewayArtifactsDownloadResultType, "artifact"> & {
   artifact: SDKArtifactSummary;
 };
 
-/** Compatibility name retained for the SDK artifact download projection. */
 export type ArtifactsDownloadResult = SDKArtifactsDownloadResult;
 
 export type SDKError = {
@@ -312,14 +292,12 @@ type SDKSessionCreateKeys =
   | "task"
   | "message";
 
-/** SDK session-create projection with transport-neutral attachment inputs. */
 export type SessionCreateParams = Pick<GatewaySessionsCreateParamsType, SDKSessionCreateKeys> & {
   attachments?: unknown[];
 };
 
 type SDKSessionSendKeys = "key" | "message" | "thinking" | "timeoutMs" | "idempotencyKey";
 
-/** SDK session-send projection with transport-neutral attachment inputs. */
 export type SessionSendParams = Pick<GatewaySessionsSendParamsType, SDKSessionSendKeys> & {
   attachments?: unknown[];
 };

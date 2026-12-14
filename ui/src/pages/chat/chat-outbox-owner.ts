@@ -62,7 +62,6 @@ type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding }
 type LiveProjection = ChatOutboxLiveProjection<Host>;
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
 const LIVE_VERSION_KEYS = ["sendRunId", "sendAttempts", "sendState", "sendError"] as const;
-// One gateway owner merges durable, live, and pane-local rows for every subscribed pane.
 class ChatOutboxGatewayOwner {
   readonly admissions = new ChatOutboxAdmissions(() => this.prune());
   attentionRevision = 0;
@@ -72,7 +71,6 @@ class ChatOutboxGatewayOwner {
   private readonly volatile = new Map<string, VolatileInput>();
   private readonly hydrating = new Set<string>();
   private unsubscribe: (() => void) | null = null;
-  // Custody outlives panes and account switches; recovery uses the live application binding.
   readonly reloadRecovery = protectChatOutboxFromReload({
     ownerKey: () => this.ownerGatewayKey,
     inputs: this.volatile,
@@ -108,8 +106,6 @@ class ChatOutboxGatewayOwner {
     const scope = resolveUiConversationIdentity(host, host.sessionKey);
     const durableSeen = new Set(read(host, scope)?.queue.map((item) => item.id));
     const created: HostProjection = { byScope: new Map(), durableSeen };
-    // Bootstrap caller-owned input once. Later host queues are projections and
-    // cannot reacquire custody after the canonical item was retired.
     if (!previous && host.chatQueue.length) {
       created.byScope.set(storedChatOutboxScopeKey(scope), {
         scope,
@@ -124,8 +120,6 @@ class ChatOutboxGatewayOwner {
   private retireHost(host: Host): void {
     this.admissions.cancelRequests(host);
     this.hosts.delete(host);
-    // Custody belongs to this account, not its retired pane or transport. Bound
-    // attempts can replay with their original key; interrupted preparation cannot.
     for (const entry of this.volatile.values()) {
       if (entry.owner === host && !["failed", "held"].includes(entry.item.sendState ?? "")) {
         entry.item = {
@@ -186,8 +180,6 @@ class ChatOutboxGatewayOwner {
   }
   private observeDurable(id: string): void {
     this.admissions.release(id);
-    // Admission supersedes every retained copy, even an offscreen pane now using
-    // another account. Subsequent canonical removal must not resurrect its bytes.
     if (this.volatile.delete(id)) {
       for (const [pane, projection] of this.hosts) {
         projection.durableSeen.add(id);
@@ -236,8 +228,6 @@ class ChatOutboxGatewayOwner {
     readOfflineStorageScope(host);
     const previousQueue = host.chatQueue;
     const queue = this.snapshot(host, resolveUiConversationIdentity(host, host.sessionKey));
-    // Draft persistence also publishes outbox changes; an empty queue must not
-    // invalidate the transcript merely because the composer changed.
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);
     }
@@ -300,7 +290,6 @@ class ChatOutboxGatewayOwner {
     this.publishAttention();
   }
   publish(origin?: Host, reconcile = false): void {
-    // Recovery may retire custody whose original pane now belongs to another account.
     if (origin && outboxOwnerKey(origin) === this.ownerGatewayKey) {
       this.syncHost(origin);
     }
@@ -319,8 +308,6 @@ class ChatOutboxGatewayOwner {
       return;
     }
     const adopted: Host[] = [];
-    // A shared client's credentials change before pane callbacks run. Move peers
-    // together so the first reconnect drain still observes every pane's edit hold.
     for (const pane of previous.panes) {
       if (outboxOwnerKey(pane) !== this.ownerGatewayKey) {
         continue;
@@ -328,14 +315,12 @@ class ChatOutboxGatewayOwner {
       subscriptions.get(pane)!.owner = this;
       previous.retireHost(pane);
       hostOwners.delete(pane);
-      // Stored rows remain authoritative; old credential-local overlays do not.
       pane.chatQueue = [];
       previous.detach(pane);
       this.attach(pane);
       adopted.push(pane);
     }
     if (adopted.length) {
-      // Publish only after every peer has moved, preserving shared edit holds.
       this.publish();
       adopted.filter((pane) => !pane.chatQueue.length).forEach(publishChatOutboxQueue);
     }
@@ -494,7 +479,6 @@ class ChatOutboxGatewayOwner {
     }
     const durableRows = rows.filter((row) => row.durable);
     const outboxScope = durableRows[0]?.scope;
-    // A reorder commits every captured row together before publishing any local changes.
     const applied =
       !outboxScope ||
       updateStoredChatComposerQueueItems(
@@ -531,7 +515,6 @@ class ChatOutboxGatewayOwner {
     item: ChatQueueItem,
     replaces?: StoredChatQueueReplacement,
   ) {
-    // Validate the captured admission before keep() can publish a local row.
     if (outboxStorageScope(host) !== JSON.stringify([captured.gatewayOwner, captured.owner])) {
       return "storage-failed";
     }
@@ -590,8 +573,6 @@ class ChatOutboxGatewayOwner {
     this.publish(undefined, true);
     if (located && options?.discard) {
       this.admissions.cancelRequests(host, located.scope, located.item.sendRunId);
-      // Row disappearance also means ACK retirement. Only successful explicit
-      // discard invalidates admission presentation in every subscribed pane.
       for (const pane of this.panes) {
         subscriptions.get(pane)?.onDiscard?.(located.item);
       }
@@ -601,8 +582,6 @@ class ChatOutboxGatewayOwner {
   hasVolatile(_host: Host, id: string): boolean {
     return this.volatile.has(id);
   }
-  // Panes share this outbox and its drain while composer state stays per pane, so
-  // a pane-local fact that blocks delivery has to be answerable from any of them.
   anyPane(matches: (host: Host) => boolean): boolean {
     return [...this.panes].some(matches);
   }
@@ -610,7 +589,6 @@ class ChatOutboxGatewayOwner {
     const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
     return Boolean(live?.submissionIsCurrent);
   }
-  /** Attention reads delivery state, not the reload-safe aliases stored during live work. */
   needsReview(scope: Scope, item: ChatQueueItem): boolean {
     const key = storedChatOutboxScopeKey(scope);
     return (
@@ -673,8 +651,6 @@ class ChatOutboxGatewayOwner {
       this.snapshot(host, outbox, outbox.queue),
     );
     const local = [...this.state(host).byScope.values()].flatMap(({ queue }) => queue);
-    // The snapshot already merges durable and live state. A stale pane-local
-    // copy must not hide its sending overlay during connection retirement.
     const items = new Map(
       [...local, ...durable, ...[...this.volatile.values()].map((entry) => entry.item)].map(
         (item) => [item.id, item],
@@ -697,7 +673,6 @@ class ChatOutboxGatewayOwner {
       !this.volatile.size &&
       !this.admissions.hasRequests;
     if (empty()) {
-      // Defer eviction until a synchronous send transition can add its live overlay.
       queueMicrotask(() => {
         if (empty() && owners.get(this.ownerGatewayKey) === this) {
           owners.delete(this.ownerGatewayKey);

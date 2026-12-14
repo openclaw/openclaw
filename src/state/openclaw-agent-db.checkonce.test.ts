@@ -93,7 +93,6 @@ it.for(["transaction", "implicit snapshot"] as const)(
       {
         using observed = observeReads();
         expect(readMetadata(reader)).toEqual({ ...agentOwner, schemaVersion: 1 });
-        // Only the explicit schema cursor proves its catalog before the sibling DDL.
         expect(observed.queries).toHaveLength(snapshot === "transaction" ? 4 : 0);
       }
       expectCachedMetadata(reader, 1);
@@ -284,7 +283,6 @@ it.for(["compatible", "raised"] as const)(
         );
       writer.exec("COMMIT");
     }
-    // T+1 publishes the actual version before T performs registry-only discovery.
     registerOpenClawAgentDatabase({
       ...options,
       path: first.path,

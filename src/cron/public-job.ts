@@ -1,6 +1,5 @@
 import type { CronJob, CronStoredJob } from "./types.js";
 
-/** Remove scheduler-only state before a cron job crosses a public API boundary. */
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
     requiresOperatorSource,
@@ -47,7 +46,6 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }
       : {}),
-    // Names the stored kind without exposing the private envelope or the requester's arguments.
     ...(job.pluginCommand
       ? {
           payloadSource: {

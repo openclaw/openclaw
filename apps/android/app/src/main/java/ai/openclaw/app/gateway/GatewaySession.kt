@@ -285,6 +285,11 @@ internal class GatewayRequestRejected(
   val gatewayError: ErrorShape,
 ) : GatewayRequestDefinitiveFailure("${gatewayError.code}: ${gatewayError.message}")
 
+internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request too large to send")
+
+private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
+internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
+
 /** Request frame was sent, but no response proved whether the gateway applied it. */
 internal class GatewayRequestOutcomeUnknown(
   message: String,
@@ -300,6 +305,8 @@ internal data class GatewayCanvasHostRoute(
   val url: String,
   val tls: GatewayTlsParams?,
 )
+
+private const val STABLE_GATEWAY_CONNECTION_MS = 10_000L
 
 /** Preserve the first six retry slots; prolonged outages converge to a finite 30–60s timer band. */
 internal fun gatewayReconnectDelayMs(attempt: Int): Long {
@@ -578,10 +585,12 @@ class GatewaySession(
       val target = desired ?: return
       if (resumeAuthPaused) {
         target.reconnectPausedForAuthFailure = false
-      } else if (target.reconnectPausedForAuthFailure || currentConnection?.hasOpenTransport() == true) {
-        // Another network becoming available does not invalidate an open WebSocket.
-        // Its handshake may already have consumed a one-time setup code.
-        return
+      } else {
+        if (target.reconnectPausedForAuthFailure) return
+        if (currentConnection?.hasOpenTransport() == true) {
+          currentConnection?.probeAfterNetworkRestore()
+          return
+        }
       }
       connectionToClose = currentConnection
       connectionToClose?.retire()
@@ -1068,6 +1077,8 @@ class GatewaySession(
     @Volatile
     private var connectHandshakeJob: Job? = null
 
+    private var networkRestoreProbe: Job? = null
+
     @Volatile
     private var connectRequestId: String? = null
     val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(target.tls)
@@ -1468,6 +1479,7 @@ class GatewaySession(
       withEnqueue: (() -> Unit) -> Unit = { it() },
     ) {
       val jsonString = obj.toString()
+      if (jsonString.utf8Size() > GATEWAY_MAX_OUTGOING_FRAME_BYTES) throw GatewayRequestTooLarge()
       writeLock.withLock {
         currentCoroutineContext().ensureActive()
         withEnqueue {
@@ -1508,6 +1520,32 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
+    fun probeAfterNetworkRestore() {
+      synchronized(lifecycleLock) {
+        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        val probe =
+          connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
+            try {
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+            } catch (err: CancellationException) {
+              throw err
+            } catch (_: Exception) {
+              currentCoroutineContext().ensureActive()
+              closeQuietly()
+            }
+          }
+        networkRestoreProbe = probe
+        probe.start()
+      }
+    }
+
+    private fun cancelNetworkRestoreProbe() {
+      synchronized(lifecycleLock) {
+        networkRestoreProbe?.cancel()
+        networkRestoreProbe = null
+      }
+    }
+
     fun markReady(hello: GatewayHelloSummary): Boolean {
       if (!state.compareAndSet(ConnectionState.CONNECTING, ConnectionState.READY)) return false
       advertisedMethods = hello.methods.orEmpty()
@@ -1518,6 +1556,7 @@ class GatewaySession(
     fun retire(): WebSocket? =
       synchronized(lifecycleLock) {
         if (state.getAndSet(ConnectionState.CLOSED) != ConnectionState.CLOSED) {
+          cancelNetworkRestoreProbe()
           retireIngressRequests()
           incomingMessages.close()
           connectDeferred.completeExceptionally(IllegalStateException("Gateway closed"))
@@ -1571,6 +1610,7 @@ class GatewaySession(
           message
         }
       val shouldNotify = state.getAndSet(ConnectionState.CLOSED) != ConnectionState.CLOSED
+      cancelNetworkRestoreProbe()
       retireIngressRequests()
       incomingMessages.close()
       if (overloadedSocket != null && !overloadedSocket.close(1013, "Gateway inbound backlog exceeded")) {
@@ -1709,6 +1749,7 @@ class GatewaySession(
         webSocket: WebSocket,
         text: String,
       ) {
+        cancelNetworkRestoreProbe()
         if (!admitIncomingMessage(text)) {
           val reason = "Gateway inbound backlog exceeded; reconnecting"
           finishTransport(reason, IllegalStateException(reason), overloadedSocket = webSocket)
@@ -1816,8 +1857,12 @@ class GatewaySession(
           target.pendingDeviceTokenRetry = true
           target.deviceTokenRetryBudgetUsed = true
         } else if (
-          selectedAuth.authDeviceToken != null &&
-          error.details?.code == "AUTH_DEVICE_TOKEN_MISMATCH"
+          (selectedAuth.authDeviceToken != null && error.details?.code == "AUTH_DEVICE_TOKEN_MISMATCH") ||
+          (
+            !storedToken.isNullOrEmpty() &&
+              (selectedAuth.authDeviceToken == storedToken || selectedAuth.authToken == storedToken) &&
+              error.details?.code in setOf("AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY")
+          )
         ) {
           deviceAuthStore.clearToken(target.endpoint.stableId, identity.deviceId, target.options.role, onlyIfToken = storedToken)
         }
@@ -2347,16 +2392,19 @@ class GatewaySession(
             onDisconnected(if (target.attempt == 0) "Connecting…" else "Reconnecting…")
           }
         }
-        connectOnce(target, loopJob)
-        target.attempt = 0
+        if (connectOnce(target, loopJob) >= STABLE_GATEWAY_CONNECTION_MS) {
+          target.attempt = 0
+          continue
+        }
       } catch (err: Throwable) {
         loopJob.ensureActive()
         if (err is CancellationException) throw err
-        target.attempt = (target.attempt + 1).coerceAtMost(10)
-        if (desired !== target || target.reconnectPausedForAuthFailure) continue
-        if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt))) {
-          target.attempt = 0
-        }
+      }
+      // Short-lived sockets and failed handshakes share one interruptible retry ladder.
+      if (desired !== target || target.reconnectPausedForAuthFailure) continue
+      target.attempt = (target.attempt + 1).coerceAtMost(10)
+      if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt))) {
+        target.attempt = 0
       }
     }
   }
@@ -2369,15 +2417,16 @@ class GatewaySession(
     try {
       val conn = Connection(target).also { ownedConnection = it }
       synchronized(lifecycleLock) {
-        if (desired !== target) return@withContext
+        if (desired !== target) return@withContext 0L
         target.cleanupDeadline?.cancel()
         target.cleanupDeadline = null
         currentConnection = conn
       }
       val connected = conn.connect()
+      val connectedAtMs = SystemClock.elapsedRealtime()
       synchronized(notificationLock) {
         synchronized(lifecycleLock) {
-          if (currentConnection !== conn || desired !== target || job?.isActive != true || !conn.markReady(connected.hello)) return@withContext
+          if (currentConnection !== conn || desired !== target || job?.isActive != true || !conn.markReady(connected.hello)) return@withContext 0L
           // Ready metadata precedes callbacks; retries requested by a callback remain queued.
           pluginSurfaceUrls = connected.pluginSurfaceUrls
           sessionRouting = connected.sessionRouting
@@ -2390,6 +2439,7 @@ class GatewaySession(
         }
       }
       conn.awaitClose()
+      SystemClock.elapsedRealtime() - connectedAtMs
     } catch (err: CancellationException) {
       throw err
     } catch (err: Throwable) {
@@ -2406,6 +2456,7 @@ class GatewaySession(
                     when (err.gatewayError.details?.code) {
                       "PAIRING_REQUIRED" -> "This phone is waiting for Gateway pairing approval."
                       "AUTH_BOOTSTRAP_TOKEN_INVALID" -> "The Gateway rejected this setup code. Request a new code."
+                      "AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY" -> "Get a new setup code from the Gateway owner, then pair this device again."
                       "AUTH_SCOPE_MISMATCH" -> "The Gateway rejected the requested role or permissions."
                       "AUTH_VERIFIED_USER_REQUIRED" -> "The Gateway requires a verified user identity from its authenticated proxy or Tailscale. A setup code alone does not provide it."
                       else -> "The Gateway rejected login. Review its authentication and pairing requirements."
@@ -2659,6 +2710,8 @@ internal fun shouldPauseGatewayReconnectAfterAuthFailure(
     "AUTH_TOKEN_MISSING",
     "AUTH_TOKEN_NOT_CONFIGURED",
     "AUTH_DEVICE_TOKEN_MISMATCH",
+    "AUTH_DEVICE_TOKEN_STALE",
+    "AUTH_DEVICE_TOKEN_LEGACY",
     "AUTH_BOOTSTRAP_TOKEN_INVALID",
     "AUTH_PASSWORD_MISSING",
     "AUTH_PASSWORD_MISMATCH",

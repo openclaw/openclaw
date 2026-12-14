@@ -52,7 +52,6 @@ function sampleRuntime(result: Result, previous?: GatewaySessionRow | null): Res
   };
 }
 
-/** Descriptor completeness belongs to the read owner, not to partial roster snapshots. */
 export function createSessionDescribeReads(host: {
   connection: SessionConnectionOwner;
   canReuse: () => boolean;
@@ -60,7 +59,6 @@ export function createSessionDescribeReads(host: {
 }) {
   const reads = new Map<string, Read>();
   const trim = () => {
-    // Pending requests keep their subscribers; only completed reads consume the reuse budget.
     for (const [key, read] of reads) {
       if (reads.size <= MAX_DESCRIBED_SESSIONS) {
         break;
@@ -85,7 +83,6 @@ export function createSessionDescribeReads(host: {
       )
     );
   };
-  // Certified event snapshots advance completed reads on the same connection.
   const describe = async (
     params: Params,
     options: { refresh?: boolean; timeoutMs?: number; client?: SessionRequestClient } = {},
@@ -94,8 +91,6 @@ export function createSessionDescribeReads(host: {
     const requestOptions: [] | [{ timeoutMs: number }] =
       options.timeoutMs === undefined ? [] : [{ timeoutMs: options.timeoutMs }];
     if (!scope || (options.client && options.client !== scope.client)) {
-      // Placement settlement retains its initiating client across a UI reconnect.
-      // Its explicit fresh read must never enter the replacement connection's cache.
       if (options.refresh && options.client) {
         return options.client.request<Result>("sessions.describe", params, ...requestOptions);
       }
@@ -155,15 +150,12 @@ export function createSessionDescribeReads(host: {
       const completeAncestors = Array.isArray(
         parseSessionChangedEvent(payload)?.[1].ancestorSessions,
       );
-      // An unlisted ancestor can belong to another agent or sit outside every
-      // held roster. No descriptor from before an incomplete tree event is certified.
       if (!completeAncestors) {
         reads.clear();
         return;
       }
       const targets = sessionChangedSnapshots(payload).flatMap((snapshot) => {
         const target = parseSessionChangedEvent(snapshot);
-        // References repeat content already received in the preceding full snapshot.
         return target && !target[0].isAncestorReference ? [target] : [];
       });
       if (!targets.length) {
@@ -194,7 +186,6 @@ export function createSessionDescribeReads(host: {
                 .admittedRow
             : undefined;
         if (next) {
-          // Full events include previews; omission clears them despite roster preservation.
           if (!read.params.includeDerivedTitles || target[2].derivedTitle === undefined) {
             delete next.derivedTitle;
           }

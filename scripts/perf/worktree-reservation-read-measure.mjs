@@ -1,11 +1,3 @@
-/**
- * Measure the exact worktree reservation owner on a Git revision and working tree.
- * node scripts/perf/worktree-reservation-read-measure.mjs --base origin/main \
- *   --output .local/worktree-reservation-read
- * Four AB/BA pairs use fresh processes: untraced CPU, then inclusive allocation.
- * Each arm warms once, then scans 1,000 synthetic worktrees (4,000 missing reads).
- * Source capsules and raw results stay in --output; temporary fixtures are removed.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";

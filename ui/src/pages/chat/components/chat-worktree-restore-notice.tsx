@@ -7,7 +7,6 @@ import type { ChatComposerProps } from "./chat-composer-types.ts";
 
 registerChatWorktreeEnglish();
 
-/** The session projection owns readiness; this component presents only the explicit action. */
 export function ChatWorktreeRestoreNotice(
   props: Pick<ChatComposerProps, "selectedSession" | "contextGateway" | "connected"> & {
     onRestore: () => void;
@@ -15,7 +14,6 @@ export function ChatWorktreeRestoreNotice(
 ) {
   const [saving, setSaving] = createOptimistic(false);
   const unavailable = createMemo(() => props.selectedSession?.worktreeState === "unavailable");
-  // The Gateway restores for an administrator or the conversation's creator only.
   const canRestore = createMemo(
     () =>
       !unavailable() &&

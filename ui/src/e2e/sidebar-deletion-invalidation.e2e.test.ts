@@ -252,18 +252,14 @@ suite.define(() => {
           await row(target, retained.key).first().waitFor();
           const deletedRow = row(target, deleted.key);
           if (subagent) {
-            // Ephemeral runs are lifecycle targets, never pinnable sidebar destinations.
             expect(await deletedRow.count()).toBe(0);
           } else {
             await deletedRow.first().waitFor();
           }
-          // Finish the initial handoff before counting writes caused by deletion.
           await target
             .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
             .waitFor();
         }
-        // A saved boot projection can still have a later capture queued. Join a known
-        // live projection's transaction before measuring writes caused by deletion.
         for (const target of pages) {
           await evaluateControlUiContext(
             target,
@@ -344,7 +340,6 @@ suite.define(() => {
         );
         const writes = snapshots.map((snapshot) => snapshot.writes);
         console.info("deletion-cache-writes-per-two-virtual-minutes", { tail, writes });
-        // A subagent deletion also settles its retained parent's child-load targets.
         expect(
           writes.reduce((total, count) => total + count, 0),
           JSON.stringify({ tail, snapshots }, null, 2),

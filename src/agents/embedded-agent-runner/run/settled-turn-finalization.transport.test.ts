@@ -191,7 +191,6 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
     const stream: StreamFn = websocket
       ? (requestModel, context, options) =>
           streamOpenAICodexResponses(
-            // Responses-specific compat settings do not belong to the ChatGPT API.
             { ...requestModel, api: "openai-chatgpt-responses", compat: undefined },
             context,
             { ...options, transport: "websocket" },
@@ -225,8 +224,6 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
     expect(assistant.stopReason).toBe("error");
     const error = Object.assign(new Error(assistant.errorMessage), { code: assistant.errorCode });
     if (failure === "terminated") {
-      // The bare transport message reaches the transcript unclassified; the
-      // recovery below must therefore come from the exact `terminated` match.
       expect(assistant.errorMessage).toBe("terminated");
     }
     expect(isTransientNetworkError(error)).toBe(failure !== "terminated");

@@ -1,5 +1,3 @@
-// This never contacts the gateway; it inspects configured agents and their read-only session stores.
-
 import path from "node:path";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
@@ -34,7 +32,6 @@ export type AgentLocalStatus = {
 export type PreparedStatusLocalSnapshot = Awaited<ReturnType<typeof collectStatusLocalSnapshot>>;
 export type AgentLocalStatusesResult = ReturnType<PreparedStatusLocalSnapshot["publish"]>;
 
-/** Prepares local workspace and session facts for a final synchronous publication. */
 export async function collectStatusLocalSnapshot(cfg: OpenClawConfig) {
   if (!hasAgentDatabaseAdmissions()) {
     recordAgentDatabaseAdmissions(
@@ -63,7 +60,6 @@ export async function collectStatusLocalSnapshot(cfg: OpenClawConfig) {
       try {
         return resolveAgentWorkspaceDir(cfg, agentId);
       } catch {
-        // A malformed workspace setting should not prevent status from showing other agents.
         return null;
       }
     })();
@@ -102,7 +98,6 @@ export async function collectStatusLocalSnapshot(cfg: OpenClawConfig) {
         0,
       );
       return {
-        // Keep explicit fleets unselected; the prepared default still owns local inspection.
         defaultId: defaultId
           ? ((statuses.find(({ id }) => id === defaultId) ?? statuses[0])?.id ?? null)
           : null,

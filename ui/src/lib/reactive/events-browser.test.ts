@@ -28,7 +28,6 @@ describe("browser projections", () => {
       JSON.stringify({ "synthetic-blue": { name: "Blue" } }),
     );
     const storageEvent = new StorageEvent("storage", { key: "openclaw.control.lobsterdex.v1" });
-    // The shared runner installs memory storage rather than a jsdom Storage instance.
     Object.defineProperty(storageEvent, "storageArea", { value: localStorage });
     window.dispatchEvent(storageEvent);
     expect(changed).toHaveBeenCalledTimes(2);

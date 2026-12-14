@@ -1,12 +1,3 @@
-/**
- * Capture real producer shapes with session-row-refresh-measure.ts --freeze-fixture
- * <file> --mixed --sessions 5000 (also pass --allow-natives-syntax to node).
- * Then: node --allow-natives-syntax --expose-gc --import ./scripts/tsx.mjs \
- * scripts/perf/session-row-freeze-measure.mjs <fixture> <baseline-identity.ts> <candidate-identity.ts>
- * Five interleaved pairs and baseline A/A, timing separately from collected-inclusive
- * sampling. Input construction is outside freeze measurements. Owner replay measures
- * actual construction separately; the no-delete arm intentionally retains undefined keys.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -139,7 +130,6 @@ for (const fixture of fixtures.slice(0, 2)) {
       }
     }
   }
-  // Separate Object.freeze itself from the deletion performed by freezeSessionRow.
   const freezeOnly = [];
   for (const name of ["dictionary", "full-fast", "omitted-fast"]) {
     const rows = Array.from({ length: iterations }, name === "omitted-fast" ? omitted : full);

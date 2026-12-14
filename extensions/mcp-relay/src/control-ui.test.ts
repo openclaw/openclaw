@@ -134,11 +134,38 @@ it.each([true, false])(
     expect(body()).toContain(
       canPair
         ? "Sign in with your Gateway from an app, or pair with a single-use code."
-        : "Your Gateway role cannot connect apps. Ask your administrator for access.",
+        : "You don’t have access to connect apps. Ask your Gateway admin about access.",
     );
     expect(request).toHaveBeenCalledExactlyOnceWith("mcp-relay.grants", {});
   },
 );
+
+it.each([true, false])("renders the approval hint for pairing eligibility: %s", async (canPair) => {
+  const consentCaller = {
+    ...caller,
+    ceiling: canPair ? caller.ceiling : ["operator.read"],
+    canPair,
+  };
+  const { request } = fixture(
+    [
+      { ...grants, caller: consentCaller },
+      { ...consent, clientName: "Personal app", caller: consentCaller },
+    ],
+    { request: "one" },
+  );
+  await shows("Connect Personal app?");
+
+  expect(button("Allow")?.disabled).toBe(!canPair);
+  const panel = document.querySelector(".mcp-connected-apps__consent")!;
+  const approvalHint = "You don’t have access to approve this connection request.";
+  expect(
+    panel.querySelector(".mcp-connected-apps__actions")?.nextElementSibling?.textContent ?? null,
+  ).toBe(canPair ? null : approvalHint);
+  expect(request.mock.calls).toEqual([
+    ["mcp-relay.grants", {}],
+    ["mcp-relay.authorize.describe", { requestId: "one" }],
+  ]);
+});
 
 it("keeps pairing actions together while respecting the caller's ceiling", async () => {
   const pending = Promise.withResolvers<unknown>();
@@ -156,7 +183,7 @@ it("keeps pairing actions together while respecting the caller's ceiling", async
   expect(labels()).toEqual(["Cancel", "Creating code"]);
   expect(dialog.querySelectorAll("button:enabled, input:enabled")).toHaveLength(0);
   pending.reject(new Error("Pairing failed. Try again."));
-  await shows("Couldn’t create a pairing code.");
+  await shows("Couldn’t get a pairing code. Select Create pairing code to try again.");
   expect(dialog.querySelector('[role="alert"]')?.nextElementSibling).toBe(actions());
   expect(dialog.lastElementChild).toBe(actions());
   expect(labels()).toEqual(["Cancel", "Create pairing code"]);
@@ -238,13 +265,43 @@ it("escapes app labels and rejects foreign relay continuations", async () => {
     "View sessions, read chat history, and send messages within your access.",
   );
   click("Allow");
-  await shows("OpenClaw couldn’t return you to");
+  await shows("OpenClaw accepted your choice but couldn’t return you to");
   expect(body()).not.toContain("https://foreign.example");
   expect(request).toHaveBeenLastCalledWith("mcp-relay.authorize.approve", {
     requestId: "one",
     ceiling: ["operator.read", "operator.write"],
   });
 });
+
+it.each([
+  {
+    choice: "Allow",
+    method: "mcp-relay.authorize.approve",
+    params: { requestId: "one", ceiling: caller.ceiling },
+    copy: "OpenClaw couldn’t confirm that it approved Paper Notebook’s connection request.",
+  },
+  {
+    choice: "Deny",
+    method: "mcp-relay.authorize.deny",
+    params: { requestId: "one" },
+    copy: "OpenClaw couldn’t confirm that it denied Paper Notebook’s connection request.",
+  },
+])(
+  "names an unconfirmed $choice without claiming a decision",
+  async ({ choice, method, params, copy }) => {
+    const { request } = fixture([grants, { ...consent, clientName: "Paper Notebook" }], {
+      request: "one",
+    });
+    await shows("Connect Paper Notebook?");
+    request.mockRejectedValueOnce(new Error("Synthetic unconfirmed decision"));
+    click(choice);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(copy),
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(method, params);
+  },
+);
 
 it("ignores stale consent responses after navigation", async () => {
   const previous = Promise.withResolvers<unknown>();
@@ -281,6 +338,57 @@ it("revokes another person's grant as admin and shows the authoritative result",
   expect(document.querySelector('[role="status"]')?.textContent).toContain("Team app revoked.");
 });
 
+it("rereads the list without repeating an unconfirmed revocation", async () => {
+  const { request } = fixture([ownedGrants, grants]);
+  await shows("Personal app");
+  request.mockRejectedValueOnce(new Error("Synthetic unconfirmed revocation"));
+  click("Revoke");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      "OpenClaw couldn’t confirm it removed this connection for Personal app. Select Refresh to check the list.",
+    ),
+  );
+  expect(button("Revoke")).toBeDefined();
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("");
+  click("Refresh");
+  await shows("No connected apps yet");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(request.mock.calls).toEqual([
+    ["mcp-relay.grants", {}],
+    ["mcp-relay.revoke", { grantId: grant.grantId }],
+    ["mcp-relay.grants", {}],
+  ]);
+});
+
+it("keeps keyboard retry on the exact rejected revoke without stealing focus", async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const { request } = fixture([
+    { ...grants, grants: [grant, { ...grant, grantId: "grant-second" }] },
+    first.promise,
+    second.promise,
+  ]);
+  await shows("Personal app");
+  const revoke = () => document.querySelectorAll<HTMLButtonElement>("article button")[1]!;
+  revoke().focus();
+  revoke().click();
+  first.reject(new Error("Synthetic rejection"));
+  await shows("OpenClaw couldn’t confirm it removed this connection for Personal app.");
+  expect(document.activeElement).toBe(revoke());
+
+  revoke().click();
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  outside.focus();
+  second.reject(new Error("Synthetic rejection"));
+  await shows("OpenClaw couldn’t confirm it removed this connection for Personal app.");
+  expect(document.activeElement).toBe(outside);
+  expect(request.mock.calls.slice(1)).toEqual([
+    ["mcp-relay.revoke", { grantId: "grant-second" }],
+    ["mcp-relay.revoke", { grantId: "grant-second" }],
+  ]);
+});
+
 it("preserves a confirmed revocation when only the following refresh fails", async () => {
   const pendingRefresh = Promise.withResolvers<unknown>();
   const { request } = fixture([ownedGrants, { revoked: true }, pendingRefresh.promise, grants]);
@@ -310,9 +418,7 @@ it("asks for a new connection when the Gateway says the request is gone", async 
   response.reject(
     Object.assign(new Error("Internal relay response"), { details: { code: "not_found" } }),
   );
-  await shows(
-    "This connection request is no longer available. Start a new connection from the app.",
-  );
+  await shows("This connection request isn’t available. Start a new connection from the app.");
   expect(body()).not.toContain("Internal relay response");
   expect(button("Allow")).toBeUndefined();
 });

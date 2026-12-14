@@ -63,11 +63,6 @@ function resolveCompanionTarget(
   };
 }
 
-/**
- * Side chat history is private to the authenticated person asking. Connections
- * without a personal identity (for example, a shared Gateway token) are one
- * principal, so they keep sharing a single thread per session.
- */
 function resolveSessionCompanionOwnerId(
   client: Parameters<GatewayRequestHandlers[string]>[0]["client"],
 ): string {
@@ -292,7 +287,6 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         assertSourceCurrent();
         assertInputCurrent?.();
         if (selection?.model && capturedOperator) {
-          // A chosen model is refused, never swapped for the role's permitted default.
           try {
             assertOperatorModelAllowed(capturedOperator.authority, selection.model);
           } catch (error) {
@@ -427,7 +421,6 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         respond(false, undefined, target.error);
         return;
       }
-      // Clearing affects only the caller's own thread.
       const reset = target.companion.reset({
         agentId: target.agentId,
         sessionKey: target.sessionKey,

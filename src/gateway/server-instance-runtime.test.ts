@@ -15,7 +15,6 @@ import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-s
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-// First dispatch lazily loads these modules; keep cold compilation outside the test deadline.
 import "./agent-turn/agent-request-preflight.js";
 import "./agent-turn/agent-turn-service.js";
 import "./agent-turn/principal.js";
@@ -125,7 +124,6 @@ it("uses the typed lifecycle path and fails closed when the owning instance clos
     isDispatchAvailable: () => available,
   });
   const { lifecycle } = runtime;
-  // Only the listening Gateway kernel claims the process-global lifecycle registration.
   expect(getGatewayLifecycleRuntime()).toBeUndefined();
 
   await expect(

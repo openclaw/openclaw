@@ -1,4 +1,3 @@
-/** Deprecated v4 controls. Ordinary automation receipts are the only ownership source. */
 import { listAgentIds } from "../agents/agent-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readDefaultProactiveJobReceiptsAsync } from "../cron/proactive-job-receipt.js";
@@ -35,7 +34,6 @@ export async function setLegacyHeartbeatsEnabled(
   }
 }
 
-/** Stable hook boundary: converted/default jobs only, never unrelated cron turns. */
 export async function applyLegacyHeartbeatPromptContribution(params: {
   cfg: OpenClawConfig;
   jobId: string;

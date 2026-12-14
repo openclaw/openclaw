@@ -23,7 +23,6 @@ export function prepareLegacyOperatorAuth() {
     return;
   }
   fs.rmSync(evidence(), { force: true });
-  // Preserve the published CLI's legacy owner until it has authored real rows.
   fs.mkdirSync(path.dirname(marker()), { recursive: true });
   fs.writeFileSync(marker(), "{}\n", { mode: 0o600 });
 }
