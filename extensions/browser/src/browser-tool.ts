@@ -26,6 +26,7 @@ import {
   createBrowserNodeSessionTabRoute,
   type BrowserProxyRequest,
 } from "./browser-node-proxy.js";
+import { getOptionalBrowserStateRuntime } from "./browser-runtime-state.js";
 import { isBrowserLifecycleAction } from "./browser-tool-action-facts.js";
 import { applyBrowserTabToolBinding } from "./browser-tool-binding.js";
 import { createBrowserToolDefinition } from "./browser-tool-description.js";
@@ -482,8 +483,21 @@ export function createBrowserTool(
             getConfig,
           );
 
+      const stopDuringLogin =
+        action === "stop" &&
+        !baseUrl &&
+        [...(getOptionalBrowserStateRuntime()?.loginRequests?.values() ?? [])].some(
+          (login) => !login.cancelled && !login.closed && login.tab.profile === effectiveProfile,
+        );
+      if (stopDuringLogin && !nodeTarget) {
+        return jsonResult({
+          status: "login_pending",
+          message: "Stopping this browser would close the user’s sign-in tab. Wait for handback.",
+        });
+      }
       const allowAutomaticHostFallback = Boolean(
         nodeTarget &&
+        !stopDuringLogin &&
         !target &&
         !requestedNode &&
         !configuredNode &&

@@ -2312,6 +2312,12 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
   const listed = await tool.execute("list", { action: "tabs", target: "host" });
   expect(listed.details).toMatchObject({ tabs: [{ targetId: "other" }] });
   expect(JSON.stringify(listed)).not.toContain("example.test");
+  const stop = (profile?: string) =>
+    tool.execute("stop", { action: "stop", target: "host", profile });
+  expect((await stop()).details).toMatchObject({ status: "login_pending" });
+  expect(client.browserStop).not.toHaveBeenCalled();
+  await stop("work");
+  expect(client.browserStop).toHaveBeenCalledOnce();
   const request = expectDefined(browserLoginForTab("raw"), "sign-in request");
   await expect(finishBrowserLogin("agent:main:other", request.id, false)).rejects.toThrow("ended");
   const accepted = createDeferred<{ ok: true }>();
@@ -2335,6 +2341,8 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
       expectedTarget: await capture.mock.results[0]?.value,
     }),
   );
+  await stop("openclaw");
+  expect(client.browserStop).toHaveBeenCalledTimes(2);
   expect(getBrowserStateRuntime().loginRequests?.has("raw")).toBe(false);
   await read();
   expect(actions.browserPageText).toHaveBeenCalledTimes(2);

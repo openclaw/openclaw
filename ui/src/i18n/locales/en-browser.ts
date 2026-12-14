@@ -21,7 +21,7 @@ const enBrowser = {
     loginReturnedHeld: "Tab handed back. Release control to let the agent click and type.",
     loginCancelled:
       "Sign-in cancelled. The requested sign-in tab stays hidden from the agent’s browser tool.",
-    loginNotifyFailed: "Couldn’t notify the agent. Try again or send a message in the chat.",
+    loginNotifyFailed: "Couldn’t notify the agent. Try again.",
     takeControl: "Take control",
     takeControlHint: "Pause the agent’s clicks and typing. The agent can still see the page.",
     releaseControl: "Release control",
