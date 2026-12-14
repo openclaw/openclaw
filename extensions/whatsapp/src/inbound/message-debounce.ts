@@ -160,6 +160,31 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       return { admission, completion };
     };
 
+  const hasUnsettledReplayMembers = async (entries: readonly BufferedMessage[]) => {
+    const replay = entries.find((entry) => entry.replayId);
+    if (!replay) {
+      return false;
+    }
+    const missing = new Set(
+      entries.flatMap(
+        (entry) => entry.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds ?? [],
+      ),
+    );
+    for (const entry of entries) {
+      const id = entry.turnAdoptionLifecycle?.groupHistory?.ingressId;
+      if (id) {
+        missing.delete(id);
+      }
+    }
+    if (!missing.size) {
+      return false;
+    }
+    const backlog = await replay.turnAdoptionLifecycle?.readLaneBacklog?.({
+      includeRetryBackoff: true,
+    });
+    return backlog?.some((row) => missing.has(row.id)) ?? false;
+  };
+
   const debouncer = createInboundDebouncer<BufferedMessage>({
     debounceMs: options.resolveDebounceMs(),
     resolveDebounceMs: (entry, pending) =>
@@ -173,17 +198,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     shouldDebounce: (msg) => Boolean(msg.replayId) || shouldDebounce(msg),
     maxWaitMs: (entry) =>
       entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
-    shouldHoldFlush: async (entries) => {
-      const replay = entries.find((entry) => entry.replayId);
-      if (!replay?.debounceKey) {
-        return false;
-      }
-      const expected = pendingKeys.get(replay.debounceKey)?.expected;
-      const backlog = await replay.turnAdoptionLifecycle?.readLaneBacklog?.({
-        includeRetryBackoff: true,
-      });
-      return backlog?.some((row) => expected?.has(row.id)) ?? false;
-    },
+    shouldHoldFlush: hasUnsettledReplayMembers,
     onFlush: flushTurns((deliveries, createFlush) => {
       const { lifecycle, settle, abandon, cancel } = fanInChannelIngressLifecycles(
         deliveries.map((entry) => entry.turnAdoptionLifecycle),
@@ -199,6 +214,10 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           try {
             if (admissionLifecycle.abortSignal.aborted) {
               await cancel();
+              return;
+            }
+            if (await hasUnsettledReplayMembers(deliveries)) {
+              await abandon();
               return;
             }
             const orderedEntries =

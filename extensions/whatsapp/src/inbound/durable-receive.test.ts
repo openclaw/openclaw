@@ -45,8 +45,11 @@ function createQueue() {
     now: () => currentTime ?? Date.now(),
   });
 }
-function monitor(dispatch: Parameters<typeof createWhatsAppIngressMonitor>[0]["dispatch"]) {
-  const result = createWhatsAppIngressMonitor({ queue, pollIntervalMs: 10, dispatch });
+function monitor(
+  dispatch: Parameters<typeof createWhatsAppIngressMonitor>[0]["dispatch"],
+  pollIntervalMs = 10,
+) {
+  const result = createWhatsAppIngressMonitor({ queue, pollIntervalMs, dispatch });
   monitors.push(result);
   result.start();
   return result;
@@ -310,6 +313,18 @@ describe("WhatsApp durable receive", () => {
   });
   it.each([
     {
+      scenario: "a replay deadline with long backoff, a terminal member and a new arrival",
+      batches: [
+        ["A1", "A2"],
+        ["B1", "B2"],
+      ],
+      tied: true,
+      checkpoint: true,
+      longBackoff: true,
+      live: ["A1\nA2", "B1\nB2"],
+      replay: ["A1\nA2", "B1", "C"],
+    },
+    {
       scenario: "a saved member in retry backoff",
       batches: [["A1", "A2"]],
       tied: true,
@@ -452,6 +467,8 @@ describe("WhatsApp durable receive", () => {
     const onError = vi.fn();
     let recovering = false;
     let retried = false;
+    let replayDeadline = 0;
+    const abandoned = Promise.withResolvers<void>();
     const debouncer = createWhatsAppInboundMessageDebouncer({
       resolveDebounceMs: () => (recovering && tied && !scenario.debounceOnRestart ? 0 : 60_000),
       shouldDebounce: (msg) =>
@@ -504,8 +521,14 @@ describe("WhatsApp durable receive", () => {
         retried = true;
         throw new Error("transient member preparation failure");
       }
+      if (recovering && scenario.longBackoff && id === "B2") {
+        throw new WhatsAppIngressPermanentError("invalid-payload", "terminal saved member");
+      }
       if (recovering) {
         recoveredIds.push(id);
+        if (scenario.longBackoff && id === "A1") {
+          replayDeadline = lifecycle.deferredHeartbeatIntervalMs!;
+        }
       }
       if (recovering && scenario.holdBeforeOwner && id === "A2") {
         await vi.advanceTimersByTimeAsync(10);
@@ -540,12 +563,22 @@ describe("WhatsApp durable receive", () => {
         }),
         receiveOrder: inbound.receiveOrder,
         turnAdoptionLifecycle:
-          recovering && (scenario.holdBeforeOwner || scenario.retryBefore) && id === "A1"
+          recovering &&
+          (scenario.holdBeforeOwner || scenario.retryBefore || scenario.longBackoff) &&
+          id === "A1"
             ? {
                 ...lifecycle,
+                onAbandoned: async () => {
+                  await lifecycle.onAbandoned();
+                  abandoned.resolve();
+                },
                 readLaneBacklog: async (options) => {
                   const backlog = await lifecycle.readLaneBacklog!(options);
-                  if (scenario.retryBefore || recoveredIds.at(-1) === "A2") {
+                  if (
+                    scenario.retryBefore ||
+                    scenario.longBackoff ||
+                    recoveredIds.at(-1) === "A2"
+                  ) {
                     beforeOwnerDecision.resolve();
                   }
                   return backlog;
@@ -555,9 +588,9 @@ describe("WhatsApp durable receive", () => {
       });
       return { kind: "deferred" };
     };
-    let active = monitor(dispatch);
+    let active = monitor(dispatch, scenario.longBackoff ? 1_000 : 10);
     let receiveOrder = scenario.restartBefore ? 60 : 0;
-    let receivedAt = 1;
+    let receivedAt = scenario.longBackoff ? Date.now() : 1;
     for (const batch of batches) {
       for (const id of batch) {
         if (id === scenario.restartBefore) {
@@ -593,17 +626,55 @@ describe("WhatsApp durable receive", () => {
       }
     }
     recovering = true;
-    if (scenario.holdBeforeOwner || scenario.retryBefore) {
+    if (scenario.holdBeforeOwner || scenario.retryBefore || scenario.longBackoff) {
       vi.useFakeTimers();
     }
     try {
-      active = monitor(dispatch);
+      if (scenario.longBackoff) {
+        const oldClaim = (await queue.listClaims()).find((row) => row.id === eventId("A2"));
+        if (oldClaim) {
+          await queue.release(oldClaim, { recordAttempt: false });
+        }
+        for (let attempt = 0; attempt < 9; attempt++) {
+          if (attempt > 0) {
+            await vi.advanceTimersByTimeAsync(180_000);
+          }
+          const claim = await queue.claim(eventId("A2"));
+          expect(claim).not.toBeNull();
+          await queue.release(claim!, { lastError: "transient member preparation failure" });
+        }
+      }
+      active = monitor(dispatch, scenario.longBackoff ? 1_000 : 10);
       if (scenario.beforeReceipt) {
         await laterReceipt.promise;
         beforeLaterReceipt = [...bodies];
         admitLaterReceipt.resolve();
       }
       await active.waitForIdle();
+      if (scenario.longBackoff) {
+        expect(replayDeadline).toBe(100_000);
+        expect(await queue.listPending()).toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: eventId("A2"), attempts: 9 })]),
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        await beforeOwnerDecision.promise;
+        await vi.advanceTimersByTimeAsync(replayDeadline - 1_000);
+        await active.waitForIdle();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bodies).toEqual([]);
+        await abandoned.promise;
+        expect(await queue.listPending()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: eventId("A1"), lastError: "turn-abandoned" }),
+            expect.objectContaining({ id: eventId("A2"), attempts: 9 }),
+          ]),
+        );
+        await active.admit({ message: message("C"), receivedAt: Date.now(), receiveOrder });
+        await active.waitForIdle();
+        expect(bodies).toEqual([]);
+        await vi.advanceTimersByTimeAsync(180_000 - replayDeadline);
+        await active.waitForIdle();
+      }
       if (scenario.retryBefore) {
         expect(await queue.listPending()).toEqual([
           expect.objectContaining({
@@ -625,6 +696,14 @@ describe("WhatsApp durable receive", () => {
         expect(bodies[0]).toBe("A1\nA2");
       }
       await debouncer.drain();
+      if (scenario.longBackoff) {
+        await vi.advanceTimersByTimeAsync(replayDeadline);
+        await active.waitForIdle();
+        expect(await queue.listFailed!()).toEqual([
+          expect.objectContaining({ id: eventId("B2"), reason: "invalid-payload" }),
+        ]);
+        expect(recoveredTurns[0]).toEqual(savedTurns[0]);
+      }
     } finally {
       admitLaterReceipt.resolve();
       vi.useRealTimers();
@@ -634,13 +713,15 @@ describe("WhatsApp durable receive", () => {
     if (scenario.beforeReceipt) {
       expect(beforeLaterReceipt).toEqual(["A1\nA2"]);
     }
-    if (tied) {
+    if (tied && !scenario.longBackoff) {
       expect(recoveredIds).toEqual(batches.flat());
     }
     if (scenario.uncheckpointed) {
       expect(recoveredTurns).toEqual(savedTurns);
     }
-    await completed(batches.flat());
+    await completed(
+      scenario.longBackoff ? [...batches.flat().filter((id) => id !== "B2"), "C"] : batches.flat(),
+    );
   });
   it.each([
     ["older than 30 days", 1],
