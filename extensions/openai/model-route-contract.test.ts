@@ -41,6 +41,19 @@ describe("OpenAI model route contract", () => {
     expect(resolveUnconfiguredModel("gpt-6.3-astra-test").kind).toBe("indeterminate");
   });
 
+  it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
+    "resolves shipped GPT-6.2 model %s before discovery without matching custom variants",
+    (modelId) => {
+      expect(resolveUnconfiguredModel(modelId)).toMatchObject({
+        kind: "routes",
+        defaultRuntimeId: "codex",
+        preferredAuthRequirement: "subscription",
+        routes: [{ api: "openai-responses", authRequirement: "api-key" }, subscriptionRoute],
+      });
+      expect(resolveUnconfiguredModel(`${modelId}-test`).kind).toBe("indeterminate");
+    },
+  );
+
   it("preserves custom model spelling while matching built-in routes case-insensitively", () => {
     expect(normalizeOpenAIModelRouteId("  openai/Future-MODEL  ")).toBe("openai/Future-MODEL");
     expect(normalizeOpenAIModelRouteId("future-model")).toBe("future-model");

@@ -16,6 +16,8 @@ export const OPENAI_GPT_6_MODEL_IDS = [
   "gpt-6-luna",
   OPENAI_GPT_61_SOL_MODEL_ID,
   "gpt-6.1-terra",
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
 ] as const;
 export const OPENAI_GPT_56_MODEL_ID = "gpt-5.6";
 export const OPENAI_GPT_56_SOL_MODEL_ID = "gpt-5.6-sol";
