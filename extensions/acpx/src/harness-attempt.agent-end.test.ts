@@ -1833,6 +1833,10 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
   });
 
   it("runs an internal transcript continuation without a user-turn recorder", async () => {
+    const promptBuild = vi.fn(() => ({}));
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
+    );
     streamMock.consume.mockImplementation(
       async (params: { onOutputEvent?: (event: Record<string, unknown>) => Promise<void> }) => {
         await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "Resumed" });
@@ -1847,6 +1851,9 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     );
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts).toEqual(["Resumed"]);
+    const [event] = promptBuild.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(event).toMatchObject({ prompt: "hello", currentUserMessage: "" });
+    expect(event).not.toHaveProperty("currentUserMessageId");
   });
 });
 
