@@ -361,8 +361,9 @@ function node {
     $input | Out-Null
     $global:LASTEXITCODE = 0
     if ($args[0] -eq '-') {
-        $script:RefreshReached = $true
         if ($script:OlderCheckout) { $global:LASTEXITCODE = 3; return }
+        if (!$args[2]) { return }
+        $script:RefreshReached = $true
         if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
         try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $global:LASTEXITCODE = 1; return }
         if ($script:PublicationFails) { $global:LASTEXITCODE = 2; return }
@@ -522,6 +523,13 @@ try {
             if ($script:RefreshReached -or -not (Test-Path -LiteralPath $script:PackageRoot) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Coexisting npm was treated as a cutover' }
             [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
             $script:SavedPath = $env:Path = "$script:NpmPrefix;$gitBin"
+            $script:OlderCheckout = $true
+            $script:DoctorRan = $false
+            $output = Main 6>&1 | Out-String
+            if ($script:DoctorRan -or $script:InstallExitCode -ne 1 -or $output -notmatch 'disabled') { throw 'Custom npm command bypassed legacy task protection' }
+            $script:OlderCheckout = $false
+            $script:InstallExitCode = 0
+            $env:Path = $script:SavedPath
             $savedNpm = (Get-Command openclaw).Source
             if ($env:OS -eq 'Windows_NT') {
                 $savedNpm = Join-Path $root 'openclaw.exe'

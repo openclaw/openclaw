@@ -60,7 +60,10 @@ import {
   probeScheduledTaskUpdateAccess,
 } from "../../daemon/schtasks-state-probe.js";
 import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
-import { mergeGatewayServiceEnv, projectWindowsServiceEnv } from "../../daemon/service-env-merge.js";
+import {
+  mergeGatewayServiceEnv,
+  projectWindowsServiceEnv,
+} from "../../daemon/service-env-merge.js";
 import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,

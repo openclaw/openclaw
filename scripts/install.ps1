@@ -2373,7 +2373,7 @@ import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
       process.exitCode = 3;
       return;
     }
-    if (await runInstallerDisabledGatewayRefresh(previousRoot) !== true) process.exitCode = 2;
+    if (previousRoot && await runInstallerDisabledGatewayRefresh(previousRoot) !== true) process.exitCode = 2;
   })
   .catch((error) => { console.error(error); process.exitCode = 1; });
 '@
@@ -2389,7 +2389,7 @@ import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
     }
     if ($LASTEXITCODE -eq 2) { return $false }
     if ($LASTEXITCODE -ne 0) { throw "Candidate Doctor or saved Gateway inspection failed." }
-    return $true
+    if ($PreviousNpmRoot) { return $true }
 }
 
 function Refresh-GatewayServiceIfLoaded {
@@ -2695,7 +2695,7 @@ function Switch-OpenClawToGit {
                 $null = Resolve-PreviousNpmShim -NpmCommand (Get-NpmCommandPath) -PackageRoot $previousNpmRoot
             }
             Refresh-GatewayServiceIfLoaded -PreviousNpmRoot $previousNpmRoot
-            if ($previousNpmRoot) {
+            if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
                 $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
             }
         } catch {
