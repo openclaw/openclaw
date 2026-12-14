@@ -17,6 +17,7 @@ type AcpSessionResetControls = {
       reason: string;
       isCurrent?: () => boolean;
       assertCurrent?: () => void;
+      skipRuntimeClose?: boolean;
     },
   ) => Promise<void>;
 };

@@ -20,6 +20,7 @@ import {
 } from "../runtime/session-meta.js";
 import { AcpSessionManager } from "./manager.core.js";
 import { disposeAcpSessionManagerInstance } from "./manager.lifecycle.js";
+import { getAcpSessionResetControls } from "./manager.reset-controls.js";
 import { DEFAULT_DEPS } from "./manager.types.js";
 
 async function runWithManager(
@@ -194,45 +195,168 @@ it("keeps legacy runtime implementations assignable and rejects unisolated bare 
   });
 });
 
-it("retains canonical metadata when an unmigrated backend locator blocks status or reset", async () => {
-  await withManagerTestDir("acp-owner-repair-", async (dir) => {
-    const { cfg, runtime, deps, initialize, readMeta } = ownerFixture(dir, undefined, { work: {} });
-    const target = { cfg, sessionKey: "global", agentId: "work" };
-    runtime.ensureSession.mockResolvedValue({
-      sessionKey: "global",
-      backend: "synthetic",
-      runtimeSessionName: "legacy-global",
-    });
-    const repairDeps = { ...deps, getRuntimeBackend: deps.requireRuntimeBackend };
-    await runWithManager(
-      repairDeps,
-      (initial) => initial.initializeSession(initialize("work")),
-      "restart",
-    );
-    const before = readMeta(target);
-    const repairError = new AcpRuntimeError(
-      "ACP_SESSION_INIT_FAILED",
-      "Run offline Doctor repair",
-      { detailCode: "SESSION_OWNER_MIGRATION_REQUIRED" },
-    );
-    runtime.ensureSession.mockRejectedValue(repairError);
-    runtime.prepareFreshSession.mockRejectedValue(repairError);
-    runtime.close.mockClear();
-    await runWithManager(repairDeps, async (manager) => {
-      await expect(manager.getSessionStatus(target)).rejects.toBe(repairError);
-      for (const discardPersistentState of [false, true]) {
+it.each([
+  ["SESSION_OWNER_MIGRATION_REQUIRED", "stable"],
+  ["SESSION_OWNER_MIGRATION_REQUIRED", "pending"],
+  ["SESSION_OWNER_MIGRATION_REQUIRED", "absent"],
+  ["SESSION_OWNER_UNSUPPORTED", "stable"],
+  ["SESSION_OWNER_UNSUPPORTED", "pending"],
+] as const)(
+  "only discards deleted metadata after %s with %s identity",
+  async (detailCode, identity) => {
+    await withManagerTestDir("acp-owner-repair-", async (dir) => {
+      const { cfg, databasePath, runtime, deps, initialize, readMeta } = ownerFixture(
+        dir,
+        undefined,
+        {
+          work: {},
+        },
+      );
+      const target = { cfg, sessionKey: "global", agentId: "work" };
+      runtime.ensureSession.mockResolvedValue({
+        sessionKey: "global",
+        backend: "synthetic",
+        runtimeSessionName: "legacy-global",
+      });
+      const repairDeps = { ...deps, getRuntimeBackend: deps.requireRuntimeBackend };
+      await runWithManager(
+        repairDeps,
+        (initial) => initial.initializeSession(initialize("work")),
+        "restart",
+      );
+      await upsertAcpSessionMeta({
+        ...target,
+        databasePath,
+        mutate: (current) => {
+          expect(current).toBeDefined();
+          if (!current) {
+            throw new Error("Missing initialized metadata");
+          }
+          return {
+            ...current,
+            identity:
+              identity === "absent"
+                ? undefined
+                : {
+                    state: identity === "stable" ? "resolved" : "pending",
+                    acpxRecordId: "legacy-record",
+                    ...(identity === "stable"
+                      ? { acpxSessionId: "original-backend", agentSessionId: "original-agent" }
+                      : {}),
+                    source: "ensure",
+                    lastUpdatedAt: 1,
+                  },
+          };
+        },
+      });
+      const before = readMeta(target);
+      const repairError = new AcpRuntimeError(
+        "ACP_SESSION_INIT_FAILED",
+        "Run offline Doctor repair",
+        { detailCode },
+      );
+      runtime.ensureSession.mockRejectedValue(repairError);
+      runtime.prepareFreshSession.mockRejectedValue(repairError);
+      runtime.close.mockClear();
+      await runWithManager(repairDeps, async (manager) => {
+        await expect(manager.getSessionStatus(target)).rejects.toBe(repairError);
+        for (const close of [
+          { clearMeta: false, discardPersistentState: false },
+          { clearMeta: false, discardPersistentState: true },
+          { discardPersistentState: true },
+          { clearMeta: true, discardPersistentState: false },
+          { clearMeta: true, discardPersistentState: true, allowBackendUnavailable: false },
+        ] as const) {
+          await expect(
+            manager.closeSession({
+              ...target,
+              reason: "reset",
+              allowBackendUnavailable: true,
+              ...close,
+            }),
+          ).rejects.toBe(repairError);
+          expect(readMeta(target)).toEqual(before);
+        }
+        let active = true;
+        const retired = new Error("caller retired before metadata deletion");
+        const rejectAfterRetirement = async () => {
+          active = false;
+          throw repairError;
+        };
+        if (identity === "pending") {
+          runtime.prepareFreshSession.mockImplementationOnce(rejectAfterRetirement);
+        } else {
+          runtime.ensureSession.mockImplementationOnce(rejectAfterRetirement);
+        }
         await expect(
           manager.closeSession({
             ...target,
-            reason: "reset",
+            reason: "delete",
             clearMeta: true,
-            discardPersistentState,
+            discardPersistentState: true,
             allowBackendUnavailable: true,
+            assertActive: () => {
+              if (!active) {
+                throw retired;
+              }
+            },
           }),
-        ).rejects.toBe(repairError);
+        ).rejects.toBe(retired);
         expect(readMeta(target)).toEqual(before);
+        runtime.prepareFreshSession.mockClear();
+        const result = await manager.closeSession({
+          ...target,
+          reason: "delete",
+          clearMeta: true,
+          discardPersistentState: true,
+          allowBackendUnavailable: true,
+        });
+        expect(readMeta(target)).toBeUndefined();
+        expect(result).toMatchObject({
+          runtimeClosed: false,
+          metaCleared: true,
+          runtimeNotice: expect.stringContaining("Run offline Doctor repair"),
+        });
+        expect(runtime.prepareFreshSession).toHaveBeenCalledTimes(identity === "pending" ? 1 : 0);
+        expect(runtime.close).not.toHaveBeenCalled();
+      });
+    });
+  },
+);
+
+it("discards captured local runtime state without closing an unverifiable backend", async () => {
+  await withManagerTestDir("acp-owner-discard-", async (dir) => {
+    const { runtime, deps, initialize, target, readMeta } = ownerFixture(dir);
+    await runWithManager(deps, async (manager) => {
+      await manager.initializeSession(initialize("main"));
+      await manager.initializeSession(initialize("work"));
+      const before = readMeta(target("work"));
+      const controls = getAcpSessionResetControls(manager);
+      const ownership = controls.captureSessionRuntimeOwnership(target("work"));
+      runtime.close.mockClear();
+      try {
+        expect(manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(2);
+        await controls.forceDiscardSessionRuntime({
+          ...target("work"),
+          reason: "session-delete",
+          isCurrent: ownership.isCurrent,
+          skipRuntimeClose: true,
+        });
+        expect(manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(1);
+        expect(runtime.close).not.toHaveBeenCalled();
+        expect(readMeta(target("work"))).toEqual(before);
+        await expect(
+          controls.forceDiscardSessionRuntime({
+            ...target("work"),
+            reason: "stale-delete",
+            isCurrent: ownership.isCurrent,
+            skipRuntimeClose: true,
+          }),
+        ).rejects.toMatchObject({ detailCode: "SESSION_ACTOR_SUPERSEDED" });
+        expect(manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(1);
+      } finally {
+        ownership.release();
       }
-      expect(runtime.close).not.toHaveBeenCalled();
     });
   });
 });

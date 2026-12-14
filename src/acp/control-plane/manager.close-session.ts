@@ -88,6 +88,11 @@ export async function runManagerCloseSession(params: {
 
   let runtimeClosed = false;
   let runtimeNotice: string | undefined;
+  const tolerateOwnerRepair = (error: unknown): boolean =>
+    input.clearMeta === true &&
+    input.discardPersistentState === true &&
+    input.allowBackendUnavailable === true &&
+    isAcpOwnerRepairRequired(error);
   if (shouldSkipRuntimeClose) {
     input.assertActive?.();
     await tryPrepareFreshManagerRuntimeSession({
@@ -97,6 +102,11 @@ export async function runManagerCloseSession(params: {
       sessionKey,
       agentId,
       logPrefix: "acp close fast-reset",
+    }).catch((freshError: unknown) => {
+      if (!tolerateOwnerRepair(freshError)) {
+        throw freshError;
+      }
+      runtimeNotice = String(freshError);
     });
     assertCurrent();
     params.runtimeHandles.clear(params);
@@ -135,20 +145,22 @@ export async function runManagerCloseSession(params: {
         throw acpError;
       }
       input.assertActive?.();
+      const ownerRepairRequired = isAcpOwnerRepairRequired(acpError);
       if (
-        !isAcpOwnerRepairRequired(acpError) &&
         input.allowBackendUnavailable &&
-        (acpError.code === "ACP_BACKEND_MISSING" ||
-          acpError.code === "ACP_BACKEND_UNAVAILABLE" ||
-          (input.discardPersistentState && acpError.code === "ACP_SESSION_INIT_FAILED") ||
-          (input.discardPersistentState && acpError.code === "ACP_BACKEND_UNSUPPORTED_CONTROL") ||
-          isRecoverableManagerAcpxExitError(acpError.message))
+        ((!ownerRepairRequired &&
+          (acpError.code === "ACP_BACKEND_MISSING" ||
+            acpError.code === "ACP_BACKEND_UNAVAILABLE" ||
+            (input.discardPersistentState && acpError.code === "ACP_SESSION_INIT_FAILED") ||
+            (input.discardPersistentState && acpError.code === "ACP_BACKEND_UNSUPPORTED_CONTROL") ||
+            isRecoverableManagerAcpxExitError(acpError.message))) ||
+          tolerateOwnerRepair(acpError))
       ) {
         if (expectedControlBinding) {
           await refreshControlBinding();
         }
         assertCurrent();
-        if (input.discardPersistentState) {
+        if (input.discardPersistentState && !ownerRepairRequired) {
           await tryPrepareFreshManagerRuntimeSession({
             deps: params.deps,
             cfg: input.cfg,
@@ -157,13 +169,18 @@ export async function runManagerCloseSession(params: {
             agentId,
             logPrefix: "acp close recovery",
             missingBackendError: acpError,
+          }).catch((freshError: unknown) => {
+            if (!tolerateOwnerRepair(freshError)) {
+              throw freshError;
+            }
+            runtimeNotice = String(freshError);
           });
           assertCurrent();
         }
         // Treat unavailable backends as terminal for this cached handle so a
         // later operation cannot reuse an unusable runtime.
         params.runtimeHandles.clear(params);
-        runtimeNotice = acpError.message;
+        runtimeNotice ??= acpError.message;
       } else {
         throw acpError;
       }
