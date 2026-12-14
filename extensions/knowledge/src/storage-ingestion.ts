@@ -310,16 +310,32 @@ export class StorageIngestion extends StorageLifecycle {
         const query = db.prepare(
           "SELECT intent,receipt,state FROM mutations WHERE scope=? AND request=?",
         );
-        for (const [request, { intent }] of claims) {
+        for (const [request, { input, intent }] of claims) {
           const row = query.get(scope, request);
           if (!row) {
             continue;
           }
+          const receipt =
+            row.state === "published"
+              ? this.sourceReceipt(db, scope, String(row.receipt))
+              : undefined;
           if (row.intent !== intent) {
-            throw new Error("Request ID already belongs to a different payload.");
+            const fingerprint = memoryImportRows && receipt?.ontologyFingerprint;
+            if (
+              !fingerprint ||
+              row.intent !==
+                digest(
+                  canonical({
+                    operation: "claim",
+                    input: { ...input, expectedOntologyFingerprint: fingerprint },
+                  }),
+                )
+            ) {
+              throw new Error("Request ID already belongs to a different payload.");
+            }
           }
-          if (row.state === "published") {
-            receipts.set(request, this.sourceReceipt(db, scope, String(row.receipt)));
+          if (receipt) {
+            receipts.set(request, receipt);
           } else {
             pending = request;
           }

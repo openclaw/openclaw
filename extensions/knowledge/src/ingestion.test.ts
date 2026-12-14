@@ -765,6 +765,11 @@ it("recovers literal claims by source after interruption and regrouping", async 
     ).toBe(raw);
   }
   expect(await writer.createClaims(reordered, access, "agent")).toEqual(saved);
+  const replay = { ...reordered[0]!, expectedOntologyFingerprint: "a".repeat(64) };
+  await expect(writer.createClaims([replay], access, "agent", [])).resolves.toEqual([saved[0]]);
+  await expect(
+    writer.createClaims([{ ...replay, body: "Different intent" }], access, "agent", []),
+  ).rejects.toThrow(/different payload/);
   await expect(
     writer.createClaim({ ...reordered[0]!, body: "changed" }, access, "agent"),
   ).rejects.toThrow(/different payload/);
