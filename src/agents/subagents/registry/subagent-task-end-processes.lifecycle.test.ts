@@ -299,44 +299,60 @@ it.skipIf(process.platform === "win32")(
   60_000,
 );
 
-it("retains legacy command ownership after a same-task continuation", () => {
-  const childSessionKey = "agent:main:subagent:legacy-continuation";
-  const endedAt = Date.now();
-  for (const [id, launch, startedAt] of [
-    ["old-command", "original-run", endedAt - 1_000],
-    ["other-command", "other-run", endedAt - 1_000],
-    ["newer-command", "original-run", endedAt + 1],
-  ] as const) {
-    const command = createProcessSessionFixture({ id, command: id, startedAt });
-    command.sessionKey = childSessionKey;
-    command.startedByRunId = launch;
-    addSession(command);
-    markBackgrounded(command);
-  }
-  seedSubagentRunForReadTest({
-    runId: "continued-run",
-    taskRunId: "original-run",
-    childSessionKey,
-    childAgentId: "main",
-    spawnMode: "run",
-    endedAt,
-    outcome: { status: "ok" },
-  });
-  const report = describeReadyEndedSubagentCommands(subagentRuns.get("continued-run"));
-  expect(report).toContain("old-command");
-  expect(report).not.toContain("other-command");
-  expect(report).not.toContain("newer-command");
-});
+it.each(["original-run", "intermediate-run"])(
+  "retains legacy commands from %s after continuation",
+  (launch) => {
+    const childSessionKey = "agent:main:subagent:legacy-continuation";
+    const endedAt = Date.now();
+    for (const [id, commandRun, startedAt] of [
+      ["old-command", launch, endedAt - 1_000],
+      ["other-command", "other-run", endedAt - 1_000],
+      ["newer-command", launch, endedAt + 1],
+    ] as const) {
+      const command = createProcessSessionFixture({ id, command: id, startedAt });
+      command.sessionKey = childSessionKey;
+      command.scopeKey = childSessionKey;
+      command.startedByRunId = commandRun;
+      command.startedByTaskRunId = id === "other-command" ? "other-task" : undefined;
+      addSession(command);
+      markBackgrounded(command);
+    }
+    seedSubagentRunForReadTest({
+      runId: "continued-run",
+      taskRunId: "original-run",
+      childSessionKey,
+      childAgentId: "main",
+      spawnMode: "run",
+      endedAt,
+      outcome: { status: "ok" },
+    });
+    const report = describeReadyEndedSubagentCommands(subagentRuns.get("continued-run"));
+    expect(report).toContain("old-command");
+    expect(report).not.toContain("other-command");
+    expect(report).not.toContain("newer-command");
+    if (launch === "intermediate-run") {
+      seedSubagentRunForReadTest({
+        runId: "other-run",
+        childSessionKey,
+        childAgentId: "main",
+        spawnMode: "session",
+      });
+      expect(describeReadyEndedSubagentCommands(subagentRuns.get("continued-run"))).toBeUndefined();
+    }
+  },
+);
 
 it("reports a normally exited review command as a result, not a stopped command", () => {
+  using _ = vi.spyOn(Date, "now").mockReturnValue(60_000);
   const runId = "review-report";
   const childSessionKey = "agent:main:subagent:review-report";
-  const endedAt = Date.now() - 3_000;
+  const endedAt = 10_000;
   for (const [id, startedAt, cancelled] of [
     ["review-command", endedAt + 1_000, false],
     ["read-review-command", endedAt + 1_000, false],
     ["same-millisecond", endedAt, false],
     ["cancelled-review-command", endedAt + 1_000, true],
+    ["early-command", 0, true],
   ] as const) {
     const command = createProcessSessionFixture({ id, command: id, startedAt });
     command.sessionKey = childSessionKey;
@@ -366,7 +382,8 @@ it("reports a normally exited review command as a result, not a stopped command"
   const [stopped, results] = report?.split("Commands that exited") ?? [];
   expect(report).not.toContain("exited before the task ended");
   expect(report).not.toContain("read-review-command");
-  expect(stopped).toContain("same-millisecond (ran 0s, exited, code 0)");
+  expect(stopped).toContain("same-millisecond (ran 50s, exited, code 0)");
+  expect(stopped).toContain("early-command (ran 1m, stopped)");
   expect(stopped).toMatch(/cancelled-review-command \(ran [1-9][^,]*, stopped\)/);
   expect(results).toMatch(/^- review-command /m);
 });

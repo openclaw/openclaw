@@ -170,10 +170,7 @@ export function describeEndedTaskCommands(
         ];
   const lines = [
     ...section("Commands left running:", stopped, (session) => {
-      const ranUntil =
-        session.startedAt > endedAt
-          ? (session.endedAt ?? Math.max(Date.now(), session.startedAt))
-          : endedAt;
+      const ranUntil = session.endedAt ?? Date.now();
       return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
         session.cleanupUncertain || session.finalizationFailed
           ? "stop not confirmed"

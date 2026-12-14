@@ -469,7 +469,7 @@ function endedSubagentTask(entry: SubagentRunRecord) {
     const launch = session.startedByRunId;
     if (launch) {
       const scope = session.sessionKey ?? session.scopeKey;
-      return (
+      if (
         session.startedAt <= endedAt &&
         scope !== undefined &&
         scopes.has(scope) &&
@@ -480,7 +480,9 @@ function endedSubagentTask(entry: SubagentRunRecord) {
             (matchesPersistedClientRunId(launch, run.runId) ||
               matchesPersistedClientRunId(launch, run.taskRunId ?? run.runId)),
         )
-      );
+      ) {
+        return true;
+      }
     }
     return (
       legacy &&
