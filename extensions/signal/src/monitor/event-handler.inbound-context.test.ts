@@ -1,5 +1,6 @@
 import { expectChannelInboundContextContract as expectInboundContextContract } from "openclaw/plugin-sdk/channel-contract-testing";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveChannelGroupToolsPolicy } from "openclaw/plugin-sdk/channel-policy";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -1022,6 +1023,33 @@ describe("signal createSignalEventHandler inbound context", () => {
 
     expect(capture.ctx).toBeUndefined();
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["UUID only", null],
+    ["UUID and number", "+15550001111"],
+  ])("keeps a UUID toolsBySender deny for a %s sender", async (_label, sourceNumber) => {
+    const uuid = "123e4567-e89b-12d3-a456-426614174000";
+    const cfg = createDirectConfig({
+      signal: {
+        groups: { g1: { toolsBySender: { [`id:uuid:${uuid}`]: { deny: ["exec"] } } } },
+      },
+    });
+    const handler = createTestHandler({ cfg });
+
+    await receiveGroupMessage(handler, "run it", {}, { sourceNumber, sourceUuid: uuid });
+
+    const context = requireCapturedContext();
+    expect(context.SenderId).toBe(sourceNumber ?? `uuid:${uuid}`);
+    expect(
+      resolveChannelGroupToolsPolicy({
+        cfg,
+        channel: "signal",
+        groupId: "g1",
+        senderId: context.SenderId,
+        senderAliases: context.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
   });
 
   it("drops sync envelopes when syncMessage is present but null", async () => {

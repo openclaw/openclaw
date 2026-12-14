@@ -170,3 +170,13 @@ export function getMentionIdentities(
 export function getPrimaryIdentityId(identity: WhatsAppIdentity | null | undefined): string | null {
   return identity?.e164 || identity?.jid?.trim() || identity?.lid || null;
 }
+
+export function getIdentityAliasIds(
+  identity: WhatsAppIdentity | null | undefined,
+): string[] | undefined {
+  const primary = getPrimaryIdentityId(identity);
+  const aliases = [identity?.jid?.trim(), identity?.lid].filter(
+    (id): id is string => Boolean(id) && id !== primary,
+  );
+  return aliases.length ? aliases : undefined;
+}

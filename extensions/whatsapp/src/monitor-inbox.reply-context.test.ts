@@ -1,6 +1,7 @@
 import fsSync from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { getIdentityAliasIds } from "./identity.js";
 import {
   imageOps,
   nextMessageId,
@@ -167,6 +168,8 @@ describe("web monitor inbox reply context", () => {
       expect(inbound.admission?.conversation.kind).toBe("group");
     } else {
       expect(inbound.platform.recipientJid).toBe("+123");
+      expect(inbound.platform.sender).toMatchObject({ lid: remoteJid, e164: "+" + phone });
+      expect(getIdentityAliasIds(inbound.platform.sender)).toEqual([remoteJid]);
     }
     await listener.close();
   });

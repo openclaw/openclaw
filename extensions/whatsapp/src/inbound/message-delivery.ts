@@ -20,6 +20,7 @@ import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-regi
 import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
+import { isLidJid } from "../phone-identity.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { formatError } from "../session.js";
 import {
@@ -405,6 +406,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         pushName: senderName,
         sender: resolveComparableIdentity({
           jid: inbound.participantJid,
+          lid: !inbound.group && isLidJid(inbound.remoteJid) ? inbound.remoteJid : undefined,
           e164: inbound.senderE164 ?? undefined,
           name: senderName,
         }),

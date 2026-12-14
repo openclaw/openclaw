@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -14,9 +16,11 @@ import {
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { captureSessionQueuedInputsForRestart } from "../../config/sessions/session-pending-input-history.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { continueSessionQueuedInputs } from "../../gateway/queued-chat-inputs.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.types.js";
@@ -38,7 +42,7 @@ async function cancel(...recorders: (Recorder | undefined)[]) {
     await recorder?.waitForPendingInputSettlement?.();
   }
 }
-async function configureRestart(state: OpenClawTestState) {
+async function configureRestart(state: OpenClawTestState, tools?: OpenClawConfig["tools"]) {
   const cfg = {
     agents: {
       ownership: "explicit" as const,
@@ -46,6 +50,7 @@ async function configureRestart(state: OpenClawTestState) {
       defaults: { workspace: state.workspaceDir },
     },
     plugins: { enabled: false },
+    ...(tools ? { tools } : {}),
   };
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
@@ -359,5 +364,88 @@ it("answers a queued channel message that Gateway restart replay could not resto
       await dispatcher.waitForIdle();
       resetInboundDedupe();
     }
+  });
+});
+
+const deniedUuid = "123e4567-e89b-12d3-a456-426614174000";
+const signalOrigin = {
+  sessionKey: "agent:main:signal:direct:+15550001111",
+  messageProvider: "signal",
+  chatType: "direct",
+  senderId: "+15550001111",
+} as const;
+const aliasedSignalOrigin = { ...signalOrigin, senderAliases: [`uuid:${deniedUuid}`] };
+
+async function redeliverSignalInputAfterRestart(
+  state: OpenClawTestState,
+  queuedOrigin: RequesterOrigin,
+  redeliveredOrigin: RequesterOrigin,
+) {
+  const cfg = await configureRestart(state, {
+    toolsBySender: { [`id:uuid:${deniedUuid}`]: { deny: ["exec"] } },
+  });
+  const target = {
+    agentId: "main",
+    sessionKey: signalOrigin.sessionKey,
+    sessionId: "signal-session",
+    config: cfg,
+  };
+  const sessionEntry = { sessionId: target.sessionId, updatedAt: Date.now() };
+  await replaceSessionEntry(target, sessionEntry);
+  const create = (requesterOrigin: RequesterOrigin) =>
+    createUserTurnTranscriptRecorder({
+      target: { ...target, sessionEntry },
+      reclaimCancelledSourceTurn: true,
+      input: {
+        text: "run the deploy",
+        timestamp: 100,
+        idempotencyKey: "signal:default:direct:+15550001111:1700000000000",
+        requesterOrigin,
+      },
+    });
+  const queued = create(queuedOrigin);
+  expect(await queued.stageApproved?.({ runId: "run-before-restart", assertCurrent() {} })).toBe(
+    true,
+  );
+  const [saved] = (await listSessionPendingInputs(target)).items;
+  await cancel(queued);
+  rotateAgentEventLifecycleGeneration();
+
+  const redelivered = create(redeliveredOrigin);
+  onTestFinished(() => cancel(redelivered));
+  expect(
+    await redelivered.stageApproved?.({ runId: "run-after-restart", assertCurrent() {} }),
+  ).toBe(true);
+  expect((await listSessionPendingInputs(target)).items).toMatchObject([
+    { id: saved!.id, state: "queued" },
+  ]);
+  return { cfg, saved, origin: readUserTurnRequesterOrigin(redelivered) };
+}
+
+it("continues an input queued before sender aliases existed when it is redelivered with aliases", async () => {
+  await withOpenClawTestState({ label: "sender-alias-upgrade" }, async (state) => {
+    const { saved } = await redeliverSignalInputAfterRestart(
+      state,
+      signalOrigin,
+      aliasedSignalOrigin,
+    );
+
+    expect(JSON.stringify(saved?.message)).not.toContain("senderAliases");
+  });
+});
+
+it("keeps a UUID deny for an aliased input redelivered after a restart", async () => {
+  await withOpenClawTestState({ label: "sender-alias-restart" }, async (state) => {
+    const { cfg, origin } = await redeliverSignalInputAfterRestart(
+      state,
+      aliasedSignalOrigin,
+      aliasedSignalOrigin,
+    );
+
+    expect(origin?.senderAliases).toEqual([`uuid:${deniedUuid}`]);
+    expect(
+      resolveRequesterToolPolicies({ config: cfg, agentId: "main", requesterOrigin: origin })
+        .senderPolicy?.deny,
+    ).toContain("exec");
   });
 });

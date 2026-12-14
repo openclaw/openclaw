@@ -63,6 +63,7 @@ import type { SignalSseEvent } from "../client-types.js";
 import {
   formatSignalPairingIdLine,
   formatSignalSenderDisplay,
+  formatSignalSenderAliasIds,
   formatSignalSenderId,
   normalizeSignalAllowRecipient,
   resolveSignalPeerId,
@@ -196,6 +197,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         : `signal:${entry.senderRecipient}`,
       sender: {
         id: entry.senderDisplay,
+        aliases: formatSignalSenderAliasIds(entry.sender),
         name: entry.senderName,
       },
       conversation: {
