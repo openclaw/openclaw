@@ -26,6 +26,10 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
+import {
+  canonicalDeviceIdentitiesReadable,
+  readClientCredentialFacts,
+} from "./state-migrations.device-identity-repair.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import { readLegacyMigrationSourceSnapshot } from "./state-migrations.source-snapshot.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
@@ -33,6 +37,8 @@ import { decodeUtf8Input } from "./utf8-input.js";
 
 type LegacyDeviceAuthSource = ReturnType<typeof resolveLegacyClientCredentialSources>[number];
 const MAX_BYTES = 256 * 1024;
+const CONSUMED_NOTICE =
+  "Retained legacy device-auth JSON is already consumed; local credentials remain authoritative.";
 type DeviceAuthMigrationDatabase = Pick<ClientCredentialDatabase, "device_auth_tokens">;
 
 function legacySources(stateDir: string): LegacyDeviceAuthSource[] {
@@ -43,8 +49,22 @@ function sourceCandidates(source: LegacyDeviceAuthSource): string[] {
   return [source.sourcePath, source.claimPath, source.nativeClaimPath];
 }
 
+function consumedProfiles(stateDir: string, env = process.env): string[] {
+  const retained = LEGACY_SOURCES.filter((source) => {
+    const exists = sourceCandidates(stateDir, source).map((candidate) => fs.existsSync(candidate));
+    return exists[0] === true && !exists.slice(1).some(Boolean);
+  });
+  if (retained.length === 0) {
+    return [];
+  }
+  const facts = readClientCredentialFacts({ ...env, OPENCLAW_STATE_DIR: stateDir });
+  const claimed = retained.filter((source) => facts.legacyImports[`auth:${source.profile}`]);
+  return canonicalDeviceIdentitiesReadable(facts) ? claimed.map((source) => source.profile) : [];
+}
+
 export function detectLegacyDeviceAuth(params: {
   stateDir: string;
+  env?: NodeJS.ProcessEnv;
   doctorOnlyStateMigrations?: boolean;
 }): LegacyStateDetection["deviceAuth"] {
   const sources = legacySources(params.stateDir);
@@ -57,6 +77,24 @@ export function detectLegacyDeviceAuth(params: {
     sourcePath,
     sourcePresent,
     hasLegacy: params.doctorOnlyStateMigrations === true && sourcePresent,
+  };
+}
+
+export function detectPendingLegacyDeviceAuth(
+  params: Parameters<typeof detectLegacyDeviceAuth>[0],
+): LegacyStateDetection["deviceAuth"] {
+  const detected = detectLegacyDeviceAuth(params);
+  if (!detected.hasLegacy) {
+    return detected;
+  }
+  const consumed = consumedProfiles(params.stateDir, params.env);
+  return {
+    ...detected,
+    hasLegacy: LEGACY_SOURCES.some(
+      (source) =>
+        !consumed.includes(source.profile) &&
+        sourceCandidates(params.stateDir, source).some((candidate) => fs.existsSync(candidate)),
+    ),
   };
 }
 
@@ -162,7 +200,12 @@ export async function migrateLegacyDeviceAuth(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<MigrationMessages> {
   if (!params.detected.hasLegacy) {
-    return { changes: [], warnings: [] };
+    const consumed = params.detected.sourcePresent
+      ? consumedProfiles(params.stateDir, params.env)
+      : [];
+    return consumed.length > 0
+      ? { changes: [], warnings: [], notices: consumed.map(() => CONSUMED_NOTICE) }
+      : { changes: [], warnings: [] };
   }
   const results: MigrationMessages[] = [];
   for (const source of legacySources(params.stateDir)) {
@@ -207,13 +250,7 @@ async function migrateLegacyDeviceAuthSource(params: {
             assertClientCredentialStoreReady(owner.database, env, false),
           );
           if (prior.receipt.legacyImports[claimKey]) {
-            return {
-              changes: [],
-              warnings: [],
-              notices: [
-                "Retained legacy device-auth JSON is already consumed; local credentials remain authoritative.",
-              ],
-            };
+            return { changes: [], warnings: [], notices: [CONSUMED_NOTICE] };
           }
         }
         const prepared = await readLegacyDeviceAuthSource(params.stateDir, params.source);

@@ -48,7 +48,7 @@ import {
 } from "./subagent-registry-run-launch-record.js";
 import { SubagentRecoveryManager } from "./subagent-registry-run-recovery.js";
 import { prepareSubagentRegistrationRows } from "./subagent-registry-state.js";
-import { startSubagentTyping } from "./subagent-registry-typing.js";
+import { startRequesterWaitTyping } from "./subagent-registry-typing.js";
 import type {
   RegisterSubagentRunOptions,
   SubagentRegistrationScope,
@@ -444,7 +444,10 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           current,
           this.options.resolveSubagentWaitTimeoutMs(cfg, registerParams.runTimeoutSeconds ?? 0),
         );
-        await startSubagentTyping(current, authority, currentEntry);
+        await startRequesterWaitTyping({
+          requesterSessionKey: current.requesterSessionKey,
+          requesterAgentId: current.requesterAgentId,
+        });
       }
     } catch (error) {
       if (!queuedScope) {

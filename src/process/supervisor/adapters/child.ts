@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Writable } from "node:stream";
 import {
   spawnWindowsJobChild,
@@ -14,6 +14,7 @@ import {
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { joinProcessCompletionAndOutput, onDecodedOutput } from "../../decoded-output.js";
 import { signalProcessTree } from "../../kill-tree.js";
+import type { OomSpawnOptions } from "../../linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
 import { pipeProcessOutput } from "../../pipe-output.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "../../scoped-child-reaper.js";
@@ -183,6 +184,7 @@ export async function createChildAdapter(
       command: preparedSpawn.command,
       args: preparedSpawn.args,
       argv0: preparedSpawn.argv0,
+      sandboxTransport: params.sandboxTransport,
       cwd: params.cwd,
       env: preparedSpawn.env,
       stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
@@ -213,7 +215,8 @@ export async function createChildAdapter(
     stdio.push("ipc");
   }
 
-  const options: SpawnOptions = {
+  const options: OomSpawnOptions = {
+    sandboxTransport: params.sandboxTransport,
     cwd: params.cwd,
     env: preparedSpawn.env,
     argv0: preparedSpawn.argv0,
