@@ -82,6 +82,16 @@ async function packBlobs(repo: string, contents: (string | Buffer)[], determinis
   }
   return { objects, packs };
 }
+async function addPackGroup(repo: string, contents: string[], promisor: boolean) {
+  const group = await packBlobs(repo, contents, true);
+  if (promisor) {
+    for (const stem of group.packs) {
+      await fs.writeFile(path.join(packsPath(repo), `${stem}.promisor`), "");
+    }
+  }
+  await git(repo, "prune-packed");
+  return group;
+}
 
 beforeEach(() => {
   setRuntimeConfigSnapshot({});
@@ -831,18 +841,9 @@ describe("worktree Git maintenance", () => {
     async (promisor) => {
       const repo = await initRepo(tempDirs.make("worktree-pack-growth-"));
       await register(repo, "pack-growth", { branch: "main", lastActiveAt: Date.now() });
-      const addGroup = async (contents: string[], partial: boolean) => {
-        const group = await packBlobs(repo, contents, true);
-        if (partial) {
-          for (const stem of group.packs) {
-            await fs.writeFile(path.join(packsPath(repo), `${stem}.promisor`), "");
-          }
-        }
-        await git(repo, "prune-packed");
-        return group.objects;
-      };
       const prefix = "a".repeat(64 * 1024);
-      const objects = await addGroup(
+      const { objects } = await addPackGroup(
+        repo,
         ["b", "c"].map((c) => prefix + c.repeat(2048)),
         promisor,
       );
@@ -892,7 +893,8 @@ describe("worktree Git maintenance", () => {
       expect(writes()).toBe(1);
       expect(await packNames(repo)).toEqual(original);
 
-      objects.push(...(await addGroup(["other-a", "other-b"], !promisor)));
+      const other = await addPackGroup(repo, ["other-a", "other-b"], !promisor);
+      objects.push(...other.objects);
       clock.mockReturnValue(now + WORKTREE_GC_INTERVAL_MS);
       await timer.advanceTo(WORKTREE_GC_INTERVAL_MS);
       await timer.advanceBy(0);
@@ -994,6 +996,47 @@ describe("worktree Git maintenance", () => {
       expect(await objectTypes(repo, objects)).toBe("blob\n".repeat(count).trimEnd());
     },
   );
+
+  it("applies the ordinary retry before a promisor failure can replace it", async () => {
+    const repo = await initRepo(tempDirs.make("worktree-pack-retry-order-"));
+    const ordinary = await addPackGroup(repo, ["local-a", "local-b"], false);
+    await register(repo, "pack-retry-order", { branch: "main" });
+    const execute = gitExec.executeGitCommand;
+    const attempts: string[][] = [];
+    vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, options) => {
+      if (args.includes("verify-pack")) {
+        attempts.push(args.filter((arg) => arg.endsWith(".pack")).toSorted());
+        if (attempts.length <= 2) {
+          return execute(cwd, args, {
+            ...options,
+            env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+          });
+        }
+      }
+      return execute(cwd, args, options);
+    });
+    const maintain = createWorktreeGitMaintenance(env);
+    const now = Date.now() - 30 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    await maintain({});
+    const promisor = await addPackGroup(repo, ["other-a", "other-b"], true);
+    const original = await packNames(repo);
+    clock.mockReturnValue(now + 15 * 60_000);
+    await maintain({});
+    clock.mockReturnValue(now + 30 * 60_000);
+    const progress = new WorktreeGcProgress();
+    await maintain({ progress });
+    expect(progress.result.gitMaintenance?.stage).toBe("completed");
+    expect(attempts).toEqual(
+      [ordinary, promisor].map(({ packs }) => packs.map((stem) => `${stem}.pack`).toSorted()),
+    );
+    expect(await packNames(repo)).toEqual(original);
+    await maintain({ retryDeferred: true });
+    expect(await packNames(repo)).toHaveLength(2);
+    expect(await objectTypes(repo, [...ordinary.objects, ...promisor.objects])).toBe(
+      "blob\nblob\nblob\nblob",
+    );
+  });
 
   it("keeps a memory-rejected retirement's packs and folds unrelated packs", async () => {
     const logs = captureWarnings("worktree-retirement-memory");

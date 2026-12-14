@@ -223,6 +223,7 @@ async function maintainWorktreePacks(
     });
   if ((await readPacks()).length === 0) {
     assertCurrent();
+    schedule.retry = undefined;
     await report(0, 0);
     return false;
   }
@@ -425,6 +426,7 @@ async function consolidatePacks(
       (!present.has("multi-pack-index.d") ||
         !(await lstatIfExists(path.join(directory, "multi-pack-index.d/multi-pack-index-chain"))))
     ) {
+      schedule.retry = undefined;
       return null;
     }
   }
@@ -441,8 +443,11 @@ async function consolidatePacks(
   if (pending) {
     retirementPending = await retire(pending);
   } else {
-    for (const group of PACK_GROUPS) {
-      const retry = schedule.retry?.group === group ? schedule.retry : undefined;
+    // A failure in the other group can replace the sole retry. Apply its budget first.
+    const due = schedule.retry?.group;
+    const order = due ? [due, ...PACK_GROUPS.filter((group) => group !== due)] : PACK_GROUPS;
+    for (const group of order) {
+      const retry = schedule.retry;
       const budget = retry?.budget ?? PACK_BATCH_MEMORY_BYTES;
       let overBudget = false;
       const batch = [];
@@ -482,6 +487,7 @@ async function consolidatePacks(
             `Skipped Git pack consolidation in ${repoRoot}. No eligible ${group} fold fits the ${retry ? "reduced" : "256 MiB"} memory budget. Inputs retained.`,
           );
         }
+        schedule.retry = undefined;
         continue;
       }
       const selected = batch.map((pack) => pack.name);
@@ -510,6 +516,7 @@ async function consolidatePacks(
         }
         throw error;
       }
+      schedule.retry = undefined;
       if (!hash) {
         schedule.skipped[group] = { key: packSet(group), retryable: true };
         continue;
@@ -664,7 +671,6 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
               scheduled,
               startRun,
             );
-            scheduled.retry = undefined;
             if (onlyIfBacklogged) {
               await report("completed");
               return;
