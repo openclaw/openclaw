@@ -607,7 +607,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
 
   const stopOnAbort = () => {
     if (opts.abortSignal?.aborted && slackMode === "socket") {
-      void gracefulStopSlackApp(app, socketClient);
+      void gracefulStopSlackApp(app);
     }
   };
   opts.abortSignal?.addEventListener("abort", stopOnAbort, { once: true });
@@ -691,7 +691,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
               ),
             );
           }
-          await gracefulStopSlackApp(app, socketClient);
+          await gracefulStopSlackApp(app);
         } catch (err) {
           trackSlackAuthFailure(
             err,
@@ -761,7 +761,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     unregisterSocketModeConnectionDiagnostics();
     unregisterHttpHandler?.();
     await durableIngress.stop();
-    await gracefulStopSlackApp(app, socketClient);
+    await gracefulStopSlackApp(app);
     await slackDispatchers.close();
   }
 }
