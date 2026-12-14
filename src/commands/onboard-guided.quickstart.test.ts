@@ -283,10 +283,9 @@ describe("runGuidedOnboarding quick start", () => {
       consentedAt: expect.any(String),
     });
     expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0].firstAgent).toBeUndefined();
-    expect(deps.applySetup).toHaveBeenCalledWith(
-      expect.objectContaining({ installDaemon: true }),
-      { beforePersistentApply: expect.any(Function) },
-    );
+    expect(deps.applySetup).toHaveBeenCalledWith(expect.objectContaining({ installDaemon: true }), {
+      beforePersistentApply: expect.any(Function),
+    });
     expect(deps.runSetupMemoryImportStep).toHaveBeenCalledOnce();
     expect(deps.runAppRecommendations).toHaveBeenCalledOnce();
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
@@ -320,7 +319,10 @@ describe("runGuidedOnboarding quick start", () => {
       { beforePersistentApply: expect.any(Function) },
     );
     expect(deps.launchHatchTui).not.toHaveBeenCalled();
-    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({ runtime });
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({
+      runtime,
+      firstRunChat: true,
+    });
   });
 
   it("preserves external Gateway ownership and uses the existing browser handoff", async () => {

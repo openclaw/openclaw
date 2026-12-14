@@ -18,7 +18,9 @@ const message = { role: "assistant", content: [{ type: "text", text: "A generate
 
 it("starts only after the saved empty welcome is presented and shows the persisted greeting", async () => {
   const showDocument = mockDocumentVisibility();
-  onTestFinished(() => vi.restoreAllMocks());
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
   const history = createDeferred();
   const generation = createDeferred();
   let generated = false;

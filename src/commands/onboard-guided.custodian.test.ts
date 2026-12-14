@@ -64,7 +64,9 @@ describe("runGuidedOnboarding", () => {
       await fs.writeFile(path.join(workspace, "BOOTSTRAP.md"), "fixture");
       const sessionKey = "agent:ada:dashboard:saved-welcome";
       welcomeRpc.mockResolvedValueOnce({ sessionKey, agentId: "ada" });
-      const deps = setupDeps({ prompter: createWizardPrompter() });
+      const deps = setupDeps({
+        prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
+      });
       await runGuidedOnboarding(
         { acceptRisk: true, workspace, agentName: "ada", tui },
         makeRuntime(),
