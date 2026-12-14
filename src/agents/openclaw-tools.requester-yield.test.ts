@@ -611,8 +611,13 @@ describe("requester yield ownership", () => {
   });
 
   it("keeps a yield in the turn until a job its run waits for exits", async () => {
-    const job = backgroundProcess("agent:main:main");
-    job.runWaitsForExit = true;
+    const job = createProcessSessionFixture({ id: "build", backgrounded: true });
+    Object.assign(job, {
+      sessionKey: "agent:main:main",
+      scopeKey: "agent:main:main",
+      runWaitsForExit: true,
+    });
+    addSession(job);
     const onYield = vi.fn();
     const tool = createYieldToolForTurn({
       requesterSessionKey: "agent:main:main",

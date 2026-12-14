@@ -210,6 +210,7 @@ export function createRequesterYieldCallback(params: {
       watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
       reader: { agentId: params.requesterAgentId, sessionKey: requesterSessionKey },
     });
+    signal?.throwIfAborted();
     if (exitedExecs.length > 0) {
       return { exitedExecs };
     }

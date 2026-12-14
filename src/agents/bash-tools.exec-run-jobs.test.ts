@@ -1,8 +1,15 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { stopSessionExecProcesses } from "./bash-process-control.js";
-import { getSession } from "./bash-process-registry.js";
+import {
+  addSession,
+  appendOutput,
+  getFinishedSession,
+  getSession,
+  markExited,
+} from "./bash-process-registry.js";
+import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { nodeCommand, runningSession } from "./bash-tools.lifecycle.test-support.js";
@@ -64,12 +71,36 @@ it("does not deliver a job again after the model collected it with process poll"
       })
     ).details,
   );
-  const polled = await createProcessTool({ scopeKey }).execute("poll", {
-    action: "poll",
-    sessionId: job.sessionId,
-    timeout: 10_000,
-  });
+  const processTool = createProcessTool({ scopeKey });
+  let polled;
+  do {
+    polled = await processTool.execute("poll", {
+      action: "poll",
+      sessionId: job.sessionId,
+      timeout: 10_000,
+    });
+    acknowledgeInternalToolResult(polled);
+  } while ((polled.details as { status?: string }).status === "running");
   expect(polled.details).toMatchObject({ status: "completed" });
-  acknowledgeInternalToolResult(polled);
+  expect(await awaitRunJobs(scopeKey)).toEqual([]);
+});
+
+it("keeps an uncollected job result for the run after process history expires", async () => {
+  vi.useFakeTimers();
+  const job = createProcessSessionFixture({
+    id: "expiring",
+    backgrounded: true,
+    cleanupMs: 60_000,
+  });
+  Object.assign(job, { scopeKey, runWaitsForExit: true });
+  addSession(job);
+  appendOutput(job, "stdout", "EXPIRED_BUILD");
+  markExited(job, 0, null, "completed");
+  await vi.advanceTimersByTimeAsync(61_000);
+  vi.useRealTimers();
+  expect(getFinishedSession(job.id)).toBeUndefined();
+  const [result] = await awaitRunJobs(scopeKey);
+  expect(result?.text).toContain("EXPIRED_BUILD");
+  result?.acknowledge();
   expect(await awaitRunJobs(scopeKey)).toEqual([]);
 });

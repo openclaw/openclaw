@@ -18,9 +18,8 @@ import {
   deleteSession,
   getFinishedSession,
   getSession,
-  hasDeliveredExit,
-  listExecSessionsForCancellation,
   listFinishedSessions,
+  listRunJobs,
   listRunningSessions,
   prepareSessionPoll,
   waitForExecSession,
@@ -248,14 +247,7 @@ export async function awaitRunJobs(
   } = {},
 ): Promise<ReturnType<typeof collectFinishedProcess>[]> {
   const jobs = () =>
-    listExecSessionsForCancellation().filter(
-      (session) =>
-        scopeKey !== undefined &&
-        session.scopeKey === scopeKey &&
-        session.runWaitsForExit === true &&
-        session.backgrounded &&
-        !hasDeliveredExit(session),
-    );
+    scopeKey === undefined ? [] : listRunJobs(scopeKey).filter((session) => session.backgrounded);
   const exited = () => jobs().filter((session) => session.exited && !session.finalizing);
   const running = jobs().filter((session) => !session.exited || session.finalizing);
   const { signal } = params;

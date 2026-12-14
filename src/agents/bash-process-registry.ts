@@ -156,6 +156,7 @@ const activeExecSessions = new Map<
   { session: ProcessSession; promoted: boolean; settled?: Deferred }
 >();
 let finishedSessionOutputChars = 0;
+const runJobs = new Set<ProcessSession>();
 
 let sweeper: NodeJS.Timeout | null = null;
 let sweeperDueAt = 0;
@@ -272,6 +273,9 @@ export function addSession(session: ProcessSession) {
   });
   runningSessions.set(session.id, session);
   activeExecSessions.set(session.id, { session, promoted: session.backgrounded });
+  if (session.runWaitsForExit) {
+    runJobs.add(session);
+  }
   if (session.backgrounded) {
     queueProcessChange(session);
   }
@@ -690,10 +694,25 @@ export function hasDeliveredExit(session: ProcessSession): boolean {
   return session.terminalPollObserved === true || adoptedExitNotices.has(session);
 }
 
+/** Jobs a run collects itself; held here so ordinary history expiry cannot drop an unread result. */
+export function listRunJobs(scopeKey: string): ProcessSession[] {
+  for (const session of runJobs) {
+    if (
+      !session.runWaitsForExit ||
+      hasDeliveredExit(session) ||
+      (session.exited && !session.backgrounded)
+    ) {
+      runJobs.delete(session);
+    }
+  }
+  return [...runJobs].filter((session) => session.scopeKey === scopeKey);
+}
+
 function resetProcessRegistryForTests() {
   clearTimeout(changeTimer);
   changeTimer = undefined;
   pendingChanges.clear();
+  runJobs.clear();
   runningSessions.clear();
   finishedSessions.clear();
   processSessionStartOrders = new WeakMap();
