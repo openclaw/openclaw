@@ -19,7 +19,6 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-sur
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
-import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import {
   createClientToolDefinition as clientTool,
@@ -43,12 +42,10 @@ import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const clientTools = [clientTool("client_pick_file")];
+type LiveCatalog = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>;
 async function plan(
   options: {
-    exerciseLiveCatalog?: (
-      catalog: Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>,
-      tools: AnyAgentTool[],
-    ) => Promise<void>;
+    exerciseLiveCatalog?: (catalog: LiveCatalog, tools: AnyAgentTool[]) => Promise<void>;
     visibleTools?: AnyAgentTool[];
     uncompactedTools?: AnyAgentTool[];
     catalogToolCount?: number;
@@ -66,8 +63,6 @@ async function plan(
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"];
   } = {},
 ) {
-  const visibleTools =
-    options.visibleTools ?? (options.codeMode ? undefined : [tool("dispatch_action")]);
   const uncompactedTools = options.uncompactedTools ?? [];
   const config: OpenClawConfig = {
     ...options.config,
@@ -119,7 +114,6 @@ async function plan(
       authStorage,
       modelRegistry: ModelRegistry.inMemory(authStorage),
     } satisfies EmbeddedRunAttemptParams;
-    const seed = surface.compactTools(uncompactedTools);
     const preparedToolBase = {
       bindRunAbortDeadline() {},
       toolHookContext: {
@@ -165,8 +159,14 @@ async function plan(
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,
-        compactTools: () =>
-          visibleTools
+        compactTools: (...args) => {
+          if (options.exerciseLiveCatalog) {
+            return surface.compactTools(...args);
+          }
+          const seed = surface.compactTools(uncompactedTools);
+          const visibleTools =
+            options.visibleTools ?? (options.codeMode ? undefined : [tool("dispatch_action")]);
+          return visibleTools
             ? {
                 ...seed,
                 tools: visibleTools,
@@ -179,8 +179,8 @@ async function plan(
                   catalogToolCount: options.catalogToolCount ?? 0,
                 },
               }
-            : seed,
-        ...(options.exerciseLiveCatalog ? { compactTools: surface.compactTools } : {}),
+            : seed;
+        },
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
       toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
@@ -233,6 +233,72 @@ async function plan(
   }
 }
 
+function recordedTools(calls: string[], catalog: ReturnType<typeof fixtureCatalog>) {
+  return buildBundleMcpToolsFromCatalog({
+    catalog,
+    createExecute:
+      ({ toolName }) =>
+      async () => {
+        calls.push(toolName);
+        return jsonResult(toolName);
+      },
+  });
+}
+
+function weatherTools(calls: string[], ...names: string[]) {
+  return recordedTools(
+    calls,
+    fixtureCatalog(
+      "weather",
+      names.map((toolName) => ({ toolName })),
+    ),
+  );
+}
+
+function toolPin(
+  manager: SessionManager,
+  routeKey: string,
+  toolPolicy: string,
+  requesterMcpListingKey?: string,
+) {
+  return {
+    entries: manager.getBranch(),
+    routeKey,
+    toolPolicy,
+    requesterMcpListingKey,
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+}
+
+async function savePin(manager: SessionManager, pin: ReturnType<typeof toolPin>) {
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
+  await persistSessionSystemPrompt(pin.state, (type, data) =>
+    manager.appendCustomEntryAsync(type, data),
+  );
+}
+
+async function installPin(catalog: LiveCatalog, pin: ReturnType<typeof toolPin>) {
+  await catalog.installToolListingPin(
+    (listing) => listing,
+    () => readSessionPinnedTools(pin),
+    (inventory) => readSessionToolReservations(pin, inventory),
+  );
+  return () =>
+    prepareSessionToolSurface({
+      ...pin,
+      tools: catalog.effectiveTools,
+      legacyRefusalAliases: catalog.legacyRefusalAliases,
+    });
+}
+
+function dispatchCalls(alias: string) {
+  const dispatch = (id: string) => ({
+    ...makeCall("dispatch_action", id),
+    arguments: { id, args: {} },
+  });
+  return [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]];
+}
+
 const mcpPinModes = [
   "default",
   "verified-direct-policy",
@@ -261,26 +327,12 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const rebuilt = offlineRebuild || scopeChanged || mode === "legacy-policy";
   const direct = mode.includes("-direct");
   const calls: string[] = [];
-  const buildMcp = (...rawNames: string[]) =>
-    buildBundleMcpToolsFromCatalog({
-      catalog: fixtureCatalog(
-        "weather",
-        rawNames.map((toolName) => ({ toolName })),
-      ),
-      createExecute:
-        ({ toolName }) =>
-        async () => {
-          calls.push(toolName);
-          return jsonResult(toolName);
-        },
-    });
-  const both = buildMcp("weather-probe", "weather.probe");
-  const initial = mode === "suffix" ? both : buildMcp("weather.probe");
+  const both = weatherTools(calls, "weather-probe", "weather.probe");
+  const initial = mode === "suffix" ? both : weatherTools(calls, "weather.probe");
   const alias = mode === "suffix" ? "weather__weather-probe-2" : "weather__weather-probe";
   const options = {
     allow: null,
     clientTools: [],
-    visibleTools: direct ? [] : undefined,
     toolSearch: direct
       ? false
       : mode === "selectors"
@@ -292,17 +344,10 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           }
         : undefined,
   };
-  let entries: SessionEntry[] = [];
   let routeKey = "mcp-alias-pin";
   let toolPolicy = "same-policy";
   let requesterMcpListingKey = mode.endsWith("-requester") ? "original-requester" : undefined;
-  const pinInput = () => ({
-    entries,
-    routeKey,
-    toolPolicy,
-    requesterMcpListingKey,
-    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
-  });
+  const pinInput = () => toolPin(manager, routeKey, toolPolicy, requesterMcpListingKey);
   const assertCalls = async (
     listed: AnyAgentTool[],
     live: Set<string>,
@@ -310,10 +355,6 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   ) => {
     const available = originalAvailable && !legacy && !scopeChanged;
     calls.length = 0;
-    const dispatch = (id: string) => ({
-      ...makeCall("dispatch_action", id),
-      arguments: { id, args: {} },
-    });
     const directCalls = mode === "selectors" && available ? 11 : 1;
     const { agent } = captureAgent(listed, {
       streamFn: wrapStreamFnTrimToolCallNames(
@@ -322,9 +363,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           ...(direct && (legacy || scopeChanged) && listed.length > 1
             ? [[makeCall(alias + "-2", "current")]]
             : []),
-          ...(mode === "suffix" || direct
-            ? []
-            : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
+          ...(mode === "suffix" || direct ? [] : dispatchCalls(alias)),
           [{ type: "text", text: "done" }],
         ]),
         live,
@@ -353,19 +392,11 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
     uncompactedTools: initial,
     exerciseLiveCatalog: async (catalog, tools) => {
       const pin = pinInput();
-      await catalog.installToolListingPin(
-        (listing) => listing,
-        () => readSessionPinnedTools(pin),
-      );
-      const list = () => prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools });
+      const list = await installPin(catalog, pin);
       expect(list().some((item) => item.name === alias)).toBe(true);
-      prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
-      await persistSessionSystemPrompt(pin.state, async (type, data) => {
-        await manager.appendCustomEntryAsync(type, data);
-      });
-      entries = manager.getBranch();
+      await savePin(manager, pin);
       if (legacy) {
-        const checkpoint = entries.findLast((entry) => entry.type === "custom");
+        const checkpoint = manager.getBranch().findLast((entry) => entry.type === "custom");
         if (checkpoint?.type !== "custom") {
           throw new Error("Missing saved tool checkpoint");
         }
@@ -379,7 +410,6 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
               : []),
           ],
         });
-        entries = manager.getBranch();
       }
       if (mode === "default") {
         tools.splice(0, tools.length, ...both);
@@ -413,7 +443,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       ? [[initial, true] as const]
       : []),
     [both, true],
-    [buildMcp("weather-probe"), false],
+    [weatherTools(calls, "weather-probe"), false],
   ] as const) {
     if (mode === "legacy-direct-policy" && tools === both) {
       toolPolicy = "changed-policy";
@@ -429,16 +459,8 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           expect(catalog.toolSearch.catalogRegistered).toBe(false);
         }
         const pin = pinInput();
-        await catalog.installToolListingPin(
-          (listing) => listing,
-          () => readSessionPinnedTools(pin),
-          (inventory) => readSessionToolReservations(pin, inventory),
-        );
-        const listed = prepareSessionToolSurface({
-          ...pin,
-          tools: catalog.effectiveTools,
-          legacyRefusalAliases: catalog.readLegacyRefusalAliases(),
-        });
+        const list = await installPin(catalog, pin);
+        const listed = list();
         const offline = offlineRebuild && tools.length === 0;
         if (offline) {
           expect(listed).toEqual([]);
@@ -466,11 +488,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           expect(calls).toEqual(["weather.probe", "weather-probe"]);
         }
         if (legacy || mode.startsWith("verified-")) {
-          prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
-          await persistSessionSystemPrompt(pin.state, async (type, data) => {
-            await manager.appendCustomEntryAsync(type, data);
-          });
-          entries = manager.getBranch();
+          await savePin(manager, pin);
           if (offline || !legacy) {
             return;
           }
@@ -485,19 +503,10 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
 
 it("keeps old requester aliases private unless they collide with a live tool", async () => {
   const manager = SessionManager.inMemory();
-  const tools = buildBundleMcpToolsFromCatalog({
-    catalog: fixtureCatalog("weather", [{ toolName: "probe" }]),
-    createExecute: () => async () => jsonResult("ok"),
-  });
+  const tools = weatherTools([], "probe");
   const seen = new Set<string>();
   for (const requesterMcpListingKey of ["alice", "bob", "alice", "bob"]) {
-    const pin = {
-      entries: manager.getBranch(),
-      routeKey: "weather",
-      toolPolicy: "active",
-      requesterMcpListingKey,
-      state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
-    };
+    const pin = toolPin(manager, "weather", "active", requesterMcpListingKey);
     const listed = prepareSessionToolSurface({
       ...pin,
       tools,
@@ -507,24 +516,13 @@ it("keeps old requester aliases private unless they collide with a live tool", a
     const live = listed.find((item) => item.execute === tools[0]!.execute)!;
     expect(seen.has(live.name)).toBe(false);
     seen.add(live.name);
-    prepareSessionSystemPrompt({ ...pin, systemPrompt: "Saved" }).commit();
-    await persistSessionSystemPrompt(pin.state, (type, data) =>
-      manager.appendCustomEntryAsync(type, data),
-    );
+    await savePin(manager, pin);
   }
 });
 
 it("requires the exact ID when an offline alias returns to a valid pin", async () => {
   const calls: string[] = [];
-  const replacement = buildBundleMcpToolsFromCatalog({
-    catalog: fixtureCatalog("weather", [{ toolName: "weather-probe" }]),
-    createExecute:
-      ({ toolName }) =>
-      async () => {
-        calls.push(toolName);
-        return jsonResult(toolName);
-      },
-  });
+  const replacement = weatherTools(calls, "weather-probe");
   const alias = replacement[0]!.name;
   const manager = SessionManager.inMemory();
   const scope = { routeKey: "weather", toolPolicy: "active" };
@@ -535,33 +533,18 @@ it("requires the exact ID when an offline alias returns to a valid pin", async (
     tools: [],
     unresolvedToolNames: [alias],
   });
-  const pin = {
-    ...scope,
-    entries: manager.getBranch(),
-    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
-  };
+  const pin = toolPin(manager, scope.routeKey, scope.toolPolicy);
   expect(readSessionPinnedTools(pin)).toEqual([]);
   await plan({
     allow: null,
     clientTools: [],
     uncompactedTools: replacement,
     exerciseLiveCatalog: async (catalog) => {
-      await catalog.installToolListingPin(
-        (listing) => listing,
-        () => readSessionPinnedTools(pin),
-        (inventory) => readSessionToolReservations(pin, inventory),
-      );
-      const dispatch = (id: string) => ({
-        ...makeCall("dispatch_action", id),
-        arguments: { id, args: {} },
-      });
-      const { agent } = captureAgent(catalog.effectiveTools, {
-        streamFn: createTurnSequenceStream([
-          [dispatch(alias)],
-          [dispatch("mcp:weather:" + alias)],
-          [{ type: "text", text: "done" }],
-        ]),
-      });
+      await installPin(catalog, pin);
+      const { agent } = captureAgent(catalog.effectiveTools, {}, [
+        ...dispatchCalls(alias),
+        [{ type: "text", text: "done" }],
+      ]);
       await agent.prompt("Check the weather");
       const results = agent.state.messages.filter((entry) => entry.role === "toolResult");
       expect(JSON.stringify(results[0]?.content)).toContain("Ambiguous tool name");
@@ -574,30 +557,14 @@ it("requires the exact ID when an offline alias returns to a valid pin", async (
 it("defers a pinned MCP tool when its server starts advertising instructions", async () => {
   const calls: string[] = [];
   const source = fixtureCatalog("guided", [{ toolName: "query" }]);
-  const build = () =>
-    buildBundleMcpToolsFromCatalog({
-      catalog: source,
-      createExecute: () => async () => {
-        calls.push("query");
-        return jsonResult("queried");
-      },
-    });
-  const pin = {
-    entries: [],
-    routeKey: "instructions-pin",
-    toolPolicy: "same-policy",
-    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
-  };
+  const build = () => recordedTools(calls, source);
+  const pin = toolPin(SessionManager.inMemory(), "instructions-pin", "same-policy");
   await plan({
     allow: null,
     clientTools: [],
     uncompactedTools: build(),
     exerciseLiveCatalog: async (catalog, tools) => {
-      await catalog.installToolListingPin(
-        (listing) => listing,
-        () => readSessionPinnedTools(pin),
-      );
-      const list = () => prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools });
+      const list = await installPin(catalog, pin);
       const initial = list().find((item) => item.name === "guided__query")!;
       await initial.execute("before-instructions", {});
       expect(calls).toEqual(["query"]);

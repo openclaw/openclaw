@@ -16,7 +16,6 @@ import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
-import { describeSessionToolDefinition } from "../session-tool-definition.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import { openSyntheticSqliteSession } from "./attempt-session-runtime-prepare.test-support.js";
@@ -219,9 +218,10 @@ it.each([
     if (!isRecord(checkpoint.data) || !Array.isArray(checkpoint.data.tools)) {
       throw new Error("prompt checkpoint has no tool pin");
     }
+    const { name, description, parameters } = afterCompaction.github;
     await upgradedHistory.appendCustomEntryAsync("openclaw.system-prompt", {
       ...checkpoint.data,
-      tools: [...checkpoint.data.tools, describeSessionToolDefinition(afterCompaction.github)],
+      tools: [...checkpoint.data.tools, { name, description, parameters }],
     });
     const upgraded = await turn();
     expect(upgraded.sent).toContain("github_publish");

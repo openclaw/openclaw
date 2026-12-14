@@ -358,6 +358,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     });
 
     return {
+      get legacyRefusalAliases() {
+        return legacyRefusalAliases;
+      },
       catalogToolHookContext,
       deferredDirectoryToolsCallable,
       effectiveTools,
@@ -445,7 +448,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
       return true;
     },
-    readLegacyRefusalAliases: () => legacyRefusalAliases,
     applyPromptToolPolicy: (allowedNames: ReadonlySet<string>) => {
       if (!current.toolSearch.catalogRegistered) {
         finalizeAgentToolAvailability(current.effectiveTools, {

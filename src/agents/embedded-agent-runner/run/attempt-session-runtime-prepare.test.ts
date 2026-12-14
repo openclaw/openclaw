@@ -304,7 +304,6 @@ function createFixture() {
     },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
-      readLegacyRefusalAliases: () => undefined,
       effectiveTools: [],
       toolSearchRunPlan: { replayAllowedToolNames: new Set(["read"]) },
     },
@@ -602,7 +601,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     input.bundleTools.clientTools = [createClientToolDefinition(client)];
     input.bundleTools.uncompactedEffectiveTools = [tool];
     input.toolCatalog.effectiveTools = [tool];
-    input.toolCatalog.readLegacyRefusalAliases = () => new Set([tool.name]);
+    Object.assign(input.toolCatalog, { legacyRefusalAliases: new Set([tool.name]) });
     await prepare();
     const { clientToolPreparation, attempt } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
     const surface = prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt });

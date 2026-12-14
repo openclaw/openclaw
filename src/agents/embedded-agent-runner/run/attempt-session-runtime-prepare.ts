@@ -41,6 +41,7 @@ import {
   prepareSessionPublicationToolListing,
   readSessionPinnedTools,
   readSessionToolReservations,
+  readSessionToolSnapshot,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
@@ -277,26 +278,37 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     attempt.toolBindings,
   );
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
-  if (usesSystemPromptSeries) {
-    const toolScope = () => ({
+  let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
+  const toolScope = () => {
+    const scope = {
       state: sessionPromptState,
       routeKey: promptRouteKey,
       toolPolicy: toolPolicyDigest,
       requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
       entries: sessionManager[sessionManagerReadTranscriptBranch](),
       historyBoundaryCount: sessionManager.getBoundaryCount(),
-    });
+    };
+    if (
+      !snapshot ||
+      snapshot.leaf !== scope.entries.at(-1) ||
+      snapshot.boundary !== scope.historyBoundaryCount ||
+      snapshot.requester !== scope.requesterMcpListingKey
+    ) {
+      snapshot = readSessionToolSnapshot(scope);
+    }
+    return { ...scope, snapshot };
+  };
+  if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(
-      (tools, refresh) =>
-        prepareSessionPublicationToolListing({
-          state: sessionPromptState,
-          routeKey: promptRouteKey,
-          toolPolicy: toolPolicyDigest,
-          getEntries: () => sessionManager[sessionManagerReadTranscriptBranch](),
-          historyBoundaryCount: sessionManager.getBoundaryCount(),
+      (tools, refresh) => {
+        const scope = toolScope();
+        return prepareSessionPublicationToolListing({
+          ...scope,
+          getEntries: () => scope.entries,
           tools,
           refresh,
-        }),
+        });
+      },
       () => (forkPin ? forkPin.tools : readSessionPinnedTools(toolScope())),
       (tools) => readSessionToolReservations(forkPin ?? toolScope(), tools),
     );
@@ -392,14 +404,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
-          state: sessionPromptState,
-          routeKey: promptRouteKey,
-          toolPolicy: toolPolicyDigest,
-          entries: sessionManager[sessionManagerReadTranscriptBranch](),
-          historyBoundaryCount: sessionManager.getBoundaryCount(),
+          ...toolScope(),
           tools,
-          requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-          legacyRefusalAliases: input.toolCatalog.readLegacyRefusalAliases(),
+          legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
           sessionId: attempt.sessionId,
         });
