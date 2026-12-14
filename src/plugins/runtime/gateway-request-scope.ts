@@ -15,10 +15,7 @@ import type { DeclaredProviderOwnerIndex } from "../provider-owner-index.js";
 import type { PluginRegistry } from "../registry-types.js";
 import { getPluginRegistryState } from "../runtime-state.js";
 import { getPluginRuntimeExecutionFrame, PluginRuntimeExecutionFrame } from "./execution-frame.js";
-import type {
-  PluginRuntimeGatewayRequestScope,
-  SessionActionModelTarget,
-} from "./gateway-request-scope.types.js";
+import type { PluginRuntimeGatewayRequestScope } from "./gateway-request-scope.types.js";
 import { getPluginRuntimeLoadContextState } from "./load-context-state.js";
 
 export {
@@ -278,45 +275,6 @@ export function runOutsidePluginRuntimeRegistryScope<T>(run: () => T): T {
   scoped.pluginRegistry = undefined;
   scoped.declaredProviderOwners = undefined;
   return runWithPluginGatewayScope(scoped, run);
-}
-
-export async function withSessionActionModelTarget<T>(
-  target: SessionActionModelTarget | undefined,
-  run: () => T,
-): Promise<T> {
-  const current = getPluginRuntimeGatewayRequestScope();
-  if (!target && !current?.sessionActionModelTarget) {
-    return run();
-  }
-  const scope = copyGatewayScope(current);
-  const selected = target && { ...target, active: true };
-  scope.sessionActionModelTarget = selected;
-  try {
-    const result = runWithPluginGatewayScope(scope, run);
-    return result instanceof Promise ? await result : result;
-  } finally {
-    if (selected) {
-      selected.active = false;
-    }
-  }
-}
-
-export function captureSessionActionModelTarget(
-  agentId: string | undefined,
-  pluginId?: string,
-): SessionActionModelTarget | undefined {
-  const scope = getPluginRuntimeGatewayRequestScope();
-  const target = scope?.sessionActionModelTarget;
-  return target?.active &&
-    target.agentId === agentId &&
-    target.pluginId === (pluginId ?? scope?.pluginId)
-    ? {
-        pluginId: target.pluginId,
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        assertCurrent: target.assertCurrent,
-      }
-    : undefined;
 }
 
 export function getPluginRuntimeGatewayRequestScope():

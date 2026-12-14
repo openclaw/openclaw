@@ -10,7 +10,7 @@ import {
   disposePluginRegistryInstances,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { captureSessionActionModelTarget } from "../../plugins/runtime/session-action-model-target.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import * as profiles from "../../state/user-profile-list.js";
 import {
@@ -52,7 +52,7 @@ describe("plugin host hook registry ownership", () => {
               id: "describe",
               requiredScopes: [requiredScope],
               handler: async ({ client }) => {
-                const target = getPluginRuntimeGatewayRequestScope()?.sessionActionModelTarget;
+                const target = captureSessionActionModelTarget("main", pluginId);
                 expect(target?.agentId).toBe(scope === WRITE_SCOPE ? "main" : undefined);
                 getRuntimeConfig.mockClear();
                 target?.assertCurrent();

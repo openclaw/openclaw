@@ -9,14 +9,16 @@ import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
-import { captureSessionActionModelTarget } from "./gateway-request-scope.js";
-import type { SessionActionModelTarget } from "./gateway-request-scope.types.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 import type {
   LlmCompleteCaller,
   LlmCompleteParams,
   LlmCompleteResult,
 } from "./runtime-llm.types.js";
+import {
+  captureSessionActionModelTarget,
+  type SessionActionModelTarget,
+} from "./session-action-model-target.js";
 
 type CompletionOperatorSource = {
   agentBinding?: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string };
@@ -43,10 +45,7 @@ export function bindLlmOperatorAuthority(
     params: LlmCompleteParams,
     source: CompletionOperatorSource,
   ) => Promise<LlmCompleteResult>,
-): (
-  params: LlmCompleteParams,
-  target?: SessionActionModelTarget,
-) => Promise<LlmCompleteResult> {
+): (params: LlmCompleteParams, target?: SessionActionModelTarget) => Promise<LlmCompleteResult> {
   return (input, capturedTarget) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {

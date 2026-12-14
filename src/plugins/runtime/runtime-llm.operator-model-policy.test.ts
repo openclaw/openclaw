@@ -29,7 +29,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
-  withSessionActionModelTarget,
 } from "./gateway-request-scope.js";
 import { createRuntimeLlmFacade } from "./runtime-llm-facade.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
@@ -37,6 +36,7 @@ import type {
   LlmCompleteParams,
   LlmIsolatedAgentRuntimeCompleteParams,
 } from "./runtime-llm.types.js";
+import { withSessionActionModelTarget } from "./session-action-model-target.js";
 
 const mocks = vi.hoisted(() => ({
   acquire: vi.fn<typeof CompletionRuntime.acquireSimpleCompletionModelForAgent>(),
