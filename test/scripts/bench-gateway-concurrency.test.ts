@@ -1,4 +1,3 @@
-// Gateway concurrency benchmark tests cover CLI controls, probe budgets, and summaries.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -685,7 +684,6 @@ describe("gateway concurrency benchmark script", () => {
           if (!delayed) {
             emitToolEvents();
           }
-          // The terminal fast path must still obtain canonical agent.wait evidence.
           return { runId, status: "ok" } as T;
         }
         evidence.onEvent({
@@ -1976,8 +1974,6 @@ ${liveFailure ? "console.error(process.env.OPENAI_API_KEY);" : ""}process.exit(2
       if (fault === "non-executable-taskset") {
         await writeFile(`${bin}/taskset`, "not executable\n", { mode: 0o600 });
       }
-      // Keep real OS children and Node's error/exitCode ordering. Only the mock
-      // sibling failure substitutes a missing executable at the spawn boundary.
       await writeFile(
         preload,
         `import childProcess from "node:child_process";
@@ -2131,7 +2127,6 @@ syncBuiltinESMExports();\n`,
         expect(mockAlive()).toBe(false);
         expect(await readdir(runtime)).toEqual([]);
       } finally {
-        // The failing baseline may leave its own detached mock behind.
         if (mockAlive()) {
           process.kill(-mockPid!, "SIGKILL");
           await vi.waitFor(() => expect(mockAlive()).toBe(false));

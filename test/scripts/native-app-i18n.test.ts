@@ -772,7 +772,6 @@ describe("native app i18n inventory", () => {
       "Current session",
       (site) => site.path === "apps/android/wear/src/main/res/values/strings.xml",
     );
-    // Wear-only entries do not reach phone resources; the phone owner must declare its modes.
     expect(
       entries
         .filter(

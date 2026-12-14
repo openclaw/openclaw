@@ -225,7 +225,7 @@ describe("sidebar session feedback", () => {
         expect(sidebar.querySelector(".sidebar-agent-roster__preview")?.textContent).toBe(
           involvingMe ? "Shared project update" : "Other project update",
         );
-        expect(sessionKeys(sidebar)).toEqual([]);
+        expect(sessionKeys(sidebar)).toEqual(expectedKeys);
       };
       try {
         sidebar.connected = true;
