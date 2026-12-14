@@ -219,19 +219,32 @@ function boundReplayContext(
     ) {
       first -= 1;
     }
-    return join(prefix, ...replay.turns.slice(first).map((turn) => turn.text));
+    return { first, text: join(prefix, ...replay.turns.slice(first).map((turn) => turn.text)) };
   };
-  if (replay.summary && newest) {
-    const useful = join(replay.summary, newest.text);
-    if (fits(useful) && !fits(join(replay.summary, HISTORY_OMITTED, newest.text))) {
-      return { text: fittingSuffix(replay.summary), priority: REPLAY_PRIORITY.newestAndSummary };
+  const keepsMoreThanNotice = (prefix: string) => {
+    const plain = fittingSuffix(prefix);
+    const noticed = join(prefix, HISTORY_OMITTED);
+    return !fits(join(noticed, newest?.text ?? "")) || plain.first < fittingSuffix(noticed).first
+      ? plain.text
+      : undefined;
+  };
+  if (replay.summary && newest && fits(join(replay.summary, newest.text))) {
+    const text = keepsMoreThanNotice(replay.summary);
+    if (text) {
+      return { text, priority: REPLAY_PRIORITY.newestAndSummary };
     }
   }
   if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
     return {
-      text: fittingSuffix(""),
+      text: fittingSuffix("").text,
       priority: replay.summary ? REPLAY_PRIORITY.newest : REPLAY_PRIORITY.newestAndSummary,
     };
+  }
+  if (!replay.summary && newest && fits(newest.text)) {
+    const text = keepsMoreThanNotice("");
+    if (text) {
+      return { text, priority: REPLAY_PRIORITY.newestAndSummary };
+    }
   }
   if (!fits(HISTORY_OMITTED)) {
     return undefined;

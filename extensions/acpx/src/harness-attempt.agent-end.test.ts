@@ -2299,6 +2299,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   it("keeps fitting recent turns beside the summary when the notice cannot fit", async () => {
     const fixed = await fixedPromptBytes();
     const turn = "\n\n[User]: Use B";
+    const notice = "\n\n[Earlier conversation omitted to fit the prompt limit]";
     let checked = 0;
     for (let room = 60; room <= 260; room += 4) {
       streamMock.consume.mockClear();
@@ -2320,8 +2321,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       if (
         text.includes("SUMMARY-OF-EARLIER-WORK") &&
         text.includes("[Assistant]: OK") &&
-        !text.includes("[Earlier conversation omitted") &&
-        Buffer.byteLength(text) + Buffer.byteLength(turn) <= fixed + room
+        Buffer.byteLength(text.replace(notice, "")) + Buffer.byteLength(turn) <= fixed + room
       ) {
         checked += 1;
         expect(text, `room ${room}`).toContain("[User]: Use B");
