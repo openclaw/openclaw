@@ -4,6 +4,7 @@ const EVENT_AGENT_COLUMN = '\n  "agent_id" text COLLATE "C",';
 const CARD_INTERACTION_COLUMN = '\n  "interaction_json" text COLLATE "C",';
 const CARD_REVIEW_COLUMN = '\n  "review_json" text COLLATE "C",';
 const CARD_REVIEW_REQUESTS_COLUMN = '\n  "review_requests_json" text COLLATE "C",';
+const CHILD_REVIEW_COLUMN = '\n  "review_json" text COLLATE "C",';
 
 // Each step's fromSchema is the previous generated DDL with exactly the columns it
 // adds removed. Admission verifies both sides against the stored DDL hash and the
@@ -18,9 +19,15 @@ function withoutColumn(sql: string, table: string, column: string): string {
   return sql.slice(0, columnAt) + sql.slice(columnAt + column.length);
 }
 
-/** Version 6 is the generated version 7 DDL without workboard_cards.review_requests_json. */
+/** Version 7 is the generated version 8 DDL without the two child review_json columns. */
+const VERSION_7_SCHEMA = withoutColumn(
+  withoutColumn(WORKBOARD_POSTGRES_SCHEMA_SQL, "workboard_card_artifacts", CHILD_REVIEW_COLUMN),
+  "workboard_card_attachments",
+  CHILD_REVIEW_COLUMN,
+);
+/** Version 6 is the version-7 DDL without workboard_cards.review_requests_json. */
 const VERSION_6_SCHEMA = withoutColumn(
-  WORKBOARD_POSTGRES_SCHEMA_SQL,
+  VERSION_7_SCHEMA,
   "workboard_cards",
   CARD_REVIEW_REQUESTS_COLUMN,
 );
@@ -57,6 +64,12 @@ export const WORKBOARD_POSTGRES_MIGRATIONS = [
     version: 7,
     fromSchema: { postgres: VERSION_6_SCHEMA },
     sql: 'ALTER TABLE "workboard_cards" ADD COLUMN "review_requests_json" text COLLATE "C"',
+    schema: { postgres: VERSION_7_SCHEMA },
+  },
+  {
+    version: 8,
+    fromSchema: { postgres: VERSION_7_SCHEMA },
+    sql: 'ALTER TABLE "workboard_card_artifacts" ADD COLUMN "review_json" text COLLATE "C"; ALTER TABLE "workboard_card_attachments" ADD COLUMN "review_json" text COLLATE "C"',
     schema: { postgres: WORKBOARD_POSTGRES_SCHEMA_SQL },
   },
 ] as const;
