@@ -509,27 +509,28 @@ export function clearTransientCooldowns(
     return false;
   }
 
+  const now = Date.now();
   let mutated = false;
   for (const [profileId, stats] of Object.entries(usageStats)) {
     if (!stats || !profileIds.has(profileId)) {
       continue;
     }
-    const reason = stats.cooldownReason;
-    const shared = stats.rateLimitReset;
-    if (reason === "rate_limit" && shared && !shared.model && shared.at > Date.now()) {
+    const others = stats.otherModelCooldowns ?? [];
+    const reasons = [stats.cooldownReason, ...others.map((limit) => limit.reason)];
+    const resets = [stats.rateLimitReset, ...others.map((limit) => limit.reset)];
+    if (
+      !reasons.some(isProviderManagedCooldownReason) ||
+      resets.some((reset) => isActiveUnusableWindow(sharedResetUntil(reset), now))
+    ) {
       continue;
     }
-    if (reason === "rate_limit" || reason === "overloaded") {
-      for (const field of cooldownFields) {
-        stats[field] = undefined;
-      }
-      if (!resolveProfileUnusableUntil(stats)) {
-        stats.errorCount = 0;
-        stats.failureCounts = undefined;
-      }
-      usageStats[profileId] = stats;
-      mutated = true;
+    const next = withoutProviderManagedCooldowns(stats);
+    if (!resolveProfileUnusableUntil(next)) {
+      next.errorCount = 0;
+      next.failureCounts = undefined;
     }
+    usageStats[profileId] = next;
+    mutated = true;
   }
 
   return mutated;

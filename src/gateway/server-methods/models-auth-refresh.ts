@@ -167,7 +167,7 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
                 config,
                 composeLocalOverShared(store, published, localIds),
               );
-              for (const id of localIds ?? []) {
+              for (const id of (localAgentDir && localIds) || []) {
                 ids.delete(id);
               }
               sharedCleared = clearTransientCooldowns(store, ids);
