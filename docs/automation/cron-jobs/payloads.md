@@ -454,7 +454,7 @@ On `automations edit`, `--command-env` replaces all stored environment overrides
 
 For visible output, the scheduler delivers whichever stream has text. If both streams have text, it sends a small `stdout:` / `stderr:` block. Exit code `0` records the run `ok`. A non-zero exit, signal, timeout, or no-output timeout records `error` and can trigger failure alerts.
 
-A command whose complete stdout contains only `NO_REPLY` suppresses the completion announcement even when it also writes to stderr. Stderr remains available in the run diagnostics, and configured failure alerts still report a failed run. If stdout was truncated, a retained `NO_REPLY` tail does not suppress the output or any preserved action-required lines.
+A command whose complete stdout contains only `NO_REPLY` suppresses the chat announcement even when it also writes to stderr. Stderr remains available in the run diagnostics and the output sent to a configured completion webhook. Configured failure alerts still report a failed run. If stdout was truncated, a retained `NO_REPLY` tail does not suppress the output or any preserved action-required lines.
 
 When the run deadline stops a command, run history retains its captured output and command timeout reason after bounded process cleanup. Completion delivery does not start after that deadline.
 

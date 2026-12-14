@@ -1,8 +1,5 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
-import {
-  prepareAgentRunTerminalReply,
-  sanitizeAgentRunTerminalReply,
-} from "../agents/agent-run-terminal-reply.js";
+import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
@@ -170,26 +167,29 @@ export async function runCronCommandJob(params: {
       termination !== "signal";
     const status: CronRunStatus = ok && !cleanupFailure ? "ok" : "error";
     const silentStdout = !result.stdoutTruncatedBytes && isSilentReplyText(result.stdout);
-    const rawSummary = buildCronCommandSummary({
-      stdout: silentStdout ? "" : result.stdout,
-      stderr: result.stderr,
-      preservedStdoutLines: silentStdout ? undefined : result.preservedStdoutLines,
-      preservedStderrLines: result.preservedStderrLines,
-    });
     const rawOutput = !result.stdout.trim()
       ? result.stderr
-      : silentStdout || !result.stderr.trim()
+      : !result.stderr.trim()
         ? result.stdout
         : `stdout:\n${result.stdout}\n\nstderr:\n${result.stderr}`;
     const terminal =
-      silentStdout || (!result.stdoutTruncatedBytes && !result.stderrTruncatedBytes)
+      status === "ok" && !silentStdout
         ? prepareAgentRunTerminalReply({ rawText: rawOutput })
-        : { text: rawOutput, terminalReply: sanitizeAgentRunTerminalReply(rawOutput) };
-    // Honor explicit silence while retaining the existing summary for visible command failures.
+        : undefined;
+    const truncated = result.stdoutTruncatedBytes || result.stderrTruncatedBytes;
     const prepared =
-      status === "ok" || terminal.terminalReply.disposition === "silent" ? terminal : undefined;
+      truncated && terminal?.terminalReply.disposition === "silent" ? undefined : terminal;
+    const cleanedOutput = prepared && prepared.text !== rawOutput ? prepared.text : undefined;
     const summary =
-      prepared && prepared.text !== rawOutput ? prepared.text || undefined : rawSummary;
+      prepared?.terminalReply.disposition === "silent"
+        ? undefined
+        : buildCronCommandSummary({
+            stdout: cleanedOutput ?? (silentStdout ? "" : result.stdout),
+            stderr: cleanedOutput === undefined ? result.stderr : "",
+            preservedStdoutLines: silentStdout ? undefined : result.preservedStdoutLines,
+            preservedStderrLines: result.preservedStderrLines,
+          });
+    const replyDisposition = silentStdout ? "silent" : prepared?.terminalReply.disposition;
     const error = ok
       ? cleanupFailure?.message
       : commandErrorMessage({
@@ -207,7 +207,7 @@ export async function runCronCommandJob(params: {
             : undefined;
     return {
       status,
-      ...(prepared ? { replyDisposition: prepared.terminalReply.disposition } : {}),
+      ...(replyDisposition ? { replyDisposition } : {}),
       ...(error ? { error } : {}),
       ...(failureNotificationDetail
         ? {
@@ -224,8 +224,7 @@ export async function runCronCommandJob(params: {
       diagnostics: buildDiagnostics({
         command,
         status,
-        // Keep stderr available for inspection when stdout requests silence.
-        summary: silentStdout ? rawSummary : summary,
+        summary,
         code: result.code,
         signal: result.signal,
         stdoutTruncatedBytes: result.stdoutTruncatedBytes,

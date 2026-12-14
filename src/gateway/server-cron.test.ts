@@ -1522,6 +1522,69 @@ describe("buildGatewayCronService", () => {
     },
   );
 
+  it("posts a successful quiet command's stderr summary to the primary webhook", async () => {
+    const cfg = createCronConfig("server-cron-quiet-command-webhook");
+    mocks.fetch.mockResolvedValueOnce({
+      response: new Response(null, { status: 204 }),
+      finalUrl: "https://example.invalid/cron-finished",
+      release: vi.fn(async () => {}),
+    });
+    await withCronService(cfg, async (state) => {
+      const job = await addCommandJob(
+        state,
+        "quiet-command-webhook",
+        "process.stdout.write('NO_REPLY\\n'); process.stderr.write('boom\\n')",
+        {
+          deleteAfterRun: false,
+          delivery: { mode: "webhook", to: "https://example.invalid/cron-finished" },
+        },
+      );
+      await state.cron.run(job.id, "force");
+
+      expect(mocks.fetch).toHaveBeenCalledOnce();
+      const request = requireRecord(callRecord(mocks.fetch).init, "cron webhook init");
+      expect(request.method).toBe("POST");
+      expect(JSON.parse(String(request.body))).toMatchObject({
+        action: "finished",
+        status: "ok",
+        summary: "boom",
+      });
+      expect(mocks.announce).not.toHaveBeenCalled();
+    });
+  });
+
+  it("announces clipped successful output without its trailing silence marker", async () => {
+    const cfg = createCronConfig("server-cron-successful-clipped-command");
+    await withCronService(cfg, async (state) => {
+      const job = await addCronJob(
+        state,
+        "clipped-successful-command",
+        {
+          kind: "command",
+          argv: [
+            process.execPath,
+            "-e",
+            "process.stdout.write('discarded prefix\\nOK\\nNO_REPLY\\n')",
+          ],
+          outputMaxBytes: 12,
+        },
+        {
+          deleteAfterRun: false,
+          delivery: { mode: "announce", channel: "telegram", to: "123" },
+        },
+      );
+      await state.cron.run(job.id, "force");
+
+      expect(state.cron.getJob(job.id)?.state).toMatchObject({
+        lastRunStatus: "ok",
+        lastDeliveryStatus: "delivered",
+      });
+      expect(mocks.announce).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ payload: [{ text: "OK" }] }),
+      );
+    });
+  });
+
   it("announces the retained action when a failed command's clipped stdout ends in NO_REPLY", async () => {
     const cfg = createCronConfig("server-cron-command-truncated-no-reply");
     await withCronService(cfg, async (state) => {
@@ -1561,6 +1624,31 @@ describe("buildGatewayCronService", () => {
         }),
       );
       expect(finishedEvent()?.summary).toContain("action-required output preserved:");
+    });
+  });
+
+  it("keeps a failed command's diagnostics when no visible announcement remains", async () => {
+    const cfg = createCronConfig("server-cron-marker-only-failure-display");
+    const stderr = "<think>probe failed</think>\nNO_REPLY";
+    await withCronService(cfg, async (state) => {
+      const job = await addCommandJob(
+        state,
+        "failed-command-diagnostics",
+        `process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(1))`,
+        {
+          deleteAfterRun: false,
+          delivery: { mode: "announce", channel: "telegram", to: "123" },
+        },
+      );
+      await state.cron.run(job.id, "force");
+
+      expect(mocks.announce).not.toHaveBeenCalled();
+      expect(state.cron.getJob(job.id)?.state).toMatchObject({
+        lastRunStatus: "error",
+        lastError: "command exited with code 1",
+        lastDeliveryStatus: "not-delivered",
+        deliverySuppressionReason: "empty",
+      });
     });
   });
 
