@@ -99,7 +99,6 @@ describe.skipIf(!fixtures.connection)("family-scoped database port", () => {
   it("persists published 2026.11.1 intent before a Workboard port round-trip", async () => {
     const before = fixtures.canonical(workboard);
     await port({ family: "workboard", to: "postgres" });
-    // Reproduce the released port's authored shape, bypassing current config writes.
     fs.writeFileSync(
       state.configPath,
       JSON.stringify({
@@ -221,7 +220,6 @@ describe.skipIf(!fixtures.connection)("family-scoped database port", () => {
       assertCurrent() {},
     });
     expect(backup.source.owner).toBe("agent");
-    // An update without an agent schema change leaves the previous release in schema_meta.
     const anchor = readBackupEngine(agent);
     if (anchor.engine !== "postgres") {
       throw new Error("agent anchor must select PostgreSQL");

@@ -16,7 +16,6 @@ import type { createWorkspaceAttachmentPreparer } from "./workspace-attachment-p
 
 type Preparer = ReturnType<typeof createWorkspaceAttachmentPreparer>;
 
-/** Prepare only admitted input files; canonical references remain on Gateway. */
 export async function prepareWorkspaceAttachments(
   params: Parameters<typeof createWorkspaceAttachmentPreparer>[0] & {
     turn: Parameters<Preparer>[0];
@@ -71,7 +70,6 @@ export async function prepareWorkspaceAttachments(
     if (paths.has(source)) {
       continue;
     }
-    // Inbound store and channel remote-cache only, not arbitrary workspace files.
     const maxBytes = resolveStagedInputMaxBytes(turn.config ?? {});
     let data: Buffer;
     try {

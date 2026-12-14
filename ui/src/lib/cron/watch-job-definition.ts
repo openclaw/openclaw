@@ -48,7 +48,6 @@ export type CronJobObservation = {
   readFailure?: "not-found" | "retryable";
 };
 
-/** A mounted exact-job reader, independent of the Automations page's filters and draft. */
 export function watchCronJobDefinition(
   gateway: ApplicationGateway,
   id: string,
@@ -100,7 +99,6 @@ export function watchCronJobDefinition(
       writable: !awaitingWriteReconciliation && writable(state.job),
     });
     try {
-      // The connection owner coalesces bursts of definition/visibility invalidations.
       const debounce = debounced && inventory.debounce;
       if (debounce) {
         await debounce.promise;
@@ -121,7 +119,6 @@ export function watchCronJobDefinition(
       update({ job, loading: false, writable: writable(job), error: state.error });
     } catch (error) {
       if (!request.signal.aborted) {
-        // An exact miss is final for this view, not proof of deletion for every viewer.
         if (readCronJobNotFoundError(error)?.jobId === id) {
           update({ loading: false, writable: false, readFailure: "not-found" });
         } else {
@@ -182,8 +179,6 @@ export function watchCronJobDefinition(
       update({ job, loading: false, writable: false, saving: enabled });
       const reconcile = (outcome: { job: CronJob } | { error: string }) => {
         if (active && generation === scope) {
-          // Keep a confirmed write visible; a rejection may be a conflict or lost acknowledgement.
-          // Read the current revision in either case, without replaying the write.
           state = { ...state, ...outcome, saving: undefined };
           void read();
         }
@@ -194,7 +189,6 @@ export function watchCronJobDefinition(
       );
       return true;
     },
-    /** Starts one forced run; the caller presents the Gateway's answer. */
     run(): Promise<CronRunResult> | undefined {
       const source = client;
       if (

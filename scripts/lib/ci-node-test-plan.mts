@@ -1,4 +1,3 @@
-// Builds CI node/Vitest shard plans from the full suite configuration.
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute, matchesGlob, relative } from "node:path";
@@ -179,7 +178,6 @@ export type NodeTestVolumeContext = {
   readonly runtimePolicy: CiTestRuntimePolicy;
   readonly eligibility: Readonly<RuntimeTestSelection>;
   readonly environment?: Readonly<Record<string, string | undefined>>;
-  // The manifest's unselected plan, with its original eligibility and profile.
   readonly fullPlan?: () => readonly (NodeTestShard | CompactNodeTestShard)[];
 };
 
@@ -207,7 +205,6 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
     const files = group.includePatterns
       ? owned.filter((file) => group.includePatterns!.includes(file))
       : owned;
-    // Never silently remove files that the execution envelope still includes.
     if (
       files.some(
         (file) => isCiProofTestFile(file) || !isRuntimeTestFileIncluded(file, context.eligibility),
@@ -248,9 +245,7 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
       }
     }
     groups = resolved;
-  } catch {
-    // An unavailable full plan is unknown accounting, never an execution fallback.
-  }
+  } catch {}
   for (const group of groups) {
     for (const config of group.configs) {
       const profile = profileFor(config, group);
@@ -264,8 +259,6 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
     if (!matchingGroups) {
       return;
     }
-    // Keep every full-plan stripe for a requested profile, including unknowns.
-    // Unselected profiles need no runtime inventory projection.
     pendingProfiles.delete(profile);
     for (const group of matchingGroups) {
       try {
@@ -304,7 +297,6 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
         const baseline = unknownProfiles.has(profile)
           ? undefined
           : baselines.get(profile)?.get(`${selection.runtime}/${selection.engine}`);
-        // prepareBaseline finishes membership before any selected stripe reads it.
         const full =
           baseline && selection.files.every((file) => baseline.files.has(file))
             ? (baseline.summary ??= summarizeNodeTestFiles([...baseline.files]))
@@ -350,8 +342,6 @@ export function hasCompleteStartupCorpusCoverage(
   }[],
   expectedFiles: readonly string[] = startupCorpusTestFiles,
 ): boolean {
-  // Only explicit, unfiltered file owners prove the corpus is complete. A
-  // config name or native shard can still execute just part of the matrix.
   const groups = shards.flatMap((shard) =>
     !shard.requiresDist && !shard.targets?.length ? (shard.groups ?? []) : [],
   );
@@ -403,19 +393,12 @@ export const SOURCE_CHANNEL_TEST_POLICY = {
 
 const EXCLUDED_PROJECT_CONFIGS = new Set([
   SOURCE_CHANNEL_TEST_POLICY.config,
-  // checks-ui owns the Chromium project; Node stripes retain Node-driven Playwright tests.
   "test/vitest/vitest.ui-browser.config.ts",
 ]);
-// Startup-core transforms the broad gateway graph before its assertions run.
-// Keep enough CPU here to avoid spending minutes in Vitest imports on 4 vCPU.
 const GATEWAY_STARTUP_CORE_RUNNER = DEFAULT_NODE_TEST_RUNNER;
-// Fail the known warm-cache startup stall at its existing scoped deadline.
 const GATEWAY_STARTUP_HEALTH_RUNTIME_ENV = {
   OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "60000",
 };
-// The first embedded-agent file owns 157 serial tests and can stay quiet for
-// more than five minutes on a cold GitHub-hosted fork runner. Keep the outer
-// watchdog above the scoped 600-second hook budget so it cannot preempt Vitest.
 const AGENTS_EMBEDDED_AGENT_ENV = {
   OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "660000",
 };
@@ -426,60 +409,38 @@ const COMPACT_EMBEDDED_GROUP_NAMES = [
   "agentic-agents-embedded-run",
 ];
 const MAX_BUNDLED_NODE_TEST_PATTERNS = 64;
-// Compact bundles trade a little serial work for fewer ephemeral runner registrations.
-// Keep runner classes and subprocess isolation intact while bounding each combined job.
-// Settle the original 360s placement before compacting only its parallel rows.
-// Default serial targets remain 200s/276s, or 210s for expanded serial jobs.
 const COMPACT_LARGE_NODE_TEST_JOB_SECONDS = 200;
 const COMPACT_SMALL_NODE_TEST_JOB_SECONDS = 276;
 const COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS = 360;
 const COMPACT_SERIAL_NODE_TEST_JOB_SECONDS = 300;
 const COMPACT_FINAL_PARALLEL_NODE_TEST_JOB_SECONDS = 500;
 const COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS = 210;
-// Hourly hybrid main validation carries the complete tooling family. Packing it
-// denser (420s + 60s setup) keeps headroom under its 77-row cap without
-// exceeding main's existing 500s parallel rows.
 const COMPACT_MAIN_VALIDATION_TOOLING_JOB_SECONDS = 420;
-// Runtime preparation is charged once beside the same serial test budget.
-// This is admission, never a test deadline.
 const COMPACT_HYBRID_RUNTIME_JOB_SECONDS =
   COMPACT_SERIAL_NODE_TEST_JOB_SECONDS + VITEST_PRETEST_BUILD_SECONDS.runtime;
-// Split groups above this hosted prediction before packing. Hybrid reuses the
-// hosted-derived splits so retries cannot reunite an oversized hosted group.
 const COMPACT_GITHUB_MAX_PREDICTED_SECONDS = 150;
-// Capacity retries keep the largest composite target below half the ordinary
-// 60-minute deadline: 210s * 8 = 28 minutes. Actual deadlines remain unchanged.
 const COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT = 8;
-// Hosted run 35477045216 timed out after an hour on a 203-file serial stripe;
-// its 196-file sibling took 2867s. Bound admission independently of stale costs.
 const COMPACT_HOSTED_STORAGE_STATE_MAX_FILES = 64;
-// Hourly hosted run 35983526919 spent ~25 minutes in each of these owners.
-// Bound main and full-inventory work independently of stale whole-owner timing estimates.
 const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
   ["agentic-control-plane-agent-chat", 30],
   ["agentic-gateway-methods", 96],
-  // Run 43604797931 spent 21 and 29 minutes in 235- and 305-file groups.
   ["agentic-agents-support", 64],
   ["core-runtime-config", 64],
-  // Run 43642761606 spent 13 and 18 minutes in 131- and 114-file command groups.
   ["agentic-commands-status-tools", 64],
   ["agentic-commands-doctor", 64],
 ]);
 const COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES = new Map([
+  ["agentic-control-plane-runtime-server", 64],
   ["agentic-control-plane-runtime-state", 32],
   ["agentic-control-plane-http-plugin-ws", 32],
 ]);
 const HOSTED_MAIN_UPDATE_TEST = "src/cli/update-cli.test.ts";
-// Trusted forks can use the GitHub profile on Blacksmith. Every compact
-// profile must fit the same runner-registration allowance.
 const COMPACT_NODE_TEST_JOB_CAP = 90;
 const COMPACT_GITHUB_NODE_TEST_JOB_CAP = 96;
 const COMPACT_GITHUB_FULL_NODE_TEST_JOB_CAP = 112;
 const COMPACT_NODE_TEST_JOB_GROUPS = 10;
 const COMPACT_TOOLING_NODE_TEST_GROUPS = 16;
 const COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES = 120;
-// Keep capacity with the workload when packing changes; hosted stripes follow
-// their parent's profile policy without changing test or worker boundaries.
 const COMPACT_NODE_TEST_OWNER_RUNNERS = new Map([
   [
     "blacksmith",
@@ -527,23 +488,8 @@ const AGENTIC_GATEWAY_CORE_STRIPES = 3;
 const CORE_RUNTIME_MEDIA_UI_STRIPES = 3;
 const CORE_UNIT_SRC_SECURITY_STRIPES = 3;
 const UNIT_FAST_NODE_TEST_STRIPES = 2;
-// Preserve three balanced base stripes: the largest individual harness files
-// remain indivisible even after files within each stripe run in parallel.
 const EMBEDDED_BASE_NODE_TEST_STRIPES = 3;
-// Cold-start fallback when committed CI measurements are missing. Refresh
-// config/ci-test-timings.json with pnpm ci:timings:refit, not these literals.
-// Large-stripe column: rounded means of 8-vCPU groups across successful canonical-main
-// compact runs 31684307744, 31683213137, 31682494259, 31682258389,
-// 31681118857, 31680010311, 31678309660, 31678086868, and 31677305067.
-// Means expose recurrent slow tails hidden by medians; resource ownership
-// remains with resolveCiNodeTestRunner.
 
-// GitHub column: rounded medians from standard 4-core hosted runs 31737316152,
-// 31742781948, 31749838728, 31754493208, 31776290645, 31784022043, and
-// 31784883914. Exclude failed samples and reject media-ui-3's 444s compact
-// retry sample because its log records a 300s no-output timeout; its three
-// healthy samples are 52-63s. Unmeasured groups use the scale above.
-// Keep each owner's fallback prices together; missing columns retain the original fallback.
 const COMPACT_SECONDS_HINTS: readonly [
   shard: string,
   blacksmith: number,
@@ -568,14 +514,8 @@ const COMPACT_SECONDS_HINTS: readonly [
   ["agentic-agents-embedded-incomplete-turn", 19, 20, 3],
   ["agentic-agents-embedded-overflow-compaction", 20, 21, 31],
   ["agentic-agents-embedded-run", 46, 47, 62],
-  // Main runs 33537556582/33537739443/33543106647 totaled 478.25s/450.21s/418.13s
-  // across the complete support inventory. Keep its upper bound as the fallback
-  // when membership changes and exact generation timings no longer match.
   ["agentic-agents-support", 479, 479, 253],
   ["agentic-agents-tools", 69, undefined, 124],
-  // The measured 131s pair split per config; apportioned by the hosted
-  // per-config walls (139s/67s) until direct Blacksmith samples exist.
-  // GitHub: Measured per config inside run 31814517685's combined 206s wall.
   ["agentic-cli", 88, undefined, 139],
   ["agentic-cli-process", 43, undefined, 67],
   ["agentic-command-support", 49, undefined, 67],
@@ -587,14 +527,9 @@ const COMPACT_SECONDS_HINTS: readonly [
   ["agentic-commands-doctor-gateway", 3, undefined, 8],
   ["agentic-commands-doctor-platform", 5, undefined, 7],
   ["agentic-commands-doctor-plugins-tools", 13, undefined, 21],
-  // Job 99770912022 measured 116.6s/112.3s of test bodies and 53.8s of
-  // group overhead. Charge that full overhead to each new process until
-  // the canonical refit has two main-run samples for the new owners.
-  // GitHub: Conservative native fallbacks above, scaled by 1.6 until hosted samples exist.
   ["agentic-commands-doctor-sessions-cron", 31, undefined, 87],
   ["agentic-commands-doctor-sessions-cron-memory", 167, undefined, 268],
   ["agentic-commands-doctor-sessions-cron-sqlite", 171, undefined, 274],
-  // Job 106098306092 measured 11.27s including setup for both recovery files.
   ["agentic-commands-doctor-sessions-cron-sqlite-recovery", 15, undefined, undefined],
   ["agentic-commands-doctor-shared", 37, undefined, 61],
   ["agentic-commands-doctor-whatsapp", 1, undefined, 2],
@@ -617,21 +552,11 @@ const COMPACT_SECONDS_HINTS: readonly [
   ["agentic-control-plane-startup-core", 31, 33, 51],
   ["agentic-control-plane-startup-health-runtime", 11, undefined, 31],
   ["agentic-control-plane-startup-restart-close", 10, undefined, 28],
-  // Run 33364935118 measured 21s of tests; the build belongs to bin admission.
   ["agentic-gateway-core-runtime", 21, undefined, undefined],
-  // Two-CPU Linux proof: 40s including preparation, 19s for the 13,000-file case.
   ["agentic-gateway-core-inventory", 40, undefined, 40],
-  // Large stripe: Run 31691151297 measured 296.68s for gateway-core and 303.93s for unit-src.
-  // Run 31694057974 measured the two isolated UI envelopes at 159.50s and
-  // 120.55s. Rebalance those walls over the three-way LPT weights: 457/455/455,
-  // 633/634/633, and 393/393/393 respectively.
   ["agentic-gateway-core-1", 99, 99, 176],
   ["agentic-gateway-core-2", 99, 99, 149],
   ["agentic-gateway-core-3", 99, 99, 141],
-  // Five successful main runs through 35607421993 measured a 1,043s median
-  // across both configs and complete child spans; direct refits remain authoritative.
-  // GitHub: Full Release Validation job 106995310855 (4-core ubuntu-24.04, two workers)
-  // ran the whole cohort in 2914s wall; 1.6x the Blacksmith median predicted 1669s.
   ["agentic-gateway-server-isolated", 1043, undefined, 2914],
   ["agentic-gateway-methods", 157, 153, 169],
   ["agentic-plugin-sdk", 45, undefined, 70],
@@ -646,8 +571,6 @@ const COMPACT_SECONDS_HINTS: readonly [
   ["auto-reply-reply-dispatch-lifecycle", 8, 10, 20],
   ["auto-reply-reply-session", 34, undefined, 79],
   ["auto-reply-reply-state-routing", 63, undefined, 34],
-  // Apportioned from the split infra-process trio (see below).
-  // GitHub: Measured per config inside run 31814517685's combined 175s infra wall.
   ["core-runtime-config", 113, undefined, 157],
   ["core-runtime-cron-parallel-core", 13, undefined, 22],
   ["core-runtime-cron-parallel-isolated-agent", 53, undefined, 77],
@@ -676,9 +599,6 @@ const COMPACT_SECONDS_HINTS: readonly [
   ["core-runtime-infra-network-platform", 5, undefined, 8],
   ["core-runtime-infra-outbound-actions", 37, undefined, 53],
   ["core-runtime-infra-outbound-core", 59, undefined, 112],
-  // The measured 126s trio split; apportioned by the hosted per-config walls
-  // (17s/157s) until direct Blacksmith samples exist.
-  // GitHub: Measured per config inside run 31814517685's combined 175s wall.
   ["core-runtime-infra-process", 13, undefined, 17],
   ["core-runtime-infra-provider-push", 13, undefined, 29],
   ["core-runtime-infra-repo-tooling", 4, undefined, 6],
@@ -690,18 +610,10 @@ const COMPACT_SECONDS_HINTS: readonly [
   ["core-runtime-media-ui-support", 100, 100, 101],
   ["core-runtime-secrets", 61, undefined, 73],
   ["core-runtime-shared", 67, undefined, 92],
-  // This dist-only group is outside the sampled nondist logs and retains its
-  // prior measured hint. The exclusive-bin cap keeps its lane lightly packed.
   ["core-runtime-tui-pty", 116, undefined, undefined],
-  // This PR-only owner is excluded from sampled push plans. Retained exact runs
-  // measured 108.79s/130.83s, so use the conservative wall until its owner can
-  // supply canonical samples through another path.
   ["core-tooling-isolated", 131, undefined, 41],
   ["core-unit-fast-1", 66, 68, 85],
   ["core-unit-fast-2", 64, 67, 84],
-  // The measured 116s pair split per config; apportioned by the hosted
-  // per-config walls (158s/32s) until direct Blacksmith samples exist.
-  // GitHub: Measured per config inside run 31814517685's combined 190s wall.
   ["core-unit-fast-fake-timers", 20, 21, 32],
   ["core-unit-fast-isolated", 96, 96, 158],
   ["core-unit-src-security-1", 101, 101, 132],
@@ -724,19 +636,7 @@ const COMPACT_GROUP_SECONDS_HINTS = compactSecondsHints(1);
 const COMPACT_LARGE_GROUP_STRIPE_SECONDS_HINTS = compactSecondsHints(2);
 const COMPACT_GITHUB_GROUP_SECONDS_HINTS = compactSecondsHints(3);
 
-// Hybrid-specific Blacksmith observations, plus the gateway-core-3 139.5s spike
-// in 31938297538 that must stay singleton.
-// Sum a shard's per-config Duration lines before taking a median; pooling them
-// reads as a large over-prediction that is not there. Normalize each run by its
-// own VM speed (median of every shard's duration over that shard's cross-run
-// median) before comparing, or a slow draw looks like a hint miss.
-// Values below are VM-normalized medians over runs 32316204633, 32317242374,
-// 32318250756, and 32320063231 (2026-08-20). Across 100 groups the GitHub hints
-// run 0.64x on Blacksmith, so only the ones that overshoot are pinned here:
-// leaving these low packs partners onto the tallest bins, which set the wall.
 const COMPACT_HYBRID_GROUP_SECONDS_HINTS = new Map<string, number>([
-  // Preserve the observed support budget through inventory growth without
-  // scaling the current Blacksmith evidence by an older whole-suite ratio.
   ["agentic-agents-support", 479],
   ["agentic-agents-core-models", 81],
   ["agentic-cli-process", 110],
@@ -746,10 +646,6 @@ const COMPACT_HYBRID_GROUP_SECONDS_HINTS = new Map<string, number>([
   ["core-runtime-infra-process", 35],
 ]);
 
-// Exact 6a0571 storage-child replay on a four-CPU Testbox: native module
-// setup + collection + suite elapsed time, not case sums or eight-CPU CI walls.
-// Keep these config-scoped work hints through file regrouping. The two-slot
-// work estimate was 369.995s; its 389.731s wrapper included 12.745s preparation.
 const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/infra/sqlite-readonly-location.copy.test.ts", 0.852],
   ["src/infra/sqlite-snapshot-staging-cancelled-owner.test.ts", 0.368],
@@ -804,13 +700,8 @@ const COMPACT_BLACKSMITH_SPLIT_OWNERS = new Set([
   "agentic-gateway-core-3",
   "core-runtime-infra-storage-state",
 ]);
-// Spawn/signal-timing suites (process-group waits, PTY smoke) flake when a
-// concurrent sibling Vitest run competes for the 4 vCPU runner. Pack them
-// into bins the shard runner executes at concurrency 1.
 const EXCLUSIVE_COMPACT_GROUP_RE =
   /^core-tooling(?:-\d+(?:-hosted-\d+)?|-isolated)$|^core-runtime-tui-pty$|^agentic-gateway-core-(?:runtime|inventory)$|^agentic-cli(?:-hosted-\d+|-process(?:-hosted-\d+)?)?$/u;
-// Exclusive bins run serially, so their packed estimate is their wall clock.
-// An indivisible file above this budget must not acquire additional work.
 const COMPACT_EXCLUSIVE_JOB_SECONDS = 150;
 const COMPACT_HYBRID_SERIAL_CLI_JOB_SECONDS = 250;
 const COMPACT_SERIAL_CLI_GROUP_NAME_RE = /^agentic-cli(?:(?:-process)?-hosted-\d+)?$/u;
@@ -822,8 +713,6 @@ export function isExclusiveCompactShardName(shardName: string): boolean {
 function isExclusiveCompactGroup(group: NodeTestShardGroup): boolean {
   return (
     isExclusiveCompactShardName(group.shard_name) ||
-    // Blacksmith's whole support owner used its host alone. File partitions
-    // retain that allocation instead of inheriting overlapping worker caps.
     (group.runner === EXTRA_LARGE_NODE_TEST_RUNNER &&
       /^agentic-agents-support-hosted-\d+$/u.test(group.shard_name))
   );
@@ -833,10 +722,6 @@ function isParallelCompactGroup(group: NodeTestShardGroup): boolean {
   return !isExclusiveCompactGroup(group) && !group.requiresDist && !group.pretestBuildMode;
 }
 
-// Spawn/signal/PTY-timing suites also flake under high in-process worker
-// counts; pin them to the proven 2-worker budget while the job-level default
-// scales with the runner class. infra-process spawns child processes per test
-// and hit worker-startup timeouts under contention before serialization.
 const PINNED_WORKER_COMPACT_GROUP_RE =
   /^core-tooling(?:-\d+(?:-hosted-\d+)?|-isolated)$|^core-runtime-tui-pty$|^core-runtime-infra-process$|^core-runtime-config$|^core-runtime-media-ui-(?:\d+|support)$|^agentic-cli(?:-process)?$|^agentic-gateway-(?:core-\d+|methods)$/u;
 const PINNED_COMPACT_GROUP_ENV = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
@@ -846,8 +731,6 @@ const MEASURED_CLI_GROUP_RE = /^agentic-cli(?:-hosted-\d+)?$/u;
 const FILE_PARALLEL_AGENT_GROUP_RE = /^agentic-agents-(?:embedded-base-\d+|embedded-run|tools)$/u;
 const FILE_PARALLEL_AGENT_MIN_WORKERS = 2;
 
-// Existing samples describe serial file execution. Keep new parallel wall
-// samples under a separate identity so refitting never discounts them twice.
 function fileParallelAgentFallbackSeconds(
   group: NodeTestShardGroup,
   seconds: number | undefined,
@@ -893,7 +776,6 @@ function parallelCompactFallbackSeconds(
   seconds: number,
   profile: "blacksmith" | "github" = "blacksmith",
 ): number {
-  // A complete legacy generation can be newer than its parent; partial or changed inventories cannot.
   return (
     Math.max(seconds, readSerialAutoReplySplitSeconds(group, profile) ?? 0) /
     compactEffectiveFileWorkers(group, group.includePatterns?.length ?? 1)
@@ -919,7 +801,6 @@ function effectiveAgentsCoreWorkers(group: NodeTestShardGroup): number {
     return 1;
   }
   const total = weights.reduce((sum, weight) => sum + weight, 0);
-  // Two workers share the file work; an indivisible file keeps its serial cost.
   return Math.min(2, weights.length, total / Math.max(...weights));
 }
 
@@ -1025,7 +906,6 @@ function applyCompactGroupWorkerPins(
   runnerBackend: string | undefined,
 ): NodeTestShardGroup {
   if (isAutoReplyReplyGroup(group)) {
-    // Keep serial observations separate so refitted parallel walls are never divided again.
     return {
       ...group,
       env: { ...group.env, ...PINNED_COMPACT_GROUP_ENV },
@@ -1033,7 +913,6 @@ function applyCompactGroupWorkerPins(
     };
   }
   if (isParallelGatewayServerGroup(group)) {
-    // New measurements must not be divided again after serial files become parallel.
     return {
       ...group,
       timing_key: `${compactGroupTimingKey(group)}-parallel${gatewayServerSerialSeconds(group.includePatterns, runnerBackend) > 0 ? "-native-serial" : ""}`,
@@ -1041,7 +920,6 @@ function applyCompactGroupWorkerPins(
     };
   }
   if (isParallelAgentsCoreGroup(group)) {
-    // Parallel samples must not overwrite serial history and be divided again.
     return {
       ...group,
       env: { ...group.env, ...PINNED_COMPACT_GROUP_ENV },
@@ -1052,7 +930,6 @@ function applyCompactGroupWorkerPins(
     return {
       ...group,
       fallbackMaxWorkers: 2,
-      // Preserve the coverage tier while separating parallel and serial samples.
       timing_key: `${compactGroupTimingKey(group)}${COMMANDS_PARALLEL_TIMING_SUFFIX}`,
     };
   }
@@ -1077,7 +954,6 @@ function applyCompactGroupWorkerPins(
       ...timedGroup,
       ...(MEASURED_GATEWAY_ISOLATED_GROUP_RE.test(timedGroup.shard_name)
         ? {
-            // Leave cold Gateway startup room within the existing test deadlines.
             env: { ...timedGroup.env, OPENCLAW_VITEST_MAX_WORKERS: "2" },
             minTotalMemoryBytes: 28 * 1024 ** 3,
           }
@@ -1098,13 +974,11 @@ function readCompactGroupSeconds(
   const timings = readCompactGroupTimings(profile);
   const key = compactGroupTimingKey(group);
   const fullOwnerKey = key.startsWith("changed-") ? key.slice("changed-".length) : undefined;
-  // A reduced parallel sample retires the full-owner fallback for both timing shapes.
   const hasReducedParallelSample =
     fullOwnerKey !== undefined &&
     isParallelGatewayServerGroup(group) &&
     timings[key.endsWith("-stripes") ? key.slice(0, -"-stripes".length) : `${key}-stripes`] !==
       undefined;
-  // Keep the full owner's admission estimate until the reduced tier has samples.
   const measured =
     timings[key] ??
     (fullOwnerKey !== undefined && !hasReducedParallelSample ? timings[fullOwnerKey] : undefined);
@@ -1127,9 +1001,6 @@ function readCompactGroupSeconds(
   )?.[1];
   const serialSeconds =
     cronOwner === undefined ? undefined : timings[`core-runtime-cron-${cronOwner}`];
-  // Compact overlap and inherited Gateway caps allow two workers; hosted serial
-  // rows allow at least three. New names let parallel samples replace this
-  // conservative serial-cost fallback without dividing those samples again.
   return serialSeconds === undefined ? undefined : serialSeconds / 2;
 }
 
@@ -1142,7 +1013,6 @@ function compactToolingTestSecondsLimit(
   runnerBackend: string | undefined,
   mainValidation = false,
 ): number {
-  // Keep the measured planner-proof tail bounded without fragmenting unrelated tooling.
   const hasPlannerProof = groups.some((group) =>
     group.includePatterns?.some((file) =>
       /^test\/scripts\/ci-changed-node-test-plan(?:\.[^/]+)?\.test\.ts$/u.test(file),
@@ -1177,8 +1047,6 @@ export function estimateParallelToolingSeconds(
         ? COMPACT_GITHUB_GROUP_SECONDS_SCALE
         : 1),
   );
-  // File observations retain their elapsed cost under parallel execution. Old
-  // numbered parent/child spans describe serial files and cannot price this lane.
   return Math.max(
     0,
     ...weights,
@@ -1226,11 +1094,6 @@ function usesExpandedRunnerProfile(runnerBackend: string | undefined): boolean {
   return runnerBackend === "github" || runnerBackend === "hybrid";
 }
 
-// Hand-fitted tables stand in only until a group has direct Blacksmith samples,
-// so a committed measurement owns the weight and the table covers the rest.
-// Reading the tables first made every pinned group immune to the nightly refit:
-// pins stale-low kept packing partners onto the tallest bins, and pins
-// stale-high kept splitting groups that had since become cheap.
 function readUnmeasuredCompactHint(
   group: NodeTestShardGroup,
   hints: ReadonlyMap<string, number>,
@@ -1249,15 +1112,9 @@ function readUnmeasuredCompactHint(
 }
 
 function estimateHybridCompactGroupSeconds(group: NodeTestShardGroup, seconds: number): number {
-  // Hybrid first attempts use the same Blacksmith allocation as these samples.
-  // A historical hosted-to-Blacksmith factor must not discount a direct wall.
   if (readCompactGroupSeconds(group, "blacksmith") !== undefined) {
     return seconds;
   }
-  // The 4,723s Blacksmith push hint sum measured 3,742.046s/3,756.674s
-  // (79.230%/79.540%) in runs 31945998653/31949756966. A 0.87 scale keeps
-  // 9.379% headroom above the higher ratio. With direct outlier hints, it sits
-  // one point above the 0.86 packing cliff.
   const hint = readUnmeasuredCompactHint(group, COMPACT_HYBRID_GROUP_SECONDS_HINTS);
   return hint === undefined
     ? Math.round(seconds * COMPACT_HYBRID_GROUP_SECONDS_SCALE)
@@ -1287,9 +1144,6 @@ function estimateCompactGroupSeconds(
     );
   }
   const defaultSeconds = estimateDefaultCompactGroupSeconds(group);
-  // Hybrid attempt 1 runs on Blacksmith. It keeps the expanded topology for
-  // hosted retries, but its packing weights must describe the runner that
-  // normally executes the plan.
   if (runnerBackend === "hybrid") {
     return Math.max(
       isParallelGatewayServerGroup(group)
@@ -1351,15 +1205,11 @@ function estimateCompactStripeSeconds(
   }
   const split = group.timing_key && parseCompactSplitTimingKey(group.timing_key);
   if (split && group.timing_key) {
-    // The parent-derived floor owns a new split until its exact child has samples.
-    // File-count fallbacks would price the same work again after partitioning.
     const timings = readCompactGroupTimings(runnerBackend === "github" ? "github" : "blacksmith");
     const exact = timings[group.timing_key];
     if (exact !== undefined) {
       return exact;
     }
-    // Repacking siblings changes the generation, not an unchanged child's
-    // config, worker environment, or file membership within this selector.
     const membership = group.timing_key.slice(group.timing_key.lastIndexOf("#include-"));
     return Math.max(
       0,
@@ -1387,8 +1237,6 @@ function estimateCompactStripeSeconds(
     : blacksmithSeconds;
 }
 
-// Identify split siblings, including nested children of deliberately separated
-// fixed stripes.
 function compactStripeFamily(group: NodeTestShardGroup): string | undefined {
   if (
     /^agentic-commands-doctor-sessions-cron(?:-(?:memory|sqlite(?:-recovery)?))?(?:-hosted-\d+)*$/u.test(
@@ -1453,8 +1301,6 @@ function expandCompactGroup(
       const includePatterns = selectedFiles
         ? stripe.filter((file) => selectedFiles.has(file))
         : stripe;
-      // An empty include list makes the shard runner drop the include file and
-      // run the whole config, so every stripe would replay the entire suite.
       if (includePatterns.length === 0) {
         if (selectedFiles) {
           continue;
@@ -1477,10 +1323,7 @@ function expandCompactGroup(
 const TOOLING_DOCKER_TEST_FILE = "test/scripts/docker-build-helper.test.ts";
 const TOOLING_UNIFIED_DECLARATIONS_TEST_FILE = "test/scripts/write-unified-entry-dts.test.ts";
 const TOOLING_ISOLATED_CONFIG = "test/vitest/vitest.tooling-isolated.config.ts";
-// The full matrix is capped at 28 jobs. Admit the consistently slow serial
-// shards first so short alphabetical groups cannot leave them on the tail.
 const FULL_NODE_TEST_ADMISSION_PRIORITY = new Map([
-  // Admit the broad unit-fast graphs before short alphabetical groups.
   ["core-unit-fast-1", 0],
   ["core-unit-fast-2", 0],
   ...Array.from(
@@ -1488,8 +1331,6 @@ const FULL_NODE_TEST_ADMISSION_PRIORITY = new Map([
     (_, index) => [`core-tooling-${index + 1}`, 1] as const,
   ),
 ]);
-// Commands and cron run non-isolated, so keep their split shards as separate
-// processes. Combining their include lists can retain test state across groups.
 const BUNDLEABLE_NODE_TEST_CONFIGS = new Set(["test/vitest/vitest.infra.config.ts"]);
 const KEEP_LARGE_NODE_TEST_RUNNER = new Set([
   "agentic-agents-core-auth",
@@ -1515,9 +1356,6 @@ const KEEP_LARGE_NODE_TEST_RUNNER = new Set([
   "auto-reply-reply-dispatch-core",
   "auto-reply-reply-dispatch-delivery",
   "auto-reply-reply-dispatch-lifecycle",
-  // The commands stripes and security suite are import-bound (30-45s of
-  // module-graph import per file); the 8 vCPU class with a higher Vitest
-  // worker budget cuts their wall clock roughly linearly.
   "auto-reply-reply-commands-1",
   "auto-reply-reply-commands-2",
   "auto-reply-reply-commands-3",
@@ -1548,7 +1386,6 @@ const sharedUiE2eInputs = [
   "test/vitest/vitest.ui-e2e{.config,.global-setup,.bundled.global-setup,.setup,.sequencer,-preflight,-prebuilt.config,-prebuilt.global-setup}.ts",
 ] as const;
 
-/** These inputs own every served UI, rather than one route or feature fixture. */
 export function hasSharedUiE2eInput(changedPaths: readonly string[]): boolean {
   return changedPaths.some(
     (file) =>
@@ -1557,7 +1394,6 @@ export function hasSharedUiE2eInput(changedPaths: readonly string[]): boolean {
   );
 }
 
-/** Project the existing PR-exempt policy through browser route and component owners. */
 export function resolveUiE2ePrTestSelection(
   changedPaths: readonly string[] | null,
   options: { cwd?: string; forceFull?: boolean } = {},
@@ -1589,7 +1425,6 @@ export function resolveUiE2ePrTestSelection(
   const availableTests = new Set(inventory);
   const ownerWatches = UI_E2E_OWNER_WATCHES.flatMap((watch) => {
     const testFile = resolveUiTypeScriptPath(watch.testFile, cwd);
-    // Only inventoried tests can consume a source-owner match below.
     return availableTests.has(testFile)
       ? [
           {
@@ -1608,9 +1443,6 @@ export function resolveUiE2ePrTestSelection(
     resolveAffectedTestsFromImportGraph(paths, cwd, { ...graphOptions, forceFull: true }),
   );
   const impactedRoots = new Set(
-    // Served routes share shell/store cycles. Following those transitively makes a
-    // leaf change select every route; declared owners and their direct imports
-    // supply PR coverage, while the complete composition runs hourly.
     roots.filter((root) =>
       hasImportGraphImpactOnTargets(paths, [root], cwd, { ...graphOptions, direct: true }),
     ),
@@ -1678,8 +1510,6 @@ function listToolingGroupFiles(configs: readonly string[]): string[] | undefined
 }
 
 function resolveTestFilesBuildMode(files: readonly string[]): NodeTestPretestBuildMode | undefined {
-  // Planner inventories contain resolved paths. Preserve their exact membership
-  // instead of reparsing every file as a glob against the runtime consumers.
   const selectedFiles = new Set(files);
   return resolveVitestPretestBuildMode([{ matchesFile: (file) => selectedFiles.has(file) }]);
 }
@@ -1728,7 +1558,6 @@ function createAutoReplyReplySplitShards(): NodeTestSplitShard[] {
 
   return Object.entries(groups)
     .flatMap(([groupName, includePatterns]) => {
-      // Retain separate command stripes so packing can spread their import cost across jobs.
       const striped = groupName === "auto-reply-reply-commands";
       const batches = striped
         ? createStripedBatches(includePatterns, AUTO_REPLY_COMMANDS_STRIPES, stripeFileWeight)
@@ -1748,8 +1577,6 @@ const AGENT_CORE_SHARD_RULES = [
   ["models", /^model|provider|openai|anthropic|gemini|moonshot|minimax|xai|zai|chutes|catalog/u],
   ["tools", /^(?:agent-tools|openclaw-tools|bash-tools|tool|apply-patch|exec|sandbox)/u],
   ["subagents", /^(?:subagent|spawn|embedded-agent-subscribe)/u],
-  // The former single "core-runner" bucket serialized ~3 minutes of tests in
-  // one group; keep these three slices separate so packing can balance them.
   ["runner-embedded", /^embedded-agent-runner/u],
   ["runner-commands", /^(?:agent-command|command)|compaction/u],
   ["runner-cli", /^cli-runner/u],
@@ -1781,8 +1608,6 @@ function createAgentCoreSplitShards(): NodeTestSplitShard[] {
   ]
     .flatMap((shardName) => {
       const includePatterns = groups.get(shardName) ?? [];
-      // Retain the import-heavy CLI stripes; their files also share the bounded
-      // worker pool, while timing estimates account for the effective file workers.
       const striped = shardName === "agentic-agents-core-runner-cli";
       const batches = striped
         ? createStripedBatches(includePatterns, AGENTS_CORE_RUNNER_CLI_STRIPES, stripeFileWeight)
@@ -1922,7 +1747,6 @@ function createCronSplitShards(): NodeTestSplitShard[] {
     .filter((shard) => shard.includePatterns.length > 0);
 }
 
-// Keep precedence: specific owners precede their broad prefixes.
 const INFRA_SHARD_PREFIXES = [
   ["approval-exec", ["approval", "exec"]],
   ["heartbeat-core", ["heartbeat"]],
@@ -2086,10 +1910,6 @@ function createInfraSplitShards(): NodeTestSplitShard[] {
     .filter((shard) => shard.includePatterns.length > 0);
 }
 
-// The broad unit-fast graph is import-bound (~180s of module evaluation on an
-// 8 vCPU runner as one job); striping the file list halves the wall clock.
-// Isolated and fake-timer projects stay whole: they are small and own
-// worker-isolation semantics that include lists must not slice.
 function createUnitFastSplitShards(): NodeTestSplitShard[] {
   const timerTestFiles = new Set(getUnitFastTimerTestFiles());
   const isolatedTestFiles = new Set(getUnitFastIsolatedTestFiles());
@@ -2105,8 +1925,6 @@ function createUnitFastSplitShards(): NodeTestSplitShard[] {
         requiresDist: false,
       }),
     ),
-    // Split per config: the combined pair owned a ~190s hosted wall that no
-    // bin packing could shorten, while the halves fit normal lanes.
     {
       shardName: "core-unit-fast-isolated",
       configs: ["test/vitest/vitest.unit-fast-isolated.config.ts"],
@@ -2120,12 +1938,8 @@ function createUnitFastSplitShards(): NodeTestSplitShard[] {
   ];
 }
 
-// Price the sixteen parent stripes with the same file workers as their compact
-// children, so a long file can share spare worker capacity with shorter files.
-// Push compacts omit tooling; retained compact groups stay exclusive.
 function createToolingSplitShards(): NodeTestSplitShard[] {
   const files = listCompactToolingTestFiles();
-  // Resolve file ownership once; batch scoring reuses those prepared facts.
   const buildModes = new Map(files.map((file) => [file, resolveTestFilesBuildMode([file])]));
   const toolingBatchWeight = (batch: string[]) => {
     const mode = mergeVitestPretestBuildModes(batch.map((file) => buildModes.get(file)));
@@ -2264,10 +2078,6 @@ function createAgenticGatewayCoreSplitShards(): NodeTestSplitShard[] {
     .flatMap((rootDir) => listTrackedTestFiles(rootDir))
     .filter((file) => isStripeEligibleTestFile(file, unitFastFiles));
   const configs = GATEWAY_CORE_NODE_TEST_CONFIGS;
-  // The pretest runtime build is charged per job, so a stripe holding one of
-  // these files pays it for the whole stripe. Striping spreads them, which made
-  // every gateway-core job pay a 275s build to run ~120s of tests. Keep them in
-  // one shard so exactly one job builds.
   const { runtimeFiles, otherFiles } = partitionRuntimeTestFiles(configs, [
     ...gatewayFiles,
     ...packageFiles,
@@ -2280,7 +2090,6 @@ function createAgenticGatewayCoreSplitShards(): NodeTestSplitShard[] {
       shardName: "agentic-gateway-core",
       stripeCount: AGENTIC_GATEWAY_CORE_STRIPES,
     }),
-    // Keep the full journal/apply/recovery proof off the shared Vitest worker pool.
     {
       configs: ["test/vitest/vitest.gateway-core.config.ts"],
       includePatterns: [inventoryFile],
@@ -2348,9 +2157,6 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         requiresDist: false,
         runner: "blacksmith-4vcpu-ubuntu-2404",
       },
-      // runtime-config owns ~90% of the former three-config wall; keeping it
-      // separate lets the hosted splitter stripe it while logging/process
-      // stay a cheap pair.
       {
         shardName: "core-runtime-infra-process",
         configs: ["test/vitest/vitest.logging.config.ts", "test/vitest/vitest.process.config.ts"],
@@ -2410,8 +2216,6 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         ],
         requiresDist: false,
       },
-      // Split per config: the combined pair owned a ~206s hosted wall that no
-      // bin packing could shorten, while the halves fit normal lanes.
       {
         shardName: "agentic-cli",
         configs: ["test/vitest/vitest.cli.config.ts"],
@@ -2469,8 +2273,6 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
   ],
 ]);
 const DIST_DEPENDENT_NODE_SHARD_NAMES = new Set(["core-support-boundary"]);
-// Definitions are immutable for a planner process; defer file discovery until an
-// owner is requested while retaining the original canonical metadata snapshot.
 const canonicalNodeTestOwners = fullSuiteVitestShards.map((shard) => ({
   ...shard,
   projects: [...shard.projects],
@@ -2540,7 +2342,6 @@ export function isCanonicalNodeTestConfig(config: string): boolean {
   return resolveCanonicalTargetInventory(config).configs.has(config);
 }
 
-/** Resolve one exact execution plan only when its canonical owner is complete. */
 export function resolveCompleteCanonicalNodeTestConfig(
   target: string,
   plans: ReturnType<typeof buildVitestRunPlans>,
@@ -2569,7 +2370,6 @@ export function resolveCompleteCanonicalNodeTestConfig(
     : undefined;
 }
 
-/** Null excludes a file from a complete inventory; undefined leaves ownership unresolved. */
 export function resolveCanonicalNodeTestConfig(
   target: string,
   config: string,
@@ -2582,8 +2382,6 @@ export function resolveCanonicalNodeTestConfig(
   ) {
     return config;
   }
-  // A direct owner should not discover unrelated suites. Aggregate or moved
-  // targets still need the complete inventory to prove a unique replacement.
   inventory = resolveCanonicalTargetInventory();
   owners = inventory.configsByFile.get(target);
   if (
@@ -2620,8 +2418,6 @@ function resolveSplitNodeShards(name: string): NodeTestSplitShard[] | undefined 
 }
 
 export function nodeTestConfigRequiresCanonicalMetadata(config: string): boolean {
-  // Aggregate configs can be exclusive without owning canonical shard metadata.
-  // Check immutable project descriptors before discovering unrelated test files.
   const owners = canonicalNodeTestOwners.filter((owner) => owner.projects.includes(config));
   if (owners.length === 0) {
     return false;
@@ -2630,8 +2426,6 @@ export function nodeTestConfigRequiresCanonicalMetadata(config: string): boolean
   if (config === TOOLING_CONFIG) {
     return toolingOwner;
   }
-  // Gateway environment overrides belong to exclusive configs. The remaining
-  // environment owners share these descriptors with shard construction.
   if (
     !toolingOwner &&
     !isExclusiveCiTestConfig(config) &&
@@ -2671,7 +2465,6 @@ function formatNodeTestShardCheckName(shardName: string): string {
   return `checks-node-${normalizedShardName}`;
 }
 
-/** Create node test shard descriptors for CI with explicit release-tier selection. */
 export function createNodeTestShards(options: NodeTestPlanOptions = {}): NodeTestShard[] {
   return createNodeTestShardsForOwners(fullSuiteVitestShards, options);
 }
@@ -2764,8 +2557,6 @@ function createNodeTestShardsForOwners(
             }
             if (selectedFiles.length < files.length) {
               includePatterns = selectedFiles;
-              // Refit folds complete split generations into their timing parent.
-              // Reduced automatic coverage must never reprice the full release owner.
               timingKey = `changed-${splitShard.shardName}`;
             }
           }
@@ -2789,8 +2580,6 @@ function createNodeTestShardsForOwners(
           RELEASE_ONLY_PLUGIN_SHARDS.has(splitShard.shardName) &&
           !includeReleaseOnlyPluginShards
         ) {
-          // Keep direct edits and the selected integration tier without enabling
-          // the unrelated plugin sweep or changing canonical Vitest ownership.
           const files = includePatterns ?? listWholeConfigFiles(splitShard.shardName) ?? [];
           includePatterns = [
             ...new Set([
@@ -2844,11 +2633,9 @@ function createNodeTestShardsForOwners(
   });
 }
 
-/** Select planner envelopes that produce the protected Vitest transform-cache seed. */
 export function createVitestCacheWarmGroups(
   profile: "full" | "hybrid-hosted" = "full",
 ): Pick<NodeTestShardGroup, "configs" | "env" | "includePatterns" | "shard_name">[] {
-  // Preserve the package root and aliases used by checks-ui in either backend.
   const uiGroup = {
     configs: ["ui/vitest.config.ts"],
     env: { OPENCLAW_VITEST_MAX_WORKERS: "1" },
@@ -2864,8 +2651,6 @@ export function createVitestCacheWarmGroups(
     shard_name: "cache-warm:ui-package",
   };
   if (profile === "hybrid-hosted") {
-    // Seed the hosted CI-routing and contract closures without collecting all
-    // tooling tests or building the runtime. Ordinary CI still runs every test.
     return [
       {
         configs: ["test/vitest/vitest.tooling.config.ts"],
@@ -2940,8 +2725,6 @@ export function createVitestCacheWarmGroups(
         if (!files?.length) {
           throw new Error("Gateway methods cache seed files are missing");
         }
-        // The full non-isolated Bun collection exceeds 8 GiB even with earlier GC.
-        // Release its module graph between bounded collections, not just test files.
         const batches = [];
         const maxFiles = 32;
         for (let offset = 0; offset < files.length; offset += maxFiles) {
@@ -2977,8 +2760,6 @@ function resolveCiNodeTestRunner(shard: NodeTestShard, compactProfile?: string):
   if (shard.runner !== DEFAULT_NODE_TEST_RUNNER) {
     return shard.runner;
   }
-  // The full-build compiler fixture must pass the real 4352MB heap guard even
-  // after earlier tooling tests have retained their module graphs.
   return KEEP_LARGE_NODE_TEST_RUNNER.has(shard.shardName) ||
     shard.includePatterns?.includes(TOOLING_UNIFIED_DECLARATIONS_TEST_FILE)
     ? DEFAULT_NODE_TEST_RUNNER
@@ -2992,8 +2773,6 @@ function resolveCiNodeTestRunnerClass(runner: string) {
       : runner.includes("-8vcpu-")
         ? "large"
         : "small";
-  // Each runner bucket starts numbering at one; distinct classes need distinct
-  // names while larger requests retain the conservative large-job budget.
   return {
     name,
     secondsCap:
@@ -3018,9 +2797,6 @@ function compareFullNodeTestAdmissionOrder(a: NodeTestShard, b: NodeTestShard): 
   );
 }
 
-// Deterministic cost-aware batching (greedy LPT): heaviest values first, each
-// into the currently lightest batch. Round-robin by discovery order can pack
-// one whale next to another and leave sibling batches much lighter.
 function createStripedBatches<T>(
   values: T[],
   batchCount: number,
@@ -3061,7 +2837,6 @@ function createStripedBatches<T>(
     target.totalWeight = nextWeight(target);
     target.entries.push(entry);
   }
-  // Keep discovery order inside each batch so include lists stay stable.
   return batches.map((batch) =>
     batch.entries.toSorted((a, b) => a.index - b.index).map((entry) => entry.value),
   );
@@ -3115,18 +2890,12 @@ function applyNativeSoloTimings(
     }
     const key = createNativeSoloTimingKey(job.groups[0]!);
     const seconds = key === undefined ? undefined : timings[key];
-    // Solo measurements price only the final allocation. Feeding them into
-    // packing would let an unqualified shared row spend the solo discount.
     return seconds === undefined
       ? job
       : { ...job, predictedSeconds: seconds, predictedTestSeconds: seconds };
   });
 }
 
-/**
- * Collapse split include-pattern shards into bounded jobs for normal CI.
- * The base plan remains unchanged for release and coverage consumers.
- */
 export function createNodeTestShardBundles(
   options: NodeTestPlanOptions & { compactMode: CompactNodeTestPlanMode },
 ): CompactNodeTestShard[];
@@ -3157,8 +2926,6 @@ export function createNodeTestShardBundles(
   if (compactMode !== undefined) {
     return applyNativeSoloTimings(
       createCompactNodeTestShardBundles(
-        // Keep complete owners for cost admission; compact projection below gives
-        // a reduced tooling selection its own timing identity.
         createNodeTestShards({ ...options, includeReleaseOnlyToolingShards: true }),
         { ...options, compactMode },
         compactMode,
@@ -3179,8 +2946,6 @@ export function createNodeTestShardBundles(
   for (const shard of shards) {
     const runner = resolveCiNodeTestRunner(shard);
     if (shard.shardName === "agentic-gateway-server-isolated") {
-      // Full release validation retains two workers. Its whole native cohort
-      // exhausted the job deadline, so reuse the existing file envelope here.
       const files = shard.includePatterns ?? [
         ...gatewayServerIsolatedTestFiles,
         ...gatewayDatabaseWorkerTestFiles,
@@ -3331,8 +3096,6 @@ function balanceColdHostedReleaseShards(shards: NodeTestShard[]): NodeTestShard[
     }
     const slots = group.toSorted(compareFullNodeTestAdmissionOrder);
     const files = slots.flatMap((shard) => shard.includePatterns!);
-    // Repeated targets can represent separate invocations; do not collapse them
-    // into a single process while redistributing otherwise compatible work.
     if (new Set(files).size !== files.length) {
       continue;
     }
@@ -3357,8 +3120,6 @@ function balanceColdHostedReleaseShards(shards: NodeTestShard[]): NodeTestShard[
       if (JSON.stringify(sorted) === JSON.stringify(slot.includePatterns)) {
         continue;
       }
-      // Cold relative weights balance existing slots, never predict a duration.
-      // Resolve the new exact selection again so matching observations still own admission.
       replacements.set(slot, splitHostedReleaseShard({ ...slot, includePatterns: sorted }));
     }
   }
@@ -3396,8 +3157,6 @@ function packHostedReleaseShards(candidates: NodeTestShard[]): NodeTestShard[] {
       }
       const first = bin[0];
       const shardName = `release-packed-${index + 1}`;
-      // Keep every measured selection in its own process and timing identity.
-      // Summed whole-job walls conservatively retain each group's setup cost.
       return {
         checkName: formatNodeTestShardCheckName(shardName),
         shardName,
@@ -3407,8 +3166,6 @@ function packHostedReleaseShards(candidates: NodeTestShard[]): NodeTestShard[] {
           timing_key: shard.timing_key,
           configs: shard.configs,
           includePatterns: shard.includePatterns,
-          // Serial jobs admit more workers by default; retain the measured
-          // full-release two-worker ceiling for each separate test process.
           env: {
             ...shard.env,
             OPENCLAW_VITEST_MAX_WORKERS: String(
@@ -3431,8 +3188,6 @@ function packHostedReleaseShards(candidates: NodeTestShard[]): NodeTestShard[] {
   ];
 }
 
-// These owners retain their execution contract as test inventory changes. Keep
-// complete historical observations until the current selection is measured.
 const RELEASE_TIMING_CONTINUITY_SHARDS = new Set([
   "agentic-agents-support",
   "agentic-cli-process",
@@ -3441,7 +3196,6 @@ const RELEASE_TIMING_CONTINUITY_SHARDS = new Set([
   "core-runtime-config",
 ]);
 
-// Preserve existing whole-job headroom until these owners have complete timings.
 const LONG_UNFITTED_RELEASE_SHARDS = new Set([
   "agentic-agents-support",
   "agentic-cli-process",
@@ -3449,9 +3203,6 @@ const LONG_UNFITTED_RELEASE_SHARDS = new Set([
   "core-runtime-config",
 ]);
 
-// Full release jobs include setup and can execute both runtimes. Keep their
-// measured walls separate from compact test-group spans and reserve eight minutes
-// of the 20-minute objective for changes in setup and cold-run overhead.
 function splitHostedReleaseShard(shard: NodeTestShard): NodeTestShard[] {
   const budget = HOSTED_RELEASE_JOB_SECONDS;
   const parentShardName = `release-full-${shard.shardName}`;
@@ -3561,7 +3312,6 @@ function splitHostedReleaseShard(shard: NodeTestShard): NodeTestShard[] {
   const unknownSecondsPerWeight =
     unknownWeight > 0 ? Math.max(seconds / totalWeight, residualSeconds / unknownWeight) : 0;
   const knownResidualPerWeight = unknownWeight === 0 ? residualSeconds / totalWeight : 0;
-  // Repricing measured files must preserve the complete generation's remaining work.
   const projectedSeconds = (stripe: readonly string[]) =>
     stripe.reduce(
       (sum, file) =>
@@ -3673,8 +3423,6 @@ function storageModuleWorkFloor(
   if (measured.length === 0) {
     return 0;
   }
-  // Packed children keep two workers. Additional solo capacity cannot divide
-  // the longest file; compiler and wrapper work are charged once per child.
   return (
     STORAGE_WRAPPER_SECONDS +
     Math.max(...measured, measured.reduce((sum, seconds) => sum + seconds, 0) / 2)
@@ -3715,8 +3463,6 @@ function splitOversizedCompactGroup(
     hostedTimeScale = 1,
   }: CompactGroupSplitOptions = {},
 ): PlannedCompactGroup[] {
-  // Hybrid groups must fit both the first-attempt runner and hosted retries;
-  // a faster retry estimate must not leave a slow first attempt unsplit.
   const usesHostedSplits = usesExpandedRunnerProfile(runnerBackend);
   const priceRetry = runnerBackend === "hybrid" && hostedTimeScale > 1;
   const isCliProcess = group.shard_name === "agentic-cli-process";
@@ -3726,8 +3472,6 @@ function splitOversizedCompactGroup(
   const childTargetSeconds = COMPACT_SERIAL_NODE_TEST_JOB_SECONDS * timeScale;
   const usesHostedFileBounds = runnerBackend === "github" || priceRetry;
   const hostedFileLimit =
-    // Full inventories retain the main file bounds. Gateway methods also keep
-    // their incident-backed bound in ordinary hosted compact PR layouts.
     (hostedMain ||
     (usesHostedFileBounds && (fullInventory || group.shard_name === "agentic-gateway-methods"))
       ? COMPACT_HOSTED_MAIN_MAX_FILES.get(group.shard_name)
@@ -3774,7 +3518,6 @@ function splitOversizedCompactGroup(
   if (!canSplitWholeConfigGroup(group.shard_name)) {
     return [pricedGroup(group, measuredProfileSeconds)];
   }
-  // These consumers share one prepared runtime; admission retains the retry budget.
   if (group.shard_name === COMMANDS_RUNTIME_GROUP && isParallelCommandsGroup(group)) {
     return [pricedGroup(group, measuredProfileSeconds)];
   }
@@ -3783,7 +3526,6 @@ function splitOversizedCompactGroup(
   const parentWorkers = isAutoReplyReplyGroup(group)
     ? compactEffectiveFileWorkers(group, group.includePatterns?.length ?? 1)
     : effectiveAgentsCoreWorkers(group);
-  // Whole parallel walls and sums of split invocations have different worker costs.
   const splitTimingParent = `${compactGroupTimingKey(group)}${parallelGateway ? "-stripes" : ""}`;
   const splitTimingPrefixes = [
     splitTimingParent,
@@ -3823,7 +3565,6 @@ function splitOversizedCompactGroup(
   const buildModes = new Map(
     includePatterns?.map((file) => [file, resolveTestFilesBuildMode([file])]) ?? [],
   );
-  // Hybrid also reserves hosted retry costs; use the same spare-worker packing.
   const packTooling = isTooling && (runnerBackend === "github" || runnerBackend === "hybrid");
   const agentsCoreFiles = isParallelAgentsCoreGroup(group)
     ? new Set(agentsCoreWorkFiles(group))
@@ -3839,8 +3580,6 @@ function splitOversizedCompactGroup(
           : 0;
   const totalWeight =
     includePatterns?.reduce((seconds, file) => seconds + weightForFile(file), 0) ?? 0;
-  // A measured whole-config parent can lag newly cataloged files. Its old
-  // aggregate must not hide the complete process owner's file costs.
   const profileSeconds = Math.max(measuredProfileSeconds, isCliProcess ? totalWeight : 0);
   const splitBuildMode =
     isCliProcess && !runtimePartition
@@ -3864,8 +3603,6 @@ function splitOversizedCompactGroup(
     ];
   }
 
-  // The prerequisite is charged once per emitted job. Include it in placement
-  // so a balanced test stripe still leaves room for its runtime build.
   let tailDonation: HostedToolingTailDonation | undefined;
   const createStripes = (seconds: number) => {
     tailDonation = undefined;
@@ -3887,7 +3624,6 @@ function splitOversizedCompactGroup(
       isCliProcess || isTooling ? (file: string) => batchWeight([file]) : weightForFile;
     let stripes: string[][];
     if (packTooling) {
-      // Retain the normal file partition; unrelated families share its tails.
       const discoveryOrder = (a: string, b: string) => files.indexOf(a) - files.indexOf(b);
       const packFiles = (patterns: string[], secondsCap: number) =>
         packNodeTestGroups(
@@ -3896,8 +3632,6 @@ function splitOversizedCompactGroup(
           ),
           (bin, file) => {
             const combinedSeconds = batchWeight([...bin, file]);
-            // Fill an indivisible file's spare worker without increasing its
-            // cost, but keep files above the whole-job budget alone.
             return (
               combinedSeconds <= secondsCap ||
               (bin.length === 1 &&
@@ -3906,8 +3640,6 @@ function splitOversizedCompactGroup(
             );
           },
         ).map((batch) => batch.toSorted(discoveryOrder));
-      // Full children plus small tails can strand a whole row even when the
-      // files fit. On overflow, expose smaller file envelopes for placement.
       const refineTooling =
         splitHostedToolingTails && !hostedToolingTailBudgets && !hostedToolingTailDonation;
       stripes = refineTooling
@@ -3921,8 +3653,6 @@ function splitOversizedCompactGroup(
         tail.length > 1 &&
         batchWeight(tail) <= COMPACT_EXCLUSIVE_JOB_SECONDS
       ) {
-        // Keep runtime generations whole; ordinary tails use available capacity
-        // only after half-budget packing failed. Indivisible files keep their cost.
         const tailBudget =
           runtimePartition === undefined &&
           group.pretestBuildMode === undefined &&
@@ -3965,14 +3695,11 @@ function splitOversizedCompactGroup(
         }
       }
     } else {
-      // The fixed build stays with its runtime child; only remaining test
-      // work benefits from more stripes. Empty include lists run the whole config.
       const remainingSeconds = isTooling
         ? estimateParallelToolingSeconds(group, files, packTooling ? "github" : runnerBackend)
         : runtimePartition
           ? (seconds * files.reduce((sum, file) => sum + weightForFile(file), 0)) / totalWeight
           : seconds;
-      // Apply file bounds during balancing, before slicing can strand tiny tails.
       stripes = createStripedBatches(
         files,
         Math.min(
@@ -3991,8 +3718,6 @@ function splitOversizedCompactGroup(
       );
     }
     const partitioned = runtimePartition ? [runtimePartition.runtimeFiles, ...stripes] : stripes;
-    // Preserve prerequisite ownership and the existing weighted stripes. The
-    // family guard prevents cost packing from joining these serial chunks again.
     const bounded =
       hostedFileLimit === undefined
         ? partitioned
@@ -4001,8 +3726,6 @@ function splitOversizedCompactGroup(
               stripeFiles.slice(index * hostedFileLimit, (index + 1) * hostedFileLimit),
             ),
           );
-    // The update file alone contributed 827 seconds of serial case time.
-    // Preserve the other storage files' existing order, workers and ownership.
     return splitHostedUpdate
       ? bounded.flatMap((stripeFiles) =>
           stripeFiles.includes(HOSTED_MAIN_UPDATE_TEST) && stripeFiles.length > 1
@@ -4022,13 +3745,10 @@ function splitOversizedCompactGroup(
     parentShardName: splitTimingParent,
     stripes,
   });
-  // The measured worker cutover changes timing identity, not admission budgets.
-  // Retain the previous two-worker observations as floors until timing refits retire them.
   const previousWorkerEnv: Record<string, string> | undefined =
     !parallelCommands && usesMeasuredCompactWorkers(group, runnerBackend)
       ? { ...group.env, ...PINNED_COMPACT_GROUP_ENV }
       : undefined;
-  // The isolated cohort inherited its old two-worker cap from the job, not its descriptor.
   if (previousWorkerEnv && MEASURED_GATEWAY_ISOLATED_GROUP_RE.test(group.shard_name)) {
     delete previousWorkerEnv.OPENCLAW_VITEST_MAX_WORKERS;
   }
@@ -4040,7 +3760,6 @@ function splitOversizedCompactGroup(
         stripes,
       })
     : undefined;
-  // Former eight-worker Gateway measurements remain floors, not two-worker samples.
   const previousGatewayWorkerGeneration =
     previousWorkerEnv && MEASURED_GATEWAY_ISOLATED_GROUP_RE.test(group.shard_name)
       ? createCompactSplitTimingGeneration({
@@ -4081,7 +3800,6 @@ function splitOversizedCompactGroup(
       : runnerBackend === "hybrid"
         ? Math.max(completeBlacksmithSeconds, completeHostedSeconds)
         : completeBlacksmithSeconds;
-  // A measured two-worker envelope must keep that ceiling after its children move to solo rows.
   const measuredGroup =
     parallelCommands && completeMeasuredSeconds > 0 ? { ...group, env: timingEnv } : group;
   if (
@@ -4183,7 +3901,6 @@ function splitOversizedCompactGroup(
         if (parseCompactSplitTimingKey(key)?.selectorKey !== legacy.selectorKey) {
           continue;
         }
-        // Unchanged child membership retains its sample when sibling stripes merge.
         const membership = `${profile}:${key.slice(key.lastIndexOf("#include-"))}`;
         serialChildSeconds.set(
           membership,
@@ -4230,7 +3947,6 @@ function splitOversizedCompactGroup(
               weight) /
             totalWeight
         : Math.max(
-            // Parent walls and complete child generations have different worker costs.
             ((parentSeconds * weight) / totalWeight) * (parentWorkers / childWorkers),
             (completeSeconds * weight) / totalWeight,
             ((serialChildSeconds.get(
@@ -4271,8 +3987,6 @@ function splitOversizedCompactGroup(
             patterns.every((file) => STORAGE_MODULE_WORK_SECONDS.has(file)) &&
             fileWorkFloor >= childFloor))
       ) {
-        // Two-worker observations or the two-slot storage floor can fund this cap.
-        // An unpinned measured wall can describe eight workers; preserve its policy.
         return splitOversizedCompactGroup(
           { ...child, env: { ...child.env, ...PINNED_COMPACT_GROUP_ENV } },
           runnerBackend,
@@ -4286,8 +4000,6 @@ function splitOversizedCompactGroup(
     return [
       pricedGroup(
         child,
-        // Round once at the job boundary; per-child rounding can duplicate a build
-        // when many small consumers together still fit one preparation budget.
         Math.max(
           parallelCommands ? commandFileSecondsFloor(patterns, runnerBackend) : 0,
           legacyCommandTimingKeys[index]
@@ -4312,8 +4024,6 @@ function splitOversizedCompactGroup(
   });
 }
 
-// Owners supply admission order and compatibility; placement retains the original
-// descriptors and never emits an empty job.
 export function packNodeTestGroups<Group>(
   orderedGroups: readonly Group[],
   canShareJob: (bin: readonly [Group, ...Group[]], group: Group) => boolean,
@@ -4330,12 +4040,9 @@ export function packNodeTestGroups<Group>(
     }
     return true;
   };
-  // A single exchange can free both time and group slots without adding a job.
-  // Validate complete replacement bins before changing either existing bin.
   const exchange = (group: Group) => {
     for (const [leftIndex, left] of bins.entries()) {
       for (const right of bins.slice(leftIndex + 1)) {
-        // Swapping singletons only repeats the failed direct-placement checks.
         if (left.length === 1 && right.length === 1) {
           continue;
         }
@@ -4378,7 +4085,6 @@ export function packNodeTestGroups<Group>(
   return bins;
 }
 
-/** Select exact files without losing their canonical process and artifact owners. */
 export function createSelectedNodeTestShardBundles(
   targets: readonly string[],
   options: Pick<NodeTestPlanOptions, "runnerBackend"> &
@@ -4447,7 +4153,6 @@ export function createSelectedNodeTestShardBundles(
     fullSuiteVitestShards,
     {
       ...options,
-      // Exact selection opts into its existing owner, not the unrelated plugin sweep.
       changedPaths: [...selected],
       includeReleaseOnlyPluginShards: false,
       includeProofTests: false,
@@ -4469,8 +4174,6 @@ export function createSelectedNodeTestShardBundles(
     }
     owners.add(matches[0]!);
   }
-  // The complete plan owns process boundaries and resource policies. Its prices
-  // are planning facts; a selected subset must not reserve every original row.
   const groupSeconds = new Map<NodeTestShardGroup, number>();
   const full =
     selected.size > tooling.size
@@ -4523,8 +4226,6 @@ export function createSelectedNodeTestShardBundles(
       const selectedConfigs = group.configs.filter((config) =>
         files.some((file) => configs.get(file) === config),
       );
-      // A shared include file would cross config boundaries for mixed pairs.
-      // Single-config selections retain that config's isolation and process policy.
       if (group.requiresDist || (isWholeToolingPair(group) && selectedConfigs.length !== 1)) {
         retainedSeconds += seconds;
         canonicalFamilies.set(group, compactStripeFamily(group));
@@ -4536,8 +4237,6 @@ export function createSelectedNodeTestShardBundles(
         group.includePatterns ??
         listWholeConfigFiles(group.shard_name) ??
         (group.configs.length === 1 ? listNodeTestConfigFiles(group.configs[0]!) : undefined);
-      // Preserve opaque prices. Known inventories use the existing relative file
-      // weights, retaining an indivisible-file floor and separate build admission.
       const weight = (paths: readonly string[]) =>
         paths.reduce((total, file) => total + stripeFileWeight(file), 0);
       const fallbackSeconds = inventory?.length
@@ -4557,13 +4256,11 @@ export function createSelectedNodeTestShardBundles(
       const { timingKeys } = createCompactSplitTimingGeneration({
         configs: selectedConfigs,
         env: group.env,
-        // Retain worker/parallel timing policy without borrowing the full owner's inventory.
         parentShardName: timingParent.startsWith("changed-")
           ? timingParent
           : `changed-${timingParent}`,
         stripes: [includePatterns],
       });
-      // An older complete-group price cannot cap a known indivisible file's cost.
       const selectedSeconds = Math.max(
         fallbackSeconds,
         ...includePatterns.map(stripeFileWeight),
@@ -4581,7 +4278,6 @@ export function createSelectedNodeTestShardBundles(
       canonicalFamilies.set(projectedGroup, compactStripeFamily(group));
       return [projectedGroup];
     });
-    // A full-plan default is redundant only when every selected child is already as narrow.
     const env = { ...shard.env };
     if (
       groups.every(
@@ -4595,7 +4291,6 @@ export function createSelectedNodeTestShardBundles(
     const pretestBuildMode = mergeVitestPretestBuildModes(
       groups.map((group) => group.pretestBuildMode),
     );
-    // The whole-config timeout belongs to an unselected whole group; exact files keep the default.
     const { timeoutMinutes, ...job } = shard;
     const keepsTimeout =
       timeoutMinutes !== COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES ||
@@ -4626,7 +4321,6 @@ export function createSelectedNodeTestShardBundles(
           tooling,
         )
       : []),
-    // Keep parallel bundles before compacting their remaining serial singletons.
     ...packSelectedNodeTestJobs(
       packSelectedNodeTestJobs(
         projected,
@@ -4667,8 +4361,6 @@ export function normalizeSingletonNodeTestJob<
   T extends Pick<NodeTestShard, "planConcurrency" | "groups" | "env">,
 >(job: T): T {
   if (job.planConcurrency === 2 && job.groups?.length === 1) {
-    // No sibling can overlap this child. Explicit group
-    // limits survive projection; unpinned groups still need the two-worker ceiling.
     job.planConcurrency = 1;
     if (job.groups[0]?.env?.OPENCLAW_VITEST_MAX_WORKERS === undefined) {
       job.env = {
@@ -4698,7 +4390,6 @@ function estimateParallelTestSeconds(
   groups: readonly NodeTestShardGroup[],
   estimateGroupSeconds: (group: NodeTestShardGroup) => number,
 ) {
-  // The executor takes the next group as soon as either of its two slots is free.
   const slots = [0, 0];
   for (const group of groups) {
     const slot = slots[0]! <= slots[1]! ? 0 : 1;
@@ -4766,8 +4457,6 @@ function packSelectedNodeTestJobs(
       ? COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS
       : resolveCiNodeTestRunnerClass(first.runner).secondsCap;
   };
-  // Whole projected jobs are indivisible: regrouping cannot reduce a child's
-  // prior concurrency envelope and accidentally unlock more workers.
   return packNodeTestGroups(
     jobs.toSorted(
       (a, b) => b.predictedSeconds! - a.predictedSeconds! || a.checkName.localeCompare(b.checkName),
@@ -4803,7 +4492,6 @@ function packSelectedNodeTestJobs(
     .toSorted((a, b) => a.checkName.localeCompare(b.checkName));
 }
 
-/** Fit completed bundles without changing child execution or exceeding their existing budgets. */
 export function packCompactNodeTestJobsToCapacity(
   jobs: CompactNodeTestShard[],
   options: {
@@ -4888,7 +4576,6 @@ export function packCompactNodeTestJobsToCapacity(
             predictedTestSeconds: testSeconds,
             planConcurrency: parallel ? 2 : 1,
             env: { ...first.env, ...PINNED_COMPACT_GROUP_ENV },
-            // A merge must not extend either contributing job's deadline.
             timeoutMinutes,
           },
         };
@@ -4941,8 +4628,6 @@ function routeRunsOnJobs(
         return true;
       }
       cronGroups.push(group);
-      // The matrix's existing default is 60 minutes; extraction cannot extend
-      // any contributing job's execution deadline.
       cronTimeouts.push(job.timeoutMinutes ?? 60);
       return false;
     });
@@ -4961,8 +4646,6 @@ function routeRunsOnJobs(
       requiresDist: false,
       planConcurrency: 1,
       timeoutMinutes: Math.min(...cronTimeouts),
-      // Extraction must not turn a packed child's two-worker allowance into
-      // the larger host default. Keep its selectors and group policy intact.
       env: { ...PINNED_COMPACT_GROUP_ENV },
     });
   }
@@ -4992,7 +4675,6 @@ function createCompactNodeTestShardBundles(
   prioritizeSerialGateway = false,
 ): CompactNodeTestShard[] {
   if (options.runnerBackend === "runson") {
-    // Hybrid owns placement and measured serial packing; RunsOn only extracts cron.
     return routeRunsOnJobs(
       createCompactNodeTestShardBundles(
         sourceShards,
@@ -5092,8 +4774,6 @@ function createCompactNodeTestShardBundles(
       : undefined;
     const runtimePartition =
       partition?.runtimeFiles.length && partition.otherFiles.length ? partition : undefined;
-    // Resolve whole-config ownership before splitting so ordinary files do not
-    // inherit a runtime build. Keep consumers together and split the remaining work.
     let plannedGroups: PlannedCompactGroup[] =
       usesExpandedRunnerProfile(options.runnerBackend) ||
       COMPACT_BLACKSMITH_SPLIT_OWNERS.has(group.shard_name) ||
@@ -5136,7 +4816,6 @@ function createCompactNodeTestShardBundles(
     const selectedTooling =
       (selectedToolingFiles && group.configs.includes(TOOLING_CONFIG)) || reducedToolingTier;
     if (selectedTooling) {
-      // Keep partition and timing identity separate from precise file selection.
       plannedGroups = plannedGroups.flatMap((planned) => {
         const originalPatterns =
           planned.group.includePatterns ?? listToolingGroupFiles(planned.group.configs);
@@ -5157,8 +4836,6 @@ function createCompactNodeTestShardBundles(
           !planned.group.requiresDist &&
           !planned.group.pretestBuildMode &&
           includePatterns.every((file) => selectedToolingTimings[file] !== undefined);
-        // Known files need not reserve the discarded siblings' wall time.
-        // Retain startup headroom per process; unknown selections keep the parent floor.
         let seconds = measuredSelection
           ? Math.max(
               DEFAULT_WHOLE_GROUP_SECONDS,
@@ -5190,7 +4867,6 @@ function createCompactNodeTestShardBundles(
             return typeof value === "number" && Number.isFinite(value) && value >= 0;
           });
           if (complete) {
-            // Use the canonical GitHub estimator so Blacksmith fallback keeps its scale.
             const reducedSeconds = Math.max(
               DEFAULT_WHOLE_GROUP_SECONDS,
               estimateParallelToolingSeconds(planned.group, includePatterns, "github"),
@@ -5229,11 +4905,8 @@ function createCompactNodeTestShardBundles(
       if (
         storageModuleWorkFloor(planned.group, options.runnerBackend) > COMPACT_EXCLUSIVE_JOB_SECONDS
       ) {
-        // Retain the measured storage allocation when splitting leaves an outlier alone.
         planned.group.runner = EXTRA_LARGE_NODE_TEST_RUNNER;
       }
-      // Ordinary packed self-hosted jobs already receive the 32-class. Share
-      // those slots across logical classes while keeping runtime owners separate.
       const sharesOrdinaryCapacity =
         (options.runnerBackend === "github" ||
           ((isBlacksmithProfile || options.runnerBackend === "hybrid") &&
@@ -5243,7 +4916,6 @@ function createCompactNodeTestShardBundles(
         runnerRank(planned.group) >= 0;
       const dedicatedHostedGroup =
         options.runnerBackend === "github" &&
-        // Hourly main validation keeps its separately bounded 77-row packing.
         (((compactMode === "push" || !options.mainValidation) &&
           /^agentic-gateway-methods(?:-hosted-\d+)?$/u.test(planned.group.shard_name) &&
           (planned.group.includePatterns?.length ?? 0) > 32) ||
@@ -5257,8 +4929,6 @@ function createCompactNodeTestShardBundles(
       const key = JSON.stringify([
         sharesOrdinaryCapacity ? "ordinary" : planned.group.runner,
         shard.requiresDist,
-        // Keep measured heavy children alone despite their stale packing estimates.
-        // Small Gateway tails and its runtime prerequisite keep ordinary packing.
         dedicatedHostedGroup ? planned.group.shard_name : undefined,
       ]);
       const groups = groupsByRunner.get(key);
@@ -5267,14 +4937,10 @@ function createCompactNodeTestShardBundles(
       } else {
         groupsByRunner.set(key, [planned.group]);
       }
-      // A reunited owner can still carry a higher complete-generation floor.
-      // Preserve the split owner's price even when its shard name is unchanged.
       plannedGroupPrices.set(compactGroupTimingKey(planned.group), planned);
     }
   }
 
-  // Packing revisits immutable groups; prepare their cost and family once.
-  // Keep facts within this plan's timing inputs and partitions.
   const stripeFacts = new Map<
     NodeTestShardGroup,
     CompactGroupPrice & { family: string | undefined }
@@ -5289,8 +4955,6 @@ function createCompactNodeTestShardBundles(
         storageModuleWorkFloor(group, options.runnerBackend),
       );
       facts = {
-        // Worker selection after packing may lower a price, never introduce a
-        // previously uncharged file floor or measured worker-specific wall.
         seconds: isParallelCommandsGroup(group)
           ? Math.max(
               seconds,
@@ -5337,7 +5001,6 @@ function createCompactNodeTestShardBundles(
         ? COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES
         : 60);
     const mode = mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode));
-    // A hosted retry executes these children serially, even when native work overlaps.
     const seconds =
       groups.reduce((total, group) => total + prepareStripe(group).retrySeconds!, 0) +
       compactPreparationSeconds(mode, "github");
@@ -5387,10 +5050,6 @@ function createCompactNodeTestShardBundles(
   );
   let packedBins = [...groupsByRunner.values()].flatMap((groups) => {
     const usesBlacksmithRunner = usesBlacksmithCapacity(groups[0].runner);
-    // Admit the final groups with their shared prerequisite. Rebalancing after
-    // this check can break build sharing and exceed a bin's admitted cap.
-    // Retry over-cap plans with Gateway first; leave successful cost-first
-    // placement and its runtime recipients intact.
     const sortedGroups = groups
       .flatMap((group) => expandCompactGroup(group, options.runnerBackend))
       .toSorted(
@@ -5403,7 +5062,6 @@ function createCompactNodeTestShardBundles(
           runnerRank(b) - runnerRank(a) ||
           a.shard_name.localeCompare(b.shard_name),
       );
-    // Hosted inventory must not influence non-hosted anchor membership.
     const anchorGroups = packsHostedTooling
       ? sortedGroups.filter((group) => !isHostedToolingGroup(group))
       : sortedGroups;
@@ -5418,8 +5076,6 @@ function createCompactNodeTestShardBundles(
       if (isExclusiveCompactGroup(candidate[0]) !== exclusive) {
         return false;
       }
-      // Keep ordinary work off serial runtime hosts. Hybrid exclusive/dist bins
-      // retain their existing prerequisite sharing and admission policy.
       if (
         (isBlacksmithProfile || (usesBlacksmithRunner && !exclusive && !group.requiresDist)) &&
         Boolean(candidate[0].pretestBuildMode) !== Boolean(group.pretestBuildMode)
@@ -5428,13 +5084,9 @@ function createCompactNodeTestShardBundles(
       }
       const combined = [...candidate, group];
       const combinedSeconds = estimateBinSeconds(combined);
-      // Exchange candidates usually overflow before their finer policy matters.
-      // Every multi-group admission below has one of these bounded budgets.
       if (combinedSeconds > maximumInitialBinSeconds) {
         return false;
       }
-      // Spend the larger budget only on a complete no-build CLI bin. Each child
-      // keeps its 150s admission limit, worker budget and separate process.
       const sharesSerialCliBudget =
         options.runnerBackend === "hybrid" &&
         combined.every(
@@ -5444,8 +5096,6 @@ function createCompactNodeTestShardBundles(
             COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(entry.shard_name) &&
             estimateBinSeconds([entry]) <= COMPACT_EXCLUSIVE_JOB_SECONDS,
         );
-      // Hosted preparation exceeds the exclusive test budget by itself. Share
-      // that build within the normal serial budget while keeping no-build work separate.
       const sharesHostedBuild =
         options.runnerBackend === "github" &&
         combined.every((entry) => entry.pretestBuildMode !== undefined && !entry.requiresDist);
@@ -5529,12 +5179,10 @@ function createCompactNodeTestShardBundles(
       const combined = [...groups, ...unit];
       return estimateBinSeconds(combined) <= hostedBinBudget(combined);
     };
-    // Anchors can receive hosted work, but can never join another bin.
     const canExchangeHostedUnit = ([group]: HostedUnit) => isHostedToolingGroup(group);
     packedBins = packNodeTestGroups(units, canShareHostedUnit, canExchangeHostedUnit).map(
       (bin) => bin.flat() as HostedUnit,
     );
-    // Preserve successful plans; compare one alternate only after tail splitting still overflows.
     if (splitHostedToolingTails && packedBins.length > effectiveJobCap(packedBins)) {
       const alternateUnits = [
         ...anchors,
@@ -5572,16 +5220,12 @@ function createCompactNodeTestShardBundles(
     const pretestBuildMode = mergeVitestPretestBuildModes(
       bin.map((group) => group.pretestBuildMode),
     );
-    // The runner admits overlap only after measuring capacity; exclusive and
-    // runtime-building jobs stay serial regardless of the requested class.
     const planConcurrency =
       usesBlacksmithCapacity(firstGroup.runner) &&
       bin.length > 1 &&
       bin.every(isParallelCompactGroup)
         ? 2
         : 1;
-    // Tooling and the full CLI need host capacity while keeping serial isolation.
-    // Promote only the emitted runner so packing, names and timing keys stay stable.
     const capacityRunner =
       runner === EXTRA_LARGE_NODE_TEST_RUNNER ||
       planConcurrency === 2 ||
@@ -5602,7 +5246,6 @@ function createCompactNodeTestShardBundles(
       requiresDist: firstGroup.requiresDist,
       runner: capacityRunner,
       shardName: `compact-${jobClass}-${jobIndex}`,
-      // Whole-config groups run entire suites; keep their generous timeout.
       ...(bin.some((group) => !group.includePatterns)
         ? { timeoutMinutes: COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES }
         : {}),
@@ -5614,8 +5257,6 @@ function createCompactNodeTestShardBundles(
   const compactJobCap = effectiveJobCap(packedBins);
   if (packsHostedTooling && compactJobs.length > compactJobCap && hostedTimeScale === 1) {
     if (!splitHostedToolingTails) {
-      // Repartition once at the file owner so timing identities and build costs
-      // describe the smaller tails before the same admission checks pack them.
       return createCompactNodeTestShardBundles(
         sourceShards,
         options,
@@ -5625,8 +5266,6 @@ function createCompactNodeTestShardBundles(
       );
     }
     if (hostedToolingTailBudgets === undefined && hostedToolingTailDonation === undefined) {
-      // Repartition only stranded tails to fit capacity left by compatible owners.
-      // File ownership and timing identities are rebuilt before normal admission.
       const tailBudgets = new Map<string, number>();
       for (const group of packedBins.slice(compactJobCap).flat()) {
         if (!isHostedToolingGroup(group) || (group.includePatterns?.length ?? 0) < 2) {
@@ -5656,7 +5295,6 @@ function createCompactNodeTestShardBundles(
       }
     }
     if (bestTailDonation) {
-      // One largest safe donation opens donor capacity without changing the family selector.
       return createCompactNodeTestShardBundles(
         sourceShards,
         options,
@@ -5669,10 +5307,7 @@ function createCompactNodeTestShardBundles(
     }
   }
 
-  // Runtime placement compares required runner capacity and settled Gateway admission.
   for (const job of compactJobs) {
-    // Memory-gated plans need the measured 8-CPU/30.95-GiB allocation, even alone.
-    // Normalize the previous two-worker allowance onto their unmeasured siblings below.
     if (
       usesBlacksmithCapacity(job.runner) &&
       job.runner !== EXTRA_LARGE_NODE_TEST_RUNNER &&
@@ -5687,14 +5322,10 @@ function createCompactNodeTestShardBundles(
     ) {
       continue;
     }
-    // Keep packed jobs and their summed time budgets; Gateway boots own the host
-    // serially. Preserve the previous two-worker ceiling during runtime placement.
     job.planConcurrency = 1;
     job.env = { ...job.env, ...PINNED_COMPACT_GROUP_ENV };
   }
 
-  // Only the public complete-plan entry normalizes this option. Precise plans
-  // retain their original template capacity before projecting selected files.
   if (options.runnerBackend === "hybrid" && options.compactMode !== undefined) {
     const timings = readRuntimePlacementTimings("blacksmith");
     const placementJobs = compactJobs.filter(
@@ -5708,8 +5339,6 @@ function createCompactNodeTestShardBundles(
     );
     const measured = (group: NodeTestShardGroup) => resolveRuntimePlacementSeconds(group, timings);
     if (placementJobs.some((job) => job.groups.some((group) => measured(group) !== undefined))) {
-      // Observe complete existing envelopes only after splitting/packing. These
-      // floors cannot feed a runtime cost back into ordinary stripe generation.
       const cost = (groups: NodeTestShardGroup[]) =>
         VITEST_PRETEST_BUILD_SECONDS.runtime +
         groups.reduce(
@@ -5739,8 +5368,6 @@ function createCompactNodeTestShardBundles(
         ) {
           return undefined;
         }
-        // Preserve the executed allowance and its prepared timing identity.
-        // Re-keying an equivalent cap would break a complete parent generation.
         return job.groups.map((group) =>
           group.env?.OPENCLAW_VITEST_MAX_WORKERS !== undefined || isParallelCommandsGroup(group)
             ? group
@@ -5758,8 +5385,6 @@ function createCompactNodeTestShardBundles(
     ) {
       continue;
     }
-    // Finish placement before moving the job cap onto every unproven sibling,
-    // including donated runtime groups. Measured groups retain their own worker limits.
     const { OPENCLAW_VITEST_MAX_WORKERS: _workers, ...env } = job.env;
     job.env = Object.keys(env).length > 0 ? env : undefined;
     job.groups = job.groups.map((group) =>
@@ -5776,8 +5401,6 @@ function createCompactNodeTestShardBundles(
     );
   }
 
-  // Larger initial bins change which groups reach serial Gateway/runtime rows.
-  // Freeze those settled rows; only already-overlapping jobs can share more work.
   const parallelJobs: CompactNodeTestShard[] = [];
   for (const job of compactJobs) {
     if (
@@ -5827,7 +5450,6 @@ function createCompactNodeTestShardBundles(
           ? COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES
           : undefined;
         if (bin.length === 1) {
-          // Losing a sibling must not increase this child's previous worker allowance.
           job.env = { ...job.env, ...PINNED_COMPACT_GROUP_ENV };
         }
       });
@@ -5842,10 +5464,6 @@ function createCompactNodeTestShardBundles(
     );
   }
 
-  // Split/packing admission retains the two-worker retry budget. Once placement
-  // settles, price commands at the allocation that the executor can actually use.
-  // The observed 32-class supplies 8 CPUs / 30.95 GiB; smaller classes and
-  // overlapping plans take H2's two-worker fallback. Live pressure can reduce it.
   for (const job of finalJobs) {
     const workers =
       job.runner === EXTRA_LARGE_NODE_TEST_RUNNER &&
@@ -5931,8 +5549,6 @@ function createCompactNodeTestShardBundles(
         (options.runnerBackend === "github" && options.mainValidation)) &&
       !prioritizeSerialGateway
     ) {
-      // Rebuild from source so the alternate order passes every admission and
-      // runtime-placement check before any rows are published.
       return createCompactNodeTestShardBundles(
         sourceShards,
         options,
@@ -5948,9 +5564,6 @@ function createCompactNodeTestShardBundles(
       usesExpandedRunnerProfile(options.runnerBackend) &&
       hostedTimeScale < COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT
     ) {
-      // Fresh measured work can exceed the short targets without exceeding
-      // execution capacity. Rebuild its stripes and bins together; retain the
-      // settled tooling partitions and every resource/file admission rule.
       const nextScale =
         hostedTimeScale === 1
           ? Math.min(

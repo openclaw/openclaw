@@ -59,7 +59,6 @@ type HeldCatalogOAuthRefresh = {
   readRefreshFailure: () => string;
 };
 
-/** Owns a real catalog worker and a held loopback token exchange in private auth storage. */
 export async function withHeldCatalogOAuthRefresh(
   params: {
     makeTempDir: (prefix: string) => string;
@@ -160,8 +159,6 @@ api.registerProvider({
           writeConfigMachineState("auth.sharedStore", { location: "state-db" }, { env });
           noteCommittedSharedAuthStoreOwnership({ location: "state-db" }, env);
           writePersistedAuthProfileStoreRaw(authStore);
-          // Existing empty DBs and unconfigured historical peers must participate in discovery
-          // without forcing a new store or preventing the shared owner from refreshing.
           writePersistedAuthProfileStoreRaw(store(), agentDir);
           if (params.sharedStatePeers !== "empty") {
             writePersistedAuthProfileStoreRaw(authStore, peerDir);

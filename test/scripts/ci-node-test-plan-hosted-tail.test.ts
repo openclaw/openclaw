@@ -114,6 +114,7 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
     ...(full
       ? ([
           ["agentic-commands-doctor-sessions-cron"],
+          ["agentic-control-plane-runtime-server", 64],
           ["agentic-control-plane-runtime-state", 32],
           ["agentic-control-plane-http-plugin-ws", 32],
         ] as const)
@@ -158,6 +159,7 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
             ownerName === "agentic-gateway-methods" &&
             files.length > 32) ||
           ownerName === "agentic-commands-doctor-sessions-cron" ||
+          ownerName === "agentic-control-plane-runtime-server" ||
           ownerName === "agentic-control-plane-runtime-state" ||
           ownerName === "agentic-control-plane-http-plugin-ws"
         ) {

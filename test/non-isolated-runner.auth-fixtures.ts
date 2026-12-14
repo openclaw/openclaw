@@ -16,8 +16,6 @@ const env = { ...process.env, OPENCLAW_STATE_DIR: ${JSON.stringify(path.join(fix
 const retainedOwner = createRequire(import.meta.url)("./dependency/node_modules/shared-auth-owner.cjs");
 `;
   return {
-    // A native consumer keeps the producer public getter, so replacing the
-    // singleton instead of clearing its Map cannot satisfy the next file.
     "dependency/node_modules/shared-auth-owner.cjs": `
 exports.remember = getter => { exports.getPreparedOwnership = getter; };
 `,

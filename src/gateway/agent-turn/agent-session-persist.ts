@@ -128,8 +128,6 @@ export async function persistAgentSessionPhase(
     return undefined;
   };
   if (params.freshChild) {
-    // Creation committed the final metadata. The acquired work lease supplies the
-    // current entry and still rejects reset/replacement before launch.
     params.assertGatewayWorkAdmissionAllowed();
     if (params.respondToGatewayAdmissionOutcome()) {
       return undefined;
@@ -204,8 +202,6 @@ export async function persistAgentSessionPhase(
           ? { previousSessionId }
           : {};
       const operatorRoleActor = params.operatorRoleActor;
-      // Host-owned synthetic runs retain their verified operator only in the
-      // private role actor; recover it solely for a newly required sandbox.
       const delegatedCreation =
         !freshEntry &&
         !params.creation.actor &&
@@ -434,7 +430,6 @@ export async function persistAgentSessionPhase(
     resolvedSessionId,
     sessionPersistedBeforeGatewayAdmission,
     supersededSessionId,
-    // Admission revalidation can observe a newer session id after persistence.
     admittedSessionId: params.state.admittedSessionId,
     skipAgentInitialSessionTouch,
     isNewSession,

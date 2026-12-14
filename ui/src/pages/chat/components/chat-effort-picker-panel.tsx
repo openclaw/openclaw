@@ -9,7 +9,6 @@ import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { ChatAccessProgramControl } from "./chat-access-program-control.tsx";
 import { formatEffortLabel, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 
-/** Speed radio behavior; the session preference remains the caller's state. */
 function ChatPreferenceSegments<T extends string>(props: {
   label: string;
   options: readonly { value: T; label: string; disabled?: boolean }[];
@@ -179,7 +178,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       if (!element || !animation || animation.playState === "finished") {
         return undefined;
       }
-      // Freeze the current light and halo before fading; cancelling first would snap to zero.
       const { opacity, transform, boxShadow } = getComputedStyle(element);
       animation.cancel();
       return element.animate(
@@ -246,7 +244,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       );
     }
   };
-  // Catalog and status refreshes must not overwrite an uncommitted native drag.
   const committedSliderValue = createMemo(() => String(view().sliderIndex));
   const sliderFraction = (index: number, count: number) => (count > 1 ? index / (count - 1) : 0);
   const syncSliderPreview = (

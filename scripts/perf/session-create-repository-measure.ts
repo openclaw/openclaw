@@ -1,11 +1,3 @@
-// Isolate the repository discovery removed from ordinary new worktree creation.
-// Run against a synthetic Team-shaped fixture's project checkout (read-only):
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-create-repository-measure.ts \
-//   --repo .local/create-base-fixture/fixture-projects/team-shape-project-0 --iterations 100 --pairs 5
-// The base composes preparation's path discovery with the creation owner's full
-// discovery; the candidate consumes the latter's sourceRoot. Real Git runs in
-// both arms. CPU is this Node process, excluding Git children. --allocations
-// selects a separate sampled-allocation pass; its timing is diagnostic only.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -37,7 +29,6 @@ profiler.connect();
 try {
   for (let pair = 0; pair < pairs; pair++) {
     for (const arm of pair % 2 ? ["candidate", "base"] : ["base", "candidate"]) {
-      // Warm module/Git execution separately from the measured arm.
       await resolveRepositoryPaths(repo);
       await resolveRepository(repo);
       global.gc?.();

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { buildMemoryStorageSchema } from "../../packages/memory-host-sdk/src/host/memory-schema-base.js";
@@ -22,6 +21,10 @@ import {
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
 import {
+  readSqliteAgentCatalog,
+  readSqliteAgentFingerprint,
+} from "../../src/state/postgres-schema.generated/sqlite-agent-catalogs.js";
+import {
   readGeneratedSqliteCatalog,
   readGeneratedSqliteFingerprint,
 } from "../../src/state/postgres-schema.generated/sqlite-catalogs.js";
@@ -36,6 +39,13 @@ function createDatabase(allowExtension = false) {
   const database = new DatabaseSync(":memory:", { allowExtension });
   onTestFinished(() => database.close());
   return database;
+}
+
+function expectHistoricalStateCatalog(hash: string, sql: string): void {
+  const current = readGeneratedSqliteFingerprint(sql);
+  expect(current).toBeDefined();
+  expect(readSqliteStateFingerprint(hash)?.fingerprint).toBe(current?.fingerprint);
+  expect(readSqliteStateCatalog(hash)).toEqual(readGeneratedSqliteCatalog(sql));
 }
 
 describe("generated SQLite schema catalogs", () => {
@@ -113,20 +123,28 @@ describe("generated SQLite schema catalogs", () => {
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
-  it("keeps predecessor schemas free of objects introduced after their version", () => {
-    // A state schema edit without a matching predecessor transform retires every
-    // derived hash, stranding real databases on the previous layout.
-    const predecessor41 = getOpenClawStatePredecessorSchema(41);
-    expect(createHash("sha256").update(predecessor41).digest("hex")).toBe(
-      "f410ba904b7af3414751f66fa320d9263f708b0eedeecb4cf1f49fa73ef67022",
+  it("keeps the pre-cleanup agent catalog readable after a build swap", () => {
+    const hash = "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e";
+    const current = readGeneratedSqliteFingerprint(OPENCLAW_AGENT_SCHEMA_SQL);
+    expect(current).toBeDefined();
+    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(current?.fingerprint);
+    expect(readSqliteAgentCatalog(hash)).toEqual(
+      readGeneratedSqliteCatalog(OPENCLAW_AGENT_SCHEMA_SQL),
     );
-    expect(readGeneratedSqliteCatalog(predecessor41)).toBeDefined();
+  });
+
+  it("keeps predecessor schemas free of objects introduced after their version", () => {
+    const predecessor41 = getOpenClawStatePredecessorSchema(41);
+    expectHistoricalStateCatalog(
+      "f410ba904b7af3414751f66fa320d9263f708b0eedeecb4cf1f49fa73ef67022",
+      predecessor41,
+    );
     const predecessor40 = getOpenClawStatePredecessorSchema(40);
     expect(predecessor40).not.toContain("requested_by_profile_id");
-    expect(createHash("sha256").update(predecessor40).digest("hex")).toBe(
+    expectHistoricalStateCatalog(
       "fcbb00212b86de19fc5fa0f04654883e4714871ea6417f63645a97c1c9e9457f",
+      predecessor40,
     );
-    expect(readGeneratedSqliteCatalog(predecessor40)).toBeDefined();
     const predecessor39 = getOpenClawStatePredecessorSchema(39);
     expect(predecessor39).not.toContain(
       "CREATE TABLE IF NOT EXISTS device_pairing_browser_requests",
@@ -151,8 +169,7 @@ describe("generated SQLite schema catalogs", () => {
       options,
       getOpenClawStatePredecessorSchema(39),
     );
-    expect(createHash("sha256").update(historical).digest("hex")).toBe(hash);
-    expect(readGeneratedSqliteCatalog(historical)).toBeDefined();
+    expectHistoricalStateCatalog(hash, historical);
     expect(getOpenClawStateRuntimeSchema(options)).toBe(current);
   });
 
@@ -172,10 +189,7 @@ describe("generated SQLite schema catalogs", () => {
             predecessor,
           )
         : predecessor;
-      // These are the actual source hashes embedded in the immediately preceding build.
-      expect(createHash("sha256").update(historical).digest("hex")).toBe(hash);
-      expect(readGeneratedSqliteCatalog(historical)).toBeDefined();
-      expect(readGeneratedSqliteFingerprint(historical)).toBeDefined();
+      expectHistoricalStateCatalog(hash, historical);
     },
   );
 
@@ -188,11 +202,11 @@ describe("generated SQLite schema catalogs", () => {
         withLegacyWorkerProvisionSource(getOpenClawStatePredecessorSchema(40)),
       ),
     );
-    expect(createHash("sha256").update(historical).digest("hex")).toBe(
-      "d99906589af97e0bc4e77af6f5e155e6eb689abfde8ef42d8534862f0c0f4d7d",
-    );
     expect(historical).toContain("CREATE TABLE IF NOT EXISTS device_pairing_browser_requests");
-    expect(readGeneratedSqliteCatalog(historical)).toBeDefined();
+    expectHistoricalStateCatalog(
+      "d99906589af97e0bc4e77af6f5e155e6eb689abfde8ef42d8534862f0c0f4d7d",
+      historical,
+    );
     expect(getOpenClawStateRuntimeSchema(options)).toBe(current);
   });
 

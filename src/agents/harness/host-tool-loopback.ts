@@ -17,6 +17,7 @@ import {
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-search.js";
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -264,6 +265,7 @@ export async function openHarnessToolLoopback(params: {
         !isAgentToolRunPolicyDenied(tool) &&
         (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name)),
     );
+    registerTurnObject("prepared_tools", tools);
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,
       tools,

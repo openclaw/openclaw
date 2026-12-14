@@ -4,7 +4,6 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 
-/** Uses the real admitted-manifest producer; callers provide the fixture association table. */
 export function prepareProfileOwnedThinkingRow(
   overrides: Partial<ModelCatalogEntry> = {},
 ): ModelCatalogEntry {

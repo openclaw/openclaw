@@ -1,12 +1,3 @@
-/**
- * Measure runCommandBuffered's capture owner with immutable 64 KiB pipe chunks.
- * Run on each revision: node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/git-buffer-capture-measure.ts [iterations=2000]
- * The runner fixture removes process startup from this microbenchmark; real Git
- * and worker lifecycle tests must cover transport. No production modules change.
- * Native buffer bytes count intermediate copies plus the final concatenation;
- * the inspector samples JS allocations separately, including collected objects.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";

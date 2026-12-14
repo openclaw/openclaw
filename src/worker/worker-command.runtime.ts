@@ -114,8 +114,6 @@ async function runManagedWorkerCommand(
       const write = (response: WorkerProcessMessage) =>
         new Promise<void>((resolveWrite, rejectWrite) => {
           const onClose = () => rejectWrite(new Error("managed worker result output closed"));
-          // A failed write reports through both the callback and the stream. The callback owns
-          // the result; retain one listener to consume the matching runtime error event.
           const onError = () => {};
           options.output.once("close", onClose);
           options.output.once("error", onError);
@@ -129,7 +127,6 @@ async function runManagedWorkerCommand(
             }
           });
         });
-      // The command owns retained processes after the per-turn Gateway connection closes.
       unsubscribeProcesses = onBackgroundProcessesChanged((target) => {
         const owner = processBinding;
         if (
@@ -163,8 +160,6 @@ async function runManagedWorkerCommand(
             owner.environmentId === request.environmentId &&
             owner.sessionId === request.sessionId &&
             owner.ownerEpoch === request.ownerEpoch;
-          // Observation serves idle retained workers without creating a model turn or
-          // consuming the output and completion notifications still owed to the agent.
           const scope = owner && {
             scopeKeys: ["worker:" + owner.sessionId],
             agentId: owner.agentId,
@@ -237,8 +232,6 @@ async function runManagedWorkerCommand(
         if (active || lastTurnId === request.turnId) {
           throw new Error("managed worker turn is already active or was already executed");
         }
-        // The node turn journal owns replay history; retain only the immediate
-        // transport duplicate here, then require fresh Gateway admission.
         lastTurnId = request.turnId;
         const current = {
           turnId: request.turnId,
@@ -247,8 +240,6 @@ async function runManagedWorkerCommand(
         };
         active = current;
         running = (async (descriptor: WorkerLaunchDescriptor, idleRetention?: true) => {
-          // Device-folder admission binds a canonical path. Do not independently
-          // resolve a replacement symlink into a different execution target.
           const assignedWorkspace = descriptor.assignment.workspaceDir;
           const identity = request.canonicalWorkspace ? statSync(assignedWorkspace) : undefined;
           const assertWorkspaceCurrent = identity
@@ -364,7 +355,6 @@ async function runManagedWorkerCommand(
             const isCurrent = () => !closed && !active && lastTurnId === current.turnId;
             draining = Promise.all([draining, waitForExecScope(scopeKey)])
               .then(async () => {
-                // Remove this turn's profile even if a newer turn is already running.
                 await (idleCleanup = disposeProfile());
                 if (idleRetention && isCurrent()) {
                   await write({ type: "idle-ready", turnId: current.turnId });
@@ -452,7 +442,6 @@ async function readLaunchDescriptor(input: Readable): Promise<WorkerLaunchDescri
   return parseWorkerLaunchDescriptor(decoded);
 }
 
-/** Process shell for `openclaw worker`: stdin descriptor in, JSON result out, signals abort the run. */
 export async function runWorkerCommand(input: RunWorkerCommandOptions): Promise<void> {
   const startup = takeNativeInferenceStartup();
   const nodeExecution = parseNodeExecutionContext(process.env[NODE_WORKER_EXECUTION_ENV]);

@@ -33,7 +33,6 @@ suite.define(() => {
       expect(await input.inputValue()).toBe("land it");
       await capture("objective-only");
 
-      // Objective edits retain meaningful native undo/redo after command consumption.
       await input.press("ArrowLeft");
       await input.press("ArrowRight");
       await input.pressSequentially("!");
@@ -62,7 +61,6 @@ suite.define(() => {
       expect(await mode.count()).toBe(1);
       await input.press("Escape");
 
-      // An explicit starter intentionally begins empty; navigation/Enter do not exit it.
       await input.fill("/goal start ");
       await expect.poll(() => mode.count()).toBe(1);
       expect(await input.inputValue()).toBe("");
@@ -74,7 +72,6 @@ suite.define(() => {
       expect(await mode.count()).toBe(0);
       expect(await input.inputValue()).toBe("/goal ");
 
-      // A complete bulk/pasted command uses the same mode and persists only its objective.
       await input.fill("/goal create land it");
       expect(await input.inputValue()).toBe("land it");
       await page.reload();

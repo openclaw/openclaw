@@ -261,7 +261,6 @@ export async function runAcpAgentCommand(params: {
     throw acpError;
   }
 
-  // Execution is settled before persistence; later delivery cancellation remains live below.
   const endFields = attemptExecutionRuntime.resolveAcpLifecycleEndFields(
     params.opts.abortSignal,
     stopReason,
@@ -402,7 +401,6 @@ export async function runAcpAgentCommand(params: {
     assertDeliveryCurrent: () =>
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
   });
-  // Use the owner's status and current signal: delivery may outlive the result snapshot.
   const outcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
     phase: "end",
     data: { status: resultStatus, stopReason },

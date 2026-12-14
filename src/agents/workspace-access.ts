@@ -21,26 +21,19 @@ type WorkspaceAttachmentTurn = {
   config?: OpenClawConfig;
   media?: MediaFact[];
   timeoutMs: number;
-  /** Reject an attachment that cannot be prepared instead of describing it as unavailable. */
   requirePreparation?: boolean;
 };
 
-/** Host-owned workspace files; callers keep their existing allowlists. */
 export type AgentWorkspaceAccess = {
-  /** Native Memory file operations; indexing and session state remain on Gateway. */
   memoryFiles?: MemoryWorkspaceFiles;
-  /** Execute a Gateway-approved dependency recipe on the workspace host. */
   installSkillDependencies?: WorkspaceSkillLifecycle["installSkillDependencies"];
-  /** Read native source tiers and execution-host facts without applying Gateway policy. */
   loadSkills?: (request: WorkspaceSkillSourceRequest) => Promise<WorkspaceSkillSources>;
-  /** Keep the subscription alive until aborted; available certifies verified coverage after loss. */
   watchSkills?: (
     request: Pick<WorkspaceSkillSourceRequest, "sourcePlan" | "executionWorkspaceDir">,
     onChange: (event: "change" | "unavailable" | "available") => void,
     signal: AbortSignal,
   ) => Promise<void>;
   skillResources?: SkillResourceSourceReader;
-  /** Transfer the source tree and apply it on the host; run beforeInstall on Gateway. */
   applySkillRoot?: WorkspaceSkillLifecycle["applyExtractedSkillRoot"];
   recordSkillSourceInstall?: WorkspaceSkillLifecycle["recordSkillSourceInstall"];
   clawHubSkills?: Omit<
@@ -56,12 +49,10 @@ export type AgentWorkspaceAccess = {
     | "createFileExclusive"
     | "stat"
   >;
-  /** Purpose-scoped output reads; the document bridge need not allow attachment paths. */
   outboundMedia?: {
     localRoots: readonly string[];
     readFile: (filePath: string, maxBytes: number) => Promise<Buffer>;
   };
-  /** Transfer admitted originals and return execution-only paths; leave recorded media unchanged. */
   prepareTurnAttachments?: (
     turn: WorkspaceAttachmentTurn,
     assertCurrent: () => void,
@@ -79,7 +70,6 @@ function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
 
 const WORKSPACE_ACCESS_UNAVAILABLE_CODE = "WORKSPACE_ACCESS_UNAVAILABLE";
 
-/** The configured workspace host cannot currently provide the requested data. */
 export class WorkspaceAccessUnavailableError extends Error {
   readonly code = WORKSPACE_ACCESS_UNAVAILABLE_CODE;
 
@@ -89,14 +79,12 @@ export class WorkspaceAccessUnavailableError extends Error {
   }
 }
 
-/** Match wrapped errors and separate SDK module instances without parsing messages. */
 export function isWorkspaceAccessUnavailableError(error: unknown): boolean {
   return collectErrorGraphCandidates(error, (current) => [current.cause]).some(
     (candidate) => extractErrorCode(candidate) === WORKSPACE_ACCESS_UNAVAILABLE_CODE,
   );
 }
 
-/** Declare ownership during plugin registration so startup cannot fall back to a local copy. */
 export function declareAgentWorkspaceAccess(workspaceDir: string): void {
   const key = path.resolve(workspaceDir);
   if (!bindings.has(key)) {
@@ -104,10 +92,6 @@ export function declareAgentWorkspaceAccess(workspaceDir: string): void {
   }
 }
 
-/**
- * Bind host access independently of an active harness turn. Releasing rejects
- * subsequent calls and stale results; it cannot undo an already dispatched write.
- */
 export function registerAgentWorkspaceAccess(
   workspaceDir: string,
   access: AgentWorkspaceAccess,
@@ -119,7 +103,6 @@ export function registerAgentWorkspaceAccess(
   const binding: WorkspaceBinding = { active: true };
   const lifetime = new AbortController();
   const assertCurrent = () => assertBindingCurrent(key, binding);
-  // Retained methods must stop working when their service stops or is replaced.
   const guardCall =
     <Args extends unknown[], Result>(
       call: (...args: Args) => Promise<Result>,
@@ -184,7 +167,6 @@ export function registerAgentWorkspaceAccess(
                 try {
                   assertMemoryCurrent();
                 } catch (cause) {
-                  // Revocation still rejects access, but cannot undo a confirmed publication.
                   throw Object.assign(
                     new WorkspaceAccessUnavailableError(
                       "Workspace access stopped after Memory write committed",
@@ -361,7 +343,6 @@ export function registerAgentWorkspaceAccess(
   binding.access = Object.freeze(boundAccess);
   bindings.set(key, binding);
   return () => {
-    // A stopped remote workspace remains remote; never expose stale local files.
     binding.active = false;
     lifetime.abort();
   };
@@ -373,7 +354,6 @@ export function getAgentWorkspaceAccess(
 ): AgentWorkspaceAccess | undefined {
   const key = path.resolve(workspaceDir);
   const binding = bindings.get(key);
-  // Stopping an adapter must not disable capabilities it never owned.
   if (capability && binding?.access && !binding.access[capability]) {
     return undefined;
   }
@@ -383,7 +363,6 @@ export function getAgentWorkspaceAccess(
   return binding?.access;
 }
 
-/** Internal routing capture: unrelated Gateway media remains usable while the host is offline. */
 export function captureAgentWorkspaceOutboundMedia(
   workspaceDir: string,
 ): NonNullable<AgentWorkspaceAccess["outboundMedia"]> | undefined {
@@ -393,14 +372,12 @@ export function captureAgentWorkspaceOutboundMedia(
     return undefined;
   }
   const media = binding.access?.outboundMedia;
-  // Registering document access does not opt an existing adapter into remote attachments.
   if (binding.access && !media) {
     return undefined;
   }
   return {
     localRoots: media?.localRoots ?? [],
     async readFile(filePath, maxBytes) {
-      // Never adopt a replacement binding on a retained delivery capability.
       assertBindingCurrent(key, binding);
       if (!media) {
         throw new Error("Remote workspace attachment access is unavailable");
@@ -410,20 +387,16 @@ export function captureAgentWorkspaceOutboundMedia(
   };
 }
 
-/** Prepare execution-only paths while retaining canonical media and transcript facts. */
 export async function prepareAgentWorkspaceAttachments(params: {
   workspaceDir: string;
   turn: WorkspaceAttachmentTurn & { userTurnTranscriptRecorder?: UserTurnTranscriptRecorder };
   assertCurrent: () => void;
-  /** Final attempt policy; omission retains the remote-adapter-only SDK contract. */
   localExecution?: LocalAttachmentExecutionContext;
-  /** Reject declared attachments that cannot be prepared for execution. */
   requirePreparation?: boolean;
 }): Promise<string | undefined> {
   if (!params.turn.media?.length && !params.turn.userTurnTranscriptRecorder) {
     return undefined;
   }
-  // Local preparation never substitutes for any registered remote workspace owner.
   const workspaceKey = path.resolve(params.workspaceDir);
   const binding = bindings.get(workspaceKey);
   const remoteOwned = binding !== undefined;
@@ -457,14 +430,11 @@ export async function prepareAgentWorkspaceAttachments(params: {
       throw new Error("Workspace access changed during attachment preparation");
     }
   };
-  // Required preparation must first distinguish text-only turns from deferred files.
-  // Capture the binding above so resolving those facts cannot adopt a replacement.
   const assertFactsCurrent = params.requirePreparation ? assertTurnCurrent : assertCurrent;
   assertFactsCurrent();
   const recorder = params.turn.userTurnTranscriptRecorder;
   const message = (await recorder?.resolveMessage()) ?? recorder?.message;
   assertFactsCurrent();
-  // Deferred originals can differ from both the initial snapshot and runtime media.
   const facts = (message ? readPersistedMediaFacts(message) : undefined) ?? params.turn.media ?? [];
   const attachments = facts.filter((fact) => fact.path?.trim() || fact.url?.trim());
   if (!attachments.length) {
@@ -476,8 +446,6 @@ export async function prepareAgentWorkspaceAttachments(params: {
       "Workspace attachments require a registered attachment provider; configure one for this execution environment before retrying",
     );
   }
-  // A batch note can describe only a subset of the inputs. Require a result for
-  // each attachment under the same binding and overall preparation deadline.
   const batches = params.requirePreparation ? attachments.map((fact) => [fact]) : [facts];
   const notes = new Set<string>();
   let noteChars = 0;

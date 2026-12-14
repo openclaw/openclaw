@@ -10,7 +10,6 @@ import {
 } from "./setup-inference-core.js";
 import { runSetupInferenceTurn, type SetupInferenceRequestParams } from "./setup-inference-turn.js";
 
-/** Run one tool-free completion through the configured setup inference route. */
 export async function completeSetupInference(
   params: SetupInferenceRequestParams & { prompt: string },
 ): Promise<CompleteSetupInferenceResult> {
@@ -29,7 +28,6 @@ export async function completeSetupInference(
   });
 }
 
-/** Config-injected variant used by setup clients and live provider tests. */
 export async function completeSetupInferenceConfig(
   params: SetupInferenceRequestParams & {
     config: OpenClawConfig;

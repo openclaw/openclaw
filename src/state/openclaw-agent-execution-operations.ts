@@ -543,7 +543,6 @@ async function loadSessionRowBackfillOperations() {
       { writeTransaction, admit },
     ) =>
       writeTransaction("session.rowTranscript.backfill", "Session row backfill", (database) => {
-        // Derived cache bytes do not invalidate transcript snapshots or session metadata.
         const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
           backfillSessionRowTranscriptFieldsInDatabase(database, input),
         );

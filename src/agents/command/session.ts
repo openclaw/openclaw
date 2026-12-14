@@ -138,7 +138,6 @@ async function loadCommandSessionIdMatches(params: {
   return withSessionStoreReaderInWorker(
     params,
     async ({ reader, database, continuation }) => {
-      // Identity selection must not hydrate every saved prompt and diff in the store.
       const result = await reader.readExactEntries({
         selection: { kind: "session-id-or-key", sessionIdOrKey: params.sessionId },
         projection: "list",
@@ -200,7 +199,6 @@ async function collectSessionIdMatchesForRequest(opts: {
     candidateAgentId: string | undefined,
     options?: { primary?: boolean },
   ): void => {
-    // The worker selection already validated a partition's scoped owner.
     const candidateStoreTarget =
       resolveUnsuffixedSqliteTargetFromSessionStorePath(candidateStorePath);
     for (const { sessionKey: candidateKey, entry: candidateEntry } of candidateEntries) {
@@ -220,8 +218,6 @@ async function collectSessionIdMatchesForRequest(opts: {
         continue;
       }
       const isLegacyUnscopedKey = classifySessionKeyShape(candidateKey) === "legacy_or_alias";
-      // A persisted fixed-store owner is authoritative even after retirement: retired rows stay
-      // unavailable instead of being reassigned by path cardinality or scan order.
       const legacyUnscopedOwner = isLegacyUnscopedKey
         ? persistedStoreOwner.kind === "configured"
           ? persistedStoreOwner.agentId
@@ -287,11 +283,6 @@ async function collectSessionIdMatchesForRequest(opts: {
   return { candidates, ownerConflict };
 }
 
-/**
- * Resolve an existing stored session key for a session id from a specific agent store.
- * This scopes the lookup to the target store without implicitly converting `agentId`
- * into that agent's main session key.
- */
 export async function resolveStoredSessionKeyForSessionId(opts: {
   cfg: OpenClawConfig;
   sessionId: string;
@@ -438,8 +429,6 @@ async function resolveSessionKeyForRequestInternal(
     classifySessionKeyShape(explicitSessionKey) === "legacy_or_alias" &&
     !knownAgentId,
   );
-  // A session id is already an explicit target: seed only its store scan from a live roster owner.
-  // The anchor is not resolved ownership and must never escape through the returned resolution.
   const sessionIdScanAnchor = requestedSessionId
     ? (knownAgentId ?? listAgentIds(opts.cfg)[0])
     : undefined;
@@ -468,11 +457,6 @@ async function resolveSessionKeyForRequestInternal(
     agentId: storeAgentId,
   });
   const ctx: MsgContext | undefined = opts.to?.trim() ? { From: opts.to } : undefined;
-  // Command preparation needs one owned entry. Exact reads preserve the SQLite target and
-  // Doctor guards without enumerating the agent store or exposing hidden run-owned rows.
-  // Store reads, routing and the session controller share the persisted locator: a request-cased
-  // key would let the nested run claim this session under a second alias and wait on itself.
-  // Normalize before main-alias matching, which compares the stored spelling.
   const requestSessionKey =
     (!unownedBareSessionKey && explicitSessionKey
       ? canonicalizeMainSessionAlias({
@@ -514,10 +498,6 @@ async function resolveSessionKeyForRequestInternal(
         })
       : undefined;
 
-  // If a session id was provided, prefer to re-use its existing entry (by id) even when no key was
-  // derived. When duplicates exist across agent stores, pick the same deterministic best match used
-  // by the shared gateway/session resolver helpers instead of whichever store happens to be scanned
-  // first.
   if (
     requestedSessionId &&
     (!explicitSessionKey || unownedBareSessionKey) &&
@@ -588,7 +568,6 @@ async function resolveSessionKeyForRequestInternal(
   return { agentId: storeAgentId, sessionKey, sessionEntry, storePath };
 }
 
-/** Resolves an existing session-id row across agent stores without creating a fallback key. */
 export function resolveExistingSessionKeyForRequest(opts: {
   cfg: OpenClawConfig;
   sessionId: string;
@@ -711,8 +690,6 @@ export async function resolveSession(
   const resolvedSessionEntry =
     isNewSession && sessionEntry ? clearRotatedSessionMetadata(sessionEntry) : sessionEntry;
 
-  // Behavior overrides belong to the logical session, not one transcript id.
-  // Carry them across every rollover; explicit `default` directives clear them.
   const persistedThinking = sessionEntry?.thinkingLevel
     ? normalizeThinkLevel(sessionEntry.thinkingLevel)
     : undefined;
@@ -725,8 +702,6 @@ export async function resolveSession(
     sessionId,
     sessionKey,
     sessionEntry: resolvedSessionEntry,
-    // Nested command/runner admission must retain the selected memory owner,
-    // not create a second controller under the configured durable store.
     storePath: memory?.path ?? storePath,
     isNewSession,
     previousSessionId: isNewSession ? sessionEntry?.sessionId : undefined,

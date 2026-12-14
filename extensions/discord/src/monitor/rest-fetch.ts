@@ -24,7 +24,6 @@ const discordDnsLookup = createDiscordDnsLookup();
 function createDiscordRestFetchWithDispatcher(dispatcher: Dispatcher): typeof fetch {
   return wrapFetchWithAbortSignal(((input: RequestInfo | URL, init?: RequestInit) =>
     fetchWithRuntimeDispatcher(input, { ...init, dispatcher }).then((response) => {
-      // Finalization retains capture failures; observe the Promise returned by the SDK view.
       void captureHttpExchangeAsync({
         url: resolveRequestUrl(input),
         method: init?.method ?? "GET",

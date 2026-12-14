@@ -29,7 +29,6 @@ import { checkpointKey } from "./store-manifest.js";
 import { textWindow } from "./text-window.js";
 import { cachePublishedRecords, settleCatalogPublication } from "./vault-scan.js";
 import { digest } from "./vault.js";
-/** Journal reads and recovery: resume, history, revisions, mutation receipts and source checks. */
 export class StorageJournal extends StorageBase {
   async attach(input: AttachInput, access: VaultAccess) {
     access.assertCurrent();
@@ -124,7 +123,6 @@ export class StorageJournal extends StorageBase {
         }
       };
       try {
-        // A reused immutable source is not a file change, but is still fenced on replay.
         const destinations = new Set(plan.changes.map((change) => change.path));
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
           if (!destinations.has(`${plan.scope}/${p}`) && files.read(`${plan.scope}/${p}`) !== raw) {
@@ -180,7 +178,6 @@ export class StorageJournal extends StorageBase {
       }
       const after = JSON.stringify(plan.after),
         serializedReceipt = JSON.stringify(receipt);
-      // The publication hands its bounded excerpt to the exact-byte Git outbox.
       const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
       const gitChanges: GitChange[] = [...gitFiles].map(([file, raw]) => ({ path: file, raw }));
       for (const [relative, fileHash] of Object.entries(plan.originals ?? {})) {
@@ -192,8 +189,6 @@ export class StorageJournal extends StorageBase {
           : null;
       this.hook("before-settlement");
       access.assertCurrent();
-      // The accepted intent remains durable while files are published. The worker
-      // serializes publication; only receipt settlement needs SQLite's write lock.
       const result = runSqliteImmediateTransactionSync(
         db,
         () => {
@@ -291,8 +286,6 @@ export class StorageJournal extends StorageBase {
   history(access: VaultAccess, input: { offset?: number; limit?: number; id?: string }) {
     access.assertCurrent();
     return this.store.withDatabase((db) => {
-      // Pending manifests may be either side of the retained publication. Never
-      // allow a different vault to inherit operational history at the same path.
       const pending = db
         .prepare("SELECT plan FROM mutations WHERE state!='published' LIMIT 1")
         .get();
@@ -472,7 +465,7 @@ export class StorageJournal extends StorageBase {
       throw new Error("Invalid source identity.");
     }
     await this.initialize(access);
-    this.history(access, { limit: 1 }); // Same identity and pending-manifest fence as recovery reads.
+    this.history(access, { limit: 1 });
     const row = this.store.withDatabase((db) => this.sourceRow(db, scopeKey(access.scope), input));
     access.assertCurrent();
     return {

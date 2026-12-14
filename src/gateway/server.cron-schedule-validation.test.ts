@@ -1,4 +1,3 @@
-// Gateway WebSocket coverage for correcting an unreadable schedule before it is saved.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, test } from "vitest";
 import {

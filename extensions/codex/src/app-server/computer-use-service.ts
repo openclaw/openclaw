@@ -43,7 +43,6 @@ type CodexComputerUseServiceIdentity = {
   clientTeamId: string;
 };
 
-/** Finds the first signed native service from one ordered desktop owner set. */
 export async function resolveCodexComputerUseServiceAppSourcePath(params: {
   platform?: NodeJS.Platform;
   sourceAppCandidates?: readonly string[];
@@ -60,7 +59,6 @@ export async function resolveCodexComputerUseServiceAppSourcePath(params: {
   )?.path;
 }
 
-/** Synchronizes the CODEX_HOME native client with the selected signed desktop distribution. */
 export async function ensureCodexComputerUseServiceApp(params: {
   codexHome: string;
   ownershipRoot?: string;
@@ -85,7 +83,6 @@ export async function ensureCodexComputerUseServiceApp(params: {
     resolveMacOSDesktopCodexComputerUseServiceAppCandidates(platform, params.appServerCommand);
   const active = activeInstalls.get(targetPath);
   if (active) {
-    // A source change during an install is picked up by the next acquisition.
     return await active;
   }
   const install = ensureCodexComputerUseServiceAppOnce({

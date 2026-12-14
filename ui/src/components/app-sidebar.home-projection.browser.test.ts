@@ -414,8 +414,6 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
   }
-  // A navigation acknowledgement can replace the closure without changing the held roster.
-  // All cold pins still share the roster's already prepared expiry deadline.
   const navigation = owner.getSessionNavigationState();
   const readNavigation = vi.spyOn(owner, "getSessionNavigationState").mockImplementation(() => ({
     ...navigation,
@@ -709,7 +707,6 @@ it("uses the accepted roster, not the chip window, for a pin's child membership"
     [],
     [admitted, unrelated],
   );
-  // The off-page parent is described separately. The chip window still has the other child.
   vi.spyOn(sidebar.sessionData, "resultForAgent").mockReturnValue(result);
   const list = sessions.list.getMockImplementation()!;
   sessions.list.mockImplementation((query) =>

@@ -23,14 +23,10 @@ const warnHookFailure = (hook: string) => (error: unknown) => {
 type AgentHarnessPromptBuildResult = {
   prompt: string;
   developerInstructions: string;
-  /** A before_prompt_build `systemPrompt`, including "", replaced the harness's own policy. */
   systemPromptReplaced?: true;
-  /** Stable policy and per-turn context for harnesses with separate instruction carriers. */
   threadDeveloperInstructions?: string;
   turnDeveloperInstructions?: string;
-  /** Optional per-turn tool restriction requested by before_prompt_build hooks. */
   toolsAllow?: string[];
-  /** Span within prompt containing the original prompt input. */
   promptInputRange?: { start: number; end: number };
 };
 
@@ -52,7 +48,6 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     activeToolNames: () => readonly string[];
     assertActive: () => void;
   };
-  /** The harness session owner's decision for this request; reported to authorized hooks. */
   continuity?: PluginHookPromptContinuity;
 }): Promise<AgentHarnessPromptBuildResult> {
   const inputPrompt = buildCurrentInboundPrompt({
@@ -187,7 +182,6 @@ function resolveDeveloperInstructions(
       }) ?? "");
 }
 
-/** Runs best-effort before-compaction hooks for a harness session. */
 export async function runAgentHarnessBeforeCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];
@@ -211,7 +205,6 @@ export async function runAgentHarnessBeforeCompactionHook(params: {
   }
 }
 
-/** Runs best-effort after-compaction hooks for a harness session. */
 export async function runAgentHarnessAfterCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];

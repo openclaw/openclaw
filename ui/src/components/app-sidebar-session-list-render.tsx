@@ -42,13 +42,6 @@ function RosterLoadMore(props: {
           ? "chat.selectors.loadMoreSessions"
           : "chat.selectors.loadMoreRosterSessions",
     );
-  // One page per entry into view: the button has to leave and come back before
-  // the next load, so a page whose rows land off-screen or a failed load never
-  // turns into a request loop. The button stays as the manual fallback.
-  // Grouped and people-sorted views place older rows inside earlier sections,
-  // so they keep the explicit button. The flat list mostly appends; when
-  // Created order or catalog sections put a page above the fold, this still
-  // loads at most one page per entry into view.
   createIntersectionObserver(
     () => {
       const target = button();
@@ -139,7 +132,6 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
         <Show
           when={section().id.startsWith("catalog:")}
           fallback={
-            // The projection decides which empty sections render.
             <SessionSection host={host()} section={section()} personHeaders={personHeaders()} />
           }
         >
@@ -195,13 +187,9 @@ export function renderSessionList(params: {
     </div>,
   );
 }
-/** Personal pins keep their saved order in one section above every list section. */
 function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   const pinWindow = createMemo(() => params.host.gatewayPinWindow);
   const sampled = createMemo(() => ({ result: pinWindow(), at: performance.now() }));
-  // A filtered window (e.g. Archived) can omit a saved active row obtained by describe.
-  // Wake the same list for fresh Gateway time; never unhide it on the device clock.
-  // A failed wake read retries like the list's own snooze cutoff.
   createTimeout(
     () => params.host.sessionData.wakeSidebarSessions(),
     () => {
@@ -259,7 +247,6 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   return (
     <Show when={section()}>
       {(pinned) => (
-        // The list container owns row insets; chip and roster bodies share this section.
         <div class="sidebar-recent-sessions sidebar-recent-sessions--pinned">
           <SessionSection host={params.host} section={pinned()} personHeaders={undefined} />
         </div>
@@ -268,7 +255,6 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   );
 }
 
-/** The roster leads with its agents; the session list keeps its own sections first. */
 export function renderSessionListFrame(
   host: () => SidebarSessionListHost,
   body: JSX.Element,

@@ -40,7 +40,6 @@ export type ShortTermRecallEntry = {
   firstRecalledAt: string;
   lastRecalledAt: string;
   queryHashes: string[];
-  /** Hashes from interactive recalls only. */
   userQueryHashes?: string[];
   recallDays: string[];
   conceptTags: string[];
@@ -118,7 +117,6 @@ export type RankShortTermPromotionOptions = PromotionThresholdOptions & {
   nowMs?: number;
 };
 
-/** Fixed diagnostic labels; never include candidate identifiers or threshold values. */
 export type PromotionRejectionCategory =
   | "origin"
   | "consolidation origin/session"
@@ -145,9 +143,7 @@ export type ApplyShortTermPromotionsResult = {
     reason: string;
     category: PromotionRejectionCategory;
   }>;
-  /** Number of older promotion sections compacted out to honor the budget. */
   compactedSections: number;
-  /** Dates of the compacted promotion sections, oldest first. */
   compactedDates: string[];
 };
 

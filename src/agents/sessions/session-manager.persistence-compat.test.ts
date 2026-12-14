@@ -214,7 +214,6 @@ describe("SessionManager persistence compatibility", () => {
     await expect(rewrite()).resolves.toBe(1);
     expect(manager.getEntry(temporaryId)).toBeUndefined();
     expect(manager.getLabel(temporaryId)).toBeUndefined();
-    // The next reader must work immediately, without waiting for a projection rebuild.
     const reopened = open(limits);
     const expectedRetained = structuredClone(
       originalEvents.filter(
@@ -237,7 +236,6 @@ describe("SessionManager persistence compatibility", () => {
     expect(full.getBranch().map((entry) => entry.id)).toEqual([earlierId, questionId]);
     expect(reopened.getBranch()).toEqual(full.getBranch());
     expect(reopened.buildSessionContext()).toEqual(full.buildSessionContext());
-    // The bounded public view normalizes an omitted parent; storage must retain its real ID.
     const isMetadata = (event: unknown): event is Record<string, unknown> =>
       isRecord(event) && event.id === metadataId;
     const metadata = expectedRetained.filter(isMetadata);

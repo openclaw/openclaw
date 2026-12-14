@@ -131,7 +131,6 @@ if (parentPort) {
     for (const fixture of fixtures) {
       assert.equal(write(fixture, fixture[3]).inserted, true);
     }
-    // Metadata updates must retain the instant fixed by the original admission.
     assert.equal(write(fixtures[2], 0).inserted, false);
     runOpenClawStateWriteTransaction(
       ({ db }) =>
@@ -173,7 +172,6 @@ if (parentPort) {
         { id: "speaker-two", label: "Sam" },
         { id: "speaker-one", label: "Samuel" },
       ]) {
-        // An update covering the first two turns only needs a snapshot after the third append.
         assert.equal(
           readTranscriptSummarySnapshot(db, speakerSession, 2, nextLiveSequence),
           undefined,

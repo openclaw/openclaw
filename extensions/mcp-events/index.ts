@@ -111,7 +111,6 @@ export default definePluginEntry({
       match: "prefix",
       handler: createCallbackHandler(() => service),
     });
-    // Hooks carry change notifications, never retained caller-scoped scheduler handles.
     api.on("cron_changed", (event) => {
       if (event.action === "finished") {
         service?.requestDrain(event.jobId);
@@ -159,14 +158,12 @@ export default definePluginEntry({
           config,
           scheduler: context.scheduler,
           prepareSource: context.mcpEvents.prepareSource,
-          // Reacquire after Cron reconciliation: each native facade owns one scheduler lifetime.
           cron: {
             readEventSources: () => currentCron(context).readEventSources(),
             runEvent: (id, input) => currentCron(context).runEvent(id, input),
           },
           logger: context.logger,
         });
-        // Verification can arrive during the first subscribe request, before start resolves.
         service = active;
         try {
           await active.start();

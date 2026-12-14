@@ -1,4 +1,3 @@
-// Install transport mocks before the native tool loads publication owners.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -30,7 +29,6 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 
 const mocks = githubPublicationTestMocks();
-// Inert fixture only. No workflow is sent to GitHub or executed.
 const workflow = "name: synthetic\non: workflow_dispatch\njobs: {}\n";
 const cases = ["add", "modify", "delete", "mode", "committed"] as const;
 const createRequesters = async () => {
@@ -418,7 +416,6 @@ it("checks workflow edits made while the request is prepared", async () => {
     await writeWorkflow(workspace, "later.yml");
     return await resolveRepository();
   });
-  // Publication settles the workspace when it runs, so the later edit is in scope and checked.
   expect(await f.publish("immutable-workflows")).toMatchObject({
     status: "failed",
     code: "github_rejected",
@@ -501,7 +498,6 @@ it("cannot reintroduce a workflow after the remote branch is reset during the pu
     }
     return await transport(args, options);
   });
-  // The lease rejects the push; a retry sees the reset branch and the guest's workflow delta.
   expect(
     await f.coordinator.requestForSessionV2(f.request("reset-during-push", f.guest)),
   ).toMatchObject({ status: "failed", code: "push_rejected" });

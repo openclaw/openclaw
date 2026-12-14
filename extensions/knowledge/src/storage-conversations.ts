@@ -63,7 +63,6 @@ function checkpointCursor(lines: string[], key: string): ConversationCursor | un
         ...(receiptId && Check(requestIdSchema, receiptId) ? { requestId: receiptId } : {}),
       };
     } else {
-      // Shipped notes specified a source and a time, but no order, label or Markdown delimiter.
       const tokens = line.split(/[\s|`"'{}()[\],;=*<>—–]+/u);
       const matchesKey = (token: string) =>
         token === key || token === key + ":" || token === key + ".";
@@ -145,7 +144,6 @@ export class StorageConversations extends StorageIngestion {
           throw new Error("A selected source belongs to another agent.");
         }
         const cursor = checkpointCursor(lines, sessionKey);
-        // Older notes contain only the last message time. A newer listing needs a read.
         if (
           cursor &&
           (cursor.listedAt === undefined
@@ -168,7 +166,6 @@ export class StorageConversations extends StorageIngestion {
       return { pending, covered, ...(previousCursors.length ? { previousCursors } : {}) };
     });
   }
-  /** Publish the completed source window, not a separate claim now and a hoped-for cursor later. */
   async finishConversation(
     input: FinishConversationInput,
     access: VaultAccess,
@@ -210,8 +207,6 @@ export class StorageConversations extends StorageIngestion {
     const intent = digest(canonical({ operation: "finishConversation", input }));
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
-    // Recover the historical publication by its recorded window, without proposing
-    // a second mutation or acknowledging the caller's new interpretation as saved.
     let published: (Receipt & { alreadyPublished: true }) | undefined;
     if (prior?.state === "published") {
       const plan: Plan = JSON.parse(prior.plan);
@@ -302,8 +297,6 @@ export class StorageConversations extends StorageIngestion {
       },
     ];
     if (published) {
-      // The listing changed but a fresh read found the same final message. Advance only
-      // that listing observation; the original window's mutation and receipt are immutable.
       const refreshed = await this.batch(
         {
           requestId: randomUUID(),

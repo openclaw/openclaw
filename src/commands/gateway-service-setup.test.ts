@@ -16,8 +16,6 @@ const mocks = vi.hoisted(() => ({
   runGlobalPackageUpdateSteps: vi.fn(),
 }));
 
-// The fake keeps the updater's activation hooks and transaction, so install ordering, restore
-// and retirement stay observable.
 // mock-isolation: npm staging is the package updater's own contract and must not run here.
 vi.mock("../infra/package-update-steps.js", () => ({
   runGlobalPackageUpdateSteps: mocks.runGlobalPackageUpdateSteps,
@@ -73,7 +71,6 @@ describe("Gateway service planned from a disposable npx CLI", () => {
     process.argv = ["node", path.join(npxPackage, "openclaw.mjs"), "gateway", "install"];
     events.length = 0;
     stagedFiles = undefined;
-    // Stage and validate first, wait at the activation gate, then register the swap transaction.
     mocks.runGlobalPackageUpdateSteps.mockImplementation(
       async (params: {
         validateCandidate?: (root: string) => Promise<Array<{ exitCode: number | null }>>;
@@ -130,7 +127,6 @@ describe("Gateway service planned from a disposable npx CLI", () => {
   const durableLayout = () =>
     resolveNpmGlobalPrefixLayoutFromPrefix(path.join(root, "state", "npm"));
   const durableEntrypoint = () => path.join(durableLayout().globalRoot, "openclaw", "openclaw.mjs");
-  // The real argument builder picks the package's dist entry; the durable copy gets the same one.
   const durableRuntimeEntry = () =>
     path.join(durableLayout().globalRoot, "openclaw", "dist", "index.js");
   const installedArguments = (gateway: GatewayService) =>
@@ -154,7 +150,6 @@ describe("Gateway service planned from a disposable npx CLI", () => {
         await args.beforeMutation?.();
         events.push("definition-written");
         if (failure === "recovered") {
-          // Native recovery stopped the replacement and is about to restart the previous one.
           await args.beforeRecovery?.();
           throw new Error("service write failed");
         }
@@ -209,10 +204,8 @@ describe("Gateway service planned from a disposable npx CLI", () => {
 
       expect(plan.programArguments).toContain(durableRuntimeEntry());
       expect(plan.environment.OPENCLAW_WRAPPER).toBeUndefined();
-      // Planning only decides; the replacement waits for the service install.
       expect(plan.durableCliReplacement).toMatchObject({ version: "1.2.3" });
       expect(mocks.runGlobalPackageUpdateSteps).not.toHaveBeenCalled();
-      // A LaunchAgent gets the launcher folder on PATH before the copy exists; tasks set none.
       if (platform === "darwin") {
         expect(plan.environment.PATH?.split(":")).toContain(durableLayout().binDir);
       }

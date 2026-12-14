@@ -36,16 +36,13 @@ export const zoomMeetingsPlugin = MeetingPlatformAdapter.defineBrowserMeetingPlu
   toolUrlDescription: "Zoom meeting URL",
   transcriptSource: { id: "zoom", aliases: ["zoom-meetings"], providerName: "Zoom" },
   hooks: {
-    // Normalize before locking so credential reuse sees the exact launched request.
     normalizeJoinRequest: (request, context) => {
       const resolved = context.resolvedJoin(request);
       return { ...request, agentId: resolved.agentId, url: resolved.url };
     },
-    // Stateful admission refresh lets the admitted page adopt its existing session.
     isAwaitingAdmission: (session) =>
       session.chrome?.health?.lobbyWaiting === true ||
       session.chrome?.health?.manualAction?.reason === "zoom-admission-required",
-    // Only Zoom treats a missing or host-ended page as terminal during status.
     afterStatusRefresh: async (session, context) => {
       const confirmedTabMissing = session.chrome?.health?.status === "browser-tab-missing";
       if (session.state === "active" && confirmedTabMissing) {
@@ -55,7 +52,6 @@ export const zoomMeetingsPlugin = MeetingPlatformAdapter.defineBrowserMeetingPlu
         await context.endSession(session.id);
       }
     },
-    // Corrected passcodes replace pending joins; safe stale sessions retain their tab.
     refreshReusableSession: async (session, request, context) => {
       await context.refreshBrowserHealth(session, { force: true, readOnly: false });
       const browser = session.chrome;
@@ -86,7 +82,6 @@ export const zoomMeetingsPlugin = MeetingPlatformAdapter.defineBrowserMeetingPlu
           !replacePendingJoin && health?.meetingEnded !== true && health?.bridgeClosed !== true,
       };
     },
-    // A closed Zoom realtime engine is absent so a later speak can rebuild it.
     isAudioBridgeActive: (session) =>
       Boolean(session.chrome?.audioBridge && session.chrome.health?.bridgeClosed !== true),
     afterAudioBridgeAttached: (session) => {
@@ -99,8 +94,6 @@ export const zoomMeetingsPlugin = MeetingPlatformAdapter.defineBrowserMeetingPlu
         throw new Error("The Zoom meeting has already ended.");
       }
     },
-    // Missing or unreachable browser state is authoritative for Zoom session reuse;
-    // recording it prevents a dead tab from being reported or reused as active.
     recordBrowserRecoveryFailure: (session, failure) => {
       if (!session.chrome) {
         return;

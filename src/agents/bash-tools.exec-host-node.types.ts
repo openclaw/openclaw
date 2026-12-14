@@ -7,7 +7,6 @@ export type ExecuteNodeHostCommandParams = ExecHostCommandParams & {
   pty?: boolean;
   requestedNode?: string;
   boundNode?: string;
-  /** Warnings that apply only when the command runs inline, never while approval is pending. */
   foregroundWarnings?: string[];
   notifyOnExit?: boolean;
 };

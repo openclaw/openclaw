@@ -50,7 +50,6 @@ function collectHeapHeadroom(
   headroom.usedRatio = Math.max(headroom.usedRatio ?? 0, used / limit);
   if (oldBytes !== undefined) {
     headroom.oldBytes = Math.max(headroom.oldBytes ?? 0, oldBytes);
-    // Divide before grouping: an average hides one exhausted isolate among idle workers.
     headroom.oldRatio = Math.max(headroom.oldRatio ?? 0, oldBytes / limit);
   }
 }
@@ -349,7 +348,6 @@ function recordMemoryMetrics(
       );
     }
   }
-  // The resource owner supplies bounded script names and retires stale/exit samples.
   const workers = new Map<string, WorkerMemoryTotals>();
   store.clearGauges("openclaw_code_mode_worker_heap_bytes");
   store.clearGauges("openclaw_code_mode_worker_memory_bytes");

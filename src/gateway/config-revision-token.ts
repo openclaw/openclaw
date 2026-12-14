@@ -22,8 +22,6 @@ function registerConfigRevisionKeyForRedaction(key: Uint8Array): void {
 
 function parseConfigRevisionKey(key: Uint8Array): Uint8Array {
   if (!(key instanceof Uint8Array) || key.byteLength !== CONFIG_REVISION_KEY_BYTES) {
-    // Public revision tokens are a config-redaction boundary. Corrupt key material
-    // must fail closed instead of rotating or falling back to a deterministic digest.
     throw new Error("config revision key is corrupt");
   }
   const bytes = Buffer.from(key);
@@ -49,7 +47,6 @@ function createGatewayConfigRevisionProjector(key: Uint8Array): GatewayConfigRev
   };
 }
 
-/** Loads the durable installation key once for the Gateway request lifecycle. */
 export async function loadGatewayConfigRevisionProjector(
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<GatewayConfigRevisionProjector> {

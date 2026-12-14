@@ -435,8 +435,6 @@ export function hydrateReusedPlan(plan, evidence) {
       ...child,
       displayTitle: reused.displayTitle,
       result: "success",
-      // Reuse keeps the dispatch origin, so a human rerun still composes earlier jobs.
-      // Verified manifests predating childEvidence only carry the effective attempt.
       runAttempt:
         evidence.manifest.childEvidence === undefined
           ? reused.runAttempt
@@ -551,8 +549,6 @@ async function validateReuse(executionPlan, signal) {
       throw new Error("reused release evidence manifest differs from the immutable plan");
     }
     const promotion = evidenceReuse.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY;
-    // The frozen admitted coverage is checked above. Only its version-derived
-    // npm-stable label differs between the beta and final candidates.
     if (!promotion) {
       validateReleaseCoveragePolicyBinding(executionPlan, evidence.manifest.validationInputs);
     }
@@ -746,7 +742,6 @@ function publicationKnownBudget(record, evidenceReuse, reusedManifest) {
     resolveTargetResult: "success",
     evidenceReuse: evidenceReuse?.requested === true,
   };
-  // Build-only plans require the admitted coverage the sealed plan will carry.
   if (context.rerunGroup === "build-only") {
     const event = readArtifact(
       requiredString(process.env.GITHUB_EVENT_PATH, "workflow event path"),
@@ -889,7 +884,6 @@ async function publicationReuseMode() {
     delete outputs.evidence_manifest;
   }
   publicationKnownBudget(record, reuse, reusedManifest);
-  // Bulk root evidence remains in the private file/retained plan, never job outputs.
   const lines = [];
   for (const [key, value] of Object.entries(outputs)) {
     if (typeof value !== "string" || /[\r\n]/u.test(value)) {
@@ -991,7 +985,6 @@ async function publicationMode(mode) {
     return;
   }
   if (positiveInteger(process.env.GITHUB_RUN_ATTEMPT, "parent attempt") !== 1) {
-    // Only the preceding authenticated restore creates this file on later attempts.
     const restored = readArtifact(admissionPath, "restored publication admission");
     validatePublicationAdmissionBinding(restored, {
       publicationAdmissionContract: "1",
@@ -1034,8 +1027,6 @@ async function publicationMode(mode) {
         metadata = client.getArtifact(uploaded.id);
         break;
       } catch (error) {
-        // A successful upload can precede metadata visibility. Retry only its exact ID;
-        // authentication errors and invalid metadata remain fatal, without a name fallback.
         if (attempt >= 4 || !(error instanceof Error) || !/HTTP 404\b/u.test(error.message)) {
           throw error;
         }
@@ -1387,9 +1378,6 @@ async function collectMode(mode) {
     },
   );
   const plan = executionPlan.children;
-  // The plan freezes which parent gates are required. Their effective result is
-  // supplied by this same parent attempt so failed-job recovery can clear a
-  // retryable qualification failure without changing the admitted gate set.
   const gateFailures = releasePlanGateFailures(effectiveReleasePlanGates(executionPlan.gates));
   const failFast = mode === "decision" && process.env.FAIL_FAST === "true";
   const pollIntervalMs =
@@ -1555,7 +1543,6 @@ async function collectMode(mode) {
         });
       }
     }
-    // The displayed errors are capped; drain admission uses every fatal input.
     const hasFatalError =
       extraErrors.length > 0 ||
       snapshots.some(
@@ -1637,8 +1624,6 @@ async function validateManifestMode({ preserveValidationOutcome = false } = {}) 
             ...expected,
             effectiveGates: effectiveReleasePlanGates(executionPlan.gates),
           };
-          // Retain failed validation honestly, without weakening state identity,
-          // plan binding, or monotonic decision-to-drain evidence checks.
           return preserveValidationOutcome
             ? selectReleaseStateArtifacts(
                 executionPlanPayload,

@@ -1,4 +1,3 @@
-/** Ordered shared migration preparation and its frozen source endpoints. */
 import path from "node:path";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
@@ -216,7 +215,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   ]);
   const entryStateChanges = (repaired: number) =>
     repaired > 0 ? [`Canonicalized entry state for ${repaired} durable session row(s).`] : [];
-  // Only a deferred update inspection reports warnings; Doctor --fix completes it later.
   const entryStateResult = (report: { repaired: number; warnings?: string[] }) => ({
     changes: entryStateChanges(report.repaired),
     warnings: report.warnings ?? [],
@@ -257,7 +255,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   const versionMigrationPaths = new Set(
     params.agentDatabaseMigrationDiscovery?.versionMigrations?.map((migration) => migration.path),
   );
-  // Preflight already inspected these targets; version-migrated targets keep their repair path.
   inspectedEntryStatePaths = new Set(
     params.inspectedSessionEntryPaths?.filter((pathname) => !versionMigrationPaths.has(pathname)),
   );
@@ -320,7 +317,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
                 },
               });
               return {
-                // A deferred inspection leaves this target's media migration deferred too.
                 completed: !report.warnings,
                 changes: entryStateChanges(report.repaired),
               };
@@ -422,7 +418,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   }
   const orphanSessionStores = params.orphanSessionStores;
   if (!orphanSessionStores) {
-    // Early failures still close this stable step; its sources are prepared after prerequisites.
     steps.push(
       ...buildUnresolvedBlockedPreludeSteps(params.mode, params.invocationPurpose).filter(
         (step) => step.id === "orphan-session-keys",

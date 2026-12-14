@@ -1,4 +1,3 @@
-// Verifies OpenClaw tool registration, availability, and construction policy.
 import path from "node:path";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,7 +58,6 @@ function toolNames(tools: ReturnType<typeof createOpenClawTools>): string[] {
 }
 
 function createFastToolNames(options: CreateOpenClawToolsOptions): string[] {
-  // Disable unrelated dynamic surfaces so registration assertions stay deterministic.
   return toolNames(
     createTestOpenClawTools({
       disableMessageTool: true,
@@ -116,7 +114,6 @@ it("keeps top-level tool argument names distinct from the required schema keywor
     codeMode: codeModeTools,
     completion: completionTools,
   };
-  // Kimi confuses a top-level argument named required with JSON Schema's keyword.
   for (const [surface, tools] of Object.entries(surfaces)) {
     for (const tool of tools) {
       expect
@@ -217,8 +214,6 @@ describe("openclaw-tools progress_card gating", () => {
         pluginToolDenylist: ["secrets"],
       }),
     ).toBe(false);
-    // ask_user must not depend on the TUI embedded-host flag; normal gateway
-    // runs are the primary consumer.
     for (const [embedded, sessionOptions, available] of [
       [false, { runSessionKey: "agent:main:non-embedded" }, true],
       [true, { agentSessionKey: "agent:main:subagent:worker" }, false],
@@ -308,7 +303,6 @@ describe("openclaw-tools progress_card gating", () => {
 
     expect(withoutSession).not.toContain("suggest_task");
     expect(withoutSession).not.toContain("dismiss_task");
-    // The session's list keeps them; a turn whose client cannot show suggestions refuses the call.
     const suggest = expectToolNamed(withoutSink, "suggest_task");
     expectToolNamed(withoutSink, "dismiss_task");
     const refused = await suggest.execute("no-sink", {});
@@ -553,7 +547,6 @@ describe("gateway client capability tool filtering", () => {
         ),
       },
     ]);
-    // The owner and an admitted non-owner operator reach the tool, which then needs its conversation.
     for (const options of [
       { senderIsOwner: true },
       {

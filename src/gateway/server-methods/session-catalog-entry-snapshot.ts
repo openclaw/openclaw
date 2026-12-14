@@ -65,7 +65,6 @@ type PlanningEntries = {
   catalogEntries: CatalogEntries;
 };
 
-// Retire on accepted entry/roster changes, not unrelated runtime invalidations.
 const planningEntriesByProjection = new WeakMap<
   SessionRowProjection,
   {
@@ -74,7 +73,6 @@ const planningEntriesByProjection = new WeakMap<
   }
 >();
 
-// Keep the projection-lifetime listener outside the request's snapshot closure.
 function planningEntriesOwner(projection: SessionRowProjection) {
   let owner = planningEntriesByProjection.get(projection);
   if (!owner) {
@@ -83,7 +81,6 @@ function planningEntriesOwner(projection: SessionRowProjection) {
     const captured = owner;
     projection.onSelectionChange((change) => {
       captured.configs = new WeakMap();
-      // Per-agent selection uses the logical owner. Topology resets retire every capture.
       if (change.kind === "row") {
         captured.agents.delete(change.agentId);
       } else {
@@ -94,7 +91,6 @@ function planningEntriesOwner(projection: SessionRowProjection) {
   return owner;
 }
 
-// Retain neutral displays within the row owner's lifetime; visibility is applied afterward.
 const projectedHosts = new WeakMap<
   SessionRowProjection,
   Map<
@@ -164,13 +160,11 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
   const deletions = cachedPlanning
     ? undefined
     : getPreparedAgentDeletionDiscovery(resolveOpenClawStateSqlitePath());
-  // Retained provider pages must not keep the weak key for the full planning roster alive.
   const planningRevision = cachedPlanning?.revision ?? {};
   const entriesByAgentId =
     cachedPlanning?.entriesByAgentId ?? new Map<string, CapturedAgentEntries>();
   const actorBySessionKey = new Map<string, SessionCatalogSession["createdActor"]>();
   let frozen = false;
-  // Hosts share human identities within this request; a new snapshot must see profile edits.
   const userProfileIdentityById = new Map<string, SessionActorProfileIdentity | undefined>();
   let catalogEntries = cachedPlanning?.catalogEntries;
   const entryAgentId = (sessionKey: string) =>
@@ -179,7 +173,6 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
   const captureAgentEntries = (rawAgentId: string): CapturedAgentEntries | undefined => {
     const agentId = normalizeAgentId(rawAgentId);
     const previous = entriesByAgentId.get(agentId);
-    // Catalog discovery omits deleted stores; targeted session reads retain their refusal.
     if (
       previous ||
       frozen ||
@@ -279,8 +272,6 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
   return {
     sessionEntries,
     freeze: () => {
-      // Capture before provider admission/IO, even when a provider first reads after awaiting.
-      // A key first resolved after deletion/recreation cannot prove the original adoption.
       const entries = entriesForCatalog();
       if (planningOwner && !cachedPlanning) {
         const configs = planningOwner.configs;
@@ -341,7 +332,6 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
       ) {
         return cached.host;
       }
-      // Providers can update returned objects in place; detach only changed publications.
       const snapshot: SessionCatalogHost = JSON.parse(source);
       for (const session of snapshot.sessions) {
         const { sessionKey, color: rawColor } = session;
@@ -352,13 +342,11 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
           session.color = color;
         }
         if (audience === "session-viewers") {
-          // Publication attribution belongs to the provider, not a local adoption claim.
           continue;
         }
         delete session.createdActor;
         const original = sessionKey ? instances.get(sessionKey) : undefined;
         const current = sessionKey ? entryForSession(sessionKey) : undefined;
-        // Never attach a reusable key's new creator to the previous provider instance.
         if (
           !original ||
           !current ||

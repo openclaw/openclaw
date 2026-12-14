@@ -17,13 +17,10 @@ export const SESSION_CATALOG_TRANSCRIPT_IMPORT_LIMITS = {
 } as const;
 
 type SessionCatalogHistory = {
-  /** Retained source items in oldest-first order. */
   items: SessionCatalogTranscriptItem[];
-  /** Items fetched, including the unretained remainder of the final page. */
   totalItems: number;
   complete: boolean;
 };
-// Claude and Codex transcript reads reject pages above 50 items; stay within every provider's cap.
 const SESSION_CATALOG_HISTORY_IMPORT_PAGE_LIMIT = 50;
 
 type ImportedCatalogMessage = Extract<AgentMessage, { role: "user" | "assistant" }> & {
@@ -42,8 +39,6 @@ function importedSessionCatalogMessage(params: {
   }
   const text = importedText || "[Unsupported chat history item]";
   if (params.item.type === "userMessage") {
-    // Imported native rows are not OpenClaw-authored; mirrorOrigin excludes them
-    // from self-echo provenance so a repeated external prompt stays observable.
     return {
       role: "user",
       content: text,
@@ -128,7 +123,6 @@ export async function readBoundedSessionCatalogHistory(params: {
     totalItems,
     complete: complete && retainedAll,
   });
-  // Bound empty and sparse pages without shrinking larger transcript imports.
   for (let requests = 0; requests < params.limits.maxItems; requests += 1) {
     const page = await params.read({
       limit: Math.min(
@@ -138,8 +132,6 @@ export async function readBoundedSessionCatalogHistory(params: {
       ...(cursor ? { cursor } : {}),
     });
     totalItems += page.items.length;
-    // Catalog reads are newest-first. Bound that recent suffix before restoring
-    // source order for persistence; timestamps do not define transcript order.
     for (const [index, item] of page.items.entries()) {
       const { raw: _raw, ...importableItem } = item;
       const remainingBytes = params.limits.maxBytes - bytes;
@@ -246,7 +238,6 @@ export async function importSessionCatalogHistory(params: {
   });
 }
 
-/** Preserve a prepared catalog snapshot without binding the session to its source runtime. */
 export async function preserveSessionCatalogHistory(params: {
   catalogId: string;
   threadId: string;
@@ -275,8 +266,6 @@ export async function preserveSessionCatalogHistory(params: {
         idempotencyKey: "catalog-preservation:notice",
       },
       idempotencyLookup: "scan",
-      // Replays retain the first notice's timestamp, just as source items retain
-      // their first fallback timestamp.
       preparation: {
         prepareMessage: async (message) => message,
         source: params.commitGuard,
@@ -313,8 +302,6 @@ export async function preserveSessionCatalogHistory(params: {
       params.commitGuard?.();
       const appended = await transcript.appendMessage({
         message: { ...imported, idempotencyKey },
-        // Despite its name, scan uses the transcript identity index, not a
-        // transcript walk. Each source item needs one indexed lookup.
         idempotencyLookup: "scan",
         preparation: {
           prepareMessage: async (message) => message,

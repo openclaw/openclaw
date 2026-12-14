@@ -10,7 +10,6 @@ import {
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 
-/** Page lifetime adapts to the same archive owner used by sidebar and chat. */
 export function createSessionsArchive(host: {
   captureScope: (
     options?: Pick<SessionsPageRequestScope, "allowDeferred">,

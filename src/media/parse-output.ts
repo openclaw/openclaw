@@ -15,8 +15,6 @@ import { findCodeRegions } from "../shared/text/code-ranges.js";
 import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
-// A MEDIA directive consumes its entire line. Keep the optional leading backtick:
-// removing it before parsing preserves the existing whitespace-split backtick syntax.
 const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
 
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
@@ -41,7 +39,6 @@ type ParsedMediaOutputSegment =
 
 const FILE_URL_PREFIX_RE = /^file:(?:\/\/)?/i;
 
-// Classify spelling only; preserve file URLs in output so native loaders own decoding and access.
 function normalizeMediaSource(src: string): string {
   return src.replace(FILE_URL_PREFIX_RE, "");
 }
@@ -59,7 +56,6 @@ const MEDIA_SOURCE_ROOT_RE = /^(?:[a-z]:[\\/]|[/~]|\.{1,2}[\\/]|\\\\)/i;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const HAS_FILE_EXT = /\.\w{1,10}$/;
 
-// Matches ".." as a standalone path segment (start, middle, or end).
 const TRAVERSAL_SEGMENT_RE = /(?:^|[/\\])\.\.(?:[/\\]|$)/;
 
 function hasTraversalOrUnsupportedHomeDirPrefix(candidate: string): boolean {
@@ -69,7 +65,6 @@ function hasTraversalOrUnsupportedHomeDirPrefix(candidate: string): boolean {
   );
 }
 
-// Structural spelling only; media approval additionally rejects traversal and unsupported homes.
 function looksLikeLocalFilePath(candidate: string): boolean {
   return (
     candidate.startsWith("/") ||
@@ -168,8 +163,6 @@ function isValidMedia(
     }
   }
 
-  // Hard reject traversal/unsupported home-dir patterns before the bare-filename fallback
-  // to prevent path traversal bypasses (e.g. "../../.env" matching HAS_FILE_EXT).
   if (hasTraversalOrUnsupportedHomeDirPrefix(candidate)) {
     return false;
   }
@@ -177,8 +170,6 @@ function isValidMedia(
     return true;
   }
 
-  // Accept bare filenames (e.g. "image.png") only when the caller opts in.
-  // This avoids treating space-split path fragments as separate media items.
   return Boolean(
     opts?.allowBareFilename && !SCHEME_RE.test(candidate) && HAS_FILE_EXT.test(candidate),
   );
@@ -189,12 +180,9 @@ function beginsIndependentMediaSource(raw: string): boolean {
   return MEDIA_SOURCE_ROOT_RE.test(candidate) || SCHEME_RE.test(candidate);
 }
 
-// Scan quote boundaries once; retrying a regex at every stray quote is quadratic.
 const QUOTE_CHARS = new Set(['"', "'", "`"]);
 const MEDIA_DIRECTIVE_SPACE_RE = /\s/;
 
-// A comma closes a quoted reference only when another quoted reference follows it.
-// Apostrophes in filenames and prose after commas remain part of the current value.
 function isQuotedMediaReferenceBoundary(payload: string, afterQuote: number): boolean {
   if (afterQuote >= payload.length) {
     return true;
@@ -222,7 +210,6 @@ function findQuotedMediaReferenceEnd(payload: string, start: number, quote: stri
   return -1;
 }
 
-// Only a complete array wrapper participates in quoted-list parsing.
 function stripSerializedJsonArrayWrapper(payload: string): string {
   const trimmed = payload.trim();
   if (
@@ -235,8 +222,6 @@ function stripSerializedJsonArrayWrapper(payload: string): string {
   return trimmed.slice(1, -1);
 }
 
-// Require at least two fully quoted tokens. A single value or an unquoted tail
-// keeps whole-payload parsing, including apostrophes and filename whitespace.
 function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
   const payload = stripSerializedJsonArrayWrapper(rawPayload);
   const tokens: string[] = [];
@@ -260,7 +245,6 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
   return tokens.length >= 2 ? tokens : null;
 }
 
-// Outside an explicit list, quotes inside a filename must not prevent joining its fragments.
 function splitMediaDirectiveParts(payload: string): string[] {
   const parts: string[] = [];
   let previousEnd = 0;
@@ -273,7 +257,6 @@ function splitMediaDirectiveParts(payload: string): string[] {
       !beginsIndependentMediaSource(candidate) &&
       (!HAS_FILE_EXT.test(previousCandidate) || !isValidMedia(candidate))
     ) {
-      // Preserve real filename whitespace while keeping independently valid attachments separate.
       parts[parts.length - 1] = `${previous}${payload.slice(previousEnd, match.index)}${match[0]}`;
     } else {
       parts.push(match[0]);
@@ -317,7 +300,6 @@ function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): 
     let end = match.end;
     let next = matches[index + 1];
     let internalGap = "";
-    // A gap inside the removed group may be the only separator between caption words.
     while (next) {
       const gap = line.slice(end, next.start);
       if (!/^[ \t]*$/.test(gap)) {
@@ -341,7 +323,6 @@ function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): 
     const hasTextAfter = right < line.length && line.charAt(right) !== "\r";
     let separator = "";
     if (!hasTextBefore) {
-      // Retain authored prefix indentation, but do not promote the image's gap to indentation.
       if (hasTextAfter) {
         end = right;
       }
@@ -351,7 +332,6 @@ function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): 
         separator = line.slice(end, right) || line.slice(left, match.start) || internalGap;
         end = right;
       }
-      // At line end, leave the original post-image suffix intact, including hard-break spaces.
     }
     pieces.push(line.slice(cursor, start), separator);
     cursor = end;
@@ -360,7 +340,6 @@ function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): 
   return pieces.join("");
 }
 
-/** Splits tool/stdout text into visible text, media attachments, voice tags, and ordered segments. */
 export function splitMediaOutput(
   raw: string,
   options: {
@@ -377,11 +356,9 @@ export function splitMediaOutput(
   text: string;
   mediaUrls?: string[];
   rejectedMediaCount?: number;
-  audioAsVoice?: boolean; // true if [[audio_as_voice]] tag was found
+  audioAsVoice?: boolean;
   segments?: ParsedMediaOutputSegment[];
 } {
-  // KNOWN: Leading whitespace is semantically meaningful in Markdown (lists, indented fences).
-  // We only trim the end; token cleanup below handles removing `MEDIA:` lines.
   const trimmedRaw = options.preserveTrailingWhitespace ? raw : raw.trimEnd();
   if (!trimmedRaw.trim()) {
     return { text: options.preserveTrailingWhitespace ? trimmedRaw : "" };
@@ -446,8 +423,7 @@ export function splitMediaOutput(
       : [];
   let inlineMediaIndex = 0;
 
-  let lineOffset = 0; // Track character offset for code-block checking
-  // Line offsets and scanner spans advance in source order.
+  let lineOffset = 0;
   let codeBlockIndex = 0;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
     let line = expectDefined(lines[lineIndex], "media output line");
@@ -467,8 +443,6 @@ export function splitMediaOutput(
         match.end - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
         lineMedia.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE
       ) {
-        // The Markdown scanner can span label, destination, and title lines. Project
-        // that complete source range together so extraction cannot split the image.
         let endIndex = lineIndex;
         let endOffset = lineEnd;
         while (endOffset < match.end && endIndex + 2 < lines.length) {
@@ -495,7 +469,6 @@ export function splitMediaOutput(
         });
       }
     }
-    // Block spans can start after container indentation on their first source line.
     let codeBlock = codeBlocks[codeBlockIndex];
     while (codeBlock && lineOffset >= codeBlock.end) {
       codeBlockIndex += 1;
@@ -572,7 +545,6 @@ export function splitMediaOutput(
         if (trailingText.trim()) {
           pushTextSegment(trailingText);
         }
-        // Prepared projection cleans only gaps attached to removed attachments, preserving all other source.
         const cleanedLine = preserveTrailingWhitespace
           ? removeMarkdownImageSpans(line, extractedMedia)
           : cleanLineText(visiblePieces.join(""), visibleVerbatim);
@@ -602,7 +574,6 @@ export function splitMediaOutput(
     const rejectedBefore = rejectedMediaCount;
     const invalidParts: string[] = [];
     for (const part of parts) {
-      // Quoted references preserve punctuation, including signed URL suffixes.
       const quotedPart = unwrapped === undefined ? unwrapQuoted(part) : undefined;
       const candidate = unwrapped ?? quotedPart ?? cleanCandidate(part);
       if (isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedList !== null })) {
@@ -627,7 +598,6 @@ export function splitMediaOutput(
       /\s/.test(payloadValue) &&
       looksLikeLocalPath
     ) {
-      // Unquoted fragments can belong to one local filename; explicit list members cannot.
       const fallback = cleanCandidate(payloadValue);
       if (isValidMedia(fallback, { allowSpaces: true })) {
         media.splice(mediaStartIndex, media.length - mediaStartIndex, fallback);
@@ -635,7 +605,6 @@ export function splitMediaOutput(
       }
     }
 
-    // Never weld rejected list members into a synthetic whole-payload filename.
     if (quotedList === null && media.length === mediaStartIndex) {
       const fallback = unwrapped ?? cleanCandidate(payloadValue);
       if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
@@ -652,7 +621,6 @@ export function splitMediaOutput(
       }
       cleanedLine = cleanLineText(invalidParts.join(" "));
     } else if (looksLikeLocalPath || rejectedMediaCount > rejectedBefore) {
-      // Rejected references can contain private paths or credentials; delivery owns their notice.
       foundMediaToken = true;
       cleanedLine = "";
     } else {

@@ -1,4 +1,3 @@
-// Google tests cover video generation provider plugin behavior.
 import { ApiError } from "@google/genai";
 import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";

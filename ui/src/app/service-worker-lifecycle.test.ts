@@ -1,4 +1,3 @@
-// Service-worker activation and notification lifecycle contracts.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

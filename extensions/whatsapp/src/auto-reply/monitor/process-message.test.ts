@@ -501,7 +501,6 @@ describe("processMessage inbound context", () => {
     expect(runParams.raw).not.toHaveProperty("admission");
   });
 
-  // WhatsApp setup completes on this report, so group traffic and failed turns must not make it.
   it.each([
     { name: "a direct message the agent handled", group: false, fails: false, reported: 1 },
     { name: "a group message the agent handled", group: true, fails: false, reported: 0 },

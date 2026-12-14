@@ -55,7 +55,6 @@ suite.define(() => {
     await expectUnsent("日本語");
     await composer.dispatchEvent("keyup", { key: "Enter" });
 
-    // Software keyboards can commit text through input events without keydown.
     await composer.evaluate((textarea: HTMLTextAreaElement) => {
       textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       textarea.dispatchEvent(
@@ -81,7 +80,6 @@ suite.define(() => {
     expect(await composer.inputValue()).toContain("\n");
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-    // Firefox fill() emits compositionend; type deliberate sends through keyboard events.
     await composer.fill("");
     await composer.pressSequentially("default enter send");
     await composer.press("Enter");
@@ -269,7 +267,6 @@ suite.define(() => {
         }),
       );
     }, composingDraft);
-    // Stop becoming a follow-up action proves the composing input rerendered the pane.
     await primary.waitFor({ state: "visible" });
     expect(await primary.isEnabled()).toBe(true);
     await stop.waitFor({ state: "detached" });
@@ -310,7 +307,6 @@ suite.define(() => {
     const stop = button("Stop");
     await stop.waitFor({ state: "visible" });
 
-    // An open menu owns Escape; closing it leaves the run alone.
     await pane
       .locator('.chat-bubble[data-entry-id="escape-outside-source"]')
       .click({ button: "right" });
@@ -324,7 +320,6 @@ suite.define(() => {
     await expectRequestCountStable(gateway, "sessions.abort", 0);
     expect(await stop.isVisible()).toBe(true);
 
-    // Focus in the transcript, or on the page after a reload, still stops the run.
     await pane.locator(".chat-thread").focus();
     await page.keyboard.press("Escape");
     const abort = await gateway.waitForRequest("sessions.abort");

@@ -133,7 +133,6 @@ function coldOpenScenario(
               totalTokens: 2000,
               totalTokensFresh: true,
               contextTokens: 100000,
-              // Backing Desktop data means the session names its desktop.
               placement: { state: "active", environmentId: populatedDesktop.id },
             },
             {
@@ -624,7 +623,6 @@ suite.define(() => {
       expect(await gateway.getRequests(INVENTORY)).toHaveLength(inventoryCount);
       expect(await gateway.getRequests(OBSERVE)).toHaveLength(observeCount);
 
-      // Returning cancels the old deadline; it cannot close a visible desktop later.
       await page.clock.fastForward(30_001);
       expect(await rfb.events()).toEqual(["authenticated:1"]);
       expect(await canvas.isVisible()).toBe(true);
@@ -674,7 +672,6 @@ suite.define(() => {
         .click();
       await expect.poll(rfb.events).toEqual(["authenticated:1", "authenticated:2", "closed:1"]);
       await canvas.click();
-      // macOS sends a single state-change keydown when CapsLock is enabled.
       await canvas.dispatchEvent("keydown", { key: "CapsLock", code: "CapsLock" });
       const capsLock = [
         { down: true, keysym: 0xffe5 },

@@ -471,8 +471,6 @@ describe("templates cli", () => {
   );
 });
 
-// Wire fixtures keep the real registry client, trust gate, downloader, extractor,
-// manifest reader, and Add planner; only HTTP responses and the final mutation are controlled.
 async function registryFixture(
   failure?: "family" | "name" | "digest" | "version" | "trust" | "dependency" | "manifest",
 ) {

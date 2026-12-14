@@ -76,9 +76,9 @@ async function compactionParams(required = false) {
     ...target,
     sessionTarget,
     workspaceDir: TEST_WORKSPACE_DIR,
-    provider: "openai", // direct compaction callers pass the session model
+    provider: "openai",
     model: "gpt-5.6-luna",
-    skillsSnapshot: { prompt: "stored skills prompt", skills: [] }, // stored copy: no catalogs
+    skillsSnapshot: { prompt: "stored skills prompt", skills: [] },
     config: {
       agents: { defaults: { model: { primary: "openai/gpt-5.6-luna" } } },
       session: { store: storePath },
@@ -169,7 +169,6 @@ it("refuses sandbox metadata publication after cancellation during machine-name 
     controller.abort(reason);
     released.resolve();
     const result = await pending;
-    // The facade's result can precede cleanup; join all work captured from this real owner.
     await owner.drain();
     expect(buildInfo).not.toHaveBeenCalled();
     expect(buildConfiguredAgentSystemPromptMock).not.toHaveBeenCalled();

@@ -113,7 +113,6 @@ it.each(["before", "after"] as const)(
     expect(catalogRef.current!.entries.map((entry) => entry.tool)).toEqual([freshRead]);
     expect(session.getActiveToolNames()).toEqual(["tool_search"]);
 
-    // A subsequent hook revision may use the new full host baseline, never the old generation.
     policy.apply(["write"]);
     expect(catalogRef.current!.entries.map((entry) => entry.tool)).toEqual([freshWrite]);
   },
@@ -140,7 +139,6 @@ it.each([
 );
 
 it("leaves a listed tool the turn refuses out of the callable guidance", () => {
-  // A cron whose delivery may not send still lists message, but is not told to use it.
   const { session, policy } = createPolicyFixture(["message", "read"]);
   const refused = markAgentToolExecutionUnavailable(createStubTool("message"));
   session.getToolDefinition = (name: string) =>
@@ -154,7 +152,6 @@ it("leaves a listed tool the turn refuses out of the callable guidance", () => {
 it("leaves a cataloged tool the turn refuses out of the callable guidance", () => {
   const tools = [markAgentToolExecutionUnavailable(createStubTool("exec")), createStubTool("read")];
   const { session, policy } = createPolicyFixture(["tool_search"], tools, catalog(tools));
-  // Cataloged tools have no direct session definition.
   session.getToolDefinition = (name: string) =>
     name === "tool_search" ? createStubTool(name) : undefined;
   const result = policy.apply(undefined);

@@ -95,7 +95,6 @@ it.each([true, false])("retains only legacy reserved holds (reconstruct: %s)", (
     transaction(() => record(database, [main, ...reserved]));
   }
   expectHolds([main], reconstruction ? [main] : []);
-  // Legacy persisted format predates reserved-agent exclusion.
   updateReport({ held: [...readReport(database)!.held, ...reserved] });
   transaction(() => record(database, reserved));
   expect(holds(database)).toEqual([main, ...reserved]);

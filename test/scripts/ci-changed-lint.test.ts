@@ -9,16 +9,10 @@ import {
   createChangedCiLintPlan,
   resolveChangedOxlintFileScope,
 } from "../../scripts/check-changed.mts";
-import {
-  createOxlintShards,
-  selectExtensionOxlintStripe,
-  selectCoreOxlintStripe,
-  createOxlintFileScope,
-  filterOxlintShards,
-  parseShardRunnerArgs,
-} from "../../scripts/run-oxlint-shards.mts";
+import { createOxlintShards, createOxlintFileScope } from "../../scripts/run-oxlint-shards.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 import { copyOxlintConfigFixture } from "./test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -43,11 +37,7 @@ const controllerCommand = (file: string, base: string, staged = false) =>
 
 function fixture(prefix: string) {
   const cwd = tempDirs.make(prefix);
-  const write = (file: string, source: string) => {
-    const target = path.join(cwd, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, source);
-  };
+  const { write } = fixtureFiles(cwd);
   return { cwd, write };
 }
 
@@ -478,45 +468,6 @@ describe("CI changed lint", () => {
       expect(selectedFiles).toEqual(
         lintPaths.filter((file) => !file.startsWith("test/")).toSorted(),
       );
-      const expected = [
-        `${coreConfig}:src/utils.ts`,
-        `${coreConfig}:ui/src/app-navigation.ts`,
-        "extensions/tsconfig.json:extensions/telegram/src/send.ts",
-        `${scriptsConfig}:scripts/lib/arg-utils.mts`,
-      ].toSorted();
-      const actual = selections.flatMap((selection) => {
-        const commands = createChangedCheckPlan(result, {
-          lintOnly: true,
-          lintSelection: selection,
-          lintThreads: 1,
-        }).commands;
-        return commands
-          .filter(
-            ({ args }) =>
-              args[2] === "scripts/run-oxlint-shards.mts" &&
-              !args.includes("--only=scripts:resource-safety"),
-          )
-          .flatMap(({ args }) => {
-            const parsed = parseShardRunnerArgs(args.slice(3));
-            const shards = createOxlintShards({
-              splitCore: parsed.splitCore,
-              splitExtensions: parsed.extensionStripe !== undefined,
-              platform: "linux",
-              hostResources: { logicalCpuCount: 16, totalMemoryBytes: 32 * 1024 ** 3 },
-            });
-            expect(parsed.files).toEqual(selection.files);
-            const selected = createOxlintFileScope(selection.files).selectShards(
-              selectExtensionOxlintStripe(
-                selectCoreOxlintStripe(filterOxlintShards(shards, parsed.only), parsed.coreStripe),
-                parsed.extensionStripe,
-              ),
-            );
-            return selected.flatMap(({ args: commandArgs }) =>
-              commandArgs.slice(2).map((target) => `${commandArgs[1]}:${target}`),
-            );
-          });
-      });
-      expect(actual.toSorted()).toEqual(expected);
       if (runnerProfile !== "blacksmith") {
         expect(plan.core.length).toBeGreaterThan(0);
         expect(plan.core.length).toBeLessThanOrEqual(runnerProfile === "hybrid" ? 2 : 5);

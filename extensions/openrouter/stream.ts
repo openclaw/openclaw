@@ -34,7 +34,6 @@ function shouldPatchOpenRouterPayload(
   model: Parameters<StreamFn>[0],
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
 ): boolean {
-  // Standalone dispatch aliases retain the original API as their wire-policy owner.
   return (
     (sourceApi ?? model.api).trim() === "openai-completions" && isVerifiedOpenRouterRoute(model)
   );
@@ -158,8 +157,6 @@ export function wrapOpenRouterProviderStream(
           const compat = asNonArrayRecord(model.compat);
           if (compat.supportsReasoningEffort !== false && !compat.supportedReasoningEfforts) {
             const requestedLevel = options?.reasoning ?? thinkingLevel;
-            // Configured rows without discovery metadata retain the documented V4 aliases.
-            // Declared model efforts are already normalized by the transport owner.
             payload.reasoning = {
               ...asNonArrayRecord(payload.reasoning),
               effort:
@@ -171,7 +168,6 @@ export function wrapOpenRouterProviderStream(
             };
           }
           normalizeOpenAICompatibleReasoningReplay(payload, {
-            // DeepSeek defaults on; omitted effort is not a request to discard its required replay.
             thinkingEnabled:
               payload.reasoning === undefined || isOpenRouterReasoningPayloadEnabled(payload),
             shouldBackfillAssistantMessage: (message) =>
@@ -191,8 +187,6 @@ export function wrapOpenRouterProviderStream(
       return createPayloadPatchStreamWrapper(
         streamFn,
         ({ payload, model }) => {
-          // Claude models without prefill support reject a trailing assistant turn
-          // whether reasoning is enabled, omitted, or disabled.
           if (
             !isOpenRouterReasoningPayloadEnabled(payload) &&
             !rejectsClaudeAssistantPrefill(model)

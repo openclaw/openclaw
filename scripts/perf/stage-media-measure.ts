@@ -1,21 +1,3 @@
-/**
- * Synthetic stageSandboxMedia owner benchmark, not a Gateway/load test.
- * Run identical tooling against captured base/candidate owners, interleaving arms:
- * node --import ./scripts/tsx.mjs scripts/perf/stage-media-measure.ts \
- *   --state-dir "$PWD/.local/stage-base-1" --output "$PWD/.local/stage-base-1.json" \
- *   --owner-dir "$PWD/.local/base-source" --bytes 33554432 --iterations 100
- * Allocation workload: --bytes 65536 --iterations 1000 --allocations, separately
- * from timing passes. --files defaults to 1; ten warmup operations are excluded.
- * --owner-dir contains src/auto-reply/reply/stage-sandbox-media.ts; its imports
- * retain their original URL. Receipts record the exact source hash and load count.
- * A caller-owned synthetic workspace skips provisioning and baseline capture.
- * Latency and CPU bracket staging only. Allocation, GC and event-loop metrics
- * include per-operation checks and cleanup, but exclude setup/byte verification.
- * Warmup verifies every file's bytes and independent source/destination writes.
- * Fresh state is mandatory. Source and workspace share its filesystem. Acceptance:
- * identical bytes, lower staging CPU/allocation or latency without material harm;
- * report paired host load, sample counts and maxima. No model calls or live state.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -52,7 +34,7 @@ assert(bytes <= 50 * 1024 * 1024, "--bytes must fit the default 50 MiB staging l
 const root = path.resolve(values["state-dir"]);
 const output = path.resolve(values.output ?? path.join(root, "result.json"));
 await fs.mkdir(path.dirname(root), { recursive: true });
-await fs.mkdir(root); // Refuse existing state; never adopt an operator's directory.
+await fs.mkdir(root);
 await fs.mkdir(path.dirname(output), { recursive: true });
 process.env.TMPDIR = root;
 process.env.HOME = path.join(root, "home");

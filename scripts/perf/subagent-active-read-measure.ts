@@ -1,13 +1,3 @@
-/**
- * Nested-completion liveness owner microbenchmark, not Gateway/provider latency proof.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-active-read-measure.ts
- *   --state-dir .local/active-read --iterations 3000 --retained 10800
- * Repeat with --allocation for separate collected-object sampling. Five counterbalanced
- * pairs compare the previous full-map selector with the public liveness reader over the
- * same real registry/index/claims. Fixture construction and warmup are outside timing.
- * Acceptance: identical liveness before/after claim release; fewer unrelated rows visited;
- * lower CPU/call. Report p50/p95 and sampled bytes/call without extrapolating to turn latency.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { Session, type HeapProfiler } from "node:inspector/promises";
@@ -75,7 +65,6 @@ const token = claimAgentRunContext(
 );
 assert(token);
 const readers = {
-  // Previous isSubagentSessionRunActive body, using unchanged production selectors.
   base: () => isSubagentRunLive(getLatestSubagentRunForChild(subagentRuns, { childSessionKey })),
   candidate: () => isSubagentSessionRunActive(childSessionKey),
 };

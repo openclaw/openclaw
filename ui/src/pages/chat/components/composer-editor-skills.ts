@@ -86,8 +86,6 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const editing = value.editing;
       const head = transaction.newSelection.main.head;
       if (editing && transaction.selection && (head <= editing.start || head > editing.end)) {
-        // Promote only the completed token left by the caret; no document scan or
-        // follow-up transaction is needed for selection and owner echoes.
         return {
           ...value,
           editing: undefined,
@@ -109,15 +107,10 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
         hasDollar ||= inserted.toString().includes("$");
       });
-      // Mention-only editing keeps its existing document-read budget.
       if (!hasDollar) {
         return value;
       }
     }
-    // Map ordinary edits. Token and Markdown-structure changes still use the
-    // canonical parser, including combined changes in the resulting document.
-    // Image reference labels can change code interpretation at a distance, so
-    // image-bearing drafts deliberately retain the full parse.
     let reparse = value.images || value.editing !== undefined;
     transaction.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
       if (reparse) {
@@ -143,8 +136,6 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
         const start = Math.max(0, from - value.maxCommandNameLength - 2);
         const prefix = doc.sliceString(start, from);
         const boundary = /[^-a-zA-Z0-9_:][-a-zA-Z0-9_:]*$/u.exec(prefix);
-        // A name reaching beyond the window can only resolve if its excess is
-        // all trailing colons, which the canonical parser strips.
         reparse = boundary
           ? boundary[0].startsWith("$")
           : start > 0 && !/[^:]/u.test(prefix.slice(value.maxCommandNameLength));
@@ -170,7 +161,6 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
   return [
     skillDecorations,
     ViewPlugin.define((view) => ({
-      // Catalog replacement is an explicit invalidation, not per-key polling.
       destroy: subscribeSlashCommands(() => {
         view.dispatch({
           effects: skillCatalogChanged.of(
@@ -181,7 +171,6 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
     })),
     composerAtomicEditing(
       (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
-      // The skill protocol permits text immediately before $, but not inside its name.
       undefined,
       /^[-a-zA-Z0-9_:]/u,
       () => !input.disabled && !input.readOnly,

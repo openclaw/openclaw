@@ -224,8 +224,6 @@ describe("ChatPullRequests", () => {
   it("hides the Create PR link while the branch has no createUrl", () => {
     paint({
       pullRequests: [],
-      // Unpushed branch with local changed files: the gateway omits
-      // createUrl because GitHub's pull/new page would 404.
       branch: sessionBranch({ createUrl: undefined, additions: 12, deletions: 3 }),
     });
     const row = query('.chat-pr[data-state="branch"]');
@@ -325,7 +323,6 @@ describe("publication pull request", () => {
     expect(
       publicationPullRequest(publication({ result: receipt }), [pullRequest({ number: 43 })]),
     ).toBeUndefined();
-    // A failed verification keeps its own recovery pill.
     expect(
       publicationPullRequest(publication({ result: receipt, error: "Verify first" }), [listed]),
     ).toBeUndefined();

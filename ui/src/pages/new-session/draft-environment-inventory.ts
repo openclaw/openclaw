@@ -3,7 +3,6 @@ import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftEnvironment } from "./discovery.ts";
 
-/** Live device capacity has its own refresh and retry lifetime, independent of cloud metadata. */
 export class DraftEnvironmentInventory {
   environments: DraftEnvironment[] | null = null;
   ready = false;

@@ -80,7 +80,6 @@ it("prepares plugin publication for a writer while artifact cleanup only acquire
     type: "stateLease.acquire",
     input: { ...input, prepareCommand: "plugins.metadata.index.refresh" },
   });
-  // The carrier schedules a compile-cache flush when this hook reports a cold load.
   expect(loading).toBeInstanceOf(Promise);
   await loading;
   expect(prepare("plugins.metadata.index.refresh")).toBeUndefined();

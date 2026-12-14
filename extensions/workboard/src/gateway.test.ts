@@ -790,7 +790,6 @@ describe("workboard card list revisions", () => {
       unchanged: true,
       revision: first.revision,
     });
-    // A revoked grant changes the caller's view without a card-store write.
     readable = [one];
     const changed = await list({ sinceRevision: first.revision });
     expect(changed.unchanged).toBeUndefined();

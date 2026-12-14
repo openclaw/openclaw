@@ -85,8 +85,6 @@ export function emitReplySessionStartHook(
   params: Parameters<typeof buildSessionStartHookPayload>[0],
 ): void {
   const payload = buildSessionStartHookPayload(params);
-  // Lifecycle hooks outlive their requester and must not inherit its writer
-  // lane or controller ownership while their detached work keeps drain alive.
   void runWithSessionControllerCleanup(() =>
     runWithGatewayDetachedWorkContinuation(async () => {
       await runOutsideStoreWriterContext(() =>
