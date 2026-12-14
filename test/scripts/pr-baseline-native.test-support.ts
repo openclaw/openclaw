@@ -10,7 +10,9 @@ import { copyPrWrapperSources, linkPrWrapperDependencies } from "./pr-wrapper.te
 
 const cliFlags = (values: Record<string, string>) => Object.entries(values).flat();
 
-export function reuseBaselineFixture<T extends object>(create: (root: string) => T) {
+export function reuseBaselineFixture<T extends object>(
+  create: (root: string) => T,
+): () => Readonly<T> {
   const dirs = useAutoCleanupTempDirTracker(afterAll);
   const root = dirs.make("openclaw-pr-baseline-");
   const pristine = dirs.make("openclaw-pr-baseline-pristine-");
@@ -20,8 +22,6 @@ export function reuseBaselineFixture<T extends object>(create: (root: string) =>
       context = create(root);
       copyTreeCloseOnExec(root, pristine);
     }
-    // Captured JavaScript state must stay read-only after setup. Registered
-    // worktrees and evidence bind absolute paths, so restore the whole private root.
     rmSync(root, { recursive: true, force: true });
     copyTreeCloseOnExec(pristine, root);
     return context;
