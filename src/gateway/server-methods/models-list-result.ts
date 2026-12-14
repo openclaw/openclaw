@@ -511,8 +511,7 @@ export async function prepareModelsListResult({
           ? projectedTiers?.filter((tier) => nativeTiers.includes(tier))
           : projectedTiers;
         const supportsFastMode =
-          nativeTiers &&
-          !(serviceTiers ?? nativeTiers).some((tier) => tier === "priority" || tier === "ultrafast")
+          nativeTiers && !nativeTiers.includes("priority") && !serviceTiers?.includes("ultrafast")
             ? false
             : speedPolicy.supportsFastMode;
         const credential = evaluation.selectedCredential;

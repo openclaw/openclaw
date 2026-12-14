@@ -344,7 +344,14 @@ it.for(["codex", "openclaw"] as const)(
           cfg,
           agentDir: state.agentDir("main"),
           workspaceDir: state.workspaceDir,
-          catalog: [model],
+          catalog: [
+            model,
+            {
+              ...model,
+              nativeRuntime: "codex",
+              compat: { supportedServiceTiers: advertisedTiers },
+            },
+          ],
           pluginRegistry: registry,
         });
         let current = true;
@@ -401,7 +408,9 @@ it.for(["codex", "openclaw"] as const)(
           expect(readRuntime(result, "codex")?.serviceTiers).toEqual(tiers);
         expectTiers(await prepare(accountA));
         expect(discover).toHaveBeenCalledOnce();
-        expectTiers(await prepare(accountB, false, true), []);
+        const b = await prepare(accountB, false, true);
+        expectTiers(b, []);
+        expect(readRuntime(b, "codex")?.supportsFastMode).not.toBe(false);
         expect(discover).toHaveBeenCalledTimes(2);
         expectTiers(await prepare(accountA, true));
         expect(discover).toHaveBeenCalledTimes(2);
