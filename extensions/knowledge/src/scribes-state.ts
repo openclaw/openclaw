@@ -362,6 +362,8 @@ function readHistory(host: ScribeReader, session: ScribeSession, agentId: string
     .catch(() => undefined);
 }
 
+const verifiesSaves = (result?: ScribeResult) => result?.state === "done" || result?.state === "on";
+
 async function memoryReport(
   host: ScribeReader,
   session: ScribeSession,
@@ -371,7 +373,7 @@ async function memoryReport(
 ) {
   const key = setupIdempotencyKey("memory", session.key, "");
   const messages = history.messages ?? [];
-  const isImport = (message: unknown) => {
+  const turnKey = (message: unknown) => {
     if (!isRecord(message)) {
       return undefined;
     }
@@ -379,8 +381,9 @@ async function memoryReport(
     const id = isRecord(meta)
       ? (meta.runId ?? meta.idempotencyKey ?? message.idempotencyKey)
       : message.idempotencyKey;
-    return typeof id === "string" ? id.startsWith(key) : undefined;
+    return typeof id === "string" ? id.replace(/:user$/, "") : undefined;
   };
+  const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
   const retry =
     !session.activeRunIds?.length && session.lastRunId?.startsWith(key)
       ? messages[lastSent(messages)]
@@ -409,24 +412,26 @@ async function memoryReport(
   );
   const current = index > latest && !stoppedRetry ? result : undefined;
   const state = memoryImportState(session, history, current, at);
-  if (
-    isImport(messages[index]) === undefined &&
-    answer.prompt === undefined &&
-    history.olderCursor
-  ) {
+  const owner = turnKey(messages[index]);
+  let prompt = answer.prompt;
+  if (prompt === undefined && history.olderCursor) {
     const fallback = memoryImportState(session, history);
-    const older =
-      visible || isOn(state.status) !== isOn(fallback.status)
-        ? await readHistory(host, session, agentId, history.olderCursor)
-        : undefined;
+    const needsPrompt = owner
+      ? visible && session.sessionId && at !== undefined && verifiesSaves(result)
+      : visible || isOn(state.status) !== isOn(fallback.status);
+    const older = needsPrompt
+      ? await readHistory(host, session, agentId, history.olderCursor)
+      : undefined;
     const previous = older?.messages ?? [];
-    const prompt = previous[lastSent(previous)];
-    if (!older || !isPrompt(prompt, older)) {
+    const candidate = previous[lastSent(previous)];
+    if (older && isPrompt(candidate, older)) {
+      prompt = candidate;
+    } else if (!owner) {
       return { result: undefined, index: -1, prompt: undefined, state: fallback };
     }
-    return { ...answer, prompt, state };
   }
-  return { ...answer, state };
+  const sent = turnKey(prompt);
+  return { ...answer, prompt: owner && sent && owner !== sent ? undefined : prompt, state };
 }
 
 const messageTime = (message: unknown) =>
@@ -527,7 +532,7 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
-      if (feature && (result?.state === "done" || result?.state === "on")) {
+      if (feature && verifiesSaves(result)) {
         const history = run?.run;
         snapshot.savedRecords = await findSavedRecords(
           feature,

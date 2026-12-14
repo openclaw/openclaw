@@ -13,7 +13,7 @@ import {
 
 afterEach(() => document.body.replaceChildren());
 
-it.each(["same", "previous"])("verifies saves with the prompt on the %s page", async (page) => {
+it.each(["same", "paged", "tagged"])("verifies saves for %s history", async (page) => {
   const name = "Scribe · Learn from Memory";
   const prompt = { role: "user", timestamp: 2000, content: "Import from Memory" };
   const report = {
@@ -21,11 +21,21 @@ it.each(["same", "previous"])("verifies saves with the prompt on the %s page", a
     timestamp: 4000,
     content: "Scribe status: done — 1 claim written.",
   };
-  const { render, invoke, ui } = fixture({
+  const tagged = page === "tagged";
+  const runId = "knowledge:scribe:memory:s-mem:first";
+  if (tagged) {
+    Object.assign(prompt, { idempotencyKey: `${runId}:user` });
+    Object.assign(report, { __openclaw: { runId } });
+  }
+  const { render, invoke, ui, calls } = fixture({
     sessions: { [name]: { key: "s-mem", sessionId: "memory-1", displayName: name } },
     history: { "s-mem": page === "same" ? [prompt, report] : [report] },
-    olderHistory: page === "previous" ? { messages: [prompt] } : undefined,
+    olderHistory: page === "same" ? undefined : { messages: [prompt] },
   });
+  if (tagged) {
+    await countScribesOn(ui.s.context.host, "main");
+    expect(calls.some(([, params]) => params?.cursor)).toBe(false);
+  }
   const write = (ms: number, id: string, kind = "claim") => ({
     at: new Date(ms).toISOString(),
     id,
@@ -54,6 +64,12 @@ it.each(["same", "previous"])("verifies saves with the prompt on the %s page", a
   expect((await render()).textContent).toContain("At least 2 records saved");
   invoke.mockRejectedValue(new Error("offline"));
   expect((await render()).textContent).toContain("Couldn’t check what was saved");
+  if (tagged) {
+    Object.assign(prompt, { idempotencyKey: `${runId}-other:user` });
+    invoke.mockClear();
+    expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+    expect(invoke).not.toHaveBeenCalled();
+  }
 });
 
 it("asks for the Granola plugin before the Granola scribe can start", async () => {
