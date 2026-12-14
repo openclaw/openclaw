@@ -249,6 +249,9 @@ describe("loadChatRoute", () => {
     }
     for (const [index, candidate] of ambiguous.candidates.entries()) {
       const expectedRow = rows[index]!;
+      if (!("agentId" in candidate)) {
+        throw new Error("expected an agent session candidate");
+      }
       request.mockResolvedValueOnce({ ok: true, ...expectedRow, agentId: candidate.agentId });
       const url = new URL(candidate.href, "https://control.test");
       await expect(loadRoute(context, url.pathname, url.search, "dashboard")).resolves.toEqual(

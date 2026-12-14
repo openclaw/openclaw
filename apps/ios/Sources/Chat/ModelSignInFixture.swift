@@ -19,7 +19,7 @@ final class ModelSignInFixture {
 
     private enum Login: String {
         case xaiKey = "xai-api-key"
-        case googleBrowser = "google-oauth"
+        case googleBrowser = "google/google-ai-ultra"
         case anthropicBrowser = "anthropic-oauth"
         case openRouterDevice = "openrouter-device"
         case openRouterKey = "openrouter-api-key"
@@ -197,6 +197,15 @@ final class ModelSignInFixture {
                 placeholder: "xai-…",
                 sensitive: true,
                 executor: AnyCodable("client"))
+        case (.googleBrowser, 0) where self.scenario == "loopback":
+            WizardStep(
+                id: "paste",
+                type: AnyCodable("text"),
+                title: "Sign in with Google (AI Ultra)",
+                message: "Paste the address of the page that can't load",
+                placeholder: "http://127.0.0.1:18787/oauth2callback?code=…",
+                executor: AnyCodable("client"),
+                externalurl: "http://127.0.0.1:18787/sign-in?redirect_uri=http%3A%2F%2F127.0.0.1%3A18787%2Foauth2callback&state=current")
         case (.googleBrowser, 0), (.anthropicBrowser, 0):
             WizardStep(
                 id: "\(login.rawValue)-open",

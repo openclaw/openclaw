@@ -42,8 +42,6 @@ export function withCurrentProjectionSnapshot<T>(
   if (result.value.kind === "value") {
     return result.value.value;
   }
-  // Only the writer lifecycle may rebuild after this stack unwinds. Read-only catalogs
-  // report unavailable and leave reconciliation to the source Gateway.
   if (!options.readOnly) {
     startSessionTranscriptIndexReconcile({
       ...databaseOptions,

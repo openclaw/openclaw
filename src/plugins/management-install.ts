@@ -1,4 +1,3 @@
-// Owns managed source-install preparation, artifact consent and transaction settlement.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
@@ -67,7 +66,6 @@ export type ManagedPluginSourceInstallRequest =
   | {
       source: "local";
       path: string;
-      /** Stable source provenance when installing an owner-verified temporary copy. */
       recordPath?: string;
       expectedIntegrity?: string;
       policySource?: InstallPolicySource;
@@ -93,12 +91,10 @@ export type ManagedPluginSourceInstallRequest =
       source: "clawhub";
       clawhubUrl?: string;
       spec: string;
-      /** Spec recorded for the install; keeps user intent when `spec` is channel-resolved. */
       recordSpec?: string;
       mode?: "install" | "update";
       expectedPluginId?: string;
       expectedIntegrity?: string;
-      /** Host-validated official catalog provenance for release-cohort resolution. */
       trustedSourceLinkedOfficialInstall?: true;
       confirmInstall?: NonNullable<
         Parameters<typeof installPluginFromClawHub>[0]["confirmInstall"]
@@ -122,7 +118,6 @@ export type ManagedPluginSourceInstallRequest =
   | {
       source: "npm";
       spec: string;
-      /** Spec recorded for the install; keeps user intent when `spec` is channel-resolved. */
       recordSpec?: string;
       mode: "install" | "update";
       pin?: boolean;
@@ -156,11 +151,10 @@ type SourceInstallerResult =
   | InstallPluginResult
   | Extract<ManagedPluginSourceInstallResult, { ok: false }>;
 
-/** Apply the shared release-channel policy while preserving operator pins. */
 async function resolveOfficialManagedInstallSpec(params: {
   request: Extract<ManagedPluginSourceInstallRequest, { source: "npm" | "clawhub" }>;
   config: OpenClawConfig;
-}): Promise<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel> | null> {
+}): Promise<Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>> | null> {
   const { request } = params;
   const trustedSourceLinkedOfficialInstall = request.trustedSourceLinkedOfficialInstall === true;
   if (
@@ -169,7 +163,6 @@ async function resolveOfficialManagedInstallSpec(params: {
   ) {
     return null;
   }
-  // Operator pins outrank the channel; recordSpec carries a catalog default’s original intent.
   if (request.expectedIntegrity && !(request.source === "clawhub" && request.recordSpec)) {
     return null;
   }
@@ -193,9 +186,10 @@ async function resolveOfficialManagedInstallSpec(params: {
   }
   const clawhub =
     request.source === "clawhub"
-      ? resolveClawHubInstallSpecsForUpdateChannel({
+      ? await resolveClawHubInstallSpecsForUpdateChannel({
           spec: request.recordSpec ?? request.spec,
           updateChannel,
+          baseUrl: request.clawhubUrl,
           officialPackageName: packageName,
           coreVersion: resolveCompatibilityHostVersion(),
           preferCoreVersion: true,
@@ -222,6 +216,7 @@ type ManagedPluginSourceInstallParams = {
   request: ManagedPluginSourceInstallRequest;
   snapshot: ConfigSnapshotForInstallPersist;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   env?: NodeJS.ProcessEnv;
   logger?: PluginInstallLogger & { terminalLinks?: boolean };
   safetyOverrides?: InstallSafetyOverrides;
@@ -238,20 +233,22 @@ type ManagedPluginSourceInstallParams = {
     artifact: PluginInstallArtifactConsentRequest,
     config: OpenClawConfig,
   ) => void | Promise<void>;
-  /** Revalidate the initiating owner after artifact review and before durable activation. */
   beforePersistentEffect?: () => void | Promise<void>;
 };
 
 export type ManagedPluginInstallOptions = Omit<
   ManagedPluginSourceInstallParams,
-  "request" | "snapshot" | "acknowledgeCapabilities" | "enable" | "requireClawHubTrust"
+  | "request"
+  | "snapshot"
+  | "acknowledgeCapabilities"
+  | "enable"
+  | "replaceUninstallMarker"
+  | "requireClawHubTrust"
 > & {
-  /** The enclosing Template coordinator owns its package lease and adoption record. */
   templateManaged?: boolean;
   snapshot?: ConfigSnapshotForInstallPersist;
   signal?: AbortSignal;
   confirmInstall?: (warning?: string) => Promise<boolean>;
-  /** Host-owned provenance for an immutable local artifact staged from another package. */
   localArtifact?: { sourcePath: string; integrity: string; policySource: InstallPolicySource };
 };
 
@@ -371,7 +368,6 @@ export async function installManagedPluginSource(
   });
 }
 
-/** Execute one resolved plugin source through the shared install-and-persist pipeline. */
 async function installResolvedManagedPluginSource(
   params: Omit<ManagedPluginSourceInstallParams, "request"> & {
     request: Exclude<ManagedPluginSourceInstallRequest, { source: "official" }>;
@@ -445,6 +441,7 @@ async function installResolvedManagedPluginSource(
       extensionsDir,
       logger: params.logger,
       beforePersistentApply: params.beforePersistentApply,
+      onPluginArtifactAccept: capabilityConsent?.onPluginArtifactAccept,
       ...(capabilityConsent || params.onBeforePluginArtifactCommit || params.beforePersistentEffect
         ? {
             onBeforePluginArtifactCommit: async (artifact: PluginInstallArtifactConsentRequest) => {
@@ -479,7 +476,6 @@ async function installResolvedManagedPluginSource(
       pluginId: string;
       targetDir: string;
     };
-    // Linking skips the installer's staging transaction but still grants durable authority.
     if (request.source === "local" && request.link) {
       await capabilityConsent?.onBeforePluginArtifactCommit({
         pluginId: installed.pluginId,

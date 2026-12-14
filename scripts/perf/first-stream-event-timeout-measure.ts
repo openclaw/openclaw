@@ -1,11 +1,3 @@
-/**
- * First-event deadline owner benchmark; synthetic Responses events, no network.
- * node --import ./scripts/tsx.mjs scripts/perf/first-stream-event-timeout-measure.ts
- *   <cpu|allocation|promises> [owner-module-url] [turns=2000] [events=300]
- * Use separate CPU/allocation passes and five counterbalanced revision pairs.
- * Compare one-event streams as well as 300-event streams: cleanup is once per
- * stream, so this does not predict a per-event or whole-Gateway improvement.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

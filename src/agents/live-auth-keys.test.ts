@@ -1,7 +1,3 @@
-/**
- * Regression coverage for live-test provider API-key discovery.
- * Verifies env precedence, manifest fallback, and non-secret error classifiers.
- */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 
@@ -86,7 +82,6 @@ describe("isApiKeyRateLimitError", () => {
     "input length 14295 tokens exceeds the model limit",
     "429 insufficient_quota",
   ])("does not rotate keys for the non-rate-limit signal %s", (message) => {
-    // FIXED(refactor-06): embedded numbers and billing quota failures are not key-local throttles.
     expect(isApiKeyRateLimitError(message)).toBe(false);
   });
 });

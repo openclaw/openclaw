@@ -4,8 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import * as marker from "../../infra/update-capture-privacy-marker.js";
-// Prepare the lazy production graph during collection, not inside the first test timeout.
 import { inspectUpdateRecoveryBackups } from "../../infra/update-recovery-backup-status.js";
 import * as updateHistory from "../../infra/update-run-reader.js";
 import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
@@ -20,7 +20,6 @@ vi.mock("../../infra/update-run-reader.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-run-reader.js")>()),
   getUpdateRunAsync: mocks.readRun,
 }));
-// Windows may canonicalize a recorded path's case or 8.3 spelling.
 const pinSpelling = vi.hoisted(() => ({
   canonical: undefined as ((p: string) => string) | undefined,
 }));
@@ -43,8 +42,9 @@ vi.mock("../../infra/directory-durability.js", async (importOriginal) => {
 vi.mock("../../commands/node-runtime-diagnostics.js", () => ({
   collectNodeRuntimeFindings: async () => [],
 }));
-vi.mock("../../commands/doctor-session-sqlite-warnings.js", () => ({
-  readSessionSqliteMigrationWarnings: () => [],
+vi.mock("../../commands/doctor-session-sqlite-warnings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/doctor-session-sqlite-warnings.js")>()),
+  readSessionSqliteMigrationStatus: () => ({ warnings: [], historicalNotices: [] }),
 }));
 vi.mock("../../infra/deferred-plugin-migrations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/deferred-plugin-migrations.js")>()),
@@ -54,7 +54,10 @@ vi.mock("../../infra/deferred-plugin-migrations.js", async (importOriginal) => (
 vi.mock("../../config/config.js", () => ({
   readSourceConfigBestEffort: async () => ({ gateway: { mode: "remote" } }),
 }));
-vi.mock("../../infra/update-run-status.js", () => ({ readUpdateRunStatus: async () => ({}) }));
+vi.mock("../../infra/update-run-status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-status.js")>()),
+  readUpdateRunStatusWithOwedSteps: async () => ({}),
+}));
 vi.mock("../../runtime.js", () => ({ defaultRuntime: mocks }));
 vi.mock("../../gateway/call.js", () => ({ callGateway: async () => ({}) }));
 vi.mock("../../infra/channels-status-issues.js", () => ({ collectChannelStatusIssues: () => [] }));
@@ -96,7 +99,6 @@ beforeEach(async () => {
   stateDir = path.join(root, "state");
   configPath = path.join(stateDir, "openclaw.json");
   await fs.mkdir(stateDir);
-  // Only the ledger is mocked; filesystem reads stay inside this fixture.
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
 });
@@ -133,7 +135,7 @@ async function capture(runId = firstId) {
       { kind: "missing", sourcePath: databasePath, sqlite: true, directory: false },
     ],
   };
-  const directory = `${stateDir}.update-captures/${runId}`;
+  const directory = path.join(`${stateDir}.update-captures`, runId);
   const manifestPath = path.join(directory, "manifest.json");
   await fs.mkdir(directory, { recursive: true });
   await markCapture(directory);
@@ -180,10 +182,14 @@ it.each([
   ["absent", "warning"],
   ["failed", "unresolved"],
   ["unavailable", "unreadable"],
+  ["maintenance", "unreadable"],
 ] as const)("reuses one injected %s ledger observation", async (state, status) => {
   const c = await capture();
   const row = state === "failed" ? await run(c) : undefined;
   const readRun = vi.fn(async () => {
+    if (state === "maintenance") {
+      throw new StateDatabaseOfflineMaintenanceError("state.sqlite", "stop it first", 123);
+    }
     if (state === "unavailable") {
       throw new Error("selected state engine unavailable");
     }
@@ -191,6 +197,13 @@ it.each([
   });
   const [set] = await inspectUpdateRecoveryBackups(readRun);
   expect(set).toMatchObject({ status });
+  if (state === "maintenance") {
+    expect(set).toMatchObject({
+      message: expect.stringContaining("update history is temporarily unavailable"),
+      nextAction: expect.stringMatching(/holder PID 123.*Retry after maintenance finishes/),
+    });
+    expect(JSON.stringify(set)).not.toMatch(/stop it first|openclaw update status/i);
+  }
   expect(readRun).toHaveBeenCalledExactlyOnceWith(c.manifest.runId);
   expect(mocks.readRun).not.toHaveBeenCalled();
   expect(await text(c.manifestPath)).toBe(c.raw);
@@ -220,7 +233,6 @@ it.each([
   for (const name of [".DS_Store", "._capture", "Thumbs.db", "desktop.ini", "operator-notes.txt"]) {
     await fs.writeFile(path.join(store, name), "unrelated metadata");
   }
-  // An unmarked directory is not a capture, even with a capture-like name or manifest.
   await fs.mkdir(path.join(store, "unmarked"));
   await fs.writeFile(path.join(store, "unmarked", "manifest.json"), "{");
   const partialPath = path.join(directory, "manifest.json.partial");
@@ -325,7 +337,7 @@ it("reuses a capture recorded through an alternate state path identity", async (
   };
   const raw = JSON.stringify(manifest);
   await fs.writeFile(c.manifestPath, raw);
-  const directory = `${aliasStateDir}.update-captures/${manifest.runId}`;
+  const directory = path.join(`${aliasStateDir}.update-captures`, manifest.runId);
   await expect(
     readBaseline({
       manifest,
@@ -527,7 +539,6 @@ it("reports a set from a failure that never activated as stale and directs it to
   expect(set).toMatchObject({ status: "stale", nextAction: "openclaw update cleanup" });
   expect(set.message).toContain("failed before changing the installation or state");
   expect(set.message).not.toMatch(/manual inspection/i);
-  // An activation receipt keeps the same failed set as its manual recovery source.
   mocks.readRun.mockResolvedValue({
     ...failed,
     steps: [...validated, { step: "activating", status: "failed" }],
@@ -571,7 +582,6 @@ it.each(["committed", "restored", "never-activated", "superseded"] as const)(
     }
     mocks.readRun.mockImplementation(async (id) => (id === firstId ? failedRun : olderRun));
     const sets = (await inspect()).recoverySets;
-    // A later verified successful update also supersedes the failed run's source.
     expect(sets.find((set: { runId: string }) => set.runId === firstId)).toMatchObject(
       outcome === "superseded"
         ? { status: "warning", nextAction: "openclaw update cleanup --dry-run" }

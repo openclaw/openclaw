@@ -1,9 +1,3 @@
-/**
- * Reusable isolated dist-Gateway stress campaign. Usage and metric caveats:
- * scripts/perf/team-shape-stress.md. Run with node --import ./scripts/tsx.mjs.
- * This controller never connects to an existing Gateway or builds either revision.
- * --auth-availability-storm seeds a shared synthetic profile and alternates primary HTTP 429/success.
- */
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -151,7 +145,6 @@ export function parseStressOptions(args: string[]) {
 }
 
 async function freePort(excluded: Set<number>) {
-  // Bind probing cannot reserve across exec; the Gateway also refuses an occupied port.
   for (let attempt = 0; attempt < 100; attempt++) {
     const server = createServer();
     const port = await new Promise<number>((resolve, reject) => {

@@ -85,7 +85,8 @@ extension RootTabs {
             }
         }
 
-        var screen: SidebarScreen {
+        /// Settings shortcuts present a sheet over the current detail (Chat on a cold launch).
+        var rootScreen: SidebarScreen {
             switch self {
             case .activity: .dashboard(DashboardRouteMap.activityPagePath)
             case .systems: .dashboard(DashboardRouteMap.systemsPagePath)
@@ -93,32 +94,28 @@ extension RootTabs {
             case .skillWorkshop: .dashboard(DashboardRouteMap.skillWorkshopPagePath)
             case .instances: .dashboard(DashboardRouteMap.devicesSettingsPath)
             case .dreaming: .dashboard(DashboardRouteMap.dreamingPagePath)
-            case .usage: .dashboard(DashboardRouteMap.usagePagePath)
-            case .cron: .dashboard(DashboardRouteMap.cronJobsPagePath)
-            case .chat: .chat
+            case .usage: .usage
+            case .cron: .automations
+            case .chat, .settings, .gateway: .chat
             case .sessions: .sessions
             case .files: .files
             case .desktop: .desktop
             case .terminal: .terminal
-            case .settings: .settings
-            case .gateway: .gateway
             }
         }
 
-        var settingsRoute: SettingsRoute? {
-            self == .gateway ? .gateway : nil
+        var settingsSheetPath: [SettingsRoute]? {
+            switch self {
+            case .settings: []
+            case .gateway: [.gateway]
+            default: nil
+            }
         }
     }
 
     enum SidebarScreen: Equatable {
         case dashboard(String)
-        case chat, sessions, files, desktop, terminal, settings, gateway
-    }
-
-    static func notificationSettingsPath(servingEnabled: Bool, disclosureAccepted: Bool) -> String {
-        servingEnabled && disclosureAccepted
-            ? DashboardRouteMap.devicePermissionsSettingsPath
-            : DashboardRouteMap.deviceSettingsPath
+        case chat, sessions, files, desktop, terminal, automations, usage
     }
 
     enum SidebarLayoutMode: Equatable {
@@ -175,13 +172,6 @@ extension RootTabs {
         }
         // Closed: a positive drag is the interactive edge-open follow.
         return max(0, min(sidebarWidth, dragOffset))
-    }
-
-    static func visibleSettingsRoute(
-        navigationPath: [SettingsRoute],
-        baseRoute: SettingsRoute?) -> SettingsRoute?
-    {
-        navigationPath.last ?? baseRoute
     }
 
     /// The destination header's sidebar control hides the sidebar only beside a visible

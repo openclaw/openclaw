@@ -140,7 +140,6 @@ it("retains exact pending crash intervals per physical agent until its recovery 
     expect(crash.previousCrash).toMatchObject({ startedAtMs: 100, detectedAtMs: 200 });
     const consecutive = await beginGatewayBootLifecycle(process.env, 300);
     expect(consecutive.restartResumeWindows?.main).toEqual([{ startedAt: 100, endedAt: 300 }]);
-    // A late acknowledgement cannot discard the newer crash interval.
     await completeGatewayAgentRestartRecovery("main", 200);
     await completeGatewayBootLifecycle(consecutive.id, { outcome: "clean_stop" }, process.env, 350);
     expect((await beginGatewayBootLifecycle(process.env, 400)).previousCrash).toBeUndefined();
@@ -335,7 +334,6 @@ describe("gateway crash-loop breaker", () => {
     expect(recovered).toBeDefined();
     const restarted = await lifecycle.begin(recoveredAt + 1);
     expect(restarted.restartResumeWindow).toEqual({ startedAt: 4_000, endedAt: recoveredAt + 1 });
-    // This new incarnation shares process.pid, but is not another safe-mode split.
     expect((await lifecycle.begin(recoveredAt + 2)).restartResumeWindow).toEqual({
       startedAt: recoveredAt + 1,
       endedAt: recoveredAt + 2,
@@ -636,7 +634,6 @@ describe("gateway crash-loop breaker", () => {
       ),
       completedBoot("unrelated", nowMs - 1, nowMs, "startup_failed", { reason: "EADDRINUSE" }),
     ]);
-    // Doctor's pending check counts exactly the rows the repair changes, and only reads.
     await expect(countRepairableGatewayMaintenanceStartupFailures(lifecycle.env)).resolves.toBe(2);
     expect(readBootRows(lifecycle).filter((row) => row.outcome === "startup_failed")).toHaveLength(
       3,

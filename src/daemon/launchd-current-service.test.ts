@@ -1,4 +1,3 @@
-// Launchd current service tests cover resolving active macOS service labels.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isCurrentProcessInsideLaunchdService,
@@ -18,7 +17,6 @@ describe("isCurrentProcessLaunchdServiceLabel", () => {
   });
 
   it("does not treat the configured label alone as current service identity", () => {
-    // Detached update helper children inherit OPENCLAW_LAUNCHD_LABEL.
     expect(
       isCurrentProcessLaunchdServiceLabel("ai.openclaw.gateway", {
         OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",

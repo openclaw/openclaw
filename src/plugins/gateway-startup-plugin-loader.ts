@@ -1,4 +1,3 @@
-// Loads metadata snapshots and exposes Gateway startup planning entrypoints.
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayStartupPluginPlan } from "./gateway-startup-plugin-contracts.js";
@@ -36,7 +35,6 @@ export function loadGatewayStartupPluginPlanWithMetadata(params: GatewayStartupP
   startupPlanMs: number;
 } {
   const snapshotConfig = params.activationSourceConfig ?? params.config;
-  // Activation may change, but a supplied inventory still belongs to its boot.
   const metadataSnapshot =
     params.metadataSnapshot ??
     resolvePluginMetadataSnapshot({

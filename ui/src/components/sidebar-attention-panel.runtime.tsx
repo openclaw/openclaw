@@ -5,6 +5,7 @@ import type { ExecApprovalDecision } from "../app/exec-approval.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -23,9 +24,9 @@ import { createTimeout } from "../lib/reactive/timers.ts";
 import { showToast } from "../lib/toast.ts";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import { registerModalSurface } from "./overlay-registry.ts";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import "../styles/sidebar-menus.css";
 import "../styles/sidebar-issues.css";
+import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
   sidebarInboxEntryMatchesTab,
@@ -38,8 +39,8 @@ import {
   type SidebarAttentionFocus,
   type SidebarAttentionFocusKind,
 } from "./sidebar-attention-focus.ts";
-import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import "../styles/hub-tabs.css";
+import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
@@ -51,8 +52,8 @@ import { ISSUE_TABS, type IssueTab } from "./sidebar-issues-tabs.ts";
 import { renderSidebarOutboxItem as SidebarOutboxItem } from "./sidebar-outbox-item.tsx";
 import { HubTabs } from "./solid/hub-tabs.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { Menu, type MenuItem } from "./solid/menu.tsx";
 import "./menu-surface.ts";
+import { Menu, type MenuItem } from "./solid/menu.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
 export type SidebarAttentionPanelPosition = { left: number } & (
@@ -95,7 +96,9 @@ export async function openSidebarAttentionItem(
   ) {
     const client = context.gateway.snapshot.client;
     try {
-      const { openOwnerInboxAction } = await import("../lib/openclaw-id/open-browser-approval.ts");
+      const { openOwnerInboxAction } = await retryControlUiImport(
+        () => import("../lib/openclaw-id/open-browser-approval.ts"),
+      );
       await openOwnerInboxAction(
         context,
         item.action,
@@ -111,7 +114,9 @@ export async function openSidebarAttentionItem(
     return;
   }
   try {
-    const { custodianAlertStore } = await import("../pages/custodian/custodian-alert-store.ts");
+    const { custodianAlertStore } = await retryControlUiImport(
+      () => import("../pages/custodian/custodian-alert-store.ts"),
+    );
     if (!isCurrent()) {
       return;
     }
@@ -141,7 +146,6 @@ export type SidebarAttentionPanelParams = {
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
 };
 
-/** The mounted Inbox owns its controls; DOM order can change when keyed rows move. */
 function createSidebarAttentionFocus(root: () => HTMLElement): SidebarAttentionFocus {
   const targets = new Map<HTMLElement, SidebarAttentionFocusKind>();
   const ordered = (row: boolean) =>
@@ -196,6 +200,7 @@ function SidebarInboxItem(props: {
   approvalPending: boolean;
   onApprovalDecision: (event: Event, approvalId: string, decision: ExecApprovalDecision) => void;
   dismissMentions: (ids: readonly string[]) => void;
+  dismissOpenedMention: MentionsCapability["dismiss"];
   readContext: () => ApplicationContext;
   isMentionDismissing: (id: string) => boolean;
 }) {
@@ -237,7 +242,13 @@ function SidebarInboxItem(props: {
               get onDismiss() {
                 return props.entry.dismissal ? dismiss : undefined;
               },
-              onNavigate: (route, options) => props.panel.onNavigate(route, options),
+              onNavigate: (route, options) => {
+                const recovery = entry().inlineAction;
+                if (recovery?.routeId === route && recovery.agentId) {
+                  props.readContext().settingsAgentSelection.set(recovery.agentId);
+                }
+                props.panel.onNavigate(route, options);
+              },
               onOpen: (item) => props.panel.onOpen(item),
             }}
           />
@@ -255,7 +266,10 @@ function SidebarInboxItem(props: {
               "operator.read",
             )}
             onDismiss={() => props.dismissMentions([entry().mention.id])}
-            onNavigate={(route, options) => props.panel.onNavigate(route, options)}
+            onNavigate={(route, options) => {
+              void props.dismissOpenedMention([entry().mention.id]);
+              props.panel.onNavigate(route, options);
+            }}
           />
         )}
       </Match>
@@ -324,7 +338,6 @@ export function SidebarAttentionPanel(
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
-      // An open menu handles Escape before the panel.
       if (!headerMenuOpen) {
         event.preventDefault();
         props.onClose();
@@ -345,8 +358,6 @@ export function SidebarAttentionPanel(
       first?.focus();
     }
   };
-  // On phones the panel is a bottom sheet: tapping outside or swiping the grabber
-  // slides it away before it closes.
   const slideOutAndClose = () => {
     if (closing) {
       return;
@@ -447,11 +458,9 @@ export function SidebarAttentionPanel(
     () =>
       gateway.read().snapshot.phase === "connected" && (mentionsTab() || selectedTab() === "all"),
   );
-  // Loading stands in only for an empty list; loaded rows stay put while mentions refresh.
   const mentionsLoading = createMemo(
     () => mentionsShown() && mentions.read().phase === "loading" && visibleEntries().length === 0,
   );
-  // Fast loads settle before the indicator appears, so it never flashes; each load re-arms it.
   const [loadingDue, setLoadingDue] = createSignal(() => {
     mentionsLoading();
     return false;
@@ -558,7 +567,7 @@ export function SidebarAttentionPanel(
               </button>
             </div>
           </header>
-          {/* Header controls and the list bound the tablist, so its tabs are never wrap endpoints. */}
+          {}
           <HubTabs
             id="sidebar-issues"
             active={selectedTab()}
@@ -643,6 +652,7 @@ export function SidebarAttentionPanel(
                       void decideApproval(event, id, decision)
                     }
                     dismissMentions={dismissMentions}
+                    dismissOpenedMention={mentionSource.dismiss}
                     readContext={readContext}
                     isMentionDismissing={(id) =>
                       exits().has(id) || mentions.read().dismissing.includes(id)

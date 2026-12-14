@@ -55,14 +55,13 @@ async function mountSearch() {
   vi.spyOn(place, "isAdmin").mockReturnValue(true);
   vi.spyOn(place, "canWrite").mockReturnValue(true);
   vi.spyOn(place, "deviceFolderAvailable", "get").mockReturnValue(false);
-  browser.selectProject({ kind: "local", id: "sample" });
+  browser.selectProject({ kind: "local", project: projects[0]! });
   onTestFinished(() => browser.disconnect());
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/fixture",
-    projectId: browser.projectId,
+    selectedProject: browser.listedProject,
     selectedRemoteProject: browser.remoteProject,
-    projects,
     recents: [],
     projectQuery: browser.projectQuery,
   }));

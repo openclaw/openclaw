@@ -97,6 +97,7 @@ function placementContext(
             }
           : undefined,
       readMachineShape: () => undefined,
+      readStartStatus: () => undefined,
       machineShapeVersion: () => 0,
       inventoryVersion: () => 0,
     },
@@ -177,6 +178,7 @@ test.each([
       workerEnvironmentService: {
         get: getEnvironment,
         readMachineShape: () => identity.machine,
+        readStartStatus: () => undefined,
         machineShapeVersion: () => 0,
         inventoryVersion: () => 0,
       },
@@ -286,7 +288,6 @@ test.each([
 );
 
 function seedFailedPlacementWithRetainedResult(database: OpenClawStateDatabase, sessionId: string) {
-  // Older terminal rows can retain unaccepted results beyond the active generation.
   runOpenClawStateWriteTransaction(
     ({ db }) => {
       db.prepare(`UPDATE worker_session_placements SET turn_claim_owner = NULL,
@@ -373,6 +374,7 @@ test.each([
       workerEnvironmentService: {
         get: () => undefined,
         readMachineShape: () => undefined,
+        readStartStatus: () => undefined,
       },
     };
     const projection = await createSessionRowProjection({

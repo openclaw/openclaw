@@ -142,7 +142,11 @@ suite.define(() => {
       await page.locator("openclaw-config-page").waitFor();
       expect(await dialog.count()).toBe(0);
       expect(await page.locator(".sidebar-rail openclaw-sidebar-attention").count()).toBe(1);
-      await text(page.locator("openclaw-update-run-view"), failureText).first().waitFor();
+      await page
+        .locator(".updates-timeline > .updates-event .updates-event__title", {
+          hasText: "Couldn’t update to",
+        })
+        .waitFor();
       expect(pageErrors).toEqual([]);
     });
   });

@@ -1,9 +1,5 @@
 @import "../pages/plugins/skill-preview.css";
 
-/* Plugins and Skills presentation layered on the settings design language:
- * art tiles, row messages, catalog details, and install/consent dialogs.
- * Structural layout comes from .settings-page/.settings-row. */
-
 .plugins-hub-header .page-title {
   margin: 0;
   font-size: 26px;
@@ -23,7 +19,6 @@
   }
 }
 
-/* The settings gear shares the tabs row instead of spending a row of its own. */
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .content-header.hub-page-header--stacked.plugins-hub-header {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -42,7 +37,6 @@
     box-shadow: none;
   }
 
-  /* Without tabs, the subtitle and the gear share one row. */
   .content-header.hub-page-header--untabbed.plugins-hub-header {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "title actions";
@@ -126,7 +120,6 @@
   -webkit-line-clamp: 2;
 }
 
-/* A clamped line stays inside its row; the preview holds the full text. */
 .plugin-capabilities .settings-row__desc {
   overflow: hidden;
 }
@@ -200,7 +193,6 @@
   padding-left: 34px;
 }
 
-/* The field radius runs tighter than the control radius in square themes. */
 .plugin-catalog-search input.settings-input {
   border-radius: max(var(--field-radius), var(--radius-md));
 }
@@ -208,28 +200,20 @@
 .plugin-catalog-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
 }
 
 .plugin-catalog-chip--skeleton {
   flex: 0 0 104px;
   height: 32px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
 }
 
 .plugin-catalog-chip {
   display: inline-flex;
-  min-height: 32px;
   align-items: center;
   gap: 7px;
-  padding: 5px 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: var(--control-ui-text-sm);
   white-space: nowrap;
   transition:
     border-color var(--duration-fast) ease,
@@ -239,18 +223,11 @@
 
 .plugin-catalog-chip:hover {
   border-color: var(--border-strong);
-  background: var(--bg-hover);
   color: var(--text-strong);
 }
 
 .plugin-catalog-chip.is-active {
   border-color: var(--text);
-  background: var(--text);
-  color: var(--bg);
-}
-
-.plugin-catalog-chip > span {
-  display: inline-flex;
 }
 
 .plugin-catalog-chip svg {
@@ -260,24 +237,19 @@
 
 .plugin-catalog-results__body {
   display: grid;
-  gap: var(--space-6);
   min-width: 0;
 }
 
-.plugin-catalog-load-more {
-  display: flex;
-  justify-content: center;
+.catalog-page-sentinel {
+  height: 1px;
 }
 
 .plugin-catalog-section {
   display: grid;
-  gap: var(--space-3);
   min-width: 0;
 }
 
 .plugin-catalog-section--expandable {
-  /* Overview shelves show at most two rows at every breakpoint. Remember their
-     height so offscreen cards skip layout without collapsing the scrollbar. */
   content-visibility: auto;
   contain-intrinsic-block-size: auto 280px;
 }
@@ -312,8 +284,6 @@
 
 .plugin-catalog-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3);
 }
 
 .plugin-catalog-window-item {
@@ -326,11 +296,6 @@
   min-width: 0;
   display: grid;
   align-content: start;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
   color: inherit;
   transition:
     border-color var(--duration-fast) ease,
@@ -341,13 +306,6 @@
 .plugin-catalog-card__content {
   display: grid;
   min-width: 0;
-  gap: var(--space-2);
-}
-
-.plugin-catalog-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
-  transform: translateY(-1px);
 }
 
 .plugin-catalog-card__primary-link {
@@ -378,10 +336,7 @@
   flex: 0 0 auto;
 }
 
-/* Loading skeleton: same grid, same card slots (40px art, title, author, action,
-   two summary lines), so the loaded cards land exactly where the placeholders were. */
 .plugin-catalog-card--skeleton {
-  /* Lighter than the default skeleton fill: eight cards of solid bars read as a wall. */
   --skeleton-base: color-mix(in srgb, var(--muted) 8%, transparent);
 
   pointer-events: none;
@@ -411,31 +366,8 @@
   border-radius: var(--radius-md);
 }
 
-.plugin-catalog-card__skeleton-line {
-  width: 84%;
-  height: 9px;
-}
-
-.plugin-catalog-card__skeleton-line:last-child {
-  width: 52%;
-}
-
 @media (max-width: 1100px) {
-  .plugin-catalog-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .plugin-catalog-section--expandable .plugin-catalog-card:nth-child(n + 7) {
-    display: none;
-  }
-}
-
-@media (max-width: 900px) {
-  .plugin-catalog-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .plugin-catalog-section--expandable .plugin-catalog-card:nth-child(n + 5) {
     display: none;
   }
 }
@@ -452,7 +384,6 @@
     display: none;
   }
 
-  /* A chip that runs past the row fades out, so it reads as more to scroll to. */
   .plugin-catalog-chips[data-scrollable="true"][data-at-end="false"] {
     mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
   }
@@ -469,14 +400,6 @@
       black calc(100% - 32px),
       transparent
     );
-  }
-
-  .plugin-catalog-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .plugin-catalog-section--expandable .plugin-catalog-card:nth-child(n + 3) {
-    display: none;
   }
 }
 
@@ -504,7 +427,6 @@
   min-width: 180px;
 }
 
-/* The placeholder names the field; the label stays for assistive technology. */
 :is(.skills-toolbar__search, .skill-library-search > .field) > span {
   position: absolute;
   width: 1px;
@@ -522,7 +444,6 @@
   display: inline-flex;
 }
 
-/* Selects size to the chosen option; a floor keeps the search edge from moving. */
 .plugins-toolbar > .skills-toolbar__status {
   flex: 0 0 auto;
   width: auto;
@@ -557,8 +478,6 @@
   transform: rotate(90deg);
 }
 
-/* Entity row inside a settings group: leading art tile, wrapping so
-   row-local messages can break onto a full-width line below the controls. */
 .plugins-item {
   flex-wrap: wrap;
   content-visibility: auto;
@@ -668,19 +587,6 @@
   margin: var(--space-1) 0 0;
 }
 
-.plugins-row-message--warning {
-  align-items: stretch;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) 0 0;
-  border-top: 1px solid color-mix(in srgb, var(--warn) 28%, var(--border));
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--control-ui-text-sm);
-  white-space: normal;
-}
-
 .plugins-row-message .btn {
   flex: 0 0 auto;
   color: var(--text-strong);
@@ -701,7 +607,10 @@
   letter-spacing: -0.02em;
 }
 
-/* Art beside the name, with version and meta aligned under it; close keeps the shell's spot. */
+openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
+  scale: none;
+}
+
 .oc-dialog__header.plugins-consent__header {
   grid-template-columns: auto minmax(0, 1fr) var(--overlay-modal-close-size);
   column-gap: var(--space-3);
@@ -826,7 +735,6 @@
   display: flex;
 }
 
-/* On a phone the description keeps its width; the status reads below it. */
 @media (max-width: 640px) {
   .settings-row.plugins-settings-row {
     display: grid;
@@ -869,8 +777,6 @@
   text-decoration: none;
 }
 
-/* The phone header's Back already goes up a level. The settings editor keeps its
-   breadcrumb: nothing else there names the plugin. */
 .shell--settings.shell--floating-header
   :is(.plugin-catalog-detail > .plugins-settings-breadcrumb, .plugins-settings-back) {
   display: none;
@@ -921,20 +827,17 @@
   min-width: 0;
 }
 
-/* The breadcrumb belongs to the hero, so it sits closer to it than the hero sits to the body. */
 .plugin-catalog-detail > .plugins-settings-breadcrumb {
   margin-bottom: calc(var(--space-4) - var(--space-7));
 }
 
 .plugin-catalog-detail__content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 196px;
   grid-template-areas: "main sidebar";
   align-items: start;
-  gap: 32px;
 }
 
-.plugin-catalog-detail--no-sidebar .plugin-catalog-detail__content {
+.plugin-catalog-detail--rail.plugin-catalog-detail--no-sidebar .plugin-catalog-detail__content {
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "main";
 }
@@ -953,28 +856,16 @@
   color: var(--text-strong);
 }
 
-.plugin-catalog-detail__hero {
-  display: grid;
-  grid-template-columns: 112px minmax(0, 1fr);
-  gap: 24px;
-  align-items: start;
-}
-
 .plugin-catalog-detail__icon {
   display: grid;
   place-items: center;
-  width: 112px;
-  height: 112px;
   overflow: hidden;
-  border-radius: var(--radius-xl);
-  background: var(--bg-elevated);
   color: var(--accent);
 }
 .plugin-catalog-detail__icon > .plugins-tile {
   width: 100%;
   height: 100%;
   border-radius: inherit;
-  font-size: 36px;
 }
 .plugin-catalog-detail__icon svg {
   width: 48px;
@@ -982,9 +873,6 @@
 }
 .plugin-catalog-detail__actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
 }
 .plugin-catalog-detail__actions .btn {
   min-height: 30px;
@@ -1012,26 +900,13 @@
   min-width: 0;
   margin: 0;
   color: var(--text-strong);
-  font-size: clamp(24px, 3vw, 32px);
-  line-height: 1.05;
   overflow-wrap: anywhere;
-}
-
-.plugin-catalog-detail__summary {
-  max-width: 720px;
-  margin: var(--space-2) 0 0;
-  color: var(--muted);
-  font-size: var(--control-ui-text-lg);
-  line-height: 1.5;
 }
 
 .plugin-catalog-detail__publisher {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-  font-size: var(--control-ui-text-lg);
   line-height: 1.4;
 }
 
@@ -1058,11 +933,9 @@
   grid-area: sidebar;
   display: grid;
   align-content: start;
-  gap: var(--space-6);
   min-width: 0;
   font-size: var(--control-ui-text-sm);
 }
-/* Facts stay in view beside a long list of tools, when the window is tall enough to hold them. */
 @media (min-height: 640px) {
   .plugin-catalog-detail__sidebar {
     position: sticky;
@@ -1078,7 +951,6 @@
   display: grid;
   gap: var(--space-2);
 }
-/* A value too long for its row, such as a prerelease version, moves under its label whole. */
 .plugin-metadata__facts > div {
   display: flex;
   flex-wrap: wrap;
@@ -1086,7 +958,6 @@
   gap: 0 var(--space-3);
   min-width: 0;
 }
-/* Group labels use the shared section title, so the rail reads like the sections beside it. */
 .plugin-metadata__section h2,
 .plugin-catalog-detail__security h2 {
   margin: 0;
@@ -1119,14 +990,12 @@
   align-items: center;
   margin-bottom: var(--space-1);
 }
-/* The shared icon button keeps its 28px target; the margin keeps the heading row's height. */
 .plugin-catalog-detail__security .oc-icon-button {
   --icon-button-glyph: var(--control-ui-text-xs);
   --icon-button-color: var(--muted-strong);
   margin-block: -7px;
 }
 .plugin-catalog-detail__security-score {
-  /* The hover fill bleeds past the label and bars so neither sits flush with its edge. */
   --plugin-security-score-bleed: 8px;
 
   display: grid;
@@ -1185,14 +1054,27 @@
   margin: 0;
   color: var(--muted);
 }
+.plugin-mcp-dialog {
+  --openclaw-modal-width: 720px;
+}
+.plugin-mcp-preview {
+  overflow-wrap: anywhere;
+}
+.plugin-mcp-preview > .oc-dialog__header {
+  align-items: start;
+  padding-block: 18px 6px;
+}
+.plugin-mcp-preview p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
 .plugin-mcp-details {
   display: grid;
-  grid-template-columns: minmax(112px, 1fr) minmax(0, 3fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 8px 16px;
   margin: 0;
-}
-.plugin-mcp-details + p {
-  margin-top: var(--space-3);
+  line-height: 1.5;
 }
 .plugin-mcp-details dt {
   color: var(--muted);
@@ -1200,7 +1082,6 @@
 .plugin-mcp-details dd {
   margin: 0;
 }
-/* Each section keeps its own icon, in main's box, size and accent color. */
 .plugin-capability__icon {
   display: grid;
   place-items: center;
@@ -1217,8 +1098,6 @@
   height: 18px;
   flex-shrink: 0;
 }
-/* With the icon in the row, the shared narrow rule would drop the actions under the
-   icon; keep them at the row end and stack status over the button, as main did. */
 @media (max-width: 640px) {
   .plugin-capabilities .settings-row:has(> .plugin-capability__icon) {
     flex-wrap: nowrap;
@@ -1229,8 +1108,6 @@
     justify-content: flex-end;
   }
 }
-/* Only action rows (plain div rows) stack; a navigation row keeps its status on the
-   chevron's line. */
 @media (max-width: 560px) {
   .plugin-capabilities div.settings-row:has(> .plugin-capability__icon) > .settings-row__control {
     flex-direction: column;
@@ -1275,66 +1152,24 @@
   line-height: 1.5;
 }
 @container (max-width: 768px) {
-  /* One column: facts come after what the plugin adds and before its README. */
-  .plugin-catalog-detail__content {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: none;
-    gap: var(--space-7);
-  }
-  .plugin-catalog-detail__content > .plugin-catalog-detail__main {
-    display: contents;
-  }
   .plugin-catalog-detail__content > .plugin-catalog-detail__sidebar {
     grid-area: auto;
     position: static;
-    order: 1;
-  }
-  .plugin-catalog-detail__main > .plugin-catalog-detail__readme-section {
-    order: 2;
-  }
-  .plugin-catalog-detail__hero {
-    grid-template-columns: 80px minmax(0, 1fr);
-    gap: var(--space-4);
-  }
-  .plugin-catalog-detail__icon,
-  .plugin-catalog-detail__icon > span {
-    width: 80px;
-    height: 80px;
   }
 }
-/* A phone keeps the art beside the name, and gives the summary and actions the full width. */
 @container (max-width: 480px) {
-  .plugin-catalog-detail__hero {
-    grid-template-columns: 64px minmax(0, 1fr);
-    align-items: center;
-    gap: 0 var(--space-3);
-  }
   .plugin-catalog-detail__icon,
   .plugin-catalog-detail__icon > span {
     grid-row: 1;
-    width: 64px;
-    height: 64px;
-    border-radius: var(--radius-lg);
-  }
-  .plugin-catalog-detail__heading {
-    display: contents;
   }
   .plugin-catalog-detail__name {
     grid-column: 2;
     grid-row: 1;
     min-width: 0;
   }
-  .plugin-catalog-detail__publisher {
-    margin-top: var(--space-1);
-    font-size: var(--control-ui-text-md);
-  }
   .plugin-catalog-detail__summary,
   .plugin-catalog-detail__actions {
     grid-column: 1 / -1;
-  }
-  .plugin-catalog-detail__summary {
-    margin-top: var(--space-4);
-    font-size: var(--control-ui-text-md);
   }
 }
 
@@ -1374,7 +1209,6 @@
 .plugin-catalog-detail__main {
   grid-area: main;
   display: grid;
-  gap: 28px;
   min-width: 0;
 }
 
@@ -1416,14 +1250,12 @@
     min-width: 0;
   }
 
-  /* Search keeps its room; the status select takes the next line. */
   openclaw-skills-page .plugins-toolbar > .skills-toolbar__status {
     grid-row: 2;
     grid-column: 1 / -1;
     width: 100%;
   }
 
-  /* Views stay on one line in every theme, however wide its font. */
   openclaw-skills-page .skill-library-toolbar__views > .settings-segmented {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -1452,7 +1284,6 @@
     white-space: normal;
   }
 
-  /* Every library tab keeps one rhythm under the tabs; groups stay apart. */
   openclaw-skills-page .settings-page:has(> .skill-library-toolbar__actions) {
     gap: var(--space-3);
   }
@@ -1500,7 +1331,6 @@
     padding: 0;
   }
 
-  /* Center beside an inline menu; with the menu in the header, use the trailing refresh line. */
   openclaw-skills-page .skill-library-search__action:not(:last-child) .refresh-button {
     justify-items: center;
   }
@@ -1524,10 +1354,6 @@
   .plugins-row-message {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .plugins-row-message--warning {
-    padding: var(--space-2) 0 0;
   }
 }
 
@@ -1560,7 +1386,6 @@
   color: var(--ok);
 }
 
-/* A phone has no hover to reveal the status tooltip, so the state is spelled out. */
 .plugin-catalog-card__status-label {
   display: none;
 }
@@ -1571,7 +1396,6 @@
   }
 }
 
-/* Recommended plugin prompts and their inline composer reference. */
 .plugin-recommended-prompts {
   position: relative;
   display: flex;
@@ -1585,8 +1409,6 @@
   background: var(--bg);
 }
 
-/* Transparent artwork leaves the active canvas visible in every theme. The
-   intensity masks retain the grain while a quiet tint follows the live primary. */
 .plugin-recommended-prompts__art {
   position: absolute;
   inset: 0;
@@ -1690,8 +1512,6 @@
   border-radius: 50%;
 }
 
-/* Reference mode preserves the raw @id glyph widths, so native caret and wrapping
-   remain aligned with the advisory composer overlay. */
 .plugin-prompt-mention--reference {
   display: inline;
   background: var(--accent-subtle);
@@ -1742,8 +1562,8 @@
   display: none;
 }
 
-/* ── Plugins catalog as rows: tile, name with its mark and handle, the summary, one action ── */
 .plugin-catalog-results--rows {
+  --catalog-row-columns: 2;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
@@ -1777,7 +1597,6 @@
   color: var(--text-strong);
 }
 
-/* Category names carry the chip; the glyphs only repeated them. */
 .plugin-catalog-results--rows .plugin-catalog-chip > span {
   display: none;
 }
@@ -1797,7 +1616,7 @@
 }
 
 .plugin-catalog-results--rows .plugin-catalog-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--catalog-row-columns), minmax(0, 1fr));
   gap: 4px 28px;
 }
 
@@ -1875,7 +1694,6 @@
   height: 13px;
 }
 
-/* The name never gives way to the handle: the handle shortens first. */
 .plugin-catalog-results--rows .plugin-card-title-row .plugin-card-author {
   flex: 0 100 auto;
   min-height: 0;
@@ -1899,8 +1717,6 @@
   margin-inline-start: 0;
 }
 
-/* Skills and Templates share the card surface, but only plugin entries pair a
-   package name and badge with a separately actionable publisher handle. */
 .plugin-catalog-entry {
   .plugin-catalog-row__main {
     flex-wrap: wrap;
@@ -1923,7 +1739,6 @@
     min-width: 0;
     max-width: 100%;
 
-    /* Names such as “Workspace Synchronization Amber” differ at the end. */
     h3 {
       direction: rtl;
       text-align: match-parent;
@@ -1952,27 +1767,26 @@
   color: var(--text-strong);
   font-size: 12.5px;
   font-weight: 550;
-}
 
-.settings-page.oc-app-surface
-  .plugin-catalog-results--rows
-  .btn.plugin-catalog-card__install:hover:not(:disabled) {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--text) 11%, transparent);
-}
+  &:hover:not(:disabled) {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--text) 11%, transparent);
+  }
 
-.settings-page.oc-app-surface
-  .plugin-catalog-results--rows
-  .btn.plugin-catalog-card__install.plugin-install-action__button--failed {
-  box-shadow: inset 0 0 0 1px var(--warn);
-  color: var(--warn);
+  &.plugin-install-action__button--failed {
+    box-shadow: inset 0 0 0 1px currentColor;
+    color: var(--warn);
+  }
+
+  &.plugin-install-action__button--retry {
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
 }
 
 .plugin-catalog-results--rows .plugin-catalog-card__status {
   margin: 0 11px;
 }
 
-/* A row's message belongs to that row: it starts under the text, not under the tile. */
 .plugin-catalog-results--rows .plugin-catalog-card__content > .plugins-row-message {
   position: relative;
   z-index: 3;
@@ -1995,20 +1809,15 @@
 }
 
 @media (max-width: 900px) {
-  .plugin-catalog-results--rows .plugin-catalog-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
+  .plugin-catalog-results--rows {
+    --catalog-row-columns: 1;
   }
 
-  /* Row previews show six cards on tablets; the base grid already hides later cards. */
-  .plugin-catalog-results--rows
-    .plugin-catalog-section--expandable
-    .plugin-catalog-card:nth-child(-n + 6) {
-    display: grid;
+  .plugin-catalog-results--rows .plugin-catalog-grid {
+    gap: 2px;
   }
 }
 
-/* Phone: two lines of summary, the action always shows its surface, finger-sized links. */
 @media (max-width: 640px) {
   .plugin-catalog-results--rows .plugin-catalog-results__body {
     gap: 26px;
@@ -2034,7 +1843,6 @@
     gap: 12px;
   }
 
-  /* Refillable phone rows reserve the title, its gap and both allowed summary lines. */
   .plugin-catalog-grid--continuable .plugin-catalog-row__main {
     min-height: calc(20px + 1px + 2.8 * var(--control-ui-text-md));
   }
@@ -2083,7 +1891,6 @@
   }
 }
 
-/* ── Plugin page: header across the top, the reading column, facts in a quiet rail ── */
 .plugin-catalog-detail--rail {
   --plugin-detail-tone: color-mix(in srgb, var(--text) 4.5%, transparent);
   --plugin-readme-clamp: 170px;
@@ -2206,6 +2013,12 @@
   background: color-mix(in srgb, var(--text) 13%, transparent);
 }
 
+.plugin-catalog-detail__toggle-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .plugin-catalog-detail__enabled {
   display: inline-flex;
   align-items: center;
@@ -2224,7 +2037,6 @@
   gap: 32px;
 }
 
-/* Whole-plugin status opens the reading column; with nothing to say it takes no space. */
 .plugin-catalog-detail__notices {
   display: contents;
 }
@@ -2251,7 +2063,6 @@
   margin-bottom: 0;
 }
 
-/* Section names are small muted labels over a tonal block, not uppercase headings. */
 .plugin-catalog-detail--rail .plugin-capabilities .settings-section {
   gap: 10px;
 }
@@ -2374,8 +2185,6 @@
   height: 15px;
 }
 
-/* The rail is reference material: a label above each value, quieter than the reading column. */
-/* One shrinkable track, so a long link is cut in its middle instead of widening the rail. */
 .plugin-catalog-detail--rail .plugin-catalog-detail__sidebar {
   grid-template-columns: minmax(0, 1fr);
   gap: 22px;
@@ -2533,23 +2342,6 @@
   border-radius: var(--radius-sm);
 }
 
-.plugin-metadata__middle {
-  display: flex;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.plugin-metadata__middle > span:first-child {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.plugin-metadata__middle > span:last-child {
-  flex: none;
-}
-
 .plugin-metadata__facts--rail .plugin-metadata__categories {
   gap: 6px;
 }
@@ -2585,7 +2377,6 @@
   display: none;
 }
 
-/* One column: what the plugin adds, its README, then the facts close the page in two columns. */
 @container (max-width: 768px) {
   .plugin-catalog-detail--rail .plugin-catalog-detail__content {
     grid-template-columns: minmax(0, 1fr);
@@ -2628,7 +2419,6 @@
   }
 }
 
-/* Phone: the header wraps; buttons that do not fit beside the name take a full row. */
 @container (max-width: 560px) {
   .plugin-catalog-detail--rail .plugin-catalog-detail__hero {
     flex-wrap: wrap;
@@ -2698,6 +2488,13 @@
     padding: 0;
   }
 
+  .settings-page.oc-app-surface
+    .plugin-catalog-detail--rail
+    .plugin-catalog-detail__actions
+    > .plugin-catalog-detail__settings {
+    flex: none;
+  }
+
   .plugin-catalog-detail--rail .plugin-catalog-detail__actions-divider {
     display: none;
   }
@@ -2726,7 +2523,6 @@
     padding: 16px;
   }
 
-  /* Touch: small text links keep their look and gain a finger-sized area. */
   .plugin-catalog-detail__readme-toggle {
     margin: -2px 0 -8px;
     padding: 8px 14px 8px 0;
@@ -2745,7 +2541,6 @@
     padding-block: 7px;
   }
 
-  /* Keep the existing touch area for short links and the switch. */
   .plugin-catalog-detail--rail .plugins-settings-breadcrumb__parent,
   .plugin-metadata__audit-link,
   .plugin-catalog-detail__enabled {
@@ -2759,7 +2554,6 @@
   }
 }
 
-/* Plugins without an icon: the same quiet tile as a skill without one, holding the plug glyph. */
 .plugin-catalog-card__art--fallback,
 .plugin-catalog-detail--rail
   .plugin-catalog-detail__icon

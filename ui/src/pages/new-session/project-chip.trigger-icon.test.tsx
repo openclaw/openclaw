@@ -12,9 +12,7 @@ it("shows folder-git-2 by default, the selected project's icon, or GitHub for a 
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/workspace",
-    projectId: browser.projectId,
     selectedRemoteProject: browser.remoteProject,
-    projects: [],
     recents: [],
     projectQuery: "",
   }));

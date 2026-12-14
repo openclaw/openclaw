@@ -1,43 +1,12 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
-import {
-  createDefaultWorkboardSessionsBoardSpec,
-  patchWorkboardSessionsBoardSpec,
-} from "@openclaw/workboard-contract";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { mountPage, openBoardEditor } from "./workboard-page.test-support.ts";
+import { createDefaultWorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
+import { expect, it, vi } from "vitest";
+import { mountSessionsBoardPage, openBoardEditor } from "./workboard-page.test-support.ts";
 
 async function mountSessionsEditor(sessions = createDefaultWorkboardSessionsBoardSpec()) {
-  vi.useFakeTimers();
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const board = { id: "garden", kind: "sessions", name: "Garden", sessions };
-  const page = mountPage({ boardId: board.id });
-  const request = expectDefined(page.request.getMockImplementation(), "request");
-  page.request.mockImplementation(async (method, params) => {
-    if (method === "workboard.cards.list") {
-      return { cards: [], boards: [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }] };
-    }
-    if (method === "workboard.sessionsBoard.read") {
-      return { board, columns: board.sessions.columns, sessions: [], people: [] };
-    }
-    if (method === "workboard.boards.upsert") {
-      return { board };
-    }
-    if (method === "workboard.sessionsBoard.update") {
-      if (!params || typeof params !== "object" || !("patch" in params)) {
-        throw new Error("Missing Sessions board patch");
-      }
-      board.sessions = patchWorkboardSessionsBoardSpec(board.sessions, params.patch);
-      return { board };
-    }
-    return request(method, params);
-  });
-  page.fixture.connection.connected = true;
-  page.fixture.notify();
-  const form = await openBoardEditor(page);
-  return { board, form, page, sessions };
+  const { board, page } = await mountSessionsBoardPage(sessions);
+  return { board, page, sessions, form: await openBoardEditor(page) };
 }
 
 async function editColumn(form: HTMLFormElement, id: string) {
@@ -102,7 +71,6 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   function enter(field: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
     const input = expectDefined(field, "text field");
     const raw = ` ${value}`;
-    // Programmatic input skips the browser's raw length constraint on a paste.
     expect.soft(raw.length).toBeLessThanOrEqual(input.maxLength < 0 ? Infinity : input.maxLength);
     input.value = raw;
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -114,6 +82,7 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   form.requestSubmit();
   await vi.advanceTimersByTimeAsync(0);
   expect(form.querySelector('[role="alert"]')?.textContent).toContain("column label");
+  expect(page.activeNotices()).toEqual([]);
   expect(page.request.mock.calls.map(([method]) => method)).not.toContain(
     "workboard.boards.upsert",
   );

@@ -2,6 +2,7 @@ import "../src/test-utils/prepare-compiled-subprocesses.js";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import { resolveNodeCompilerArgs } from "../scripts/lib/vitest-node-args.mts";
@@ -9,8 +10,6 @@ import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
 describe("cli json stdout contract", () => {
-  // Command-level suites own the individual validation branches. Keep one
-  // built-process proof per agent command family and output finalizer here.
   it.each([
     {
       name: "add without an interactive terminal in human mode",
@@ -101,7 +100,9 @@ describe("cli json stdout contract", () => {
 
   it("prints the new agent ID after a delayed worker shutdown acknowledgement", async () => {
     await withTempHome(async (home) => {
-      const preload = path.resolve("test/fixtures/cli/delay-hosted-worker-stop.cjs");
+      const preload = fileURLToPath(
+        new URL("./fixtures/cli/delay-hosted-worker-stop.cjs", import.meta.url),
+      );
       const workspace = path.join(home, "desk");
       await fs.mkdir(workspace);
       const result = spawnSync(

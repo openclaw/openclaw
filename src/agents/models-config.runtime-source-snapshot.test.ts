@@ -113,7 +113,6 @@ it("invalidates cached readiness when projected config changes under the same ru
     };
     await expectProtectedProvider("one");
     await ensureOpenClawModelsJson(candidate("https://mirror.example/v1", "two"), agentDir);
-    // Merge mode preserves the authored URL while the changed header invalidates readiness.
     await expectProtectedProvider("two");
   });
 });

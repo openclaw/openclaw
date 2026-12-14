@@ -1,6 +1,3 @@
-// Only the maintained final-runtime COPY declaration syntax is supported here;
-// Docker remains the stage/graph owner. The installed adapter supplies two files
-// from its pinned tooling context and creates the omitted package qa directory.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -66,8 +63,6 @@ export async function verifyInstalledRuntimeImageInputs({
       }
     }
   }
-  // Scan only root importers, but resolve edges against the already validated
-  // complete inventory: root modules legitimately import dist/ and scripts/.
   const files = availableFiles.includes("docker-entrypoint.mjs")
     ? availableFiles
     : [...availableFiles, "docker-entrypoint.mjs"];

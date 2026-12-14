@@ -1,6 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/connect-device-identity-measure.ts
-// --source <saved device-pairing-identity.ts> selects a baseline at its original module URL.
-// Compare counterbalanced runs; --allocation measures sampled bytes separately from timing.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

@@ -308,7 +308,6 @@ it.each(["publication-error", "result-delivery-error", "native-exit"] as const)(
       );
       expect(result.changes).toEqual([]);
       expect(await fsp.readFile(claimPath)).toEqual(bytes);
-      // The receipt, not credential existence, owns recovery; replay must not resurrect this row.
       deleteCanonical();
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();

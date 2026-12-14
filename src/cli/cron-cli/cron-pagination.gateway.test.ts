@@ -1,4 +1,3 @@
-// Cron CLI pagination exercises real Gateway handlers and canonical cron snapshots.
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -96,7 +95,6 @@ function installGateway(
   } = {},
 ) {
   const state = createMockCronStateForJobs({ jobs });
-  // Pagination observes the loaded snapshot of a running Gateway.
   state.schedulerStarted = true;
   const config = options.config ?? {};
   state.deps.defaultAgentId = tryResolveAmbientOwnerAgentId(config);

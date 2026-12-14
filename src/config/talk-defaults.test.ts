@@ -1,4 +1,3 @@
-// Verifies generated talk default config stays aligned with schema.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,7 +22,6 @@ function readRepoFile(relativePath: string): string {
     }
   }
 
-  // Sparse worktrees may omit app sources, but the tracked blob is still the parity source.
   return execFileSync("git", ["show", `HEAD:${relativePath}`], {
     cwd: repoRoot,
     encoding: "utf8",

@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { clearCronJobActive, markCronJobActive } from "../active-jobs.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
-import type { CronJob } from "../types.js";
+import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
+import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 import { createCronServiceState, type CronServiceDeps } from "./state.js";
 import { wake } from "./wake.js";
 
-function createState(jobs: CronJob[] = []) {
+function createState(jobs: CronStoredJob[] = []) {
   const enqueueSessionEvent = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
   const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
   const state = createCronServiceState({
@@ -29,7 +32,7 @@ function createState(jobs: CronJob[] = []) {
 }
 const oneShot: CronJob["schedule"] = { kind: "at", at: new Date(60_000).toISOString() };
 const restrictedHours = { start: "09:00", end: "17:00", timezone: "UTC" };
-const receiverJob = (overrides: Partial<CronJob>) =>
+const receiverJob = (overrides: Partial<CronStoredJob>): CronStoredJob =>
   makeCronJob({
     sessionTarget: "main",
     state: { nextRunAtMs: 60_000 },
@@ -73,7 +76,14 @@ describe("wake (cron timer)", () => {
 
   it.each<Partial<CronJob>>([
     { trigger: { script: "return false" }, activeHours: restrictedHours },
+    { schedule: { kind: "cron", expr: "* * * * *", tz: "UTC" }, activeHours: restrictedHours },
+    {
+      schedule: { kind: "cron", expr: "*/5 * * * *", tz: "UTC" },
+      state: { nextRunAtMs: 60_000, startupCatchupAtMs: 60_000 },
+      activeHours: { start: "00:01", end: "00:04", timezone: "UTC" },
+    },
     { schedule: oneShot },
+    { schedule: oneShot, activeHours: restrictedHours },
     { schedule: oneShot, activeHours: { start: "00:00", end: "24:00", timezone: "UTC" } },
   ])("defers to the matching scheduled receiver (%j)", async (overrides) => {
     const job = receiverJob(overrides);
@@ -93,31 +103,219 @@ describe("wake (cron timer)", () => {
     expect(fixture.enqueueSessionEvent).not.toHaveBeenCalled();
   });
 
-  it("skips a restricted one-shot and accepts a later unconditional receiver", async () => {
-    const job = receiverJob({ schedule: oneShot, activeHours: restrictedHours });
-    const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
-    const opts = { mode: "next-heartbeat", text: "ping" } as const;
-    expect(await wake(state, opts)).toEqual(noReceiver);
-    expect(deferSessionEvent).not.toHaveBeenCalled();
-    expect(enqueueSessionEvent).not.toHaveBeenCalled();
-    const later = receiverJob({
-      id: "later",
-      schedule: { kind: "at", at: new Date(120_000).toISOString() },
-      state: { nextRunAtMs: 120_000 },
+  it("skips a scheduled plugin command when choosing the next reminder for a webhook", async () => {
+    const pluginCommand = pluginCommandSchedule(10_000, {
+      parent: { agentId: "main", sessionKey: "agent:main:main", sessionId: "main-session" },
+      maxRuns: 1,
     });
-    state.store!.jobs.push(later);
-    expect(await wake(state, opts)).toEqual({ ok: true });
-    expect(deferSessionEvent).toHaveBeenCalledExactlyOnceWith(
-      "ping",
-      later,
-      undefined,
-      expect.any(Function),
-      120_000,
-      undefined,
-      undefined,
-    );
-    expect(enqueueSessionEvent).not.toHaveBeenCalled();
+    const command = receiverJob({
+      id: "plugin",
+      sessionTarget: `session:${pluginCommand.parent.sessionKey}`,
+      pluginCommand,
+      payload: {
+        kind: "agentTurn",
+        message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
+        toolsAllow: pluginCommand.toolsAllow,
+      },
+    });
+    const reminder = receiverJob({ id: "reminder", state: { nextRunAtMs: 120_000 } });
+    const { state, deferSessionEvent } = createState([command, reminder]);
+    await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" });
+    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("reminder");
   });
+
+  it.each(["running", "active"] as const)(
+    "does not bind a new notice to a once watcher that is already %s",
+    async (phase) => {
+      const watcher = receiverJob({
+        id: "once-watcher",
+        schedule: { kind: "every", everyMs: 45_000, anchorMs: 0 },
+        trigger: { script: "return { fire: true };", once: true },
+        state: { nextRunAtMs: 5_000, ...(phase === "running" && { runningAtMs: 5_000 }) },
+      });
+      const { state, enqueueSessionEvent, deferSessionEvent } = createState([watcher]);
+      const marker = phase === "active" ? markCronJobActive(watcher.id) : undefined;
+      const opts = { mode: "next-heartbeat", text: "Import finished" } as const;
+      try {
+        expect(await wake(state, opts)).toEqual(noReceiver);
+        expect(deferSessionEvent).not.toHaveBeenCalled();
+        const later = receiverJob({ id: "later", state: { nextRunAtMs: 120_000 } });
+        state.store!.jobs.push(later);
+        expect(await wake(state, opts)).toEqual({ ok: true });
+        expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+          [later.id, 120_000],
+        ]);
+        expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        if (marker) {
+          clearCronJobActive(watcher.id, marker);
+        }
+      }
+    },
+  );
+
+  it.each<[CronJob["schedule"], string, string]>([
+    [oneShot, "09:00", "09:00"],
+    [{ kind: "every", everyMs: 120_000 }, "09:00", "09:00"],
+    [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00"],
+    [{ kind: "cron", expr: "*/5 * * * *", tz: "Etc/UTC" }, "09:01", "09:04"],
+  ])(
+    "skips a receiver with no in-window occurrence and accepts a later receiver (%j)",
+    async (schedule, start, end) => {
+      const job = receiverJob({
+        schedule,
+        activeHours: { start, end, timezone: "UTC" },
+        state: { nextRunAtMs: schedule.kind === "cron" ? 300_000 : 60_000 },
+      });
+      const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
+      const opts = { mode: "next-heartbeat", text: "ping" } as const;
+      expect(await wake(state, opts)).toEqual(noReceiver);
+      expect(deferSessionEvent).not.toHaveBeenCalled();
+      expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      const later = receiverJob({
+        id: "later",
+        schedule: { kind: "at", at: new Date(420_000).toISOString() },
+        state: { nextRunAtMs: 420_000 },
+      });
+      state.store!.jobs.push(later);
+      expect(await wake(state, opts)).toEqual({ ok: true });
+      expect(deferSessionEvent).toHaveBeenCalledExactlyOnceWith(
+        "ping",
+        later,
+        undefined,
+        expect.any(Function),
+        420_000,
+        undefined,
+        undefined,
+      );
+      expect(enqueueSessionEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "only promotes an in-window reminder (one-shot waiting: %s)",
+    async (waiting) => {
+      const daily = (expr: string, time: string) =>
+        receiverJob({
+          id: time,
+          schedule: { kind: "cron", expr, tz: "UTC" },
+          activeHours: { ...restrictedHours, timezone: "Asia/Kolkata" },
+          state: { nextRunAtMs: Date.parse(`2026-12-06T${time}:00Z`) },
+        });
+      const early = daily(waiting ? "10 2,4 * * *" : "10 2 * * *", "02:10");
+      const later = daily("0 4 * * *", waiting ? "03:00" : "04:00");
+      if (waiting) {
+        later.schedule = { kind: "at", at: "2026-12-06T03:00:00Z" };
+        later.activeHours = restrictedHours;
+      }
+      const { state, deferSessionEvent } = createState([early, later]);
+      await wake(state, { mode: "next-heartbeat", text: "ping" });
+      const expected = waiting ? early : later;
+      expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+        [expected.id, expected.state.nextRunAtMs],
+      ]);
+    },
+  );
+
+  it.each([
+    [10, "other"],
+    [13, "restricted"],
+  ] as const)(
+    "compares runnable cron slots after consecutive skips (other due at %i:00)",
+    async (hour, expected) => {
+      const daily = (id: string, hours: string, nextHour: number) =>
+        receiverJob({
+          id,
+          schedule: { kind: "cron", expr: `0 ${hours} * * *`, tz: "UTC", staggerMs: 0 },
+          state: { nextRunAtMs: nextHour * 3_600_000 },
+        });
+      const restricted = daily("restricted", "8,9,12", 8);
+      restricted.activeHours = { start: "12:00", end: "13:00", timezone: "UTC" };
+      const { state, deferSessionEvent } = createState([
+        restricted,
+        receiverJob({
+          id: "interval",
+          schedule: { kind: "every", everyMs: 6 * 3_600_000 },
+          activeHours: restrictedHours,
+          state: { nextRunAtMs: 8.5 * 3_600_000 },
+        }),
+        daily("other", String(hour), hour),
+      ]);
+      await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });
+      expect(deferSessionEvent.mock.calls.map(([, job]) => job.id)).toEqual([expected]);
+    },
+  );
+
+  it.each([
+    [8, "open"],
+    [9, "interval"],
+  ] as const)(
+    "lets a reminder at %i:00 precede a closed interval only before its window opens",
+    async (hour, expected) => {
+      const interval = receiverJob({
+        id: "interval",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        activeHours: restrictedHours,
+        state: { nextRunAtMs: 3_600_000 },
+      });
+      const at = hour * 3_600_000;
+      const open = receiverJob({
+        id: "open",
+        schedule: { kind: "at", at: new Date(at).toISOString() },
+        state: { nextRunAtMs: at },
+      });
+      const { state, deferSessionEvent } = createState([interval, open]);
+      await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });
+      expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+        [expected, expected === "open" ? at : interval.state.nextRunAtMs],
+      ]);
+    },
+  );
+
+  it.each([
+    ["00:03", undefined, "waiting"],
+    ["00:08", undefined, "open"],
+    ["00:08", "at", "open"],
+    ["00:08", "cron", "repeat"],
+    ["00:04", "every", "waiting"],
+  ] as const)(
+    "selects the notice receiver when the one-shot opens at %s (competing schedule: %s)",
+    async (start, competing, expected) => {
+      const waiting = receiverJob({
+        id: "waiting",
+        schedule: oneShot,
+        activeHours: { ...restrictedHours, start },
+      });
+      const at = 300_000;
+      const open = receiverJob({
+        id: "open",
+        schedule: { kind: "at", at: new Date(at).toISOString() },
+        state: { nextRunAtMs: at },
+      });
+      const jobs = [waiting, open];
+      if (competing === "at") {
+        open.activeHours = { ...restrictedHours, start: "00:06" };
+      } else if (competing) {
+        jobs.push(
+          receiverJob({
+            id: "repeat",
+            schedule:
+              competing === "cron"
+                ? { kind: "cron", expr: "2,4 * * * *", tz: "UTC" }
+                : { kind: "every", everyMs: 3_600_000, anchorMs: 120_000 },
+            activeHours:
+              competing === "cron"
+                ? { ...restrictedHours, start: "00:04", end: "00:06" }
+                : { ...restrictedHours, start: "01:00", end: "02:00" },
+            state: { nextRunAtMs: 120_000 },
+          }),
+        );
+      }
+      const { state, deferSessionEvent } = createState(jobs);
+      await wake(state, { mode: "next-heartbeat", text: "ping" });
+      expect(deferSessionEvent.mock.calls.map(([, job]) => job.id)).toEqual([expected]);
+    },
+  );
 
   it("rechecks requester authority after resolving the origin route", async () => {
     const { state, enqueueSessionEvent } = createState();

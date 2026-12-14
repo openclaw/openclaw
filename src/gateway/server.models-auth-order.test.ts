@@ -6,9 +6,9 @@ import {
   loadAuthProfileStoreWithoutExternalProfiles,
   saveAuthProfileStore,
 } from "../agents/auth-profiles.js";
-import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
+import { SHARED_AUTH_STORE_STATE_KEY } from "../agents/auth-profiles/path-resolve.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "../agents/auth-profiles/sqlite-json.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveConfigPath } from "../config/paths.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
@@ -20,7 +20,6 @@ import { setupGatewaySessionsHandlerTestHarness } from "./test/server-sessions.t
 
 const { createSelectedGlobalSessionStore } = setupGatewaySessionsHandlerTestHarness();
 
-// This handler fixture starts a Gateway after selecting its shared auth owner.
 beforeAll(async () => {
   await import("./server-start.js");
 });
@@ -31,7 +30,6 @@ test("models.authOrderSet keeps main priority and Reset agent-owned", async () =
   const cfg = getRuntimeConfig();
   const agentDir = resolveAgentDir(cfg, agentId);
   const siblingDir = resolveAgentDir(cfg, "work");
-  // Select the shared owner before startup captures process-stable auth snapshots.
   writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
   await reloadSharedAuthStoreOwnership(process.env);
   const provider = "fixture";
@@ -77,7 +75,6 @@ test("models.authOrderSet keeps main priority and Reset agent-owned", async () =
       agentId,
     });
     expect(allowed.ok, JSON.stringify(allowed)).toBe(true);
-    // The first status after acknowledgement must already reflect the committed owner.
     expect(await readStatus()).toMatchObject({
       profileOrder: updatedOrder,
       profileOrderStored: true,
@@ -147,7 +144,6 @@ test("an admin can rename and clear one owned account without changing credentia
     };
     const readAccount = async (ws: typeof admin) =>
       (await status(ws))?.profiles.find((profile) => profile.profileId === profileId);
-    // The first request synchronizes the test harness's session config.
     expect(await readAccount(admin)).toMatchObject({ renameSupported: true, planLabel: "Pro" });
     const configBeforeRename = await readFile(resolveConfigPath());
     expect((await rename(reader, "main", "Not allowed")).error).toMatchObject({

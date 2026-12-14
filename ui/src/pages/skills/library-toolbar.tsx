@@ -36,7 +36,6 @@ function openLibraryImport(library: SkillLibraryModel) {
   }
 }
 
-// Phone widths swap the toolbar's page actions for this menu; both run the same actions.
 export function SkillLibraryPageMenu(
   props: SkillLibraryNavigationProps & {
     library: SkillLibraryModel;
@@ -108,7 +107,6 @@ export function SkillLibraryToolbar(props: {
   });
   const inputs = new Map<string, HTMLInputElement>();
   const activeTab = () => inputs.get(current().view ?? "workspace")?.parentElement;
-  // Resolve the owned radio refs after commit; only the horizontal strip moves.
   createScrollPosition(
     () => ({
       reveal: {

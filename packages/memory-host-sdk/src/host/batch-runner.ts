@@ -11,7 +11,6 @@ import {
 import { splitBatchRequestsByLimits } from "./batch-utils.js";
 import { runWithConcurrency } from "./concurrency.js";
 
-/** Execution controls for provider embedding batch submissions and polling. */
 export type EmbeddingBatchExecutionParams = {
   wait: boolean;
   pollIntervalMs: number;
@@ -38,7 +37,6 @@ type EmbeddingBatchSplitArgs<TRequest> = {
   depth: number;
 };
 
-/** Clamp polling to both configured poll interval and total timeout budget. */
 function resolveEmbeddingBatchPollIntervalMs(params: {
   pollIntervalMs: number;
   timeoutMs: number;
@@ -53,7 +51,6 @@ function resolveEmbeddingBatchPollIntervalMs(params: {
   return Math.min(safePollIntervalMs, safeTimeoutMs);
 }
 
-/** Run request groups with bounded concurrency and return embeddings by custom id. */
 export async function runEmbeddingBatchGroups<TRequest>(params: {
   requests: TRequest[];
   maxRequests: number;
@@ -123,7 +120,6 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
   return byCustomId;
 }
 
-/** Build normalized batch-group options for provider-specific runners. */
 export function buildEmbeddingBatchGroupOptions<TRequest>(
   params: { requests: TRequest[] } & EmbeddingBatchExecutionParams,
   options: { maxRequests: number; maxJsonlBytes?: number; debugLabel: string },
@@ -142,7 +138,6 @@ export function buildEmbeddingBatchGroupOptions<TRequest>(
   };
 }
 
-/** Run compatible batch jobs while providers retain submission, polling, and HTTP ownership. */
 export async function runEmbeddingBatches<
   TRequest extends { custom_id: string },
   TStatus extends EmbeddingBatchStatus,
@@ -174,7 +169,6 @@ export async function runEmbeddingBatches<
         groups,
         requests: group.length,
       });
-      // A completed error file takes precedence over requiring or downloading success output.
       await throwIfBatchCompletionError({
         provider: params.provider,
         status,
@@ -209,7 +203,6 @@ export async function runEmbeddingBatches<
           label: `${params.provider}.batch-file-content`,
           maxRecords: group.length,
           onRecord: (line) => {
-            // Only the first response for a submitted id may mutate results.
             const customId = line.custom_id;
             if (!customId || !remaining.has(customId)) {
               return errors.length === 0 && remaining.size > 0;

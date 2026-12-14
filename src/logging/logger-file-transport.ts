@@ -6,6 +6,7 @@ import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { resolveStateDir } from "../config/state-dir.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import { formatConsoleDiagnosticLine } from "./json-console-line.js";
 import {
   executeFileLogIO,
@@ -19,16 +20,19 @@ import {
 import { redactSensitiveText } from "./redact.js";
 import { formatTimestamp } from "./timestamps.js";
 
+export const prepareFileLogWriter = createLazyRuntimeNamedExport(
+  () => import("./logger-file-worker.js"),
+  "runFileLogIOInWorker",
+);
+
 async function runFileLogIO<Request extends FileLogIORequest>(
   request: Request,
 ): Promise<FileLogIOResults[Request["type"]]> {
-  // Worker threads write directly: their first flush can follow SIGTERM,
-  // after an update has replaced the old hashed chunks.
   if (!isMainThread) {
     // SAFETY: The filesystem switch returns the result for this request discriminant.
     return (await executeFileLogIO(request)) as FileLogIOResults[Request["type"]];
   }
-  const { runFileLogIOInWorker } = await import("./logger-file-worker.js");
+  const runFileLogIOInWorker = await prepareFileLogWriter();
   return runFileLogIOInWorker(request, () => fileLogTransport.flush());
 }
 
@@ -109,10 +113,8 @@ function prepareTarget(
     }));
 }
 
-// Keep burst memory bounded while one equally bounded batch is in flight.
 const DEFAULT_MAX_QUEUED_RECORDS = 4_096;
 const MAX_APPEND_BATCH_BYTES = 64 * 1024;
-// A failing path stays armed until recovery; cap retained paths so target churn cannot leak memory.
 const MAX_TRACKED_APPEND_FAILURE_FILES = 64;
 
 type FileLogQueueEntry = {
@@ -182,7 +184,6 @@ function writeFileTransportWarning(message: string, synchronous: boolean): boole
     }
     return true;
   } catch {
-    // Logging diagnostics must not stop the file queue.
     return false;
   }
 }
@@ -251,13 +252,10 @@ function prepareWrite(
 ): { payload: string; payloadBytes: number; nextIndex: number } {
   let payloadBytes = Buffer.byteLength(entry.payload, "utf8");
   let nextIndex = index + 1;
-  // fs-safe's synchronous helper can short-write, so keep exit rescue per record.
   if (synchronous) {
     return { payload: entry.payload, payloadBytes, nextIndex };
   }
   const payloads = [entry.payload];
-  // Rotate only between appends, preserving record boundaries and target changes.
-  // An oversized record remains one append; ordinary bursts share bounded secured I/O.
   for (; nextIndex < entries.length; nextIndex += 1) {
     const next = entries[nextIndex];
     if (
@@ -314,7 +312,6 @@ async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
     const rotate =
       cursor.bytes > 0 && cursor.bytes + Buffer.byteLength(entry.payload) > entry.maxFileBytes;
     const batch = prepareWrite(entry, rotate ? 0 : cursor.bytes, false, entries, index);
-    // Forced drains must skip the whole issued append, which cannot be safely replayed.
     activeIndex = batch.nextIndex;
     try {
       const result = await runFileLogIO({
@@ -336,11 +333,9 @@ async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
         warnAboutDroppedRecords(entry, false);
       }
     } catch {
-      // A lost worker result leaves the file size unknown; the next batch observes it once.
       cursors.delete(file);
       warnAboutDroppedRecords(entry, false);
     } finally {
-      // Drains share entries; release settled text even while a later append is still pending.
       for (const written of entries.slice(index, batch.nextIndex)) {
         written.payload = "";
       }
@@ -387,7 +382,6 @@ function writeEntriesSync(entries: FileLogQueueEntry[]): void {
       cursor.bytes += batch.payloadBytes;
       clearAppendFailure(entry);
     } catch {
-      // Match the old best-effort transport: a failed append must not stop later records.
       warnAboutDroppedRecords(entry, true);
     }
     entry.payload = "";
@@ -454,18 +448,15 @@ function installProcessHooks(): void {
   registerProcessExitCleanup(handleProcessExit);
 }
 
-/** Enqueues one serialized record without waiting for filesystem I/O. */
 function enqueueFileLog(entry: FileLogQueueEntry): void {
   if (processExiting) {
     writeEntriesSync([entry]);
     return;
   }
   installProcessHooks();
-  // Keep the newest diagnostics and report every eviction once in the next drain batch.
   if (queue.length >= DEFAULT_MAX_QUEUED_RECORDS) {
     const dropped = queue[queueStart];
     if (dropped) {
-      // The overflow marker retains this entry's metadata, so release its discarded text now.
       dropped.payload = "";
       droppedTarget ??= dropped;
       droppedCount += 1;
@@ -478,7 +469,6 @@ function enqueueFileLog(entry: FileLogQueueEntry): void {
   scheduleFlush();
 }
 
-/** Waits until every record currently queued for the async transport has settled. */
 async function flushFileLogQueue(): Promise<void> {
   for (;;) {
     if (scheduledFlush) {
@@ -496,14 +486,11 @@ async function flushFileLogQueue(): Promise<void> {
   }
 }
 
-/** Synchronously rescues pending records for process.exit() and crash-adjacent paths. */
 function drainFileLogQueueSync(): void {
   if (scheduledFlush) {
     clearImmediate(scheduledFlush);
     scheduledFlush = null;
   }
-  // An issued append cannot be cancelled or safely replayed. Graceful exits await it; forced
-  // exits rescue the still-queued tail without risking duplicate or interleaved JSONL records.
   const entries = activeBatch ? activeBatch.slice(activeIndex) : [];
   activeBatch = null;
   activeIndex = 0;
@@ -511,11 +498,9 @@ function drainFileLogQueueSync(): void {
   writeEntriesSync(entries);
 }
 
-// Source backends and compiled worker carriers must enqueue and flush through one owner.
 export const fileLogTransport = resolveGlobalSingleton(
   Symbol.for("openclaw.fileLogTransport"),
   () => {
-    // Production rescues logs from other exit listeners; tests install hooks when logging starts.
     if (process.env.VITEST !== "true") {
       installProcessHooks();
     }

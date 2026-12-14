@@ -1,17 +1,9 @@
-/* =============================================
-   GROUPED CHAT LAYOUT (Slack-style)
-   ============================================= */
-
 .chat-group.user.chat-group--peer {
   --chat-user-content-align: start;
-  /* The left-aligned identity owns the leading edge while hidden details
-     reserve their desktop footprint after it. */
   --chat-footer-detail-position: static;
   flex-direction: row;
 }
 
-/* The committed transcript opts new prompts in once. Animate the
-   bubble only, not the virtual row positioning or measured layout dimensions. */
 @keyframes chat-message-enter {
   from {
     transform: translateY(8px);
@@ -34,7 +26,6 @@
       var(--chat-message-column-max)
     );
   grid-template-rows: auto auto;
-  /* The footer offset owns bubble-to-footer space for grid and block groups alike. */
   gap: 0 var(--chat-avatar-gap);
   justify-content: start;
 }
@@ -46,15 +37,12 @@
   justify-content: end;
 }
 
-/* Top-aligned avatars span the message and footer rows, so a short message never
-   grows its row and the space above it stays the turn gap. */
 .chat-group.chat-group--with-footer > .chat-avatar,
 .chat-group.chat-group--with-footer > .chat-avatar-slot {
   grid-column: avatar;
   grid-row: 1 / span 2;
 }
 
-/* Preview chips are shorter than avatars; keep the avatar from enlarging the message row. */
 .chat-group.user.chat-group--with-footer:has(
     > .chat-group-messages > .chat-bubble--preview-chips-only
   ) {
@@ -72,7 +60,6 @@
   max-width: none;
 }
 
-/* A completion that leads the run shares the avatar's center line. */
 :is(.chat-avatar, .chat-avatar-slot)
   + .chat-group-messages
   > .chat-agent-run-body:first-child
@@ -86,7 +73,6 @@
   max-width: none;
 }
 
-/* Expanded work-group contents keep the smaller text/tool boundary. */
 .chat-group-messages
   > :is(
     :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse)
@@ -95,6 +81,25 @@
       + :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse)
   ) {
   margin-block-start: var(--space-1);
+}
+
+:where(.chat:not(.chat--bubbles))
+  :is(.chat-agent-run-body, .chat-group--frame-fragment > .chat-group-messages) {
+  --chat-run-block-gap: var(--space-4);
+  --chat-prose-inset: var(--space-1);
+
+  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-activity-group--nested {
+    --chat-prose-inset: var(--space-2);
+  }
+
+  > .chat-working-indicator:not(:first-child) {
+    margin-block-start: calc(var(--chat-run-block-gap) - var(--chat-message-gap));
+  }
+  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator {
+    margin-block-start: calc(
+      var(--chat-run-block-gap) - var(--chat-message-gap) - var(--chat-prose-inset)
+    );
+  }
 }
 
 :is(.chat-group > .chat-group-messages, .chat-agent-run-body)
@@ -106,33 +111,27 @@
     .chat-work-group + :is(.chat-bubble, .chat-activity-group),
     :is(.chat-bubble, .chat-activity-group) + .chat-work-group
   ) {
-  margin-block-start: calc(var(--chat-run-block-gap) - 2px);
+  margin-block-start: calc(var(--chat-run-block-gap) - 2px - var(--chat-prose-inset, 0px));
 }
 
-/* A collapsed work summary leads into its answer, not another activity block. */
 :is(.chat-group > .chat-group-messages, .chat-agent-run-body)
   > .chat-work-group:not(.is-open)
   + .chat-bubble {
   margin-block-start: 0;
 }
 
-/* A single activity row that opens the run sits on the avatar's center line,
-   like the first text line of a bubble: the same 4px block inset as the
-   bubble's padding, so the answer text below it starts as far away as the
-   reply line above it. */
 .chat-agent-run-body
   > :is(
     .chat-activity-group--step,
     .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
   ):first-child {
-  margin-block: 4px;
+  margin-block-start: var(--chat-opening-activity-inset, 4px);
 
   + .chat-bubble:not(.chat-bubble--tool-shell) {
-    margin-block-start: calc(-1 * var(--chat-message-gap));
+    margin-block-start: calc(var(--chat-opening-activity-inset, 4px) - var(--chat-message-gap));
   }
 }
 
-/* Without a reply line the avatar starts at the row's top edge. */
 :is(.chat-avatar, .chat-avatar-slot)
   + .chat-group-messages
   > .chat-agent-run-body:first-child
@@ -140,7 +139,10 @@
     .chat-activity-group--step,
     .chat-activity-group:not(.is-open, .chat-activity-group--inline, .chat-activity-group--bubble)
   ):first-child {
-  margin-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
+  margin-block-start: var(
+    --chat-opening-activity-inset,
+    max(4px, (var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
+  );
 }
 
 .chat-group.tool {
@@ -149,8 +151,6 @@
   padding-inline-start: calc(var(--chat-group-inset) + var(--chat-avatar-gutter));
 }
 
-/* Tool activity, completed work and live narration are blocks inside a turn,
-   not turn ends: no footer row, and the inline run-frame gap to what follows. */
 .chat-group.chat-group--turn-block {
   margin-block-end: var(--chat-run-block-gap);
 }
@@ -167,9 +167,6 @@
   justify-content: flex-start;
 }
 
-/* Footer at bottom of every group (role + time). The row keeps the same size
-   whether its content is visible, hidden or absent, so revealing it never moves
-   the next turn and every group ends the same distance above the turn gap. */
 .chat-group-footer {
   -webkit-user-select: none;
   user-select: none;
@@ -189,14 +186,7 @@
   transition: opacity 120ms ease-out;
 }
 
-.chat-group-footer:has(.msg-meta[open], .chat-send-status) {
-  --chat-footer-disclosure-opacity: 1;
-  --chat-footer-disclosure-pointer-events: auto;
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Delivery recovery stays visible even when identity metadata is collapsed. */
+.chat-group-footer:has(.msg-meta[open], .chat-send-status),
 .chat-group-footer.chat-group-footer--send-status {
   --chat-footer-detail-position: static;
   --chat-footer-disclosure-opacity: 1;
@@ -205,8 +195,6 @@
   pointer-events: auto;
 }
 
-/* Shared threads keep the author name visible beside the gutter avatar. The
-   other footer details stay focusable but leave the row layout until reveal. */
 .chat-group-footer--persistent-identity {
   opacity: var(--chat-persistent-footer-opacity, 1);
 }
@@ -222,7 +210,6 @@
 }
 
 .chat-group-footer--persistent-identity:has(.msg-meta[open]) {
-  --chat-footer-detail-position: static;
   --chat-footer-open-detail-opacity: 1;
   --chat-footer-open-detail-pointer-events: auto;
 }
@@ -233,13 +220,9 @@
   flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
-  /* Text shares the compact 24px visual row, never the larger touch hit area. */
   min-height: 24px;
 }
 
-/* Own-message footers are right-aligned, so hover-revealed time/actions must
-   slot in to the LEFT of the always-visible name; otherwise the name jumps
-   sideways on hover. */
 .chat-group.user:not(.chat-group--peer) .chat-group-footer--persistent-identity .chat-sender-name,
 .chat-group.user:not(.chat-group--peer)
   .chat-group-footer--persistent-identity
@@ -280,21 +263,16 @@
   margin-top: 4px;
 }
 
-/* A grouped message keeps its own timestamp beside its actions. */
 .chat-message-actions-row > .msg-meta > .chat-group-timestamp {
   opacity: var(--chat-footer-disclosure-opacity, 0);
   pointer-events: var(--chat-footer-disclosure-pointer-events, none);
 }
 
-/* Reactions hang off the bubble's outer bottom corner, across from the sender
-   row, so a reaction never moves the name or adds a row. The wrapper is only an
-   anchor: it takes no input and no space. */
 .chat-bubble > .chat-message-reactions {
   position: absolute;
   z-index: 1;
   bottom: 0;
   inset-inline-start: calc(100% - 14px);
-  /* The overhang stays above the sender line, which starts just under the bubble. */
   translate: 0 35%;
   display: flex;
   pointer-events: none;
@@ -305,7 +283,6 @@
   inset-inline-end: calc(100% - 14px);
 }
 
-/* A caption under images is narrower than its bubble: hang from the caption. */
 .chat-bubble--with-images > .chat-message-avatar-anchor {
   anchor-name: --chat-reaction-edge;
 }
@@ -319,22 +296,19 @@
   inset-inline-end: calc(anchor(--chat-reaction-edge start, 100%) - 14px);
 }
 
-/* A flat reply has no edge to hang from: its reactions lead the row under it and
-   stay put while the hover-only identity, time and actions fade in after them. */
 .chat-group-footer:has(> .chat-message-reactions) {
   opacity: 1;
   pointer-events: auto;
 }
 
 .chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer__meta,
-.chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer-actions {
+.chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer-actions,
+.chat-inter-session-message > .chat-session-activity__meta .chat-group-timestamp {
   opacity: var(--chat-footer-disclosure-opacity, 0);
   pointer-events: var(--chat-footer-disclosure-pointer-events, none);
   transition: opacity 120ms ease-out;
 }
 
-/* Narrow panes leave little room beside a bubble: pin a fixed overhang at the
-   outer edge so a wide summary grows inward along the bottom edge instead. */
 @media (max-width: 768px) {
   .chat-group.user.chat-group--peer .chat-bubble > .chat-message-reactions,
   .chat-group--forwarded .chat-bubble > .chat-message-reactions,
@@ -357,8 +331,6 @@
   opacity: 1;
 }
 
-/* Keep long configurable sender names compact while footer actions retain
-   their reachable wrapped layout in narrow panes. */
 .chat-sender-name {
   font-weight: 500;
   font-size: 12px;
@@ -396,7 +368,7 @@
   overflow-wrap: anywhere;
 }
 
-.chat-group-footer--send-status .chat-group-footer__meta {
+.chat-group-footer__meta:has(.chat-send-status) {
   flex-wrap: wrap;
 }
 
@@ -415,7 +387,6 @@
   pointer-events: auto;
 }
 
-/* Keep each separator with its following label when recovery rows wrap. */
 .chat-send-status__part {
   display: inline-flex;
   align-items: center;
@@ -470,17 +441,12 @@
 
 .chat-group-timestamp {
   font-size: 12px;
-  /* Keep full-opacity --muted: opacity < 1 composites below WCAG AA on dark surfaces. */
   color: var(--muted);
   line-height: 1.2;
-  /* Keep relative dates intact while adjacent names truncate or move rows. */
   white-space: nowrap;
 }
 
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-copy-btn,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-reply-btn,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-read-aloud-btn,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-group-rewind,
+:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn,
 .chat-comment-preview__actions button {
   background: none;
   border: none;
@@ -498,8 +464,6 @@
   justify-content: center;
 }
 
-/* Each action row consumes only its own message's disclosure state. Closing-footer
-   hover state stops before the potentially large message subtree. */
 .chat-group,
 .chat-group > .chat-group-messages {
   --chat-final-disclosure-opacity: 0;
@@ -518,16 +482,12 @@
 }
 
 .chat-reaction-action,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-copy-btn,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-reply-btn,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-read-aloud-btn,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-group-rewind {
+:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn {
   opacity: var(--chat-message-action-opacity, 0);
   pointer-events: var(--chat-message-action-pointer-events, none);
 }
 
-.chat-message-actions-row
-  :is(.chat-copy-btn, .chat-reply-btn, .chat-read-aloud-btn, .chat-group-rewind) {
+.chat-message-actions-row .chat-footer-btn {
   min-height: 24px;
 }
 
@@ -537,7 +497,6 @@
   --chat-action-gap: calc(var(--chat-footer-offset) + var(--chat-message-gap));
 }
 
-/* Extend only the toolbar hitbox through its existing gap to the message. */
 .chat-group-footer::before,
 .chat-message-actions-row::before {
   content: "";
@@ -547,7 +506,6 @@
   height: var(--chat-action-gap);
 }
 
-/* Keep the row reachable across its existing bubble-to-toolbar gap. */
 .chat-group-messages
   > :is(.chat-bubble, .chat-message--reply):hover
   + :is(.chat-message-actions-row, .chat-message-footer),
@@ -578,9 +536,6 @@
   --chat-footer-disclosure-pointer-events: auto;
 }
 
-/* A frame with only its closing toolbar is one message hit target; grouped
-   frames disclose each earlier row separately. Keep :has() on its subject to
-   bound invalidation, and hover separate from focus/touch for the build guard. */
 .chat-group:not(
     :has(> .chat-group-messages > :is(.chat-message-actions-row, .chat-message-footer))
   ):hover,
@@ -612,7 +567,8 @@
 }
 
 .chat-group-footer:hover,
-.chat-session-activity__message:hover {
+.chat-session-activity__message:hover,
+.chat-inter-session-message:hover {
   --chat-footer-detail-position: static;
   --chat-message-action-opacity: 0.6;
   --chat-message-action-pointer-events: auto;
@@ -620,10 +576,9 @@
   --chat-footer-disclosure-pointer-events: auto;
 }
 
-/* An open picker keeps its row revealed: hover cannot reach its top-layer
-   surface, and a collapsing row would carry the anchored picker with it. */
 .chat-group-footer:is(:focus-within, :has([data-copy-state="error"], [aria-expanded="true"])),
-.chat-session-activity__message:focus-within {
+.chat-session-activity__message:focus-within,
+.chat-inter-session-message:is(:focus-within, .chat-group--meta-revealed) {
   --chat-footer-detail-position: static;
   --chat-message-action-opacity: 0.6;
   --chat-message-action-pointer-events: auto;
@@ -643,10 +598,7 @@
   }
 }
 
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-copy-btn:disabled,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-reply-btn:disabled,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-read-aloud-btn:disabled,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-group-rewind:disabled {
+:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn:disabled {
   opacity: calc(var(--chat-message-action-opacity, 0) / 2);
   pointer-events: none;
 }
@@ -657,19 +609,14 @@
   pointer-events: none;
 }
 
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-copy-btn:hover,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-reply-btn:hover,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-read-aloud-btn:hover,
-:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-group-rewind:hover,
+:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn:hover,
 .chat-comment-preview__actions button:hover {
   opacity: 1 !important;
   background: transparent;
   color: var(--accent);
 }
 
-:is(.chat-group-footer-actions, .chat-message-actions-row)
-  :is(.chat-copy-btn, .chat-reply-btn, .chat-read-aloud-btn, .chat-group-rewind)
-  svg,
+:is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn svg,
 .chat-comment-preview__actions button svg {
   width: 14px;
   height: 14px;
@@ -704,15 +651,12 @@
   text-decoration: underline;
 }
 
-/* Holds the same total space as a delivered message's action row, but sits right
-   under its bubble (like the final footer) so it reads as part of that message. */
 .chat-message-actions-row--steer {
   align-items: start;
   min-height: 24px;
   margin-block: 0 4px;
 }
 
-/* Chat divider (e.g., compaction marker) */
 .chat-divider {
   display: grid;
   gap: 7px;
@@ -859,9 +803,6 @@
   justify-content: center;
 }
 
-/* Mid-run context is part of the agent's turn: a quiet disclosure flush with its
- * column, read like the activity rollups. Opened, the body hangs off a hairline
- * under the icon instead of sitting in a card, and reads at prose size. */
 .chat-notice-inline {
   margin-block: 0 12px;
   margin-inline: calc(4px + var(--chat-avatar-gutter, 46px)) 16px;
@@ -889,7 +830,6 @@
   color: var(--text);
 }
 
-/* Keep the global ring inside the control so virtual-row paint containment cannot clip it. */
 .chat-notice-inline > summary:focus-visible {
   outline-offset: -2px;
 }
@@ -921,7 +861,6 @@
   color: var(--text-tertiary);
 }
 
-/* Like the activity rollups, the chevron appears on hover or focus and stays while open. */
 .chat-notice-inline__chevron {
   opacity: 0;
   transition:
@@ -938,7 +877,6 @@ summary:is(:hover, :focus-visible) > .chat-notice-inline__chevron,
   transform: rotate(90deg);
 }
 
-/* The hairline sits under the icon's center and the text starts at the label. */
 .chat-notice-inline .chat-notice__body {
   width: auto;
   margin-block: 6px 0;
@@ -948,7 +886,6 @@ summary:is(:hover, :focus-visible) > .chat-notice-inline__chevron,
   border-inline-start: 2px solid var(--border-strong);
 }
 
-/* Avatar-less layouts (direct threads, narrow screens) start groups at the column edge. */
 .chat-thread--direct .chat-notice-inline {
   margin-inline-start: 0;
 }
@@ -987,14 +924,12 @@ summary:is(:hover, :focus-visible) > .chat-notice-inline__chevron,
   height: 100%;
 }
 
-/* Attributed sender initials carry their stable identity color inline. */
 .chat-avatar.chat-avatar--sender-initials {
   color: white;
   font-size: 12px;
   letter-spacing: -0.02em;
 }
 
-/* The frame stays square while loading and when the image falls back. */
 .chat-avatar-slot {
   position: relative;
   display: grid;
@@ -1029,14 +964,13 @@ summary:is(:hover, :focus-visible) > .chat-notice-inline__chevron,
   color: var(--muted);
 }
 
-/* Image avatar support */
 img.chat-avatar {
   object-fit: cover;
   object-position: center;
 }
 
 :is(.chat-thread, .chat-session-rail__thread) .chat-bubble {
-  letter-spacing: 0; /* Custodian shares .chat-bubble but keeps the application-wide tracking. */
+  letter-spacing: 0;
 }
 
 .chat-group.workspace-conflict .chat-group-messages {
@@ -1063,8 +997,6 @@ img.chat-avatar {
   gap: 8px;
 }
 
-/* Tool messages render flat rows, not bubbles: the shell only constrains
-   width; all bubble chrome (border/background/padding) is reset. */
 .chat-bubble--tool-shell {
   align-self: stretch;
   width: 100%;
@@ -1075,7 +1007,6 @@ img.chat-avatar {
   box-shadow: none;
 }
 
-/* Assistant prose padding must not add space inside a standalone tool row. */
 .chat-group.assistant .chat-bubble.chat-bubble--tool-shell {
   padding: 0;
 }
@@ -1087,16 +1018,12 @@ img.chat-avatar {
   background: var(--card);
 }
 
-/* Keep the working claw on the same left edge as the flat text column. */
 .chat-group.assistant .chat-bubble.chat-reading-indicator {
   display: inline-flex;
   align-items: center;
   padding: 10px 0;
 }
 
-/* Working groups skip the avatar (the punching claw is the whole signal);
-   the inset keeps the claw on the text column so the reply materializes
-   exactly where it punched. Direct threads have no avatar indent to match. */
 .chat-group--working .chat-group-messages {
   padding-inline-start: var(--chat-avatar-gutter);
 }
@@ -1134,9 +1061,6 @@ img.chat-avatar {
   box-shadow: none;
 }
 
-/* Center on the first text line inside the native 4px-padded assistant bubble:
-   the strip row and bubble padding above the line, minus half the avatar's
-   overhang beyond one chat line box, independent of the avatar glyph line-height. */
 .chat-group.assistant.chat-group--reply > :is(.chat-avatar, .chat-avatar-slot) {
   grid-row: 1 / span 2;
   margin-top: calc(
@@ -1145,7 +1069,22 @@ img.chat-avatar {
   );
 }
 
-/* A peer quote and its avatar belong to this message, including in multi-message groups. */
+.chat-group.assistant:not(.chat-group--reply):has(> :is(.chat-avatar, .chat-avatar-slot))
+  > .chat-group-messages {
+  > .chat-activity-group:first-child,
+  > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-activity-group:where(
+      .is-open,
+      .chat-activity-group--inline,
+      .chat-activity-group--bubble
+    ):not(:where(.chat-activity-group--step)):first-child,
+  > .chat-agent-run-body:first-child
+    > .chat-tool-msg-collapse:not(:where(.chat-tool-msg-collapse--completion)):first-child {
+    padding-block-start: calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2);
+  }
+}
+
 .chat-message--reply {
   position: relative;
   display: flex;
@@ -1162,7 +1101,6 @@ img.chat-avatar {
   inset-inline-end: calc(100% + var(--chat-avatar-gap));
 }
 
-/* The child circle supplies the opaque surface for the reply. */
 .chat-message--reply > .chat-avatar-slot {
   background: none;
 }
@@ -1196,7 +1134,6 @@ img.chat-avatar {
   width: 100%;
   font-size: 13px;
   font-weight: 400;
-  /* A whole-pixel line box keeps the 16px avatar on integer offsets. */
   line-height: 20px;
   white-space: nowrap;
 }
@@ -1311,8 +1248,6 @@ button.chat-reply-attribution__target:disabled {
 @media (hover: none),
   (max-width: 768px),
   (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  /* Shared message renderers stay touch-readable by default. Transcript rows
-     opt into one-at-a-time disclosure through their owning thread. */
   .chat-group {
     --chat-footer-disclosure-opacity: 1;
     --chat-footer-disclosure-pointer-events: auto;
@@ -1324,7 +1259,6 @@ button.chat-reply-attribution__target:disabled {
   :where(.chat-thread) .chat-group {
     --chat-footer-disclosure-opacity: 0;
     --chat-footer-disclosure-pointer-events: none;
-    /* Hidden metadata keeps exactly the footprint of the revealed row. */
     --chat-footer-detail-position: static;
     --chat-persistent-footer-opacity: 0;
   }
@@ -1336,14 +1270,10 @@ button.chat-reply-attribution__target:disabled {
     --chat-persistent-footer-opacity: 1;
   }
 
-  /* Reserve hidden controls for every user footer so revealing them never
-     changes the natural row height or moves the next turn. */
   .chat-group.user {
     --chat-footer-detail-position: static;
   }
 
-  /* Keep assistant actions beside metadata; long names may shrink instead of
-     sending the whole action group to a detached, indented second row. */
   .chat-group.assistant .chat-group-footer {
     flex-wrap: nowrap;
   }
@@ -1361,7 +1291,6 @@ button.chat-reply-attribution__target:disabled {
     gap: 0 8px;
   }
 
-  /* Wrapped peer names keep their own line; time shares the actions' visual row. */
   .chat-group.user.chat-group--peer .chat-group-timestamp {
     line-height: var(--chat-footer-row);
   }
@@ -1371,27 +1300,17 @@ button.chat-reply-attribution__target:disabled {
     justify-content: flex-end;
   }
 
-  /* Every action, including the reaction trigger, owns 4px on each side, so
-     icons share one 32px rhythm and the row's own box contains every hit area. */
   :is(.chat-group-footer-actions, .chat-message-actions-row) {
     gap: 0;
   }
 
-  :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-copy-btn,
-  :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-reply-btn,
-  :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-read-aloud-btn,
-  :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-group-rewind,
+  :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn,
   :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-reaction-action {
     position: relative;
     margin-inline: 4px;
   }
 
-  /* This transparent extension belongs to the native button. It fills the
-     button's inline margins and grows up over the group's own message, never
-     into the turn gap. It inherits the button's pointer policy during
-     disclosure. */
-  :is(.chat-group-footer-actions, .chat-message-actions-row)
-    :is(.chat-copy-btn, .chat-reply-btn, .chat-read-aloud-btn, .chat-group-rewind)::before {
+  :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn::before {
     content: "";
     position: absolute;
     inset-block-end: 0;
@@ -1400,11 +1319,6 @@ button.chat-reply-attribution__target:disabled {
     pointer-events: inherit;
   }
 
-  /* Every control in message content, including openable attachment cards,
-     wins hit-testing over that upward extension; plain text keeps the tap
-     area. Zero specificity keeps any position or stacking they already
-     declare. Tool cards and the action row keep their own stacking.
-     GitHub reference chips reset their link positioning; lift them too. */
   :where(.chat-group-messages)
     :where(
       a,
@@ -1425,9 +1339,6 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-/* In chat these render bare (no .btn chrome) so the ghost footer-button rules
-   above own their look; the muted color also covers .btn hosts like the file
-   preview header. */
 .chat-reply-btn {
   color: var(--muted);
 }
@@ -1451,7 +1362,6 @@ button.chat-reply-attribution__target:disabled {
   outline-offset: 2px;
 }
 
-/* Tool rows own their hover treatment; an accent border reads as an error. */
 .chat-bubble:not(:where(.chat-bubble--tool-shell)):hover {
   border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
 }
@@ -1461,13 +1371,11 @@ button.chat-reply-attribution__target:disabled {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-/* Forwarded cards share the user's quiet edge in both themes and on hover. */
 :root .chat-group.assistant.chat-group--forwarded .chat-bubble {
   border-color: transparent;
   box-shadow: none;
 }
 
-/* Inline ink has one normal role and one tinted-surface role. */
 .chat-bubble:not(.chat-bubble--tool-shell) {
   --chat-text-link: var(--link);
   --chat-text-link-hover: color-mix(in srgb, var(--chat-text-link) 82%, var(--text));
@@ -1490,14 +1398,12 @@ button.chat-reply-attribution__target:disabled {
   box-shadow: none;
 }
 
-/* Light mode: restore borders for surfaces that retain them. */
 :root[data-theme-mode="light"] .chat-bubble {
   border-color: var(--border);
   background: var(--bg);
   box-shadow: inset 0 1px 0 var(--card-highlight);
 }
 
-/* Participant surfaces override the generic light bubble in either theme. */
 .chat-group.user .chat-bubble {
   --chat-bubble-background: var(--chat-participant-surface);
   background: var(--chat-bubble-background);
@@ -1510,7 +1416,6 @@ button.chat-reply-attribution__target:disabled {
   border-color: transparent;
 }
 
-/* Theme selection must not outrank the bare sent-media shell below. */
 :where(:root[data-theme-mode="light"]) .chat-group.user .chat-bubble {
   color: var(--text-strong);
   box-shadow: none;
@@ -1525,7 +1430,6 @@ button.chat-reply-attribution__target:disabled {
   box-shadow: none;
 }
 
-/* Participant colors are resolved by the shared theme presentation owner. */
 .chat-group:is(.user, .chat-group--forwarded).chat-group--sender-tint .chat-bubble {
   --chat-bubble-background: var(--chat-participant-surface);
   background: var(--chat-bubble-background);
@@ -1537,7 +1441,6 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-/* Ephemeral drafts share sent-turn geometry, typography, and identity tint. */
 .agent-chat__typing-indicator {
   display: grid;
   min-width: 0;
@@ -1557,8 +1460,6 @@ button.chat-reply-attribution__target:disabled {
   overflow: hidden;
 }
 
-/* Fade the text before closing its space so glyphs never get visibly squeezed.
-   The lifecycle supplies the remaining exit budget and owns final removal. */
 .agent-chat__typing-row[data-exiting] {
   grid-template-rows: minmax(0, 0fr);
   opacity: 0;
@@ -1593,7 +1494,6 @@ button.chat-reply-attribution__target:disabled {
   line-height: 20px;
 }
 
-/* The stack starts at the shared avatar edge and takes only its intrinsic width. */
 .agent-chat__typing-identities {
   display: flex;
   align-items: center;
@@ -1627,7 +1527,6 @@ button.chat-reply-attribution__target:disabled {
   overflow-wrap: anywhere;
 }
 
-/* Keep real names in the sentence, while leaving room for its activity verb. */
 .agent-chat__typing-name {
   display: inline-block;
   max-inline-size: 30cqi;
@@ -1644,7 +1543,6 @@ button.chat-reply-attribution__target:disabled {
 }
 
 .agent-chat__typing-preview-text::after {
-  /* Preserve the final blank line even when the caret moves elsewhere. */
   content: "\200b";
 }
 
@@ -1655,7 +1553,6 @@ button.chat-reply-attribution__target:disabled {
 .agent-chat__typing-caret::after {
   content: "";
   position: absolute;
-  /* Stretch to the inline font box, matching its ascent/descent at any text size. */
   inset-block: 0;
   inset-inline-start: 0;
   width: 2px;
@@ -1743,8 +1640,6 @@ button.chat-reply-attribution__target:disabled {
   display: contents;
 }
 
-/* Match the sender tint's specificity so media stays outside the painted text
-   surface on either participant's side. */
 .chat-group.user .chat-bubble.chat-bubble--with-images {
   display: flex;
   flex-direction: column;
@@ -1827,6 +1722,7 @@ button.chat-reply-attribution__target:disabled {
 .msg-meta__time,
 .msg-meta__duration,
 .msg-meta__tokens,
+.msg-meta__rate,
 .msg-meta__cache,
 .msg-meta__cost,
 .msg-meta__ctx,
@@ -1870,7 +1766,6 @@ button.chat-reply-attribution__target:disabled {
   min-width: 200px;
   max-width: calc(100vw - 48px);
   box-shadow: var(--overlay-shadow);
-  /* Above the still-connected .chat-reply-context-menu (9999). */
   z-index: 10000;
   animation: scale-in 0.15s ease-out;
   transform-origin: top right;
@@ -1980,7 +1875,7 @@ button.chat-reply-attribution__target:disabled {
   .chat-group.user.chat-group--peer
     .chat-message-footer
     .chat-group-footer-actions
-    :is(.chat-copy-btn, .chat-reply-btn, .chat-read-aloud-btn, .chat-group-rewind) {
+    .chat-footer-btn {
     opacity: var(--chat-footer-action-opacity);
     pointer-events: var(--chat-footer-disclosure-pointer-events);
   }
@@ -2032,7 +1927,6 @@ button.chat-reply-attribution__target:disabled {
     align-items: center;
   }
 
-  /* The icon carries the cue on screen; assistive tech still hears the label. */
   .chat-reply-attribution--reply .chat-reply-attribution__label-text {
     position: absolute;
     width: 1px;
@@ -2050,7 +1944,6 @@ button.chat-reply-attribution__target:disabled {
     position: relative;
   }
 
-  /* A larger hit area without changing the line's height. */
   .chat-reply-attribution--reply button.chat-reply-attribution__target::after {
     content: "";
     position: absolute;
@@ -2086,14 +1979,11 @@ button.chat-reply-attribution__target:disabled {
     max-width: 90%;
   }
 
-  /* Peer names carry identity when narrow rows have no avatar column. */
   .chat-group.user.chat-group--peer {
     --chat-persistent-footer-opacity: 1;
   }
 }
 
-/* Optional two-sided conversation skin. Keep activity/tool surfaces and
-   forwarded identities with their existing owners rather than nesting cards. */
 .chat--bubbles {
   --chat-assistant-bubble-bg: light-dark(
     oklch(from var(--bg) calc(l - 0.028) c h),
@@ -2109,8 +1999,6 @@ button.chat-reply-attribution__target:disabled {
   --chat-message-gap: 8px;
 }
 
-/* The renderer marks the first visible message across native and interop ranges.
-   Activity and reasoning-only rows never own the avatar-facing corner. */
 .chat--bubbles .chat-bubble {
   --chat-bubble-top-left: 18px;
   --chat-bubble-top-right: 18px;
@@ -2152,8 +2040,6 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-/* Activity is quiet by default in bubble mode; disclosure keeps the complete
-   tool/status view available without changing the streamed answer subtree. */
 .chat-bubble-activity {
   width: 100%;
   min-width: 0;
@@ -2258,7 +2144,6 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-/* Operational history stays out of the conversational rhythm until requested. */
 .chat-system-events {
   min-width: 0;
   margin: 4px 8px 16px;

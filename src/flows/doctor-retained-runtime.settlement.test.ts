@@ -103,7 +103,6 @@ it.each([
       const database = resolveOpenClawStateSqlitePath(state.env);
       const { captureRetainedNativeWorkerSource } =
         await import("../infra/worker-native-lifecycle.js");
-      // Workers Doctor's own earlier reads left idle in this process.
       let readSource: RetainedNativeWorkerSource | undefined;
       if (broker === "idle-read-pool") {
         const { executeExistingOpenClawStateRead } =
@@ -128,7 +127,6 @@ it.each([
           '{"name":"fixture","type":"module"}',
         );
         fs.writeFileSync(entry, "export const value = 42;");
-        // Setup module loaders retain this artifact for the command's plugin cache.
         await withPluginSourceCaptureStorage({ stateDir: root, placement: "temporary" }, () =>
           preparePluginGenerationArtifact({ rootDir: pluginRoot, source: entry }),
         );
@@ -136,8 +134,6 @@ it.each([
       }
       let brokerLive = broker !== "independent-thread" && !realNativeSource;
       let checksStarted = false;
-      // Cleanup needs no stop: it runs before Doctor takes state custody, while another
-      // owner (the serving Gateway) could still hold the state.
       const assertBeforeMaintenance = () => {
         expect(checksStarted).toBe(false);
         expect(getOpenClawDatabaseMaintenanceScope()).toBeUndefined();
@@ -150,8 +146,6 @@ it.each([
         if (broker === "settlement-failed") {
           throw new Error("fixture broker could not settle native cleanup");
         }
-        // Native lifecycle tests cover real shared owners and SQLite locks. Here
-        // the census reflects their custody while exercising the complete Doctor flow.
         if (broker === "independent-owner" || broker === "independent-thread") {
           return false;
         }
@@ -175,14 +169,12 @@ it.each([
       let presentDuringChecks: boolean | undefined;
       mocks.runContributions.mockImplementation(async (ctx) => {
         checksStarted = true;
-        // Under maintenance the diagnostic contribution leaves cleanup to the --fix pass.
         await initialDoctorHealthContribution("doctor:retained-update-runtimes").run(ctx);
         presentDuringChecks = fs.existsSync(artifact);
       });
 
       const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
       await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
-      // The stopped repairs ran in every case, including a failed cleanup.
       expect(checksStarted).toBe(true);
       const retained =
         broker !== "idle" && broker !== "idle-read-pool" && broker !== "idle-plugin-preparation";

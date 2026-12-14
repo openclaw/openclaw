@@ -32,6 +32,10 @@ import {
 } from "../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
+  assertServiceInspectionFallbackAllowed,
+  sanitizeServiceInspectionError,
+} from "../daemon/service-inspection-error.js";
+import {
   inspectGatewayServiceInstallationDrift,
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
@@ -75,6 +79,7 @@ import * as auditUi from "./doctor-service-audit.js";
 import {
   confirmDoctorServiceRepair,
   formatServiceRepairDeferredNote,
+  hasOperatorDisabledGateway,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   shouldManageGatewayService,
@@ -85,7 +90,6 @@ export { maybeResolveDuelingSystemdGatewayScopes } from "./doctor-gateway-duelin
 type GatewayServiceConfigRepairOptions = {
   onFinding?: (finding: HealthFinding) => void;
   allowExecSecretRefs?: boolean;
-  /** Resolves with the persisted candidate; refusal must reject before service mutation. */
   writeConfig: (nextConfig: OpenClawConfig) => Promise<OpenClawConfig>;
   serviceMaintenance?: DoctorGatewayInstallationMaintenance;
 };
@@ -101,8 +105,6 @@ async function confirmLegacyLaunchdServiceUnloaded(serviceTarget: string): Promi
       Math.min(DOCTOR_LAUNCHCTL_TIMEOUT_MS, remainingMs),
     );
     if (probe.code !== 0) {
-      // A successful print (including a stopped job) means launchd still owns
-      // the label. Unknown errors and probe timeouts stay fail-closed.
       return isLaunchctlNotLoaded(probe);
     }
     const delayMs = Math.min(DOCTOR_LAUNCHCTL_CONFIRM_POLL_MS, deadline - Date.now());
@@ -157,8 +159,6 @@ async function cleanupLegacyLaunchdService(params: {
   await execLaunchctl(["bootout", domain, params.plistPath], DOCTOR_LAUNCHCTL_TIMEOUT_MS);
   await execLaunchctl(["unload", params.plistPath], DOCTOR_LAUNCHCTL_TIMEOUT_MS);
 
-  // bootout/unload can return before launchd finishes stopping the job. A plist
-  // must stay in place unless a bounded print probe observes the label gone.
   if (!(await confirmLegacyLaunchdServiceUnloaded(`${domain}/${params.label}`))) {
     return { status: "failed", reason: "launchctl could not confirm unload" };
   }
@@ -206,12 +206,6 @@ async function cleanupLegacyDarwinServices(
   return { removed, failed };
 }
 
-/**
- * Audits and optionally rewrites the installed local gateway service configuration.
- *
- * The repair preserves managed env sources and avoids Nix/remote installs.
- * Updater-driven Doctor leaves service publication with update finalization.
- */
 export async function maybeRepairGatewayServiceConfig(
   cfg: OpenClawConfig,
   mode: "local" | "remote",
@@ -243,16 +237,42 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
 
-  const serviceRepairPolicy = resolveServiceRepairPolicy();
-  const serviceRepairDeferred = isServiceRepairDeferred(serviceRepairPolicy);
+  if (!options.serviceMaintenance && (await hasOperatorDisabledGateway(process.env))) {
+    return cfg;
+  }
+  const serviceRepairDeferred = isServiceRepairDeferred();
 
   const platform = process.platform;
   const service = resolveGatewayService();
-  const command = await service.readCommand(process.env).catch(() => null);
-  if (!command) {
+  const inspectionFailed = (error: unknown) => {
+    if (platform === "win32") {
+      assertServiceInspectionFallbackAllowed(error);
+      note(sanitizeServiceInspectionError(error).message, "Gateway service config");
+    }
+    return null;
+  };
+  const ownershipCommand = await service
+    .readCommand(
+      process.env,
+      platform === "win32" ? { requireEffective: true, requireLoaded: true } : undefined,
+    )
+    .catch(inspectionFailed);
+  const command =
+    platform === "win32"
+      ? await service.readCommand(process.env).catch(inspectionFailed)
+      : ownershipCommand;
+  if (command) {
+    note(
+      formatGatewayHeapLimitReport(
+        inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
+      ),
+      "Gateway heap",
+    );
+  }
+  if (!command || !ownershipCommand) {
     const audit = await auditGatewayServiceConfig({
       env: process.env,
-      command: null,
+      command,
       platform,
     });
     auditUi.reportServiceDefinitionDrift(audit);
@@ -262,12 +282,6 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
   const managedDefinition = resolveManagedGatewayServiceCommand(command) ?? command;
-  note(
-    formatGatewayHeapLimitReport(
-      inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
-    ),
-    "Gateway heap",
-  );
   const managedWrapperPath = managedDefinition.environment?.[OPENCLAW_WRAPPER_ENV_KEY]?.trim();
   const pinSnapshot = await withDaemonRuntimePinMigration(process.env, () =>
     readDaemonRuntimePin({ kind: "gateway", env: process.env }, command),
@@ -342,6 +356,7 @@ export async function maybeRepairGatewayServiceConfig(
     platform,
     env: process.env,
     command,
+    windowsTaskAutoStartSuspended: options.serviceMaintenance?.windowsTaskAutoStartSuspended,
     expectedGatewayToken,
     expectedManagedServiceEnvKeys: readManagedServiceEnvKeysFromEnvironment(
       expectedPlan.environment,
@@ -367,7 +382,6 @@ export async function maybeRepairGatewayServiceConfig(
   }
   const needsNodeRuntime =
     !hasInstallWrapper && !pinSnapshot.pin && needsNodeRuntimeMigration(audit.issues);
-  // Unusable runtimes and version-managed Node services migrate through a concrete system Node.
   const systemNodeInfo = needsNodeRuntime
     ? await resolveSystemNodeInfo({ env: process.env, platform })
     : null;
@@ -444,7 +458,6 @@ export async function maybeRepairGatewayServiceConfig(
   if (audit.issues.length === 0 && !definitionRepair) {
     return cfg;
   }
-  // A short custom timeout is diagnostic, not permission to overwrite native policy.
   if (!definitionRepair && !installationDrift && auditUi.isPreservedLaunchdTimeoutWarning(audit)) {
     return cfg;
   }
@@ -509,7 +522,7 @@ export async function maybeRepairGatewayServiceConfig(
     try {
       await assertGatewayServiceInstallationRepairAllowed({
         service,
-        command,
+        command: ownershipCommand,
         activeRoot: expectedRoot,
         maintenance: options.serviceMaintenance,
       });
@@ -557,8 +570,6 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
   try {
-    // Installed and planned environments can select different state files. Check
-    // both before token persistence; native publication still revalidates under locks.
     for (const environment of [
       mergeGatewayServiceEnv(serviceInstallEnv, command),
       repairPlan.environment,
@@ -581,7 +592,6 @@ export async function maybeRepairGatewayServiceConfig(
   let cfgForServiceInstall = cfg;
   if (needsConfigWrite && gatewayTokenForRepair) {
     try {
-      // Revalidate update admission before the secret-store write; native reads skip it.
       await options.serviceMaintenance?.beforeMutation?.();
       const { ref, reused, backupPath } = await preserveGatewayAuthTokenForService({
         cfg,
@@ -632,7 +642,7 @@ export async function maybeRepairGatewayServiceConfig(
   await installDoctorGatewayService({
     onFinding: options.onFinding,
     service,
-    command,
+    command: installationDrift ? ownershipCommand : command,
     maintenance: options.serviceMaintenance,
     runtime,
     repair:
@@ -730,8 +740,6 @@ export async function maybeScanExtraGatewayServices(
     }
   }
 
-  // Legacy jobs have their own confirmed cleanup flow; generic hints must
-  // only name detected extra services, never the active managed gateway.
   const cleanupHints = renderGatewayServiceCleanupHints(
     extraServices.filter((service) => service.legacy !== true),
   );

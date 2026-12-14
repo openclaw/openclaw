@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { iconData } from "../components/icon-data.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -36,6 +37,11 @@ suite.define(() => {
         await page.getByRole("option", { name: /Agent Transcript/u }).click();
         const rich = composer.locator("[data-composer-editor]");
         await rich.locator(".chat-composer-skill").waitFor();
+        await rich.press("ControlOrMeta+f");
+        const search = page.getByRole("textbox", { name: "Search loaded messages" });
+        await search.fill("transcript");
+        await search.press("Escape");
+        await expect.poll(() => rich.evaluate((el) => el === document.activeElement)).toBe(true);
         const rest =
           "to explain this PR. Leave `$agent_transcript`, \\$agent_transcript and $HOME literal.";
         await page.keyboard.insertText(rest);
@@ -53,9 +59,16 @@ suite.define(() => {
             animations: "disabled",
           });
           await writeFile(path.join(suite.artifactDir, "skill-transcript.png"), frame.png);
+          await writeFile(path.join(suite.artifactDir, "skill-bubble.png"), frame.elements[0]!.png);
         }
         const references = bubble.locator(".chat-skill-reference");
         await expect.poll(() => references.allTextContents()).toEqual(["Agent Transcript"]);
+        const mask = await references.evaluate((chip) =>
+          decodeURIComponent(getComputedStyle(chip, "::before").maskImage),
+        );
+        for (const [, { d }] of iconData.sparkles.children) {
+          expect(mask).toContain(d);
+        }
         expect(await bubble.locator("code").textContent()).toBe("$agent_transcript");
         expect(await bubble.locator(".chat-text").textContent()).toContain(
           "$agent_transcript and $HOME literal",

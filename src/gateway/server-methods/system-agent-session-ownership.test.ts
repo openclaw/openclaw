@@ -1,5 +1,3 @@
-// System-agent session tests cover caller ownership and response projection.
-
 import "./system-agent-transcript.mocks.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,8 +22,6 @@ vi.mock("../../system-agent/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback:
     inferenceFallbackMocks.verifySystemAgentInferenceWithFallback,
 }));
-// Ownership tests exercise fresh-session creation; keep the caretaker greeting
-// deterministic so identity behavior is the only variable under test.
 // mock-isolation: Keep greeting discovery and provider inference outside caller-identity tests.
 vi.mock("../../system-agent/greeting.js", () => ({
   createSystemAgentGreetingCache: () => ({ assertCurrent: () => undefined }),
@@ -156,6 +152,7 @@ async function callChat(
     systemAgentHandlers["openclaw.chat"],
     'systemAgentHandlers["openclaw.chat"] test invariant',
   )({
+    req: { type: "req", id: "system-agent-chat-test", method: "openclaw.chat" },
     params,
     client,
     context,

@@ -68,7 +68,6 @@ it.each(["idle", "request", "backup-profile", "fallback-model"] as const)(
         fallbacks: hasFallback ? ["groq/mock-2"] : [],
       };
       cfg.auth = { order: { openai: hasBackup ? ["openai:p1", "openai:p2"] : ["openai:p1"] } };
-      // Stored credentials outside the authorized order must not enable cooldown.
       await writeFallbackMultiProfileAuthStore(workspace.agentDir, { openAiProfileCount: 2 });
       runEmbeddedAttemptMock.mockImplementation(async ({ provider, modelId }) => {
         const failed = runEmbeddedAttemptMock.mock.calls.length === 1;
@@ -110,7 +109,6 @@ it.each(["idle", "request", "backup-profile", "fallback-model"] as const)(
       } else {
         expect(stats?.cooldownUntil).toBeUndefined();
         expect(stats?.failureCounts?.timeout).toBeUndefined();
-        // Two immediate turns also cover the provider probe throttle closing.
         for (const name of ["following", "concurrent-peer"]) {
           const result = await run(`${name}-${scenario}`);
           expect(result.result.payloads?.[0]?.text).toBe("recovered");

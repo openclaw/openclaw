@@ -130,8 +130,6 @@ function normalizeQaProfile(
   fallbackProfile?: string,
 ) {
   const fallback = fallbackProfile ?? requireQaRunProfile(profiles, "smoke-ci").id;
-  // Match the other optional runner controls: null means no override, while any
-  // concrete profile value must be a non-empty string or the request fails closed.
   if (input !== undefined && input !== null && (typeof input !== "string" || !input.trim())) {
     throw new Error("QA runner profile must be a non-empty string");
   }
@@ -232,7 +230,6 @@ function effectiveChannelForScenario(params: {
   selection: QaLabRunSelection;
   defaultChannel?: string;
 }): string | null {
-  // Catalog parsing defaults flow executions to kind="flow"; plans never consume raw YAML.
   if (params.scenario.execution.kind !== "flow") {
     return null;
   }

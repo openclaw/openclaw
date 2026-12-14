@@ -1,4 +1,3 @@
-// Qa Lab tests cover lab server capture plugin behavior.
 import net from "node:net";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";

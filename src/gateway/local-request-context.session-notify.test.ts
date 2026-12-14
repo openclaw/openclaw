@@ -42,7 +42,6 @@ async function withSlowProjectionStartup(run: () => Promise<void>) {
       pending,
       "Notification settled before projection startup",
     );
-    // Slow fixture initialization must not spend the real router's 10-second request budget.
     await vi.advanceTimersByTimeAsync(10_001);
     vi.useRealTimers();
     resume.resolve();
@@ -204,7 +203,6 @@ describe("session notification authority", () => {
           const spy = vi
             .spyOn(delivery, "notifySessionsSendSession")
             .mockImplementationOnce((params) => {
-              // Pause the real router after tool visibility checks, before mutation admission.
               context.ensureSessionRowProjection = async () => {
                 await prepare?.();
                 entered.resolve();

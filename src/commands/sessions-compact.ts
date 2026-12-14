@@ -1,4 +1,3 @@
-// Failed compaction must exit nonzero so automation cannot mistake a silent no-op for success.
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { createCompactionNoticePayload } from "../auto-reply/reply/compaction-notice.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
@@ -19,7 +18,6 @@ type SessionsCompactResult = {
     tokensAfter?: number;
     sessionId?: string;
     sessionFile?: string;
-    // A backend can explicitly report an accepted asynchronous operation.
     details?: {
       backend?: string;
       threadId?: string;
@@ -39,7 +37,7 @@ function describeCompaction(result: SessionsCompactResult, fallbackKey: string):
       return `Compaction started for session ${sessionKey} (pending; completion is reported asynchronously by the backend).`;
     }
     const reason = result.reason ? ` (${sanitizeTerminalText(result.reason)})` : "";
-    return `No compaction needed for session ${sessionKey}${reason}.`;
+    return `Session ${sessionKey} was not compacted${reason}.`;
   }
   const before = result.result?.tokensBefore;
   const after = result.result?.tokensAfter;
@@ -78,8 +76,6 @@ export async function sessionsCompactCommand(
     url: opts.url,
     token: opts.token,
     password: opts.password,
-    // Compaction owns a configurable multi-stage server deadline. Keep an
-    // explicit CLI override, but otherwise avoid an ambiguous client timeout.
     timeout: opts.timeout ?? null,
     json: opts.json,
   };
@@ -96,8 +92,6 @@ export async function sessionsCompactCommand(
       signal,
     })) as SessionsCompactResult;
   } catch (err) {
-    // A Ctrl+C settles the pending compaction wait; keep the canonical abort
-    // outcome instead of reporting the cancelled compaction as a failure.
     signal?.throwIfAborted();
     rethrowExpectedCliError(err);
     const message = formatErrorMessage(err);
@@ -110,8 +104,6 @@ export async function sessionsCompactCommand(
     return;
   }
 
-  // Success is explicit. A malformed or version-skewed payload must not turn
-  // into the same exit-0 message as a genuine no-op compaction.
   const failed = result?.ok !== true;
 
   if (opts.json) {

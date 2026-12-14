@@ -28,7 +28,6 @@ export function createAgentConfigActions(params: {
     if (target) {
       apply(config, target);
     }
-    // Inherited no-op selections still retain their primary-change callback.
     return true;
   }
   function tools(agentId: string, values: Record<string, unknown>, ensure: boolean) {
@@ -73,14 +72,11 @@ export function createAgentConfigActions(params: {
         edit(agentId, modelId !== null, (config, target) =>
           stage(config, [...target.path, "decisionModel"], modelId ?? undefined),
         ),
-      // null inherits the default primary; "" disables utility for this agent.
-      // The agent's own utility fallbacks survive every choice.
       onUtilityModelChange: (agentId: string, modelId: string | null) =>
         edit(agentId, modelId !== null, (config, target) => {
           const { fallbacks } = existingModelParts(target.entry.utilityModel);
           stage(config, [...target.path, "utilityModel"], modelShape(modelId, fallbacks));
         }),
-      // null inherits agents.defaults.subagents.model; own fallbacks and sibling settings survive.
       onSubagentModelChange: (agentId: string, modelId: string | null) =>
         edit(agentId, modelId !== null, (config, target) => {
           const subagents = asNullableRecord(target.entry.subagents);
@@ -133,7 +129,6 @@ export function createAgentConfigActions(params: {
           const configured = resolveAgentSkillsFilter(currentConfigObject(config.state), agentId);
           const report = params.getReport();
           const selectedSkillName = skillName.trim();
-          // The first toggle snapshots reported skills; learned Workshop skills bypass allowlists.
           const next = new Set(
             configured ??
               report?.agentSkillFilter ??
@@ -163,7 +158,6 @@ function stage(config: RuntimeConfigCapability, path: Array<string | number>, va
   }
 }
 
-// Keep bare strings, fallback-only overrides, and explicit empty fallback chains.
 function modelShape(primary: string | null, fallbacks: unknown[] | null) {
   return fallbacks
     ? { ...(primary !== null ? { primary } : {}), fallbacks }

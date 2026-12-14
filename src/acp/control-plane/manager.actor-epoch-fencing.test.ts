@@ -130,7 +130,6 @@ describe("AcpSessionManager actor epoch fencing", () => {
       const services: RuntimeOptionCommandServices = {
         runtimeHandles,
         resolveSession: async () => {
-          // Close refreshes its control binding after ensure; retire at that helper's settlement.
           readReturned = operation === "option reset" || ensured;
           return { kind: "ready", ...target, meta, entry };
         },

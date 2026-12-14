@@ -8,13 +8,22 @@ struct ChatActionsMenuTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: true,
-            canArchive: true,
-            canDelete: true)
+            canArchive: true)
         #expect(sections == [
             [.newChat],
             [.pin, .moveToGroup],
-            [.delete],
+            [.archive],
         ])
+    }
+
+    @Test func `saved chat without info page keeps archive after context usage`() {
+        let sections = ChatActionsMenu.sections(
+            isMainChat: false,
+            isSaved: true,
+            hasInfoPage: false,
+            hasContextUsage: true,
+            canArchive: true)
+        #expect(sections == [[.newChat], [.pin, .rename, .moveToGroup], [.contextUsage], [.archive]])
     }
 
     @Test func `the main chat has no New Chat, Archive or Delete`() {
@@ -23,8 +32,7 @@ struct ChatActionsMenuTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: true,
-            canArchive: false,
-            canDelete: false)
+            canArchive: false)
         #expect(sections == [
             [.pin, .rename, .moveToGroup],
         ])
@@ -36,8 +44,7 @@ struct ChatActionsMenuTests {
             isSaved: false,
             hasInfoPage: false,
             hasContextUsage: false,
-            canArchive: true,
-            canDelete: true)
+            canArchive: true)
         #expect(sections == [[.newChat]])
     }
 }

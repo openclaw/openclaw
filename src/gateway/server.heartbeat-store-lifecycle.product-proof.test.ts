@@ -1,4 +1,3 @@
-// Exercise notification ownership through real Gateway reload/replacement and provider HTTP.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -159,7 +158,6 @@ describe("session notification store ownership through the Gateway", () => {
               },
             },
             session: { store: oldStore },
-            // The provider scripts a direct spawn to isolate notification-store ownership.
             tools: { profile: "coding", toolSearch: false },
             gateway: { auth: { mode: "token", token } },
             hooks: { enabled: false },
@@ -176,7 +174,6 @@ describe("session notification store ownership through the Gateway", () => {
           const configPath = await createGatewayConfigPath(home.tempHome);
           gateway = await start();
           await gateway.server.startupSettled;
-          // Startup observers settle separately from startupSettled.
           await withinTest(sweepSettled.promise, signal);
           const parentKey = `agent:main:store-proof-${randomUUID()}`;
           const wait = (runId: string) => {
@@ -189,7 +186,6 @@ describe("session notification store ownership through the Gateway", () => {
                   { runId, timeoutMs },
                   { timeoutMs: timeoutMs + 5_000 },
                 );
-                // Queued observations are nonterminal; retain the original wait budget.
                 return result.status !== "pending" || performance.now() >= deadline
                   ? result
                   : false;
@@ -266,7 +262,6 @@ describe("session notification store ownership through the Gateway", () => {
             gateway = await start();
             await gateway.server.startupSettled;
             await withinTest(sweepSettled.promise, signal);
-            // Restart restores unread notices as context for the next ordinary turn.
             await sendAndWait("chat.send", parentKey, "Continue after the Gateway restart.");
             const notice = await withinTest(replacementNotice, signal);
             expect(provider.requests.indexOf(notice)).toBeGreaterThanOrEqual(

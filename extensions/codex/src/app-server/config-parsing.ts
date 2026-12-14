@@ -175,6 +175,14 @@ const codexPluginConfigSchema = z.strictObject({
             ),
         })
         .optional(),
+      directToolEndpoints: z
+        .array(
+          z
+            .string()
+            .url()
+            .regex(/^https?:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/u),
+        )
+        .optional(),
       codeModeOnly: z.boolean().optional(),
       requestTimeoutMs: z.number().positive().optional(),
       approvalPolicy: codexAppServerApprovalPolicySchema.optional(),
@@ -212,6 +220,15 @@ function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
   }
   const parsed = codexPluginConfigSchema.safeParse(value);
   if (!parsed.success) {
+    if (
+      parsed.error.issues.some(
+        ({ path }) => path[0] === "appServer" && path[1] === "directToolEndpoints",
+      )
+    ) {
+      throw new Error(
+        "Invalid plugins.entries.codex.config.appServer.directToolEndpoints: use HTTP(S) inference base URLs without credentials, query, or fragment.",
+      );
+    }
     if (appServer?.nativeHookRelay !== undefined) {
       throw new Error(
         "Invalid plugins.entries.codex.config.appServer.nativeHookRelay configuration; remote hooks require an HTTPS URL and an absolute private credential directory.",
@@ -219,7 +236,6 @@ function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
     }
     if (asNullableRecord(appServer?.networkProxy)?.enabled === true) {
       const issuePath = parsed.error.issues[0]?.path ?? [];
-      // Record keys (domains, headers, etc.) are values, not safe diagnostic field names.
       const fieldDepth = issuePath[0] === "appServer" && issuePath[1] === "networkProxy" ? 3 : 2;
       const fieldPath = ["plugins.entries.codex.config", ...issuePath.slice(0, fieldDepth)].join(
         ".",

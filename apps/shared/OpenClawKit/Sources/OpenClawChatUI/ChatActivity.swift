@@ -47,7 +47,8 @@ struct ChatActivityChild: Equatable, Identifiable {
         case "queued": return row.hasActiveRun == true ? .working : .queued
         default: break
         }
-        if row.subagentRunState == "paused" || row.status == "waiting" || row.status == "paused" { return .waiting }
+        if row.subagentRunState == "paused" { return row.hasActiveRun == true ? .working : .waiting }
+        if row.status == "waiting" || row.status == "paused" { return .waiting }
         switch row.status {
         case "done", "completed":
             if row.hasActiveRun == true || row.subagentRunState == "active" { return .working }
@@ -60,22 +61,34 @@ struct ChatActivityChild: Equatable, Identifiable {
 
     /// Rows already known to be the chat's children (a `spawnedBy` page), in launch order. A swarm's members
     /// stay out: the swarm progress view above the composer already shows them.
-    static func roster(_ rows: [OpenClawChatSessionEntry]) -> [Self] {
-        rows.filter { $0.archived != true && $0.swarmGroupId == nil }.sorted { left, right in
-            let l = (left.createdAt ?? left.startedAt ?? .greatestFiniteMagnitude, left.startedAt ?? 0, left.key)
-            let r = (right.createdAt ?? right.startedAt ?? .greatestFiniteMagnitude, right.startedAt ?? 0, right.key)
-            return l < r
-        }.enumerated().map { index, row in
-            Self(
+    static func roster<Rows: Collection>(
+        _ rows: Rows,
+        workingOnly: Bool = false) -> [Self] where Rows.Element == OpenClawChatSessionEntry
+    {
+        let launchOrder = rows.indices.compactMap { index -> (
+            key: (Double, Double, String),
+            index: Rows.Index,
+            state: State)? in
+            let row = rows[index]
+            guard row.archived != true, row.swarmGroupId == nil else { return nil }
+            let state = self.state(of: row)
+            guard !workingOnly || !state.isFinished else { return nil }
+            let created = row.createdAt ?? row.startedAt ?? .greatestFiniteMagnitude
+            return ((created, row.startedAt ?? 0, row.key), index, state)
+        }.sorted { $0.key < $1.key }
+        return launchOrder.enumerated().map { index, entry in
+            let row = rows[entry.index]
+            let activeModel = ChatPayloadDecoding.trimmedNonEmptyString(row.activeModel)
+            return Self(
                 key: row.key,
                 name: ChatSessionSidebarModel.displayName(for: row),
-                state: self.state(of: row),
+                state: entry.state,
                 startedAt: row.startedAt,
                 endedAt: row.endedAt,
                 runtimeMs: row.runtimeMs,
                 order: index,
-                model: row.model,
-                modelProvider: row.modelProvider)
+                model: activeModel ?? row.model,
+                modelProvider: activeModel == nil ? row.modelProvider : row.activeModelProvider)
         }
     }
 }
@@ -88,7 +101,7 @@ struct ChatActivityChildren {
     private(set) var rows: [String: OpenClawChatSessionEntry] = [:]
 
     var roster: [ChatActivityChild] {
-        ChatActivityChild.roster(Array(self.rows.values))
+        ChatActivityChild.roster(self.rows.values)
     }
 
     mutating func observe(page: [OpenClawChatSessionEntry], parentKey: String, advertised: [String]) {
@@ -96,7 +109,7 @@ struct ChatActivityChildren {
         for row in page where row.key != parentKey {
             let belongs = (row.parentSessionKey ?? row.spawnedBy).map { $0 == parentKey }
                 ?? (keys.contains(row.key) || self.rows[row.key] != nil)
-            if belongs || self.rows[row.key] != nil { self.accept(row, belongs: belongs) }
+            if belongs || self.rows[row.key] != nil { self.accept(row, belongs: belongs, fromPage: true) }
         }
         // Absence from a bounded page is not a deletion.
     }
@@ -116,10 +129,27 @@ struct ChatActivityChildren {
         self.rows.removeValue(forKey: key)
     }
 
-    private mutating func accept(_ row: OpenClawChatSessionEntry, belongs: Bool) {
-        if let held = self.rows[row.key], held.sessionId == row.sessionId,
-           let previous = held.updatedAt, let incoming = row.updatedAt, previous > incoming { return }
-        self.rows[row.key] = belongs && !row.isArchived && row.swarmGroupId == nil ? row : nil
+    private mutating func accept(_ row: OpenClawChatSessionEntry, belongs: Bool, fromPage: Bool = false) {
+        var row = row
+        var knownChild = false
+        if let held = self.rows[row.key], held.sessionId == row.sessionId {
+            if let previous = held.updatedAt, let incoming = row.updatedAt, previous > incoming { return }
+            if belongs, !row.isArchived, row.swarmGroupId == nil {
+                if let start = held.startedAt, let incoming = row.startedAt, incoming < start,
+                   let end = row.endedAt, end < start { return }
+                knownChild = fromPage && held.sessionId != nil
+                if knownChild, row.subagentRunState == nil {
+                    let sameTurn = row.startedAt == held.startedAt && row.endedAt == held.endedAt &&
+                        row.status == held.status && row.hasActiveRun == held.hasActiveRun
+                    if sameTurn || held.subagentRunState == "paused" {
+                        row.subagentRunState = held.subagentRunState
+                    }
+                }
+            }
+        }
+        let isSubagent = knownChild || row.subagentRunState != nil || row.classification == "subagent" ||
+            ChatSessionSidebarModel.isSidebarRun(row.key)
+        self.rows[row.key] = belongs && isSubagent && !row.isArchived && row.swarmGroupId == nil ? row : nil
     }
 }
 
@@ -177,6 +207,15 @@ struct ChatActivityPill: Equatable, Identifiable {
         case goal
         case progress
         case pullRequest(String)
+        /// Your turn waits for the session creator's approval. A notice, not a control.
+        case approvalWaiting
+        /// Someone's suggestion waits for the owner.
+        case suggestion(String)
+
+        var isSuggestion: Bool {
+            if case .suggestion = self { return true }
+            return false
+        }
     }
 
     /// Neutral ink everywhere; color only marks a problem that needs the person.
@@ -212,6 +251,11 @@ struct ChatActivityPill: Equatable, Identifiable {
     var shimmers = false
     var pullRequestState: ChatPullRequestState?
     var checkMark: ChatActivityCheckRow.Kind?
+    /// A person's initial in place of the leading glyph.
+    var personInitial: String?
+
+    /// Notices read as status: no button, nothing to open.
+    var isPassive = false
 
     var id: Kind {
         self.kind
@@ -225,6 +269,9 @@ struct ChatActivityInput {
     var goalOperationLabel: String?
     var plan: ChatActivityPlan?
     var pullRequests: OpenClawSessionPullRequestSnapshot?
+    var waitsForCreatorApproval = false
+    var suggestions: [OpenClawSessionSuggestion] = []
+    var canResolveSuggestions = false
 }
 
 enum ChatActivityRules {
@@ -232,6 +279,12 @@ enum ChatActivityRules {
     /// (ui/src/pages/chat/components/chat-activity-pills.tsx). While an approval waits, only the Goal stays.
     static func pills(_ input: ChatActivityInput) -> [ChatActivityPill] {
         var pills: [ChatActivityPill] = []
+        if input.waitsForCreatorApproval {
+            pills.append(self.approvalWaiting())
+        }
+        if let suggestion = input.suggestions.first {
+            pills.append(self.suggestion(suggestion, opens: input.canResolveSuggestions))
+        }
         let working = input.children.filter(\.isWorking)
         if !input.approvalPending, !working.isEmpty {
             pills.append(self.subagents(working: working))
@@ -282,6 +335,39 @@ enum ChatActivityRules {
         }
     }
 
+    /// Your turn is waiting for the session creator (ui/src/pages/chat/session-approval-notice.tsx).
+    static func approvalWaiting() -> ChatActivityPill {
+        let label = String(localized: "Waiting for the session creator’s approval")
+        var pill = ChatActivityPill(
+            kind: .approvalWaiting,
+            symbol: "hourglass",
+            label: label,
+            count: nil,
+            badge: nil,
+            labelTone: .muted,
+            accessibilityLabel: label)
+        pill.isPassive = true
+        return pill
+    }
+
+    /// The oldest pending suggestion, with who sent it. It opens the decision only for an owner.
+    static func suggestion(_ suggestion: OpenClawSessionSuggestion, opens: Bool) -> ChatActivityPill {
+        let name = suggestion.author.displayName
+        let label = String(format: String(localized: "%@’s suggestion"), name)
+        let status = String(localized: "Awaiting approval")
+        var pill = ChatActivityPill(
+            kind: .suggestion(suggestion.id),
+            symbol: nil,
+            label: label,
+            count: "· " + status,
+            badge: nil,
+            labelTone: .neutral,
+            accessibilityLabel: label + ", " + status)
+        pill.personInitial = String(name.prefix(1)).uppercased()
+        pill.isPassive = !opens
+        return pill
+    }
+
     static func goal(
         _ goal: OpenClawChatSessionGoal,
         operationLabel: String? = nil) -> ChatActivityPill
@@ -324,7 +410,8 @@ enum ChatActivityRules {
                 tone: .problem,
                 label: String(localized: "Reply failed; plan saved"))
         case .stopped:
-            .init(mark: .symbol("stop.fill"), tone: .problem, label: String(localized: "Reply stopped; plan saved"))
+            // Stopping is the person's choice, not a failure; it keeps the quiet ink.
+            .init(mark: .symbol("stop.fill"), tone: .muted, label: String(localized: "Reply stopped; plan saved"))
         case .waiting:
             .init(mark: .symbol("clock"), tone: .muted, label: String(localized: "Pending"))
         }

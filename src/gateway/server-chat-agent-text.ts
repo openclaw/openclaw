@@ -17,6 +17,7 @@ export type LivePayloadOptions = {
   controlUiVisible?: boolean;
   dropIfSlow?: boolean;
   liveText?: GatewayBroadcastOpts["liveText"];
+  notificationRun?: GatewayBroadcastOpts["notificationRun"];
 };
 
 export function createAgentTextDelivery({
@@ -99,7 +100,6 @@ export function createAgentTextDelivery({
       return typeof evt.data.delta === "string" || evt.data.replace === true ? stream : null;
     }
     const { kind, phase, status, itemId, progressText } = evt.data;
-    // Growing previews share text pacing; completion and selection remain ordering barriers.
     return evt.stream === "item" &&
       phase === "update" &&
       (kind === "preamble" || (kind === "answer_candidate" && status === "candidate")) &&
@@ -131,8 +131,6 @@ export function createAgentTextDelivery({
     const state = run && stream ? ((run.agentText ??= {})[stream] ??= {}) : undefined;
     const last = state?.lastSentAt;
     const previous = state?.bufferedEvent;
-    // Even an overdue wake owns delivery; flushing on ingress defeats batching
-    // while a busy event loop is still draining provider notifications.
     if (
       run &&
       state &&
@@ -145,7 +143,6 @@ export function createAgentTextDelivery({
           previous.controlUiVisible === next.controlUiVisible &&
           previous.isCurrent?.() !== false))
     ) {
-      // Deltas accumulate, while item progress replaces its cumulative snapshot.
       state.bufferedEvent = {
         ...next,
         payload: previous ? mergeAgentTextPayload(previous.payload, payload) : payload,

@@ -1,4 +1,3 @@
-// Retain for targets without .restore; remove after the rollback support floor passes the last such release.
 export const LEGACY_ROLLBACK_SOURCE = String.raw`
 function collectPreserved(dir, suffix, since, depth, found) {
   let entries = [];

@@ -1,4 +1,3 @@
-/** Human-readable paths; identity remains the immutable frontmatter ID. */
 export function recordPath(
   directory: string,
   title: string,

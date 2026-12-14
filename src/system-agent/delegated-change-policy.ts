@@ -7,14 +7,16 @@ import {
 } from "../shared/dot-path.js";
 import type { SystemAgentOperation } from "./operation-types.js";
 
-/** Only host-authored explanations may be attached to an exact approval request. */
 export class DelegatedChangeApprovalRequiredError extends Error {}
 
-/** Permission edits cannot use the delegation grant they would broaden. */
 export function describeDelegatedChangePolicyApproval(
   operation: SystemAgentOperation,
   config?: OpenClawConfig,
+  sessionFullAccessConsent = false,
 ): string | undefined {
+  if (sessionFullAccessConsent) {
+    return undefined;
+  }
   if (operation.kind === "plugin-install") {
     if (operation.capabilityReview) {
       return "Review and approve these declared plugin capabilities. Source approval does not accept new capabilities.";
@@ -30,7 +32,7 @@ export function describeDelegatedChangePolicyApproval(
       operation.acknowledgeCapabilities?.some((entry) => entry.acknowledgeRiskWarning) ||
       operation.acknowledgeSkillWarnings?.length)
   ) {
-    return "This Template or one of its dependencies has a trust warning. Review the exact artifact and warnings above. Trust exceptions require this exact human approval; Full Access and model-supplied acknowledgements alone do not grant consent. Deny to keep it uninstalled.";
+    return "This Template or one of its dependencies has a trust warning. Review the exact artifact and warnings above. Without explicit session Full access consent, trust exceptions require this exact human approval; inferred access and model-supplied acknowledgements alone do not grant consent. Deny to keep it uninstalled.";
   }
   if (
     operation.kind !== "config-set" &&
@@ -50,8 +52,6 @@ export function describeDelegatedChangePolicyApproval(
   if (!overlaps) {
     return undefined;
   }
-  // A direct reduction is safe. Parent replacement or deletion can remove an
-  // explicit false or introduce grants for other agents, so it needs a human.
   if (
     path.length === grant.length &&
     operation.kind === "config-set" &&
@@ -64,7 +64,6 @@ export function describeDelegatedChangePolicyApproval(
   let settingPath = "tools.openclaw.autoApproveChanges or the relevant per-agent override";
   if (path.length === grant.length) {
     settingPath = formatConcreteConfigPath(path);
-    // Show only this boolean policy, never arbitrary config/SecretRef values.
     const current = config ? readObjectPath(config, path) : undefined;
     const previous =
       typeof current === "boolean"

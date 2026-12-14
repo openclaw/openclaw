@@ -212,6 +212,11 @@ extension ChatToolActivityItem {
         "sessions_yield", "github_publish", "image_generate", "video_generate", "music_generate",
     ]
 
+    private var callName: String {
+        ToolDisplayRegistry.operationName(name: self.name, args: self.arguments)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    }
+
     private var call: (name: String, args: [String: AnyCodable]?) {
         let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
         return (
@@ -257,8 +262,8 @@ extension ChatToolActivityItem {
     /// iPhone every call reads in the Control UI's words (`ChatToolOperationCopy`); a message to another
     /// chat names that chat, never its key.
     func rowTitle(chatName: String?) -> String {
-        if self.commandPreview != nil { return self.commandLabel(includesObject: false) }
-        if Self.commandToolNames.contains(self.call.name), self.arguments == nil {
+        if self.commandText != nil { return self.commandLabel(includesObject: false) }
+        if self.arguments == nil, Self.commandToolNames.contains(self.callName) {
             return self.commandLabel(includesObject: true)
         }
         #if os(iOS)
@@ -272,7 +277,7 @@ extension ChatToolActivityItem {
         if let launch = self.sessionLaunch {
             return String(ChatSessionLaunch.title([launch], linksChildren: false).characters)
         }
-        if Self.commandToolNames.contains(self.call.name) {
+        if Self.commandToolNames.contains(self.callName) {
             return self.commandPurpose ?? self.commandLabel(includesObject: true)
         }
         let call = ToolDisplayRegistry.displayCall(name: self.name, args: self.arguments)
@@ -317,7 +322,7 @@ extension ChatToolActivityItem {
 
     /// A message to another chat carries that chat in its title, so its row has no detail line.
     var namesChatInTitle: Bool {
-        self.call.name == "sessions_send"
+        self.callName == "sessions_send"
     }
 
     /// The chat a call addresses by key (web readAddressedSessionKey, chat-spawned-subagent.ts:190-210).
@@ -346,13 +351,14 @@ extension ChatToolActivityItem {
             ChatPayloadDecoding.trimmedNonEmptyString(self.receiptText)
     }
 
-    /// The shell command, whitespace collapsed and capped at 200 UTF-16 units
-    /// (web chat-tool-row-presentation.ts:61-63).
-    var commandPreview: String? {
+    var commandText: String? {
         let call = self.call
-        guard Self.commandToolNames.contains(call.name),
-              let command = call.args?["command"]?.stringValue else { return nil }
-        return ChatToolOperationCopy.shellPreview(command)
+        guard Self.commandToolNames.contains(call.name) else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(call.args?["command"]?.stringValue)
+    }
+
+    var commandPreview: String? {
+        self.commandText.map(ChatToolOperationCopy.shellPreview)
     }
 
     /// The agent's stated purpose for a command; inspection shows it, the row shows what ran
@@ -407,7 +413,7 @@ extension ChatToolActivityItem {
 
     /// A paired, accepted receipt proves the turn intentionally handed off (web chat-sessions-yield.ts:29-79).
     var isConfirmedHandoff: Bool {
-        let name = self.call.name
+        let name = self.callName
         guard Self.handoffToolNames.contains(name), self.arguments != nil, self.displayState == .finished,
               let receipt = ChatToolActivity.handoffReceipt(details: self.receiptDetails, text: self.receiptText)
         else { return false }
@@ -420,7 +426,7 @@ extension ChatToolActivityItem {
     /// Yield context is never a tool detail: a running or result-less call and a confirmed receipt
     /// hide; any other yield result stays visible (web chat-sessions-yield.ts:276-300).
     var isYieldContext: Bool {
-        guard self.call.name == "sessions_yield" else { return false }
+        guard self.callName == "sessions_yield" else { return false }
         if self.isPending || self.isConfirmedHandoff {
             return true
         }
@@ -666,7 +672,7 @@ struct ChatToolActivityRowContent: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawOpenChatSession) private var openChatSession
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(OpenClawChatViewModel.self) private var chatModel: OpenClawChatViewModel?
     let item: ChatToolActivityItem
     let attempts: [ChatToolActivityItem]
     #if os(iOS)
@@ -686,7 +692,7 @@ struct ChatToolActivityRowContent: View {
 
     /// A command's stated purpose belongs to inspection; the row shows what ran.
     private var inspectedPurpose: String? {
-        self.item.commandPreview == nil ? nil : self.item.commandPurpose
+        self.item.commandText == nil ? nil : self.item.commandPurpose
     }
 
     private var isRepeated: Bool {
@@ -695,7 +701,7 @@ struct ChatToolActivityRowContent: View {
 
     private var chatName: String? {
         #if os(iOS)
-        self.item.addressedSessionKey.flatMap(self.toolContext.names.name(for:))
+        self.item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
         #else
         nil
         #endif
@@ -793,20 +799,31 @@ struct ChatToolActivityRowContent: View {
         ]
     }
 
-    private var displayedDiffStat: ChatToolDiffStat? {
-        self.item.isPending ? self.item.liveDiffStat ?? self.resolvedDiff?.stat : self.resolvedDiff?.stat
-    }
+    private let displayedDiffStat: ChatToolDiffStat?
 
     init(item: ChatToolActivityItem, attempts: [ChatToolActivityItem]) {
         self.item = item
         self.attempts = attempts
         let displayCall = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
         self.displayCall = displayCall
-        self.resolvedDiff = ChatToolDiff.resolveDiff(
+        let liveStat = item.isPending ? item.liveDiffStat : nil
+        #if os(iOS)
+        self.resolvedDiff = nil
+        self.displayedDiffStat = liveStat ?? ChatToolDiff.resolveDiff(
+            name: displayCall.name,
+            arguments: displayCall.args,
+            details: item.details,
+            isError: item.isError,
+            includeEditLines: false)?.stat
+        #else
+        let resolved = ChatToolDiff.resolveDiff(
             name: displayCall.name,
             arguments: displayCall.args,
             details: item.details,
             isError: item.isError)
+        self.resolvedDiff = resolved
+        self.displayedDiffStat = liveStat ?? resolved?.stat
+        #endif
     }
 
     var body: some View {
@@ -1004,7 +1021,7 @@ struct ChatToolActivityRowContent: View {
             }
             .frame(width: Self.disclosureWidth, height: 12)
 
-            ChatToolIcon.glyph(for: self.display.name, icon: self.display.icon, args: self.displayCall.args)
+            Image(systemName: ChatToolIcon.symbol(for: self.display.name, icon: self.display.icon))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(self.item.isError ? self.failureTint : Color.secondary)
 
@@ -1211,13 +1228,13 @@ struct ChatToolActivityList: View {
     @Environment(\.openClawOpenToolSheet) private var openToolSheet
     #endif
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(\.openClawToolRepeats) private var repeats
     let items: [ChatToolActivityItem]
 
     var body: some View {
         VStack(alignment: .leading, spacing: self.isDesktopLayout ? 6 : 2) {
             // A repeated failure is drawn in its first attempt's row.
-            let shown = self.items.filter { !self.toolContext.repeats.absorbed.contains($0.id) }
+            let shown = self.items.filter { !self.repeats.absorbed.contains($0.id) }
             ForEach(Self.visibleRuns(shown), id: \.first) { run in
                 if run.count > 1 {
                     #if os(iOS)
@@ -1230,7 +1247,7 @@ struct ChatToolActivityList: View {
                 } else {
                     ChatToolActivityRow(
                         item: shown[run[0]],
-                        attempts: self.toolContext.repeats.attempts[shown[run[0]].id] ?? [])
+                        attempts: self.repeats.attempts[shown[run[0]].id] ?? [])
                         .equatable()
                 }
             }
@@ -1361,7 +1378,7 @@ private struct ChatSessionLaunchGroupRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Color.clear
                 .frame(width: 12, height: 12)
-            ChatToolIcon.glyph(for: "sessions_spawn", icon: "bot")
+            Image(systemName: ChatToolIcon.symbol(for: "sessions_spawn", icon: "bot"))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.secondary)
             self.title(linksChildren: linksChildren)

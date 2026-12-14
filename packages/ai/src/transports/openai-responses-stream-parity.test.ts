@@ -309,7 +309,6 @@ const fixtures: ParityFixture[] = [
 ];
 
 describe("Responses stream processor parity fixtures", () => {
-  // Bun does not emit async_hooks PROMISE events; this budget measures Node/V8.
   it.skipIf(Boolean(process.versions.bun))(
     "keeps bookkeeping events within the stream promise budget",
     async () => {
@@ -331,8 +330,6 @@ describe("Responses stream processor parity fixtures", () => {
         const result = await runFixture([...events, completed("resp")]);
         expect(result.error).toBeNull();
         expect(result.responseId).toBe("resp");
-        // Includes the fixture source and cooperative scheduling. A redundant
-        // adaptation iterator adds four promises per event (about 13,000 total).
         expect(promises).toBeGreaterThan(count);
         expect(promises).toBeLessThan(count * 11);
       } finally {

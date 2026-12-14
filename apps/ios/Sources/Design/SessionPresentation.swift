@@ -77,7 +77,10 @@ enum SessionPresentation {
 
     private static func isMainSessionKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed == "main" || trimmed.firstMatch(of: /^agent:[^:]+:main$/) != nil
+        if trimmed == "main" { return true }
+        guard trimmed.hasPrefix("agent:"), trimmed.hasSuffix(":main") else { return false }
+        let agent = trimmed.dropFirst("agent:".count).dropLast(":main".count)
+        return !agent.isEmpty && !agent.contains(":")
     }
 
     /// ui/src/lib/session-display.ts:259-264: a named subsession (`agent:<id>:iv-lane-1`) reads as its tail.

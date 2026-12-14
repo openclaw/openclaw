@@ -56,8 +56,7 @@ import type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.t
 import type { PluginHookRunStoppedHandler } from "./hook-run-stopped.types.js";
 import type { PluginHookSkillChangedEvent, PluginHookSkillContext } from "./hook-skill.types.js";
 import type {
-  PluginHookToolKind,
-  PluginHookToolInputKind,
+  PluginHookBeforeToolCallEvent,
   PluginHookToolContext,
 } from "./hook-tool-context.types.js";
 import type {
@@ -148,13 +147,8 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
     modifyingTimeoutMs: 15_000,
   },
   before_agent_reply: { conversationAccess: true },
-  // Terminal finalization hooks sit on the runner's completion path. A hung
-  // handler must not freeze final delivery or keep compaction retry recovery
-  // unresolved; timeout fail-opens with the original final answer.
   before_agent_finalize: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
   agent_end: { conversationAccess: true, voidTimeoutMs: 30_000 },
-  // Compaction hooks run on the serialized notification queue. Allow memory
-  // flushes the agent_end budget, then fail open so later notifications proceed.
   before_compaction: { voidTimeoutMs: 30_000 },
   after_compaction: { voidTimeoutMs: 30_000 },
   before_reset: {},
@@ -162,13 +156,9 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   inbound_claim: {},
   channel_pairing_requested: { voidTimeoutMs: 2_000 },
   message_received: {},
-  // Outbound modifying hooks run inside the serialized reply delivery lane.
-  // A hung plugin must fail open so later hooks and queued replies can settle.
   message_sending: { modifyingTimeoutMs: 15_000 },
   reply_payload_sending: { modifyingTimeoutMs: 15_000 },
   message_sent: {},
-  // Policy hooks fail closed in the global runner. A bounded timeout turns a
-  // stalled policy process into a denial instead of freezing the operation.
   before_tool_call: { modifyingTimeoutMs: 15_000 },
   after_tool_call: {},
   tool_result_persist: {},
@@ -181,8 +171,6 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   subagent_progress: {},
   subagent_ended: {},
   gateway_start: {},
-  // Shutdown hooks share the Gateway's five-second teardown budget. They fail
-  // open after logging so one plugin cannot consume the process watchdog.
   gateway_stop: { voidTimeoutMs: 5_000 },
   heartbeat_prompt_contribution: { promptInjection: true },
   cron_reconciled: {},
@@ -218,19 +206,19 @@ export const isPluginHookReplyDispatchKind = (kind: unknown): kind is PluginHook
 
 export type PluginToolMatcher = readonly [string, ...string[]];
 
+type PromptHookToolAuthority = true | "after-prefilter";
+
 export type PluginHookRegistrationOptions<K extends PluginHookName> = {
   priority?: number;
   registrationId?: string;
   timeoutMs?: number;
 } & (K extends "before_agent_reply"
   ? {
-      /** Host-enforced turn triggers that may invoke this reply hook. */
       eligibleTriggers?: readonly [PluginHookAgentTrigger, ...PluginHookAgentTrigger[]];
     }
   : { eligibleTriggers?: never }) &
   (K extends "reply_dispatch"
     ? {
-        /** Host-enforced dispatch paths that may invoke this hook; unknown paths remain eligible. */
         eligibleDispatchKinds?: readonly [
           PluginHookReplyDispatchKind,
           ...PluginHookReplyDispatchKind[],
@@ -242,8 +230,7 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
     : { matcher?: never }) &
   (K extends "before_prompt_build"
     ? {
-        /** Run only after the host has finalized the turn's policy-filtered tool surface. */
-        requiresToolAuthority?: true;
+        requiresToolAuthority?: PromptHookToolAuthority;
       }
     : { requiresToolAuthority?: never });
 
@@ -303,31 +290,13 @@ export type PluginHookLlmOutputEvent = PluginHookContextWindow & {
   sessionId: string;
   provider: string;
   model: string;
-  /**
-   * Fully resolved provider/model ref used for the call.
-   *
-   * This intentionally keeps the provider prefix so operator tooling can
-   * distinguish e.g. openai/gpt-5.4 from codex/gpt-5.4 even when display
-   * names collapse to just the model id.
-   */
   resolvedRef?: string;
-  /**
-   * Harness/backend responsible for the model loop. Kept separate from
-   * `resolvedRef` so provider/model consumers keep a stable parse contract.
-   */
   harnessId?: string;
-  /** The original user prompt that produced this output. */
   prompt?: string;
   assistantTexts: string[];
   lastAssistant?: unknown;
   usage?: PluginHookUsage;
-  /**
-   * Requested reasoning/think effort for this call (provider think level, e.g.
-   * "off" | "low" | "medium" | "high"). Lets a passive footer show the mode the
-   * user is actually running without re-deriving it.
-   */
   reasoningEffort?: string;
-  /** Whether fast mode was active for this call. */
   fastMode?: boolean;
 };
 
@@ -350,7 +319,6 @@ type PluginHookAfterCompactionEvent = {
   tokenCount?: number;
   compactedCount: number;
   sessionFile?: string;
-  /** Physical session generation replaced by this compaction, when it rotated. */
   previousSessionId?: string;
 };
 
@@ -360,7 +328,6 @@ export type PluginHookInboundClaimResult = {
 };
 
 export type PluginHookReplyDispatchContext = {
-  /** Host-resolved dispatch path; omitted when the caller cannot establish it. */
   dispatchKind?: PluginHookReplyDispatchKind;
   cfg: OpenClawConfig;
   dispatcher: ReplyDispatcher;
@@ -369,10 +336,8 @@ export type PluginHookReplyDispatchContext = {
   /** @deprecated Use onPreparedAgentRunStart. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   onAgentRunStart?: GetReplyOptions["onAgentRunStart"];
   onPreparedAgentRunStart?: GetReplyOptions["onPreparedAgentRunStart"];
-  /** Host-owned input custody; adopt before backend submission and propagate refusal. */
   turnAdoption?: { adopt: () => Promise<void>; assertCurrent: () => void };
   userTurnTranscriptRecorder?: GetReplyOptions["userTurnTranscriptRecorder"];
-  /** Host-owned display facts applied before the assistant transcript is published. */
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   recordProcessed: (
     outcome: "completed" | "skipped" | "error",
@@ -390,58 +355,26 @@ export type PluginHookReplyDispatchResult = {
   counts: Record<ReplyDispatchKind, number>;
 };
 
-/**
- * Per-turn execution state for the outbound reply, available to every harness
- * (embedded, CLI, Codex app-server) — sourced from the unified `runResult.meta`
- * at dispatch, not from the harness-specific `llm_output` hook. Lets a plugin
- * render a passive per-response footer without re-deriving run state.
- */
 export type PluginHookReplyUsageState = {
   provider?: string;
   model?: string;
-  /** Resolved provider/model ref actually used (keeps the provider prefix). */
   resolvedRef?: string;
-  /** Requested reasoning/think effort (e.g. "off" | "low" | "medium" | "high"). */
   reasoningEffort?: string;
   fastMode?: boolean;
-  /** True when a model fallback was used for this turn. */
   fallbackUsed?: boolean;
-  /** Owning agent + session for this reply. */
   agentId?: string;
   sessionId?: string;
-  /** Chat surface kind (e.g. "direct" | "group"). */
   chatType?: string;
-  /** Credential mode the turn ran under (e.g. "oauth" | "api_key"). */
   authMode?: string;
-  /** Session model-override source, when a non-default model was pinned. */
   overrideSource?: string;
-  /** Provider/model ref requested for the turn (vs resolvedRef actually used). */
   requested?: string;
-  /** Estimated cost of this turn in USD, when a cost table is configured. */
   turnUsd?: number;
-  /** Wall-clock duration of the turn in milliseconds. */
   durationMs?: number;
-  /** Owning agent's configured identity (name/emoji/avatar), when set. */
   identity?: { name?: string; emoji?: string; avatar?: string };
   compactionCount?: number;
-  /** Effective context-token budget after model/config/agent caps. */
   contextTokenBudget?: number;
-  /**
-   * Actual context-window occupancy at the END of the turn — the final model
-   * call's prompt tokens, NOT the per-turn aggregate. This is the value
-   * `context.used_tokens` / `context.pct_used` must use: the aggregate prompt
-   * total over a multi-call tool loop overstates occupancy (often beyond the
-   * window). Absent on harnesses that don't report it (the contract then falls
-   * back to the aggregate prompt total, which is correct for single-call turns).
-   */
   contextUsedTokens?: number;
   usage?: PluginHookUsage;
-  /**
-   * Usage from the FINAL model call of the turn only — vs `usage`, which is the
-   * turn aggregate summed across every tool-loop call. Lets a footer render the
-   * last exchange's i/o + cache instead of the whole turn. Absent on harnesses
-   * that don't report per-call usage.
-   */
   lastUsage?: PluginHookUsage;
 };
 
@@ -451,10 +384,6 @@ export type PluginHookReplyPayloadSendingEvent = {
   channel?: string;
   sessionKey?: string;
   runId?: string;
-  /**
-   * Per-turn usage snapshot for live dispatcher delivery. Absent on durable
-   * delivery/replay paths, and whenever no exact run correlation is available.
-   */
   usageState?: PluginHookReplyUsageState;
 };
 
@@ -468,34 +397,12 @@ export type PluginHookReplyPayloadSendingResult = {
 };
 
 export type {
+  PluginHookBeforeToolCallEvent,
   PluginHookToolKind,
   PluginHookToolInputKind,
   PluginHookToolRequesterContext,
   PluginHookToolContext,
 } from "./hook-tool-context.types.js";
-
-export type PluginHookBeforeToolCallEvent = {
-  toolName: string;
-  params: Record<string, unknown>;
-  /** Host-authoritative discriminator for tools that intentionally share names. */
-  toolKind?: PluginHookToolKind;
-  /** Host-authoritative input/runtime family for tools whose payloads need policy distinction. */
-  toolInputKind?: PluginHookToolInputKind;
-  runId?: string;
-  toolCallId?: string;
-  /**
-   * Optional best-effort destination path hints the host derived from `params`
-   * for well-known tool envelopes (e.g. `apply_patch`).
-   *
-   * This is a convenience hint, not an authoritative parse result: the host's
-   * extractor may be intentionally lenient and can return paths for malformed
-   * or partial envelopes. Plugins may use `derivedPaths` as a fast path, but
-   * should parse and validate `params` themselves when correctness or policy
-   * decisions depend on the exact set of affected paths. Absent for tools the
-   * host does not know how to derive paths for.
-   */
-  derivedPaths?: readonly string[];
-};
 
 export type PluginHookAfterToolCallEvent = {
   toolName: string;
@@ -578,9 +485,7 @@ type PluginHookSubagentRequester = {
   accountId?: string;
   to?: string;
   threadId?: string | number;
-  /** Native source channel/conversation id, when distinct from the routable target. */
   channelId?: string | number;
-  /** Native source message that initiated the parent run, when available. */
   messageId?: string | number;
 };
 
@@ -623,13 +528,10 @@ export type PluginHookSubagentDeliveryTargetResult = {
 
 type PluginHookSubagentSpawnedEvent = PluginHookSubagentSpawnBase & {
   runId: string;
-  /** Fully resolved provider/model ref applied to the spawned child session. */
   resolvedModel?: string;
-  /** Provider prefix parsed from resolvedModel when the ref includes one. */
   resolvedProvider?: string;
 };
 
-/** Portable channel presentation signal for one background child run. */
 type PluginHookSubagentProgressEvent =
   | {
       phase: "started";
@@ -723,7 +625,6 @@ type PluginHookBeforeInstallResult = {
   blockReason?: string;
 };
 
-/** Result type for before_agent_run. Returns pass/block or void (= pass). */
 type PluginHookBeforeAgentRunResult = InputGateDecision | void;
 
 export type PluginHookResolveExecEnvEvent = {
@@ -857,8 +758,7 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   timeoutMs?: number;
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
   eligibleDispatchKinds?: readonly PluginHookReplyDispatchKind[];
-  requiresToolAuthority?: true;
-  /** Host-resolved transcript authority. Never infer this again from plugin identity. */
+  requiresToolAuthority?: PromptHookToolAuthority;
   conversationAccessAllowed?: true;
   source: string;
 };

@@ -1,6 +1,7 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   normalizeToolParameterSchema,
+  prepareToolParameterSchemaNormalizer,
   type ToolSchemaModelCompat,
 } from "./agent-tools-parameter-schema.js";
 
@@ -27,22 +28,14 @@ function resolveToolSchemaModelCompat(
   };
 }
 
-/** Normalizes tool parameters for an OpenAI-protocol request under the model's schema compat. */
-export function normalizeOpenAIToolParameters<T>(
-  schema: T,
-  modelCompat?: ToolSchemaCompatInput | null,
-): T {
-  return normalizeToolParameterSchema(schema ?? {}, {
-    modelCompat: resolveToolSchemaModelCompat(modelCompat),
-  }) as T;
+export function prepareOpenAIToolParameterNormalizer(modelCompat?: ToolSchemaCompatInput | null) {
+  const compat = resolveToolSchemaModelCompat(modelCompat);
+  const normalize = compat
+    ? prepareToolParameterSchemaNormalizer({ modelCompat: compat })
+    : normalizeToolParameterSchema;
+  return <T>(schema: T): T => normalize(schema ?? {}) as T;
 }
 
-/**
- * Strict field for one OpenAI-protocol route, from the resolved model compat only. A route
- * that accepts the field gets explicit `strict: false` on every tool: OpenAI Responses treats
- * an omitted field as strict, and strict tools measured slower with no gain. Other routes omit
- * it. A provider plugin that wants strict tools sets them in its own payload hook.
- */
 export function resolveOpenAIStrictToolSetting(compat: {
   supportsStrictMode?: boolean;
 }): false | undefined {

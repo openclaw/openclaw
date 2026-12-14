@@ -34,8 +34,7 @@ function capturePostimage(entry: SubagentRunRecord) {
 export function registerCleanupBurstAuthorityTest({
   createRunEntry,
   createLifecycleController,
-  waitForLifecycleState,
-}: fixtures.LifecycleTestDrivers) {
+}: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
   it("bounds a cleanup burst while retaining admitted work when admission closes", async () => {
     rootWork.resetGatewayWorkAdmission();
     const joinCleanup = observeRootWork();
@@ -48,10 +47,14 @@ export function registerCleanupBurstAuthorityTest({
       }),
     );
     const runs = new Map(entries.map((entry) => [entry.runId, entry]));
+    const announcesStarted = createDeferredCore();
     const gate = createDeferredCore();
     const started: string[] = [];
     const announce = vi.fn(
       async (_params: Parameters<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>[0]) => {
+        if (announce.mock.calls.length === 2) {
+          announcesStarted.resolve();
+        }
         await gate.promise;
         return "delivered" as const;
       },
@@ -65,7 +68,6 @@ export function registerCleanupBurstAuthorityTest({
     using preparation = vi.spyOn(controller, "runBackgroundWork");
     preparation.mockImplementation((entry, run) =>
       runBackgroundWork(entry, (release) => {
-        // The first callback starts preparation; later callbacks settle the same run.
         if (!started.includes(entry.childSessionKey)) {
           started.push(entry.childSessionKey);
         }
@@ -76,10 +78,8 @@ export function registerCleanupBurstAuthorityTest({
       for (const entry of entries) {
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
       }
-      await waitForLifecycleState(() => expect(announce).toHaveBeenCalledTimes(2));
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await announcesStarted.promise;
+      expect(announce).toHaveBeenCalledTimes(2);
       expect(started).toEqual(entries.slice(0, 2).map((entry) => entry.childSessionKey));
       expect(rootWork.getActiveGatewayRootWorkCount()).toBe(entries.length);
       rootWork.markGatewayRestartDraining();
@@ -322,7 +322,6 @@ export function registerDeliveryRetryOwnerTests({
   helperMocks: { safeRemoveAttachmentsDir: Mock<() => Promise<void>> };
 }) {
   async function useRetryTimers() {
-    // Retire real-read maintenance before faking the delivery retry clock.
     await getOpenClawStateWorkerOwner().close();
     vi.useFakeTimers();
   }
@@ -488,7 +487,6 @@ export function registerDeliveryRetryOwnerTests({
     "keeps a required final scheduled after detached cleanup failures (%s)",
     async (outcome) => {
       await useRetryTimers();
-      // Prevent worker maintenance from advancing this proof to an unrelated deadline.
       const maintenance = setTimeout(() => {}, 30_000);
       const countPendingDescendantRuns = vi.fn<
         SubagentLifecycleOptions["countPendingDescendantRuns"]

@@ -142,8 +142,6 @@ function caretTextGeometry(preview: Locator) {
     const style = getComputedStyle(caret, "::after");
     const height = Number.parseFloat(style.height);
     const bottom = box.bottom - Number.parseFloat(style.bottom);
-    // A text Range supplies the font's actual inline box, not the line-height
-    // or an em approximation. The first glyph stays on the first draft line.
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     let text = walker.nextNode();
     while (text && !text.textContent) {
@@ -242,7 +240,6 @@ suite.define(() => {
       if (position === 0) {
         expect(box?.y).toBe(firstLine?.y);
       } else {
-        // Five explicit line breaks put the terminal caret on the sixth line.
         const lineHeight = await preview.evaluate((element) =>
           Number.parseFloat(getComputedStyle(element).lineHeight),
         );
@@ -275,7 +272,6 @@ suite.define(() => {
         const geometry = await caretTextGeometry(preview);
         const line = draft.slice(0, cursor).split("\n").length - 1;
         expect(geometry.height).toBeCloseTo(geometry.textHeight, 1);
-        // Each rendered line may round its fractional height to a layout unit.
         expect(
           Math.abs(geometry.top - (geometry.textTop + line * geometry.lineHeight)),
         ).toBeLessThanOrEqual(0.5);
@@ -310,8 +306,6 @@ suite.define(() => {
       bounds(page.locator(".agent-chat__composer-shell")),
     ]);
     expect(Math.abs(typingModelBox.x - idleModelBox.x)).toBeLessThanOrEqual(0.5);
-    // The #122809 regression shifted the picker by a full indicator row
-    // (~20px); allow subpixel/rounding jitter seen on CI renderers (2.41px).
     expect(Math.abs(typingModelBox.y - idleModelBox.y)).toBeLessThanOrEqual(4);
     expect(typingRowBox.y + typingRowBox.height).toBeLessThanOrEqual(composerShellBox.y + 1);
     await gateway.emitGatewayEvent("session.message", {
@@ -491,6 +485,8 @@ suite.define(() => {
         actor: { type: "human", id: "zoe", label: "Zoe" },
         typing: false,
       });
+      const thread = page.locator(".chat-thread");
+      const { x: desktopX, width: desktopWidth } = await bounds(thread);
       for (const [mode, width, height] of [
         ["light", 1180, 760],
         ["dark", 1180, 760],
@@ -527,6 +523,9 @@ suite.define(() => {
       });
       await ownerTyping(draft);
       await expect(previewBubble).toHaveText(draft);
+      await expect
+        .poll(() => thread.boundingBox())
+        .toMatchObject({ x: desktopX, width: desktopWidth });
       await waitForLayoutSettled(page, '[data-virtual-row-key="presence:typing"] .chat-group');
       const beforeSend = await bubbleGeometry(previewBubble);
       await gateway.emitGatewayEvent("session.message", {
@@ -607,6 +606,12 @@ suite.define(() => {
     await expect(next.locator("details")).toHaveAttribute("open", "");
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await expect(row).toHaveCount(0);
+
+    await gateway.deferNext(method);
+    await next.getByRole("button", { name: "Dismiss Alice's suggestion" }).click();
+    await expect(next).toHaveCount(0);
+    await expect(composer).toBeFocused();
+    await gateway.resolveDeferred(method, { suggestion: { ...second, state: "dismissed" } });
   });
 
   it("loads an owner edit without replacing a newer composer draft", async () => {
