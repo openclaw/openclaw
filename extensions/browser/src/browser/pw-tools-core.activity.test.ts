@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import { BrowserActionError } from "./errors.js";
 import { heldAction } from "./pw-tools-core.guard-test-support.js";
 import * as harness from "./pw-tools-core.test-harness.js";
 
@@ -15,13 +16,16 @@ const session = harness.getPwToolsCoreSessionMocks();
 
 function installTextPage(
   contents: Record<string, string>,
-  overrides: { count?: () => Promise<number>; innerText?: () => Promise<string> } = {},
+  overrides: {
+    count?: () => Promise<number>;
+    innerText?: (opts?: { timeout?: number; signal?: AbortSignal }) => Promise<string>;
+  } = {},
 ) {
   harness.setPwToolsCoreCurrentPage({
     locator: (selector: string) => ({
       first: () => ({
         count: async () => (selector in contents ? 1 : 0),
-        innerText: async () =>
+        innerText: async (opts?: { timeout?: number; signal?: AbortSignal }) =>
           contents[selector] ?? Promise.reject(new Error("Selector did not match an element")),
         ...overrides,
       }),
@@ -72,6 +76,60 @@ it.each([
   };
   installTextPage(selector || maxChars === 3 ? contents : { body: "Body" });
   expect(await readText({ ...target, selector, maxChars })).toEqual({ text, truncated });
+});
+
+it("reports an unmatched text selector as a structured operation failure", async () => {
+  installTextPage(
+    {},
+    {
+      innerText: async () => {
+        throw new Error(
+          "locator.innerText: Timeout 20000ms exceeded.\nCall log:\n  - waiting for locator('#absent')",
+        );
+      },
+    },
+  );
+
+  await expect(readText({ ...target, selector: "#absent" })).rejects.toMatchObject({
+    name: "BrowserActionError",
+    message:
+      'Element "#absent" not found or not visible. Run a new snapshot to see current page elements.',
+  });
+  await expect(readText({ ...target, selector: "#absent" })).rejects.toBeInstanceOf(
+    BrowserActionError,
+  );
+});
+
+it("maps a deadline-aborted selector read to a structured operation failure", async () => {
+  vi.useFakeTimers();
+  installTextPage(
+    {},
+    {
+      innerText: (opts) =>
+        new Promise<string>((_resolve, reject) => {
+          opts?.signal?.addEventListener(
+            "abort",
+            () =>
+              reject(
+                new DOMException("Page text extraction timed out after 20000ms", "AbortError"),
+              ),
+            { once: true },
+          );
+        }),
+    },
+  );
+  const pending = readText({ ...target, selector: "#absent" });
+  const assertion = expect(pending).rejects.toMatchObject({
+    name: "BrowserActionError",
+    message: "Page text extraction timed out after 20000ms",
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    await assertion;
+  } finally {
+    await pending.catch(() => {});
+    vi.useRealTimers();
+  }
 });
 
 it("rejects text the locator read from a document that replaced the page", async () => {
