@@ -117,6 +117,16 @@ admission, SKU restrictions, and a hard spending stop require provider controls.
 
 ### CI runner routing
 
+The preflight manifest resolves runner placement once. `scripts/lib/ci-runner-routing.mjs`
+owns the policy and publishes one `runners` output: a deduplicated label list
+plus, per job, the label indexes for the first attempt and for reruns.
+Downstream jobs pick the index with `github.run_attempt`, so partial reruns that
+reuse successful preflight outputs still get retry placement. Matrix jobs look up their row by Node shard matrix index, check name, task and
+runner, Control UI E2E task, QA Smoke part count, or lint stripe. The release runner group, Boat,
+RunsOn, qualification, and fork fallbacks are part of the same policy. `preflight`,
+`security-fast`, `pr-failure-report`, and `openclaw/ci-gate` keep inline
+expressions because they must be placed before, or without, a successful manifest.
+
 Current extension package boundary checks use the 16-class. Frozen targets keep
 their historical 32-class runner and compiler policy.
 
