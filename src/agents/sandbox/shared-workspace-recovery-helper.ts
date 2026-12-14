@@ -31,6 +31,18 @@ export async function startSharedWorkspaceRecoveryHelper(params: {
   if (mode !== "" && mode !== "private") {
     throw new Error("Legacy sandbox does not have a private PID namespace; recovery retained");
   }
+  const profile: unknown = JSON.parse(
+    (
+      await execContainer(
+        engine,
+        ["inspect", "-f", "{{json .AppArmorProfile}}", params.id],
+        options,
+      )
+    ).stdout,
+  );
+  if (typeof profile !== "string" || profile.length > 4096 || profile.includes("\0")) {
+    throw new Error("Could not identify the sandbox recovery AppArmor profile");
+  }
   const inspectImage = () =>
     execContainer(engine, ["image", "inspect", "--format", "{{.Id}}", RECOVERY_IMAGE], {
       ...options,
@@ -68,7 +80,7 @@ export async function startSharedWorkspaceRecoveryHelper(params: {
       "--security-opt",
       "no-new-privileges=true",
       "--security-opt",
-      "apparmor=unconfined",
+      `apparmor=${profile || "unconfined"}`,
       "--security-opt",
       "label=disable",
       "--pid",

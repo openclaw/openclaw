@@ -170,7 +170,7 @@ beforeEach(async () => {
     });
 });
 
-it("keeps unrelated roots usable without adopting an old Podman store", async () => {
+it("requires confirmation before adopting an unrecorded Podman store", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   legacyExists = false;
@@ -184,7 +184,7 @@ it("keeps unrelated roots usable without adopting an old Podman store", async ()
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  await expect(prepare()).rejects.toThrow("original Podman container store is not recorded");
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
@@ -210,7 +210,7 @@ it("inspects an older recorded Podman target when its registry path looks unrela
     }
     return await execute(engine, args, options);
   });
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
+  await expect(prepare()).rejects.toThrow("original Podman container store is not recorded");
   expect(legacyExists).toBe(true);
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
@@ -377,7 +377,7 @@ it.each(["docker", "podman"] as const)(
   async (backend) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
-    await registerLegacy("shared", backend, false, {
+    await registerLegacy("shared", backend, true, {
       workspaceDir: path.join(state.root, "other-root"),
     });
     const execute = vi.mocked(execContainer).getMockImplementation()!;
@@ -480,6 +480,40 @@ function generatedDirectory() {
     workspaceDir: agentWorkspace,
   }).sandboxWorkspaceDir;
 }
+
+it("cancels an optional engine inventory probe when admission is cancelled", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  config.agents!.defaults!.sandbox!.backend = "ssh";
+  const controller = new AbortController();
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  let seenInfo = 0;
+  let pending: AbortSignal | undefined;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "docker" && args[0] === "info" && ++seenInfo === 2) {
+      pending = options?.signal;
+      return await new Promise((_, reject) =>
+        pending!.addEventListener("abort", () => reject(pending!.reason), { once: true }),
+      );
+    }
+    return await execute(engine, args, options);
+  });
+  const result = assertLegacySharedWorkspaceRetired({
+    cfg: resolveSandboxConfigForAgent(config, "private"),
+    config,
+    rootDir: root,
+    workspaceDir: generatedDirectory(),
+    scopeKey: "agent:private",
+    assertCurrent: owner.assertCurrent,
+    signal: controller.signal,
+  });
+  const rejected = expect(result).rejects.toThrow();
+  await vi.waitFor(() => expect(pending).toBeDefined());
+  controller.abort();
+  await rejected;
+  expect(pending?.aborted).toBe(true);
+  expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "ps")).toBe(false);
+});
 
 it("holds only the affected transition until its old writer is retired", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
@@ -806,7 +840,7 @@ it.each(["docker", "podman"] as const)(
     owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
-    await registerLegacy("agent:main:main", backend, false, {
+    await registerLegacy("agent:main:main", backend, backend === "podman", {
       workspaceDir: agentWorkspace,
     });
     mounts[0]!.Source = agentWorkspace;

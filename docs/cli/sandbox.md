@@ -92,6 +92,10 @@ legacy runtime is unrelated. Resolve the recovery error before retrying.
 Recovery uses a temporary, network-disabled helper from a pinned image. If the
 engine cannot start the helper or capture the files, OpenClaw keeps the original
 runtime and resumes it if this recovery paused it.
+A stopped runtime with a writable root must be started on its original engine
+before recovery can independently capture those files. If it cannot be started,
+leave it intact, recover its files through that engine, and remove it only after
+you have verified the recovered data.
 
 Some older registry entries do not identify their original physical generation,
 Docker daemon, or Podman container store. Every such entry requires one-time

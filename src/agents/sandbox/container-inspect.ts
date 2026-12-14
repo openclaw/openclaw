@@ -145,7 +145,7 @@ export async function dockerContainerState(name: string) {
 export async function containerState(
   engine: SandboxContainerEngine,
   name: string,
-  options: { strict?: boolean; includePaused?: boolean } = {},
+  options: { strict?: boolean; includePaused?: boolean; signal?: AbortSignal } = {},
 ) {
   const result = await execContainer(
     engine,
@@ -155,7 +155,7 @@ export async function containerState(
       '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
       name,
     ],
-    { allowFailure: true },
+    { allowFailure: true, signal: options.signal },
   );
   if (result.code !== 0) {
     if (

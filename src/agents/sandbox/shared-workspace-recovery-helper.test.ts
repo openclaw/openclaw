@@ -64,3 +64,16 @@ it("starts only the pinned image with bounded access to the exact target", async
   expect(args).not.toContain("--volume");
   expect(args.slice(-2)).toEqual([imageId, "3600"]);
 });
+
+it("uses the target AppArmor profile for protected process access", async () => {
+  vi.mocked(execContainer).mockResolvedValueOnce({ code: 0, stdout: '"private"', stderr: "" });
+  vi.mocked(execContainer).mockResolvedValueOnce({
+    code: 0,
+    stdout: '"docker-default"',
+    stderr: "",
+  });
+  await start();
+  const args = vi.mocked(execContainer).mock.calls.find(([, argv]) => argv[0] === "run")![1];
+  expect(args).toContain("apparmor=docker-default");
+  expect(args).not.toContain("apparmor=unconfined");
+});

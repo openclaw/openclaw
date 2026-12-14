@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -97,6 +98,10 @@ export async function assertLegacySharedWorkspaceRetired(params: {
   guard?: WorkspaceStateGuard;
   signal?: AbortSignal;
 }): Promise<void> {
+  const probeSignal = () => {
+    const deadline = AbortSignal.timeout(30_000);
+    return params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+  };
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const requestedWorkspace = resolveSandboxHostPathViaExistingAncestor(
     params.workspaceDir ?? params.rootDir,
@@ -114,9 +119,10 @@ export async function assertLegacySharedWorkspaceRetired(params: {
   >();
   let currentDockerEngine: Promise<SandboxContainerEngine> | undefined;
   const resolveCurrentDockerEngine = () =>
-    (currentDockerEngine ??= captureDockerPersistentTarget().then((target) =>
-      target ? bindDockerPersistentTarget(target) : DOCKER_SANDBOX_ENGINE,
-    ));
+    (currentDockerEngine ??= racePromiseWithAbortSignal(
+      captureDockerPersistentTarget(),
+      params.signal,
+    ).then((target) => (target ? bindDockerPersistentTarget(target) : DOCKER_SANDBOX_ENGINE)));
   const addEngine = (engine: SandboxContainerEngine, owner?: (typeof registered)[number]) => {
     const key = JSON.stringify([engine.id, engine.globalArgs ?? []]);
     let selected = engines.get(key);
@@ -147,11 +153,11 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     let engine: SandboxContainerEngine;
     try {
       if (backend === "podman") {
-        if (!target || (receipt && !receipt.engineStore)) {
+        if (!target || !receipt?.engineStore) {
           throw new Error("The original Podman container store is not recorded.");
         }
         engine = bindPodmanSandboxEngine(target);
-        const store = await captureSharedWorkspaceEngineStore(engine);
+        const store = await captureSharedWorkspaceEngineStore(engine, params.signal);
         if (receipt && store !== receipt.engineStore) {
           throw new Error("The original Podman container store changed.");
         }
@@ -162,9 +168,10 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         engine = bindSharedWorkspaceDockerTarget(target);
       }
       if (engine.id === "docker") {
-        await validateSharedWorkspaceEngineTarget(engine, target!);
+        await validateSharedWorkspaceEngineTarget(engine, target!, params.signal);
       }
     } catch (cause) {
+      params.signal?.throwIfAborted();
       const command = formatCliCommand(
         `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
       );
@@ -179,19 +186,22 @@ export async function assertLegacySharedWorkspaceRetired(params: {
   }
   const optionalEngine = async (resolve: () => Promise<SandboxContainerEngine>) => {
     try {
-      const engine = await resolve();
-      await execContainer(engine, [
-        "info",
-        "--format",
-        engine.id === "docker" ? "{{.ID}}" : "{{json .Store}}",
-      ]);
+      const engine = await racePromiseWithAbortSignal(resolve(), params.signal);
+      await execContainer(
+        engine,
+        ["info", "--format", engine.id === "docker" ? "{{.ID}}" : "{{json .Store}}"],
+        { signal: probeSignal() },
+      );
       return engine;
     } catch {
+      params.signal?.throwIfAborted();
       return undefined;
     }
   };
   const resolveCurrentPodmanEngine = async () =>
-    bindPodmanSandboxEngine((await resolvePodmanSandboxRuntimeInfo()).target);
+    bindPodmanSandboxEngine(
+      (await racePromiseWithAbortSignal(resolvePodmanSandboxRuntimeInfo(), params.signal)).target,
+    );
   if (params.cfg.backend === "docker") {
     addEngine(await resolveCurrentDockerEngine());
   } else {
@@ -227,7 +237,10 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         continue;
       }
       if (!isPathInside(migration.rootDir, requestedWorkspace)) {
-        const original = await containerState(engine, migration.id, { strict: true });
+        const original = await containerState(engine, migration.id, {
+          strict: true,
+          signal: probeSignal(),
+        });
         params.assertCurrent();
         if (original.exists) {
           continue;
@@ -245,7 +258,10 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       });
     }
     const loadComparison = async () => {
-      const namespace = await resolveDockerSourceNamespace(engine);
+      const namespace = await racePromiseWithAbortSignal(
+        resolveDockerSourceNamespace(engine),
+        params.signal,
+      );
       const daemonSource = (hostPath: string): string | undefined => {
         if (!namespace) {
           return getSandboxHostPathPolicyKey(hostPath);
@@ -290,22 +306,26 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       return { sources, daemonSource, runtimeSource, namespaced: namespace !== undefined };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
-    const listed = await execContainer(engine, [
-      "ps",
-      "--all",
-      "--no-trunc",
-      "--format",
-      "{{.ID}}\t{{.Names}}",
-      "--filter",
-      "label=openclaw.sandbox=1",
-    ]);
+    const listed = await execContainer(
+      engine,
+      [
+        "ps",
+        "--all",
+        "--no-trunc",
+        "--format",
+        "{{.ID}}\t{{.Names}}",
+        "--filter",
+        "label=openclaw.sandbox=1",
+      ],
+      { signal: probeSignal() },
+    );
     params.assertCurrent();
     for (const line of listed.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
       const [id, name] = line.split("\t", 2);
       if (!id || !/^[a-f0-9]{64}$/u.test(id)) {
         throw new Error("Shared sandbox inventory returned an invalid runtime identity.");
       }
-      const state = await containerState(engine, id, { strict: true });
+      const state = await containerState(engine, id, { strict: true, signal: probeSignal() });
       params.assertCurrent();
       // This immutable-generation label is emitted only by the canonical
       // creator after selecting the shared sibling layout or the configured

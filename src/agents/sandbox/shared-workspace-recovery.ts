@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { t as listTar } from "tar/raw";
 import { resolveStateDir } from "../../config/state-dir.js";
 import {
   publishFileNoClobber,
@@ -65,6 +66,7 @@ async function archive(
         `Sandbox recovery archive failed: ${detail.trim() || spawned.child.exitCode}`,
       );
     }
+    await listTar({ file: temporary, strict: true });
     const handle = await fs.open(temporary, "r+");
     try {
       await handle.sync();
@@ -133,6 +135,11 @@ export async function preserveSharedWorkspaceRuntime(params: {
   if (state.paused) {
     throw new Error("Legacy sandbox is paused by another operation; retry after it settles");
   }
+  if (!state.running && !state.readOnlyRoot) {
+    throw new Error(
+      "Legacy sandbox has a stopped writable root; start it on the original engine and retry recovery. Runtime retained.",
+    );
+  }
   // Failed removal can leave the runtime alive. Its old archive is not a
   // snapshot of work accumulated since then, so recapture the surviving ID.
   if (migration.phase === "recovered") {
@@ -155,9 +162,22 @@ export async function preserveSharedWorkspaceRuntime(params: {
         assertBeforeMutation: assertCurrent,
       });
       const relative = path.relative(root.rootReal, migration.recoveryDirectory);
-      await root.mkdir(relative);
+      let parent = "";
+      for (const component of relative.split(path.sep)) {
+        const next = path.join(parent, component);
+        await root.mkdir(next, { private: true });
+        requireDirectorySync(
+          await syncDirectory(path.join(root.rootReal, parent)),
+          "Sandbox recovery parent",
+        );
+        parent = next;
+      }
       const attempt = path.join(migration.recoveryDirectory, randomUUID());
       await root.mkdir(path.relative(root.rootReal, attempt));
+      requireDirectorySync(
+        await syncDirectory(migration.recoveryDirectory),
+        "Sandbox recovery attempt parent",
+      );
       uncommittedAttempt = attempt;
       const files: SharedWorkspaceRecoveryFile[] = [];
       if (state.running) {
@@ -201,6 +221,37 @@ export async function preserveSharedWorkspaceRuntime(params: {
                 destination.slice(1) || ".",
               ],
               path.join(attempt, `tmpfs-${index}.tar`),
+              assertCurrent,
+              params.signal,
+            ),
+          );
+        }
+        if (!state.readOnlyRoot) {
+          files.push(
+            await archive(
+              engine,
+              [
+                "exec",
+                "--user",
+                "0",
+                helperId,
+                "/usr/bin/env",
+                "-i",
+                "PATH=/usr/bin:/bin",
+                "LC_ALL=C",
+                "/bin/tar",
+                "--one-file-system",
+                "--anchored",
+                "--no-wildcards",
+                ...state.mounts.map((mount) => `--exclude=./${mount.destination.slice(1)}`),
+                "-C",
+                "/proc/1/root",
+                "-cf",
+                "-",
+                "--",
+                ".",
+              ],
+              path.join(attempt, "visible-rootfs.tar"),
               assertCurrent,
               params.signal,
             ),

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
@@ -74,27 +75,28 @@ export async function assertSharedWorkspaceDockerTargetSelected(
 export async function validateSharedWorkspaceEngineTarget(
   engine: SandboxContainerEngine,
   target: SandboxContainerEngineTarget,
+  signal?: AbortSignal,
 ): Promise<void> {
+  const deadline = AbortSignal.timeout(30_000);
+  signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   if (engine.id !== "docker") {
-    await validateSandboxContainerEngineTarget(engine, target);
+    await racePromiseWithAbortSignal(validateSandboxContainerEngineTarget(engine, target), signal);
     return;
   }
   const selected = bindSharedWorkspaceDockerTarget(target);
   if (target.globalArgs[0] === "--context") {
-    const result = await execContainer(selected, [
-      "context",
-      "inspect",
-      target.globalArgs[1]!,
-      "--format",
-      "{{json .Endpoints.docker}}",
-    ]);
+    const result = await execContainer(
+      selected,
+      ["context", "inspect", target.globalArgs[1]!, "--format", "{{json .Endpoints.docker}}"],
+      { signal },
+    );
     const endpoint: unknown = JSON.parse(result.stdout);
     if (!isRecord(endpoint) || typeof endpoint.Host !== "string") {
       throw new Error("Docker did not identify its selected endpoint.");
     }
     assertSupportedDockerEndpoint(endpoint.Host);
   }
-  const result = await execContainer(selected, ["info", "--format", "{{.ID}}"]);
+  const result = await execContainer(selected, ["info", "--format", "{{.ID}}"], { signal });
   if (`docker:${result.stdout.trim()}` !== target.key) {
     throw new Error("Original Docker daemon changed; recovery retained.");
   }
@@ -102,11 +104,15 @@ export async function validateSharedWorkspaceEngineTarget(
 
 export async function captureSharedWorkspaceEngineStore(
   engine: SandboxContainerEngine,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   if (engine.id !== "podman") {
     return undefined;
   }
-  const result = await execContainer(engine, ["info", "--format", "{{json .Store}}"]);
+  const deadline = AbortSignal.timeout(30_000);
+  const result = await execContainer(engine, ["info", "--format", "{{json .Store}}"], {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
   const store: unknown = JSON.parse(result.stdout);
   if (!isRecord(store)) {
     throw new Error("Podman did not identify its original container store");

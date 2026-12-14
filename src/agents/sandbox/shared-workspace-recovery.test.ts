@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { c as createTar } from "tar/raw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
@@ -9,7 +10,7 @@ import type { SharedWorkspaceMigration } from "./shared-workspace-migration.type
 import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
-const archiveExit = vi.hoisted(() => ({ code: 1, wait: false }));
+const archiveExit = vi.hoisted(() => ({ code: 1, wait: false, data: "" }));
 const archiveArgs = vi.hoisted(() => [] as string[][]);
 const helperId = "2".repeat(64);
 vi.mock("./shared-workspace-recovery-helper.js", async (importOriginal) => ({
@@ -44,7 +45,7 @@ vi.mock("../../process/spawn-to-file.js", async (importOriginal) => {
         process.execPath,
         [
           "-e",
-          `process.stdout.write('archive-bytes');${archiveExit.wait ? "setInterval(()=>{},1000)" : `process.exit(${archiveExit.code})`}`,
+          `process.stdout.write(Buffer.from(${JSON.stringify(archiveExit.data)},'base64'));${archiveExit.wait ? "setInterval(()=>{},1000)" : `process.exit(${archiveExit.code})`}`,
         ],
         options,
         output,
@@ -58,6 +59,9 @@ let directory: string;
 let migration: SharedWorkspaceMigration;
 beforeEach(async () => {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-recovery-"));
+  await fs.writeFile(path.join(directory, "fixture"), "recovery-data");
+  await createTar({ cwd: directory, file: path.join(directory, "fixture.tar") }, ["fixture"]);
+  archiveExit.data = (await fs.readFile(path.join(directory, "fixture.tar"))).toString("base64");
   vi.stubEnv("OPENCLAW_STATE_DIR", directory);
   archiveExit.code = 1;
   archiveExit.wait = false;
@@ -82,7 +86,7 @@ beforeEach(async () => {
     running: false,
     paused: false,
     id: migration.id,
-    readOnlyRoot: false,
+    readOnlyRoot: true,
     configHash: null,
     sessionKey: "shared",
     sharedWorkspaceCutover: false,
@@ -210,7 +214,7 @@ it("restores a runtime paused by a cancelled recovery", async () => {
 it("captures tmpfs through the trusted helper only after pausing the target", async () => {
   archiveExit.code = 0;
   const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
-  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true });
+  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true, readOnlyRoot: false });
   const events: string[] = [];
   vi.mocked(startSharedWorkspaceRecoveryHelper).mockImplementationOnce(async () => {
     events.push("helper");
@@ -235,7 +239,7 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
     assertCurrent: () => {},
     recovered: async (receipt) => {
       if (receipt.phase === "recovered") {
-        expect(receipt.files).toHaveLength(3);
+        expect(receipt.files).toHaveLength(4);
         events.push("receipt");
       }
     },
@@ -277,7 +281,48 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
     "--",
     "tmp",
   ]);
-  expect(archiveArgs[1]).toEqual(["export", migration.id]);
+  expect(archiveArgs[1]).toContain("--one-file-system");
+  expect(archiveArgs[1]).toContain("/proc/1/root");
+  expect(archiveArgs[1]?.at(-1)).toBe(".");
+  expect(archiveArgs[2]).toEqual(["export", migration.id]);
+});
+
+it("retains a stopped writable root until trusted capture is possible", async () => {
+  const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  vi.mocked(containerState).mockResolvedValue({ ...initial, readOnlyRoot: false });
+  const remove = vi.fn();
+  await expect(
+    preserveSharedWorkspaceRuntime({
+      engine: DOCKER_SANDBOX_ENGINE,
+      migration,
+      assertCurrent: () => {},
+      recovered: async () => {},
+      cleanupHelper: async () => {},
+      remove,
+      resume: async () => {},
+    }),
+  ).rejects.toThrow("stopped writable root");
+  expect(remove).not.toHaveBeenCalled();
+  expect(archiveArgs).toEqual([]);
+});
+
+it("rejects a malformed archive even when its exporter exits successfully", async () => {
+  archiveExit.code = 0;
+  archiveExit.data = Buffer.from("not-a-tar").toString("base64");
+  const remove = vi.fn();
+  await expect(
+    preserveSharedWorkspaceRuntime({
+      engine: DOCKER_SANDBOX_ENGINE,
+      migration,
+      assertCurrent: () => {},
+      recovered: async () => {},
+      cleanupHelper: async () => {},
+      remove,
+      resume: async () => {},
+    }),
+  ).rejects.toThrow();
+  expect(remove).not.toHaveBeenCalled();
+  expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
 });
 
 it("retains the runtime when the recovery helper cannot start", async () => {
