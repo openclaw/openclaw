@@ -285,6 +285,7 @@ describe("sidebar attention source publication", () => {
     vi.stubGlobal("localStorage", createStorageMock());
     let broken = ["work", "studio"];
     let lastUsedAt = 1;
+    const deadline = Date.now() + 3_600_000;
     const auth = (): ModelAuthStatusResult => ({
       ts: Date.now(),
       providers: [
@@ -297,7 +298,7 @@ describe("sidebar attention source publication", () => {
             email: `${name}@example.test`,
             type: name === "work" ? "oauth" : "api_key",
             status: name === "work" ? "expired" : "static",
-            reasonCode: name === "work" ? "refresh_failed" : undefined,
+            refreshExpiresAt: name === "work" ? deadline : undefined,
             reconnectRequired: name === "studio" ? true : undefined,
             logoutSupported: true,
             lastUsedAt,
@@ -311,6 +312,7 @@ describe("sidebar attention source publication", () => {
     );
     store = activate(harness);
     await waitLabels("OpenAI", "OpenAI");
+    await vi.dynamicImportSettled();
     const work = store.entries[0]?.dismissal;
     if (!work) {
       throw new Error("Expected an account notice");
@@ -329,7 +331,7 @@ describe("sidebar attention source publication", () => {
         action: {
           kind: "navigate",
           routeId: "model-providers",
-          search: "?provider=openai&connect=1&keyProfile=openai%3Astudio",
+          search: "?provider=openai&connect=1&keyProfile=openai%3Astudio&keyAgent=main",
         },
       },
     ]);

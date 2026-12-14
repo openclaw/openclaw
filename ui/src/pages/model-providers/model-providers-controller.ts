@@ -360,6 +360,7 @@ export function createModelProviders(
         if (query.get("connect") === "1" && query.has("provider")) {
           query.delete("connect");
           query.delete("keyProfile");
+          query.delete("keyAgent");
           context.replace("model-providers", { search: `?${query}`, hash });
         }
       }

@@ -2,7 +2,11 @@ import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
-import { listEffectiveModelAuthProviders, modelAccountLabel } from "../lib/model-auth.ts";
+import {
+  listEffectiveModelAuthProviders,
+  modelAccountLabel,
+  needsAccountReconnect,
+} from "../lib/model-auth.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 registerModelProviderAuthEnglish();
 
@@ -19,8 +23,7 @@ export function planDeadlineItems(
       const deadline = profile.refreshExpiresAt;
       if (
         profile.type !== "oauth" ||
-        profile.reasonCode === "refresh_failed" ||
-        profile.reconnectRequired ||
+        needsAccountReconnect(profile) ||
         deadline === undefined ||
         deadline <= now ||
         deadline - now > WARNING_WINDOW_MS

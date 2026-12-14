@@ -41,17 +41,20 @@ async function loadModelProvidersRouteData(
   const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;
   const selectionIntentRevision = selection.intentRevision;
-  const owner = {
+  const keyProfile = connect ? search.get("keyProfile") : null;
+  let agentId = selection.state.selectedId;
+  const owner = () => ({
     gateway,
     gatewaySnapshot,
     selectionIntentRevision,
-    connect,
-    keyProfile: connect ? (search.get("keyProfile") ?? undefined) : undefined,
+    connect:
+      connect && (keyProfile === null || (agentId !== null && search.get("keyAgent") === agentId)),
+    keyProfile: keyProfile ?? undefined,
     firstRun,
     provider,
     ...(pluginId ? { pluginId } : {}),
-  };
-  let agentId = selection.state.selectedId;
+    agentId,
+  });
   const { EMPTY_MODEL_PROVIDERS_DATA, startModelProvidersData } = await import("./load.ts");
   const client = gatewaySnapshot.phase === "connected" ? gatewaySnapshot.client : null;
   const isCurrent = () => {
@@ -77,19 +80,17 @@ async function loadModelProvidersRouteData(
         signal: AbortSignal.any([options.signal, controller.signal]),
       });
       return {
-        ...owner,
+        ...owner(),
         data: { ...EMPTY_MODEL_PROVIDERS_DATA, ...(await read.auth) },
         catalog: { promise: read.catalog, controller },
         client,
-        agentId,
       };
     }
   }
   return {
-    ...owner,
+    ...owner(),
     data: EMPTY_MODEL_PROVIDERS_DATA,
     client: null,
-    agentId,
   };
 }
 

@@ -65,6 +65,7 @@ export function buildSidebarAttentionEntries(params: {
               provider,
               connect: canConnect ? "1" : undefined,
               keyProfile: canConnect ? key?.profileId : undefined,
+              keyAgent: canConnect && key ? params.modelAuthAgentId : undefined,
             })
           : routeSearch({ reconnect: provider }),
       },
