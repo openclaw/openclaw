@@ -69,7 +69,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
   const orchestrator = runtime.opts.dangerouslyAllowSessionsAsUser;
   if (orchestrator !== undefined) {
-    const { captureAgentLifecycleBinding, matchesAgentLifecycleBinding } =
+    const { bindAgentLifecycleMatcher, captureAgentLifecycleBinding } =
       await import("../agents/agent-lifecycle-binding.js");
     const binding = await captureAgentLifecycleBinding(getRuntimeConfig, orchestrator);
     if (
@@ -84,8 +84,9 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     log.warn(
       `Dangerous permission enabled: ${orchestrator} can start sessions as you. Workers use their own permissions.`,
     );
+    const matches = bindAgentLifecycleMatcher(binding);
     gatewayRequestContext.isSessionOrchestrator = (agentId) =>
-      agentId === orchestrator && matchesAgentLifecycleBinding(getRuntimeConfig(), binding);
+      agentId === orchestrator && matches(getRuntimeConfig());
   }
   gatewayRequestContext.restartLoopBreakerTripped =
     runtime.opts.channelAutostartSuppression?.reason === "crash-loop-breaker";

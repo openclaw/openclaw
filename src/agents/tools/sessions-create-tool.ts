@@ -1,13 +1,11 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
-import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import {
   jsonResult,
@@ -57,18 +55,17 @@ function captureSessionCreationGrant(
   ) {
     return undefined;
   }
-  const config = opts.config ?? gateway.getRuntimeConfig();
-  const target = captureSessionTarget({
-    agentId,
-    sessionKey,
-    storeScope: resolveSessionStorePathCore(config.session?.store, { agentId }),
-  });
-  const sourceForRun = (runId: string) =>
-    getRpcSourceForGateway(runId, gateway.resolveGatewayContext, target);
-  const source = sourceForRun(opts.requesterTurnRunId);
+  const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
+  const target = source?.input.target;
   const grant = source?.adapter.createSessionsAsUser;
   const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
-  if (!source || !grant || !operatorSource) {
+  if (
+    !source ||
+    !grant ||
+    !operatorSource ||
+    target?.agentId !== agentId ||
+    target.sessionKey !== sessionKey
+  ) {
     return undefined;
   }
   const isOriginalInput = () => {
@@ -90,7 +87,7 @@ function captureSessionCreationGrant(
         if (
           gateway.resolveGatewayContext?.() !== gateway ||
           !gateway.isSessionOrchestrator?.(agentId) ||
-          sourceForRun(runId) !== source ||
+          getRpcSourceForGateway(runId, gateway.resolveGatewayContext, target) !== source ||
           !isOriginalInput()
         ) {
           throw new ToolAuthorizationError(asUserRefusal);
