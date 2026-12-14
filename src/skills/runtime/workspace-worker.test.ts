@@ -101,7 +101,7 @@ it.each([false, true])("handles one SSH policy reply (allowed=%s)", async (allow
   const run = f.run("applyRoot", input);
   input.write(`${JSON.stringify({ extractedRoot, slug: "test", mode: "install" })}\n`);
   await prepared;
-  expect(messages).toEqual([{ type: "prepared", mode: "install", sourceDir: expect.any(String) }]);
+  expect(messages).toEqual([{ type: "prepared", mode: "install" }]);
   await missing(target);
   input.end(`${JSON.stringify({ decision: allowed ? null : denial })}\n`);
   await run;

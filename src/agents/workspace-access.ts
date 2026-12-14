@@ -279,12 +279,9 @@ export function registerAgentWorkspaceAccess(
     boundAccess.applySkillRoot = guardCall((params) =>
       applySkillRoot({
         ...params,
-        beforeInstall: async (mode, sourceDir) => {
-          assertCurrent();
-          const decision = await params.beforeInstall?.(mode, sourceDir);
-          assertCurrent();
-          return decision;
-        },
+        beforeInstall: guardCall(async (mode) => params.beforeInstall?.(mode)),
+        beforeNormalizedInstall:
+          params.beforeNormalizedInstall && guardCall(params.beforeNormalizedInstall),
       }),
     );
   }

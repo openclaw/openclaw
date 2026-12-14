@@ -768,10 +768,6 @@ describe("skills-clawhub", () => {
       expect(params.rootMarkers).toBeUndefined();
       return await params.onExtracted("/tmp/extracted-github-repo");
     });
-    mocks.install.mockResolvedValueOnce({
-      ok: true,
-      targetDir: path.join(workspaceDir, "skills", "aiq-deploy"),
-    });
 
     const result = await install("aiq-deploy", { forceInstall: true });
 

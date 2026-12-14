@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import {
   getAgentWorkspaceAccess,
   WorkspaceAccessUnavailableError,
@@ -19,6 +20,7 @@ import {
   resolvePackageDirInstallTransaction,
 } from "../../infra/install-package-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
@@ -38,6 +40,7 @@ import {
 import { checkClawHubSkillPlanAtPath } from "./skill-tree-digest.js";
 import type {
   WorkspaceSkillLifecycle,
+  SkillInstallCheck,
   SkillArchiveInstallResult,
   SkillArchiveInstallFailureKind,
   SkillRootInstallFiles,
@@ -142,6 +145,12 @@ async function normalizeClawHubInstructions(
       maxCandidatesPerRoot = width;
     }
   }
+  await canonicalizeInstructions(stageDir, entries);
+  return true;
+}
+
+async function canonicalizeInstructions(stageDir: string, entries: Dirent[]) {
+  const canonical = path.join(stageDir, "SKILL.md");
   const singular = entries.find((entry) => entry.name.toLowerCase() === "skill.md");
   if (singular?.isDirectory()) {
     throw new Error(
@@ -210,10 +219,9 @@ export async function installExtractedSkillRoot(
         "Transactional ClawHub skill replacement is unavailable for a remote workspace",
       );
     }
-    const applyRoot = access?.applySkillRoot ?? applyExtractedSkillRoot;
     const { policy: _policy, beforePersistentEffect, ...files } = params;
     params.beforePersistentApply?.();
-    const result = await applyRoot({
+    const request = {
       ...files,
       ...(params.policy?.origin.type === "clawhub" && params.policy.config?.skills?.limits
         ? { discoveryLimits: resolveSkillDiscoveryLimits(params.policy.config) }
@@ -226,36 +234,61 @@ export async function installExtractedSkillRoot(
           }
         : {}),
       ...(captureChanges ? { changes: { source: changeSource, sourceVersion } } : {}),
-      beforeInstall: async (mode, sourceDir) => {
-        if (!params.policy) {
-          await params.beforePersistentEffect?.();
-          return undefined;
-        }
-        const scanResult = await evaluateSkillInstallPolicy({
-          config: params.policy.config,
-          onInstallPolicyWarning: params.policy.onInstallPolicyWarning,
-          installId: params.policy.installId ?? "archive",
-          logger: params.logger ?? {},
-          origin: params.policy.origin,
-          requestedSpecifier: params.policy.requestedSpecifier,
-          source: params.policy.source,
-          mode,
-          skillName: params.slug,
-          sourceDir,
-        });
+    };
+    const review = async (
+      mode: SkillRootInstallFiles["mode"],
+      sourceDir: string,
+    ): ReturnType<SkillInstallCheck> => {
+      if (!params.policy) {
         await params.beforePersistentEffect?.();
-        params.beforePersistentApply?.();
-        return scanResult?.blocked
-          ? {
-              error: scanResult.blocked.reason,
-              failureKind:
-                scanResult.blocked.code === "security_scan_failed"
-                  ? "unavailable"
-                  : "invalid-request",
-            }
-          : undefined;
-      },
-    });
+        return undefined;
+      }
+      const scanResult = await evaluateSkillInstallPolicy({
+        config: params.policy.config,
+        onInstallPolicyWarning: params.policy.onInstallPolicyWarning,
+        installId: params.policy.installId ?? "archive",
+        logger: params.logger ?? {},
+        origin: params.policy.origin,
+        requestedSpecifier: params.policy.requestedSpecifier,
+        source: params.policy.source,
+        mode,
+        skillName: params.slug,
+        sourceDir,
+      });
+      await params.beforePersistentEffect?.();
+      params.beforePersistentApply?.();
+      return scanResult?.blocked
+        ? {
+            error: scanResult.blocked.reason,
+            failureKind:
+              scanResult.blocked.code === "security_scan_failed"
+                ? "unavailable"
+                : "invalid-request",
+          }
+        : undefined;
+    };
+    const result = access?.applySkillRoot
+      ? await access.applySkillRoot({
+          ...request,
+          beforeInstall: (mode) => review(mode, params.extractedRoot),
+          beforeNormalizedInstall: (mode) =>
+            withTempWorkspace(
+              { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-skill-policy-" },
+              async ({ dir }) => {
+                const stage = path.join(dir, "source");
+                await fs.cp(params.extractedRoot, stage, {
+                  recursive: true,
+                  verbatimSymlinks: true,
+                });
+                await canonicalizeInstructions(
+                  stage,
+                  await fs.readdir(stage, { withFileTypes: true }),
+                );
+                return review(mode, stage);
+              },
+            ),
+        })
+      : await applyExtractedSkillRoot({ ...request, reviewStage: review });
     if (!result.ok) {
       return result;
     }
@@ -307,6 +340,11 @@ export async function installExtractedSkillRoot(
 export async function applyExtractedSkillRoot(
   params: Parameters<WorkspaceSkillLifecycle["applyExtractedSkillRoot"]>[0] & {
     authorizeMutation?: () => Promise<void>;
+    reviewStage?: (
+      mode: SkillRootInstallFiles["mode"],
+      stageDir: string,
+      normalized: boolean,
+    ) => ReturnType<SkillInstallCheck>;
   },
 ): Promise<SkillRootApplyResult> {
   try {
@@ -365,7 +403,7 @@ export async function applyExtractedSkillRoot(
       });
     const before =
       params.changes && effectiveMode === "update" ? await snapshot(params.changes) : undefined;
-    let policyFailure: Awaited<ReturnType<NonNullable<typeof params.beforeInstall>>>;
+    let policyFailure: Awaited<ReturnType<SkillInstallCheck>>;
     const expectedClawHubState = params.expectedClawHubState;
     let replacementBlocked: string | undefined;
     const installParams: Parameters<typeof installPackageDir>[0] = {
@@ -376,10 +414,17 @@ export async function applyExtractedSkillRoot(
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
       afterCopy: async (stageDir) => {
-        if (isClawHub) {
-          await normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits);
+        const normalized =
+          isClawHub &&
+          (await normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits));
+        if (params.reviewStage) {
+          policyFailure = await params.reviewStage(effectiveMode, stageDir, Boolean(normalized));
+        } else {
+          const review = normalized
+            ? (params.beforeNormalizedInstall ?? params.beforeInstall)
+            : params.beforeInstall;
+          policyFailure = await review?.(effectiveMode);
         }
-        policyFailure = await params.beforeInstall?.(effectiveMode, stageDir);
         if (policyFailure) {
           throw new Error(policyFailure.error);
         }

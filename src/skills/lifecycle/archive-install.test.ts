@@ -609,7 +609,11 @@ describe("skill archive install", () => {
         request,
       ) => {
         expect(request).not.toHaveProperty("policy");
-        return await applyExtractedSkillRoot({ ...request, workspaceDir: hostWorkspace });
+        return await applyExtractedSkillRoot({
+          ...request,
+          workspaceDir: hostWorkspace,
+          beforeInstall: async (mode) => request.beforeInstall?.(mode),
+        });
       };
       const unavailable = async (): Promise<never> => {
         throw new Error("file bridge must not install Skills");
@@ -633,7 +637,10 @@ describe("skill archive install", () => {
           },
         });
         expect(handler).toHaveBeenCalledTimes(1);
-        expect(handler.mock.calls[0]?.[0]).toMatchObject({ request: { mode: "install" } });
+        expect(handler.mock.calls[0]?.[0]).toMatchObject({
+          request: { mode: "install" },
+          sourcePath: extractedRoot,
+        });
         expect(await read(staleDir)).toBe("stale Gateway file");
         const targetDir = resolveWorkspaceSkillInstallDir(hostWorkspace, "host-skill");
         if (blocked) {

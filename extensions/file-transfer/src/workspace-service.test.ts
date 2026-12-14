@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -659,6 +659,7 @@ describe("workspace Skill lifecycle", () => {
   });
 
   it("installs, tracks, updates and removes paired-host Skills", async () => {
+    f.nodePolicy.maxBytes = 64 * 1024;
     f.nodePolicy.allowWritePaths.push(`${f.remote}/.clawhub/**`, `${f.remote}/.clawdhub/**`);
     let publicationsBeforeRevocation = 0;
     let current = true;
@@ -681,6 +682,7 @@ describe("workspace Skill lifecycle", () => {
     const skill = (version: string) =>
       `---\nname: lifecycle-proof\ndescription: Skill lifecycle proof\n---\nPrint ${version}.\n`;
     await put(path.join(source, "skills.md"), skill("v1"));
+    await put(path.join(source, "asset.bin"), randomBytes(60 * 1024));
     await fs.writeFile(path.join(source, "run.sh"), "#!/bin/sh\necho lifecycle-proof\n", {
       mode: 0o755,
     });
@@ -692,8 +694,7 @@ describe("workspace Skill lifecycle", () => {
     };
     const denied = await apply({
       ...install,
-      beforeInstall: async (_mode, sourceDir) => {
-        expect(await textFile(path.join(sourceDir, "SKILL.md"))).toBe(skill("v1"));
+      beforeNormalizedInstall: async () => {
         await expectMissing(targetDir);
         return { error: "Policy denies this source", failureKind: "invalid-request" };
       },
@@ -703,7 +704,8 @@ describe("workspace Skill lifecycle", () => {
     const approved = vi.fn(async () => undefined);
     const installed = await apply({ ...install, beforeInstall: approved });
     expect(installed).toMatchObject({ ok: true, mode: "install", targetDir });
-    expect(approved).toHaveBeenCalledWith("install", expect.any(String));
+    expect(approved).toHaveBeenCalledWith("install");
+    expect(await textFile(skillFile)).toBe(skill("v1"));
     expect((await fs.stat(path.join(targetDir, "run.sh"))).mode & 0o111).toBe(0o111);
     await access.recordSkillSourceInstall!({
       workspaceDir: f.local,

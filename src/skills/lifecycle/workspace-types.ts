@@ -176,6 +176,10 @@ export type CommittedSkillChange = {
   logger?: { warn?: (message: string) => void };
 };
 
+export type SkillInstallCheck = (
+  mode: "install" | "update",
+) => Promise<{ error: string; failureKind: SkillArchiveInstallFailureKind } | undefined>;
+
 export type WorkspaceSkillLifecycle = {
   installSkillDependencies: (params: {
     skillKey: string;
@@ -190,10 +194,8 @@ export type WorkspaceSkillLifecycle = {
         source: PluginHookSkillChangedEvent["source"];
         sourceVersion?: string;
       };
-      beforeInstall?: (
-        mode: "install" | "update",
-        sourceDir: string,
-      ) => Promise<{ error: string; failureKind: SkillArchiveInstallFailureKind } | undefined>;
+      beforeInstall?: SkillInstallCheck;
+      beforeNormalizedInstall?: SkillInstallCheck;
     },
   ) => Promise<SkillRootApplyResult>;
   recordSkillSourceInstall: (params: {

@@ -15,7 +15,12 @@ import {
 
 type ApplyRequest = Omit<
   Parameters<typeof applyExtractedSkillRoot>[0],
-  "workspaceDir" | "logger" | "beforeInstall" | "authorizeMutation"
+  | "workspaceDir"
+  | "logger"
+  | "beforeInstall"
+  | "beforeNormalizedInstall"
+  | "reviewStage"
+  | "authorizeMutation"
 > & { publicationCheckpoints?: boolean };
 type RemovalRequest = { plan: Uninstall.ClawHubSkillUninstallPlan; reportChange?: boolean };
 type Decision = { decision: null | { error: string; failureKind?: unknown } };
@@ -68,8 +73,8 @@ export async function serveWorkspaceSkills(options: {
               }
             : undefined,
         logger: { info: console.error, warn: console.error },
-        beforeInstall: async (mode, sourceDir) => {
-          await write({ type: "prepared", mode, sourceDir });
+        reviewStage: async (mode, _stageDir, normalized) => {
+          await write({ type: "prepared", mode, phase: normalized ? "normalized" : undefined });
           // SAFETY: The Gateway policy reply is checked for null or a valid error decision below.
           const reply = (await lines.read()) as Decision;
           if (reply.decision === null) {

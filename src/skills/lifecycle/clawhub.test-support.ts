@@ -17,6 +17,7 @@ import type {
   ClawHubSkillVerificationResponse,
   ClawHubSkillInstallResolutionResponse,
 } from "../../infra/clawhub-skills.js";
+import type { installPackageDir } from "../../infra/install-package-dir.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 
 export const fetchClawHubSkillDetailMock = vi.fn();
@@ -171,15 +172,15 @@ export function updateTestSkill(
 
 export function mockDefaultPackageInstall(testWorkspaceDir: string) {
   installPackageDirMock.mockImplementation(
-    async (params: {
-      targetDir: string;
-      afterBackup?: (backupDir: string) => Promise<{ ok: boolean; error?: string; code?: string }>;
-    }) => {
+    async (params: Parameters<typeof installPackageDir>[0]) => {
+      const stage = await fs.mkdtemp(path.join(testWorkspaceDir, ".stage-"));
+      await fs.writeFile(path.join(stage, "SKILL.md"), "# Test skill");
+      await params.afterCopy?.(stage);
       const backup = await params.afterBackup?.(params.targetDir);
       if (backup && !backup.ok) {
         return backup;
       }
-      return { ok: true, targetDir: path.join(testWorkspaceDir, "skills", "agentreceipt") };
+      return { ok: true, targetDir: params.targetDir };
     },
   );
 }
@@ -271,11 +272,15 @@ export function captureWarnings() {
 }
 
 export function mockInstalledSkillFile(content: string) {
-  installPackageDirMock.mockImplementationOnce(async (params: { targetDir: string }) => {
-    await fs.mkdir(params.targetDir, { recursive: true });
-    await fs.writeFile(path.join(params.targetDir, "SKILL.md"), content, "utf8");
-    return { ok: true, targetDir: params.targetDir };
-  });
+  installPackageDirMock.mockImplementationOnce(
+    async (params: Parameters<typeof installPackageDir>[0]) => {
+      const stage = await tempDirs.make("openclaw-skill-stage-");
+      await fs.writeFile(path.join(stage, "SKILL.md"), content);
+      await params.afterCopy?.(stage);
+      await fs.cp(stage, params.targetDir, { recursive: true });
+      return { ok: true, targetDir: params.targetDir };
+    },
+  );
 }
 
 export async function readJson<T>(filePath: string): Promise<T> {

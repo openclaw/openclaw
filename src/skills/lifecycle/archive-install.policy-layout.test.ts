@@ -1,24 +1,40 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
+  applyExtractedSkillRoot,
   installExtractedSkillRoot,
 } from "./archive-install.js";
 
 const tempDirs = createTrackedTempDirs();
 afterEach(() => tempDirs.cleanup());
 
-it.each(["block", "warn"] as const)(
-  "reviews normalized instructions before %s publication",
-  async (decision) => {
+it.each([
+  ["block", false],
+  ["warn", false],
+  ["block", true],
+] as const)(
+  "reviews normalized instructions before %s publication (remote=%s)",
+  async (decision, remote) => {
     const root = await tempDirs.make("openclaw-skill-policy-layout-");
     await fs.chmod(root, 0o700);
     const workspaceDir = path.join(root, "workspace");
     const extractedRoot = path.join(root, "source");
-    const targetDir = path.join(workspaceDir, "skills", "legacy");
+    const host = remote ? path.join(root, "host") : workspaceDir;
+    const targetDir = path.join(host, "skills", "legacy");
+    if (remote) {
+      onTestFinished(
+        registerAgentWorkspaceAccess(workspaceDir, {
+          loadSkills: vi.fn(),
+          bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
+          applySkillRoot: (request) => applyExtractedSkillRoot({ ...request, workspaceDir: host }),
+        }),
+      );
+    }
     const instructions =
       "---\nname: legacy\ndescription: Policy layout proof\n---\nPOLICY_SENTINEL\n";
     await fs.mkdir(extractedRoot);

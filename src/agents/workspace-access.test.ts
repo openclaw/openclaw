@@ -191,7 +191,7 @@ describe("host-owned workspace access", () => {
     const mutate = vi.fn();
     const release = bindWorkspace({
       applySkillRoot: async (params) => {
-        await params.beforeInstall?.("install", params.extractedRoot);
+        await params.beforeInstall?.("install");
         mutate();
         return { ok: true, targetDir: "/host/skills/test", mode: "install" };
       },
