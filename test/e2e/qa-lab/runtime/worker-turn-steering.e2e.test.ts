@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
+import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expect, it, type TestContext } from "vitest";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../../../../src/infra/device-identity.js";
@@ -24,6 +27,110 @@ import {
   startPairedNodeWorkerGateway,
   type PairedNodeWorkerHost,
 } from "./paired-node-worker-wire-fixture.js";
+
+type SteerTarget = { runEpoch: number; runId: string; steerIdentity: string };
+
+// Relays the paired worker's Gateway connection and records each steer the Gateway sent and the
+// receipts the worker returned, so a test acts only after the worker itself queued an input.
+async function observeWorkerSteering(gatewayUrl: string) {
+  const server = createServer();
+  const sockets = new WebSocketServer({ server });
+  const peers = new Set<{ upstream: WebSocket; downstream: WebSocket }>();
+  const steers: Array<SteerTarget & { text: string }> = [];
+  const receipts: Array<SteerTarget & { state: string }> = [];
+  const parse = (data: RawData) => {
+    try {
+      return JSON.parse(rawDataToString(data)) as {
+        type?: string;
+        event?: string;
+        method?: string;
+        payload?: SteerTarget & { text?: string };
+        params?: SteerTarget & { state?: string };
+      };
+    } catch {
+      return undefined;
+    }
+  };
+  sockets.on("connection", (downstream, request) => {
+    const upstream = new WebSocket(new URL(request.url ?? "/", gatewayUrl));
+    const peer = { upstream, downstream };
+    peers.add(peer);
+    const pending: RawData[] = [];
+    downstream.on("message", (data) => {
+      const frame = parse(data);
+      if (frame?.type === "req" && frame.method === "worker.turn.steer.receipt" && frame.params) {
+        const { runEpoch, runId, steerIdentity, state } = frame.params;
+        receipts.push({ runEpoch, runId, steerIdentity, state: String(state) });
+      }
+      if (upstream.readyState === WebSocket.OPEN) {
+        upstream.send(data);
+      } else {
+        pending.push(data);
+      }
+    });
+    upstream.on("open", () => {
+      for (const data of pending.splice(0)) {
+        upstream.send(data);
+      }
+    });
+    upstream.on("message", (data) => {
+      const frame = parse(data);
+      if (frame?.type === "event" && frame.event === "worker.turn.steer" && frame.payload) {
+        const { runEpoch, runId, steerIdentity, text } = frame.payload;
+        steers.push({ runEpoch, runId, steerIdentity, text: String(text) });
+      }
+      if (downstream.readyState === WebSocket.OPEN) {
+        downstream.send(data);
+      }
+    });
+    const close = () => {
+      peers.delete(peer);
+      upstream.terminate();
+      downstream.terminate();
+    };
+    upstream.on("error", close);
+    downstream.on("error", close);
+    upstream.on("close", close);
+    downstream.on("close", close);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("worker steering observer did not bind");
+  }
+  return {
+    url: `ws://127.0.0.1:${address.port}`,
+    /** The worker's queued receipt for the one steer of this run that carries the value. */
+    queued(value: string, runId: string) {
+      const sent = steers.filter((steer) => steer.runId === runId && steer.text.includes(value));
+      if (sent.length !== 1) {
+        return undefined;
+      }
+      const [steer] = sent;
+      return receipts.find(
+        (receipt) =>
+          receipt.state === "queued" &&
+          receipt.runId === steer!.runId &&
+          receipt.runEpoch === steer!.runEpoch &&
+          receipt.steerIdentity === steer!.steerIdentity,
+      );
+    },
+    receiptStates: () => receipts.map((receipt) => receipt.state),
+    async close() {
+      for (const peer of peers) {
+        peer.upstream.terminate();
+        peer.downstream.terminate();
+      }
+      sockets.close();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    },
+  };
+}
 
 const [providerId, modelId] = MODEL_REF.split("/");
 type ChatRequest = { messages: Array<{ role: string; content?: unknown; tool_call_id?: string }> };
@@ -399,6 +506,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
     const settlement = createWireWorkspaceSettlementWaiter();
     let published: Awaited<ReturnType<typeof createPublishedWireWorkspace>> | undefined;
     let node: PairedNodeWorkerHost | undefined;
+    let steering: Awaited<ReturnType<typeof observeWorkerSteering>> | undefined;
     let operator: Awaited<ReturnType<typeof connectWireClient>> | undefined;
     let reloaded: Awaited<ReturnType<typeof connectWireClient>> | undefined;
     let ui: Awaited<ReturnType<typeof openControlUi>> | undefined;
@@ -502,6 +610,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         const folder = path.join(root, "existing-folder");
         fs.mkdirSync(folder);
         fs.writeFileSync(path.join(folder, "AGENTS.md"), "# Rules\n- Be brief.\n");
+        steering = await observeWorkerSteering(gateway.wsUrl);
         node = await createPairedNodeWorkerHost({
           gateway,
           operator,
@@ -509,6 +618,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           capacity: 1,
           nodeConfig,
           deviceFolders: [folder],
+          workerGatewayUrl: steering.url,
         });
         const name = `worker-steer-${inference}-${scenario}-${placement}`;
         const key = `agent:qa:${name}`;
@@ -572,6 +682,11 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         const requestsBeforeSteer = requests.length;
         let requesterFinished: unknown;
         let secondSent: unknown;
+        // A paired input is accepted once the worker queued it for this run, not at the send ACK.
+        const workerQueued = async (value: string) => {
+          await waitFor("worker queued receipt", () => steering!.queued(value, workRunId));
+          mark("worker queued receipt");
+        };
         let cancelAck: unknown;
         if (scenario === "send") {
           // Another session messages the busy worker; its tool is held until that send returns.
@@ -613,8 +728,13 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             });
             mark("second steer send ack");
           }
-          if (scenario === "pair" || scenario === "cancel") {
-            // No row records backend admission; let both sends reach the run before acting.
+          if ((scenario === "pair" || scenario === "cancel") && placement !== "local") {
+            await workerQueued(nonce);
+            if (scenario === "pair") {
+              await workerQueued(secondNonce);
+            }
+          } else if (scenario === "pair" || scenario === "cancel") {
+            // Local control: no worker receipt exists; let both sends reach the run before acting.
             await new Promise((resolve) => {
               setTimeout(resolve, 1500);
             });
@@ -667,6 +787,9 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             mark("steer click ack");
             expect.soft(steered).toEqual(steered.map(() => ({ status: "accepted" })));
           }
+        }
+        if (isStop && placement !== "local") {
+          await workerQueued(nonce);
         }
         let requestsAtStop = 0;
         let ackAt = Number.POSITIVE_INFINITY;
@@ -795,6 +918,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             abortAck,
             abortTargeted: isStop ? abortRunId === workRunId : undefined,
             stopByRunId,
+            workerReceipts: steering?.receiptStates(),
             requester: (requesterFinished as { status?: string } | undefined)?.status,
             sendResult: sendResult
               ? {
@@ -953,6 +1077,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
       async () => {
         releaseGate();
         await node?.stop();
+        await steering?.close();
       },
       async () => {
         await ui?.browser.close();
