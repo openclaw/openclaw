@@ -54,7 +54,7 @@ type InvokeEvent = {
   payload: { id: string; command?: string; paramsJSON?: string | null; payloadJSON?: string };
 };
 
-async function startPairedNodeSandbox() {
+async function startPairedNodeSandbox(options: { timeoutSec?: number } = {}) {
   const root = tempDirs.make("node-sandbox-root-");
   const workspace = new NodeWorkerWorkspaceRuntime({ root, env: { PATH: process.env.PATH } });
   const prepared = await invokeNodeWorkerSupervisorCommand({
@@ -224,7 +224,7 @@ async function startPairedNodeSandbox() {
     sandbox,
     allowBackground: true,
     scopeKey,
-    timeoutSec: 20,
+    timeoutSec: options.timeoutSec ?? 20,
   });
   const processTool = createProcessTool({ scopeKey });
   return {
@@ -252,7 +252,7 @@ it.skipIf(process.platform === "win32")(
 
     expect(text(result)).toContain(`out:${node.remoteWorkspaceDir}`);
     expect(text(result)).toContain("err-line");
-    expect(result.details).toMatchObject({ status: "failed", exitCode: 3 });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 3 });
     await node.settled();
   },
 );
@@ -312,13 +312,14 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")("stops a node process at the exec timeout", async () => {
-  const node = await startPairedNodeSandbox();
+  const node = await startPairedNodeSandbox({ timeoutSec: 1 });
   const startedAt = performance.now();
 
-  const result = await node.exec.execute("exec-timeout", { command: "sleep 30", timeoutSeconds: 1 });
+  const result = await node.exec.execute("exec-timeout", { command: "sleep 30" });
 
   expect(performance.now() - startedAt).toBeLessThan(15_000);
   expect(text(result)).toMatch(/timed out/i);
+  expect(result.details).toMatchObject({ status: "failed", timedOut: true });
   await node.settled();
 });
 
