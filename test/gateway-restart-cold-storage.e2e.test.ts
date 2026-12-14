@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -28,10 +28,115 @@ import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it.skipIf(process.platform === "win32")(
-  "seals both databases after SIGUSR2 interrupts the cold archive writer's reference scan",
+  "seals the databases after canceling a cold selection inside a native SQLite call",
+  { timeout: 120_000 },
+  async ({ signal }) => {
+    const fixture = tempDirs.make("gateway-cold-storage-selection-");
+    const flag = (name: string) => path.join(fixture, name);
+    const preload = new URL("./fixtures/gateway-cold-storage-cursor.mjs", import.meta.url);
+    const instance = await createOpenClawTestInstance({
+      name: "gateway-restart-cold-selection",
+      signal,
+      gatewayCommandPrefix: process.platform === "linux" ? ["node"] : undefined,
+      config: {
+        plugins: { allow: [], slots: { memory: "none" } },
+        browser: { enabled: false },
+        gateway: { resources: { profile: "standard" } },
+        update: { checkOnStart: false },
+        session: {
+          maintenance: {
+            resetArchiveRetention: false,
+            coldStorage: { enabled: false },
+          },
+        },
+      },
+      env: {
+        ...restartResumeEnv,
+        NODE_OPTIONS: `--import=${preload.href}`,
+        GATEWAY_COLD_STORAGE_FIXTURE_DIR: fixture,
+        GATEWAY_COLD_STORAGE_FIXTURE_SELECTION: "1",
+        OPENCLAW_SKIP_CHANNELS: "1",
+        OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+      },
+    });
+    let client: GatewayClient | undefined;
+    await runQaGatewayFixture(
+      async () => {
+        instance.state.applyEnv();
+        await createSessionColdStorageFixture(
+          resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
+        );
+        await instance.startGateway();
+        client = await connectRestartClient(instance, { sharedStateMode: "read-only" }, signal);
+        const before = await client.request<{ hash: string }>("config.get", {});
+        await client.request("config.patch", {
+          baseHash: before.hash,
+          raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
+        });
+        void client.request("sessions.storage.run", {}).catch(() => undefined);
+        const selection = await vi.waitFor(
+          async () => {
+            expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true);
+            const receipt = JSON.parse(await readFile(flag("selection-entered"), "utf8")) as {
+              pid: number;
+              ppid: number;
+            };
+            expect(receipt.pid).toBeGreaterThan(0);
+            return receipt;
+          },
+          { timeout: 20_000 },
+        );
+        await writeFile(flag("release"), "");
+        const pid = instance.child?.pid;
+        expect(pid).toBeDefined();
+        if (process.platform === "linux") {
+          const broker = /spawn broker ready pid=(\d+)/u.exec(instance.logs());
+          expect(broker, instance.logs()).not.toBeNull();
+          expect(selection.ppid).toBe(Number(broker?.[1]));
+        }
+        expect(
+          writeGatewayRestartIntentSync({
+            env: instance.env,
+            targetPid: pid!,
+            intent: { reason: "gateway.restart", force: true, waitMs: 1000 },
+          }),
+        ).toBe(true);
+        const startedAt = performance.now();
+        expect(process.kill(pid!, "SIGUSR2")).toBe(true);
+        await vi.waitFor(
+          () =>
+            expect(instance.logs()).toMatch(
+              /restart\.close\.periodic-maintenance\.session-cold-storage \d/u,
+            ),
+          { timeout: 2_000 },
+        );
+        expect(performance.now() - startedAt).toBeLessThan(2_000);
+        expect(selection.pid).not.toBe(pid);
+        expect(() => process.kill(selection.pid, 0)).toThrowError(
+          expect.objectContaining({ code: "ESRCH" }),
+        );
+        expect(existsSync(flag("selection-returned"))).toBe(false);
+        await vi.waitFor(
+          () => {
+            expect(existsSync(flag("openclaw-agent.sqlite.seal")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw.sqlite.seal")), instance.logs()).toBe(true);
+          },
+          { timeout: 30_000 },
+        );
+        expect(existsSync(flag("selection-returned"))).toBe(false);
+      },
+      () => client?.stopAndWait(),
+      () => instance.cleanup(),
+      () => instance.state.restoreEnv(),
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "seals both databases after SIGUSR2 revokes an in-flight cold archive transaction",
   { timeout: 120_000 },
   async ({ signal, onTestFinished }) => {
-    const fixture = tempDirs.make("gateway-cold-storage-cursor-");
+    const fixture = tempDirs.make("gateway-cold-storage-transaction-");
     const flag = (name: string) => path.join(fixture, name);
     const preload = new URL("./fixtures/gateway-cold-storage-cursor.mjs", import.meta.url);
     const sessionKey = "agent:main:archive-restart";
@@ -119,22 +224,6 @@ it.skipIf(process.platform === "win32")(
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
         void client.request("sessions.storage.run", {}).catch(() => undefined);
-        await vi.waitFor(
-          () =>
-            expect(
-              existsSync(flag("preflight-entered")) || existsSync(flag("entered")),
-              instance.logs(),
-            ).toBe(true),
-          { timeout: 20_000 },
-        );
-        if (existsSync(flag("preflight-entered"))) {
-          await client.request("sessions.create", {
-            key: "agent:main:archive-revision",
-            agentId: "main",
-            permissionMode: "full",
-          });
-          await writeFile(flag("preflight-release"), "");
-        }
         await vi.waitFor(() => expect(existsSync(flag("entered")), instance.logs()).toBe(true), {
           timeout: 20_000,
         });
@@ -178,14 +267,19 @@ it.skipIf(process.platform === "win32")(
               { sessionKey },
             );
             expect(
-              JSON.stringify(history?.messages.filter((entry) => entry.role === "user")),
-            ).toContain(message);
-            expect(JSON.stringify(history?.messages)).toContain(result);
+              history?.messages.filter(
+                (entry) => entry.role === "user" && JSON.stringify(entry).includes(message),
+              ),
+            ).toHaveLength(1);
+            expect(
+              history?.messages.filter(
+                (entry) => entry.role === "assistant" && JSON.stringify(entry).includes(result),
+              ),
+            ).toHaveLength(1);
           },
           { timeout: 30_000 },
         );
       },
-      () => writeFile(flag("preflight-release"), ""),
       () => writeFile(flag("release"), ""),
       () => client?.stopAndWait(),
       () => instance.cleanup(),

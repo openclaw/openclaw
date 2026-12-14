@@ -68,9 +68,11 @@ packages/gateway-protocol/src/schema/worker-inference.ts
 packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
+packages/gateway-protocol/src/schema/worker-runtime-context.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
 packages/gateway-protocol/src/schema/worker-tool-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-admission.ts
+packages/gateway-protocol/src/schema/worker-turn-steer.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
 packages/gateway-protocol/src/session-agent-status.ts
@@ -1655,6 +1657,7 @@ src/logging/state.ts
 src/logging/structured-authorization-code.ts
 src/logging/subsystem.ts
 src/logging/timestamps.ts
+src/llm/model-transport-context.ts
 src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
@@ -2034,6 +2037,7 @@ src/process/output-drain.ts
 src/process/process-deadline.ts
 src/process/process-execution-witness.ts
 src/process/scoped-child-reaper.ts
+src/process/small-kernel-file.ts
 src/process/spawn-broker/child-completion.ts
 src/process/spawn-broker/child-diagnostics.ts
 src/process/spawn-broker/admission.ts
@@ -2185,6 +2189,7 @@ src/skills/discovery/filter.ts
 src/skills/discovery/skill-command-provenance.ts
 src/skills/skill-file-host.ts
 src/skills/skill-library-error.ts
+src/skills/skill-read-error.ts
 src/skills/lifecycle/upload-store-error.ts
 src/skills/workspace-skill-read-path.ts
 src/state/agent-creation-claim.ts
@@ -2728,6 +2733,7 @@ packages/ai/src/provider-types.ts
 packages/ai/src/providers/anthropic-model-contract.ts
 packages/ai/src/providers/anthropic-progress-update.ts
 packages/ai/src/providers/github-copilot-request-facts.ts
+packages/ai/src/providers/openai-cache-split.ts
 packages/ai/src/providers/openai-reasoning-effort.ts
 packages/ai/src/providers/openai-responses-terminal-usage.ts
 packages/ai/src/providers/simple-options.ts
@@ -2844,7 +2850,9 @@ src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
 src/agents/failover/request-error-facets.ts
+src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts
+src/agents/failover/temporary-authorization-copy.ts
 src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
 src/agents/live-model-errors.ts
@@ -3005,12 +3013,16 @@ src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
+src/shared/failure-causes.ts
 src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
 src/shared/markdown-code.ts
+src/shared/provider-failure-notice.ts
 src/shared/provider-login-command.ts
 src/shared/provider-names.generated.ts
 src/shared/provider-rejection-text.ts
+src/shared/provider-run-failure-presentation.ts
+src/shared/provider-run-failure-shape.ts
 src/shared/session-list-visibility.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts

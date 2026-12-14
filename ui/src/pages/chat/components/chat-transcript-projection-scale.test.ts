@@ -157,11 +157,15 @@ describe("transcript projection", () => {
     await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
     await refresh(["background-command"]);
-    expect(thread.container.textContent).toContain("Waiting for a background command");
+    const command = thread.query('.chat-group--working [role="status"]');
+    expect(command?.textContent).toBe("Waiting for a background command");
+    expect(command?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(command?.querySelector("button, a, summary")).toBeNull();
     expect(thread.query(".chat-reading-indicator")).toBeNull();
     await refresh(["message"]);
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
     expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query('[role="status"] svg')).toBeNull();
     expect(thread.query(".chat-reading-indicator")).toBeNull();
     await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a message");

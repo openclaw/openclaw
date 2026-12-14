@@ -15,7 +15,6 @@ export type ChannelLinkCode = { key: string; code: string; expiresAt: number };
 export const channelAccountKey = (account: Pick<ChannelAccount, "channelId" | "accountId">) =>
   JSON.stringify([account.channelId, account.accountId]);
 
-/** Lists the member's channel accounts and issues direct-message link codes for them. */
 export class ChannelAccountsState {
   accounts: ChannelAccount[] = [];
   error: string | null = null;
@@ -27,7 +26,6 @@ export class ChannelAccountsState {
   private profileId: string | null = null;
   private connectionId: string | null = null;
   private generation = 0;
-  // Each read or write takes a newer number; only the latest read may publish accounts.
   private sequence = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   constructor(readonly publish: () => void) {}
@@ -109,7 +107,6 @@ export class ChannelAccountsState {
       }
     }
   }
-  /** `code` asks for a new link code; `disconnect` removes links and any pending code. */
   async mutate(action: "code" | "disconnect", account: ChannelAccount) {
     if (this.busy) {
       return;

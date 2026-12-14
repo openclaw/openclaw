@@ -592,10 +592,17 @@ async function handlePreparedNodeEvent(
     case "push.apns.register": {
       const obj = parseNodeEventPayload(evt.payloadJSON);
       if (!obj) {
-        return undefined;
+        return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
       }
       const result = await registerNodeApnsEvent(ctx, nodeId, obj, opts);
-      return result === "pairing-changed" ? pairingChangedResult(evt.event) : undefined;
+      return result === "pairing-changed"
+        ? pairingChangedResult(evt.event)
+        : {
+            ok: true,
+            event: evt.event,
+            handled: result === "registered" || result === "revoked",
+            reason: result,
+          };
     }
     case NODE_HOST_STATS_EVENT: {
       const obj = parseNodeEventPayload(evt.payloadJSON);

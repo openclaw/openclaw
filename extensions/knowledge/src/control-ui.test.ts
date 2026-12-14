@@ -24,8 +24,8 @@ function mount(
   props: Record<string, string> = {},
   fixture?: {
     actions: Record<string, unknown>;
-    page: { sessions: unknown[]; hasMore: boolean };
-    roster: unknown[];
+    page?: { sessions: unknown[]; hasMore: boolean };
+    roster?: unknown[];
   },
 ) {
   const calls: string[] = [];
@@ -42,7 +42,7 @@ function mount(
         return method === "cron.list"
           ? { jobs: [] }
           : method === "sessions.list" && !params?.search && fixture
-            ? fixture.page
+            ? (fixture.page ?? { sessions: [], hasMore: false })
             : { sessions: [] };
       }
       return name in actionAnswers && !failing.includes(name)
@@ -86,6 +86,9 @@ function mount(
   return { calls, release, gates, request, roster };
 }
 
+const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
+  mount([], [], props, { actions });
+
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
 const tab = (name: string) =>
   [...document.querySelectorAll<HTMLButtonElement>(".knowledge-tab")].find((node) =>
@@ -123,15 +126,9 @@ it("reports unsuccessful links as counts on a completed maintenance result", asy
       })),
     },
   };
-  const { request } = mount(
-    [],
-    [],
+  const { request } = mountView(
     { view: "settings", section: "maintenance" },
-    {
-      actions: { maintenance_status: status },
-      page: { sessions: [], hasMore: false },
-      roster: [],
-    },
+    { maintenance_status: status },
   );
   await vi.waitFor(() => {
     const rows = [...document.querySelectorAll(".knowledge-findings p")].map(
@@ -183,16 +180,7 @@ it("explains the available actions when a shared store name is already taken", a
       },
     ],
   };
-  const { calls } = mount(
-    [],
-    [],
-    { view: "settings" },
-    {
-      actions: { stores_snapshot: snapshot },
-      page: { sessions: [], hasMore: false },
-      roster: [],
-    },
-  );
+  const { calls } = mountView({ view: "settings" }, { stores_snapshot: snapshot });
   await vi.waitFor(() =>
     expect($(".knowledge-menu-item")?.textContent).toContain("Share this store…"),
   );
@@ -379,16 +367,10 @@ it("shows a tab's last view again while it refreshes on return", async () => {
 });
 
 it("explains unavailable store vocabulary and points to Review issues", async () => {
-  mount(
-    [],
-    [],
+  mountView(
     { view: "settings", section: "vocab" },
     {
-      actions: {
-        ontology: { view: "definitions", available: false, definitions: [], nextOffset: null },
-      },
-      page: { sessions: [], hasMore: false },
-      roster: [],
+      ontology: { view: "definitions", available: false, definitions: [], nextOffset: null },
     },
   );
   await shows("Review issues");
@@ -461,32 +443,26 @@ it("lets Browse follow every returned page beyond offset 500", async () => {
 });
 
 it("explains the ranked search display limit when another page exists", async () => {
-  mount(
-    [],
-    [],
+  mountView(
     { view: "search", q: "lunar garden", offset: "500" },
     {
-      actions: {
-        grep: {
-          hits: Array.from({ length: 20 }, (_, index) => ({
-            record: {
-              id: `garden-${501 + index}`,
-              title: `Lunar garden note ${501 + index}`,
-              kind: "page",
-              type: "project",
-              lifecycle: "active",
-            },
-            citation: { revision: 1, path: "project/garden.md" },
-            snippet: { text: "Synthetic garden note" },
-          })),
-          index: { state: "ready", snapshot: "s1" },
-          coverage: { complete: true },
-          total: 521,
-          nextOffset: 520,
-        },
+      grep: {
+        hits: Array.from({ length: 20 }, (_, index) => ({
+          record: {
+            id: `garden-${501 + index}`,
+            title: `Lunar garden note ${501 + index}`,
+            kind: "page",
+            type: "project",
+            lifecycle: "active",
+          },
+          citation: { revision: 1, path: "project/garden.md" },
+          snippet: { text: "Synthetic garden note" },
+        })),
+        index: { state: "ready", snapshot: "s1" },
+        coverage: { complete: true },
+        total: 521,
+        nextOffset: 520,
       },
-      page: { sessions: [], hasMore: false },
-      roster: [],
     },
   );
   await shows("521 matches");
@@ -513,35 +489,29 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
     excerpt: "",
     excerptTruncated: false,
   };
-  mount(
-    [],
-    [],
+  mountView(
     { record: "synthetic_citation" },
     {
-      actions: {
-        record_detail: {
-          view: "content",
-          record: {
-            id: "synthetic_citation",
-            kind,
-            type: kind === "page" ? "meeting" : "decision",
-            title: "Fictional garden notes",
-            path: "fictional-garden.md",
-            hash: "b".repeat(64),
-            revision: 1,
-            lifecycle: "active",
-            valid: false,
-            body: "The garden team will start with one seed tray.",
-          },
-          content: { offset: 0, totalChars: 45, nextOffset: null },
-          evidence: [evidence],
-          evidenceTotal: 1,
-          evidenceSourceTotal: 1,
-          sourceFiles: kind === "page" ? [{ evidence, citations: 0 }] : [],
+      record_detail: {
+        view: "content",
+        record: {
+          id: "synthetic_citation",
+          kind,
+          type: kind === "page" ? "meeting" : "decision",
+          title: "Fictional garden notes",
+          path: "fictional-garden.md",
+          hash: "b".repeat(64),
+          revision: 1,
+          lifecycle: "active",
+          valid: false,
+          body: "The garden team will start with one seed tray.",
         },
+        content: { offset: 0, totalChars: 45, nextOffset: null },
+        evidence: [evidence],
+        evidenceTotal: 1,
+        evidenceSourceTotal: 1,
+        sourceFiles: kind === "page" ? [{ evidence, citations: 0 }] : [],
       },
-      page: { sessions: [], hasMore: false },
-      roster: [],
     },
   );
   await shows("Fictional garden notes");
@@ -561,21 +531,15 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
 });
 
 it("points to Recent or Browse when the selected record is unavailable", async () => {
-  mount(
-    [],
-    [],
+  mountView(
     { record: "synthetic_missing" },
     {
-      actions: {
-        record_detail: {
-          view: "content",
-          record: null,
-          content: { offset: 0, totalChars: 0, nextOffset: null },
-          issues: [],
-        },
+      record_detail: {
+        view: "content",
+        record: null,
+        content: { offset: 0, totalChars: 0, nextOffset: null },
+        issues: [],
       },
-      page: { sessions: [], hasMore: false },
-      roster: [],
     },
   );
   await shows("Record unavailable");

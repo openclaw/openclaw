@@ -10,7 +10,6 @@ export type LocaleEntry = {
 
 export type TranslationMemoryRow = {
   segment_id: string;
-  // Aliases share their primary segment's source hash and translated text.
   segment_ids?: string[];
   source_path: string;
   src_lang: string;
@@ -76,8 +75,6 @@ export function indexControlUiTranslationSegments(
   for (const row of memory.values()) {
     let textHash = row.text_hash;
     for (const key of [row.segment_id, ...(row.segment_ids ?? [])]) {
-      // Legacy files can also have an exact record for an alias. Both the
-      // catalog and the refresh must prefer that record in either file order.
       if (key !== row.segment_id && bySegment.get(key)?.segment_id === key) {
         continue;
       }
@@ -85,8 +82,6 @@ export function indexControlUiTranslationSegments(
       if (current === undefined) {
         continue;
       }
-      // The public reader requests a small subset of the UI. Only hash a
-      // compact row when one of its keys matches, then reuse it for aliases.
       textHash ??= hashText(row.text);
       if (hashText(current) === textHash) {
         bySegment.set(key, row);
@@ -123,8 +118,6 @@ export function createControlUiLocaleSyncPlan(input: {
     input.hashText,
   );
   const byTextHash = new Map<string, TranslationMemoryRow>();
-  // Older files were sorted by cache key. Keep their last-match rule even
-  // though compact records are sorted by segment instead.
   const reuseOrder = (row: TranslationMemoryRow, textHash: string) =>
     row.cache_key ?? input.cacheKeyFor(row.segment_id, textHash);
   for (const entry of input.translationMemory.values()) {
@@ -144,8 +137,6 @@ export function createControlUiLocaleSyncPlan(input: {
   const fallbackKeys: string[] = [];
 
   for (const [key, text] of input.sourceFlat.entries()) {
-    // Authored plugin copy has no implied TM provenance. Even force/refresh
-    // must preserve it; only absent keys belong to the translation worker.
     const authored = input.authoredFlat?.get(key);
     if (authored !== undefined) {
       nextFlat.set(key, authored);

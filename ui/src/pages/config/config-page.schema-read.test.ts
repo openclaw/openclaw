@@ -101,7 +101,6 @@ it.each(["advanced", "security"] as const)(
                   },
                 ]),
               ),
-              // Curated leaves outside this editor must not invalidate its retained schema.
               ui: {
                 type: "object",
                 properties: {
@@ -241,7 +240,6 @@ it.each(["advanced", "security"] as const)(
       expect(split).toHaveBeenCalled();
       uiHints = { [`${section}.value`]: { advanced: true } };
       await runtimeConfig.refreshSchema();
-      // Privacy & security titles its sections itself, so advanced settings stay in place.
       await waitForSolid(() => {
         const disclosure = view.page.querySelector(".config-advanced-disclosure");
         if (pageId === "security") {

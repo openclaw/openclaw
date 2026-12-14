@@ -17,7 +17,6 @@ export function renderSessionSummary(
     return <div class="usage-empty-block">{t("usage.details.noUsageData")}</div>;
   }
 
-  // One compact span: the date once, then both times when the session stayed within a day.
   const formatActivitySpan = (first?: number, last?: number): string => {
     if (!first || !last) {
       return first || last ? formatMs((first || last)!) : t("usage.common.emptyValue");
@@ -49,12 +48,10 @@ export function renderSessionSummary(
     session.model && `model:${session.model}`,
   ].filter(Boolean);
 
-  // Always use the full tool list for stable layout; update counts when filtering
   const baseTools = usage.toolUsage?.tools.slice(0, 6) ?? [];
   let toolCounts: Map<string, number> | undefined;
   if (datedLogs?.length) {
     toolCounts = new Map();
-    // Result rows carry tool names for filtering, but only assistant rows record calls.
     for (const { toolInfo } of datedLogs.filter(({ log }) => log.role === "assistant")) {
       for (const [name, count] of toolInfo.tools) {
         toolCounts.set(name, (toolCounts.get(name) ?? 0) + count);

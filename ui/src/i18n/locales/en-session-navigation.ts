@@ -2,7 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Session links and catalog menus are shared with New Session and dashboard routes.
 const enSessionNavigation = {
   chat: {
     catalog: {

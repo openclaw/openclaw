@@ -322,6 +322,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
         messages: undefined,
         unsettledTail: true,
+        transcript: fixture.attempt.messagesSnapshot,
       });
       expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
       expectNoProfileFailure(fixture);
@@ -781,6 +782,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
       messages: scenario.pluginHarnessOwnsTransport ? fixture.attempt.messagesSnapshot : undefined,
       unsettledTail: !replays,
+      transcript: fixture.attempt.messagesSnapshot,
     });
   });
 
@@ -843,6 +845,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
       messages: undefined,
       unsettledTail: true,
+      transcript: fixture.attempt.messagesSnapshot,
     });
     expectNoProfileFailure(fixture);
     expect(fixture.onAgentEvent).toHaveBeenCalledWith(
@@ -1008,6 +1011,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
       messages: undefined,
       unsettledTail: false,
+      transcript: fixture.attempt.messagesSnapshot,
     });
     expectNoProfileFailure(fixture);
 

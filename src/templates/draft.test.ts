@@ -281,7 +281,6 @@ describe("agent-created Template draft avatars", () => {
       },
     });
     expect(prepared.items).toEqual([iconItem(path, true)]);
-    // The binary icon is listed without text content; every other file stays readable text.
     expect(prepared.files).toEqual([
       { path: "CLAW.md", content: expect.any(String) },
       { path: iconPath, workspacePaths: [avatarPath] },
@@ -293,7 +292,6 @@ describe("agent-created Template draft avatars", () => {
     expect(icon.byteLength).toBeLessThanOrEqual(512 * 1024);
     expect(prepared.iconUrl).toBe(`data:image/png;base64,${icon.toString("base64")}`);
 
-    // Add reads the same archive: the new agent gets this image as its avatar.
     const template = await readTemplateManifestFile(extracted.packageRoot);
     assert(template.ok, JSON.stringify(template));
     const workspace = join(extracted.packageRoot, "added-workspace");
@@ -307,7 +305,6 @@ describe("agent-created Template draft avatars", () => {
 
   it("shrinks an image that cannot fit ClawHub's 512 KiB icon limit at full size", async () => {
     const side = 640;
-    // Deterministic, incompressible pixels exercise the smaller PNG fallback.
     const shake = createHash("shake256", { outputLength: side * side * 4 });
     const pixels = shake.update("noise").digest();
     for (let alpha = 3; alpha < pixels.length; alpha += 4) {
@@ -328,7 +325,6 @@ describe("agent-created Template draft avatars", () => {
     chunk.writeUInt32BE(text.length - 4, 0);
     text.copy(chunk, 4);
     chunk.writeUInt32BE(crc32(text), chunk.length - 4);
-    // Insert the text chunk before the 12-byte IEND chunk.
     const source = Buffer.concat([PNG.subarray(0, -12), chunk, PNG.subarray(-12)]);
     const { prepare } = await avatarFixture("avatars/harbor.png", source);
     await using prepared = await prepare();
@@ -341,7 +337,6 @@ describe("agent-created Template draft avatars", () => {
   });
 
   it("removes the icon and both manifest references when the avatar is excluded", async () => {
-    // An excluded avatar is never read, so even an unusable file cannot block the review.
     const { target } = await avatarFixture("avatars/harbor.png", "not an image");
     await using prepared = await prepareTemplateDraft({
       ...target,

@@ -13,7 +13,11 @@ import { resolveProcessRuntimeWorkerFile } from "./runtime-worker-process-genera
 import * as sqliteReaderMetrics from "./sqlite-reader-metrics.js";
 import { buildWorkerCensus, type WorkerPoolPolicy } from "./worker-census.js";
 import type { WorkerCpuHandle, WorkerMemoryMessage } from "./worker-cpu-types.js";
-import { MAX_DIAGNOSTIC_WORKER_SLOTS, workerScriptName } from "./worker-diagnostic-script.js";
+import {
+  MAX_DIAGNOSTIC_WORKER_SLOTS,
+  withWorkerRoleName,
+  workerScriptName,
+} from "./worker-diagnostic-script.js";
 import {
   canObserveWorkerMessages,
   recordWorkerMessage,
@@ -86,7 +90,11 @@ export function createCpuTrackedWorker(
 ): Worker {
   const worker = runWithMainThreadTask(
     `worker:${workerScriptName(filename, options?.eval)}`,
-    () => new Worker(options?.eval ? filename : resolveProcessRuntimeWorkerFile(filename), options),
+    () =>
+      new Worker(
+        options?.eval ? filename : resolveProcessRuntimeWorkerFile(filename),
+        withWorkerRoleName(filename, options),
+      ),
   );
   trackNativeWorkerForCpu(worker, filename, options?.eval);
   Object.assign(trackedWorkers.workers.get(worker)!, { internalMessages: true, requestClass });

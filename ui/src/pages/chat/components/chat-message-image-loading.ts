@@ -1,14 +1,11 @@
-import {
-  CHAT_IMAGE_RENDITION_VERSION,
-  type ChatImageRenditionWidth,
-} from "../../../../../src/shared/chat-image-renditions.js";
+import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
   isManagedOutgoingMediaSource,
   resolveManagedOutgoingMediaSessionKey,
 } from "./chat-message-attachment-availability.ts";
-import { applyResourceBasePath } from "./chat-message-local-media.ts";
+import { buildManagedOutgoingImageVariantUrl } from "./chat-message-local-media.ts";
 import {
   cacheManagedImageBlob,
   clearChatMediaResourceRefresh,
@@ -166,31 +163,6 @@ export function resolveManagedImageResource(
     });
   }
   return resource;
-}
-
-function buildManagedOutgoingImageVariantUrl(
-  source: string,
-  variant: ManagedImageVariant,
-  resourceBasePath?: string,
-  previewWidth: ChatImageRenditionWidth = 960,
-): string {
-  try {
-    const parsed = new URL(source, window.location.origin);
-    parsed.pathname = parsed.pathname.replace(/\/(?:full|thumbnail)$/u, `/${variant}`);
-    if (variant === "thumbnail") {
-      parsed.searchParams.set("v", CHAT_IMAGE_RENDITION_VERSION);
-      parsed.searchParams.set("width", String(previewWidth));
-    }
-    if (/^https?:\/\//iu.test(source)) {
-      return parsed.href;
-    }
-    return applyResourceBasePath(
-      `${parsed.pathname}${parsed.search}${parsed.hash}`,
-      resourceBasePath,
-    );
-  } catch {
-    return source.replace(/\/(?:full|thumbnail)(?=$|[?#])/u, `/${variant}`);
-  }
 }
 
 async function fetchManagedImageBlob(

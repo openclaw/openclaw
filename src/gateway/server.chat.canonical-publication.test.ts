@@ -107,7 +107,10 @@ it(
         if (!isRecord(body)) {
           throw new Error("Invalid synthetic endpoint request");
         }
-        if (body.model !== "canonical-proof") {
+        const hasMessageTool =
+          Array.isArray(body.tools) &&
+          body.tools.some((tool) => isRecord(tool) && tool.name === "message");
+        if (body.model !== "canonical-proof" || !hasMessageTool) {
           writeOpenAiResponsesText(response, {
             text: "Attachment requested.",
             messageId: `summary_${selected.name}`,

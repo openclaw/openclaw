@@ -81,7 +81,6 @@ suite.define(() => {
         await page.locator("#memory-tab-memories").press("Enter");
         const memories = await gapAbove(".memory-memories__search");
         expect(memories).toBe(overview);
-        // The space above the active panel should be smaller than the gap between unrelated sections.
         const sectionGap = await page
           .locator(".memory-memories")
           .evaluate((el) => Number.parseFloat(getComputedStyle(el).rowGap));

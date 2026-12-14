@@ -573,6 +573,7 @@ export interface Model<TApi extends Api = Api> {
   remote?: true;
   reasoning: boolean;
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   input: ("text" | "image")[];
   cost: RawModelCostConfig;
   contextWindow?: number;

@@ -33,11 +33,16 @@ export type ChatNoticeProps = {
       | "currentAgentId"
       | "fullMessageAgentId"
       | "failureActionsRunId"
+      | "failureRetirement"
+      | "onFocusComposer"
       | "runActive"
-      | "runWorking"
       | "onRetryRun"
       | "retryTimer"
+      | "onChooseRunFailureModel"
+      | "providerFailureContinue"
       | "onStartNewSession"
+      | "runFailureModelsAction"
+      | "onRefreshRunFailure"
       | "onDismissPendingInput"
     >;
 };
@@ -57,12 +62,14 @@ function SystemLine(props: {
   label: string;
   children?: JSX.Element;
   metric?: string;
+  title?: string;
 }) {
   return (
     <div
       class="chat-divider__rule"
       role="separator"
-      aria-label={props.metric ? `${props.label}, ${props.metric}` : props.label}
+      title={props.title}
+      aria-label={[props.label, props.metric, props.title].filter(Boolean).join(", ")}
     >
       <span class="chat-divider__line" />
       <span class="chat-divider__label">
@@ -195,9 +202,14 @@ function NoticeModel(props: {
 
 function ModelChangeLabel(props: {
   change: NonNullable<ChatNoticeProps["item"]["modelChange"]>;
+  handoff: boolean;
   catalog?: ModelCatalogEntry[];
 }) {
-  const parts = createMemo(() => t("chat.systemNotice.modelChanged").split(/(\{from\}|\{to\})/u));
+  const parts = createMemo(() =>
+    t(props.handoff ? "chat.systemNotice.contextHandoff" : "chat.systemNotice.modelChanged").split(
+      /(\{from\}|\{to\})/u,
+    ),
+  );
   return (
     <>
       {parts()[0]}
@@ -231,14 +243,26 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     >
       <Show when={props.item.label}>
         <SystemLine
-          icon={props.item.modelChange ? undefined : props.item.icon}
+          icon={props.item.modelChange && !props.item.handoffDetail ? undefined : props.item.icon}
           label={props.item.label!}
           metric={props.item.showTimestamp ? formatTimeMs(props.item.timestamp) : undefined}
+          title={props.item.handoffDetail}
         >
           <Show when={props.item.modelChange} fallback={props.item.label}>
-            {(change) => <ModelChangeLabel change={change()} catalog={props.modelCatalog} />}
+            {(change) => (
+              <ModelChangeLabel
+                change={change()}
+                handoff={Boolean(props.item.handoffDetail)}
+                catalog={props.modelCatalog}
+              />
+            )}
           </Show>
         </SystemLine>
+      </Show>
+      <Show when={props.item.description}>
+        <div class="chat-divider__details">
+          <span class="chat-divider__description">{props.item.description}</span>
+        </div>
       </Show>
       <Show when={props.item.text}>
         <NoticeBody text={props.item.text} />

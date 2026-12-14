@@ -43,7 +43,6 @@ import {
 
 const SYSTEM_AGENT_CHAT_TIMEOUT_MS = 190_000;
 
-/** One process-local conversation owner shared by the full page and dock surface. */
 export class CustodianSessionStore {
   messages: CustodianMessage[] = [];
   sending = false;
@@ -80,10 +79,7 @@ export class CustodianSessionStore {
   private variant: CustodianSessionVariant = "caretaker";
   private sessionVariant: CustodianSessionVariant | null = null;
   private sessionId = loadCustodianSessionId();
-  // Owed after a reconnect or interruption; survives until chat is available again.
   private catchUpPending = false;
-  // An interrupted turn may still hold the Gateway's task queue. The next input-free
-  // request queues behind it, so history read after that reply includes the turn.
   private rejoinBarrierPending = false;
   private requestEpoch = 0;
   private requestAbort: AbortController | null = null;
@@ -109,7 +105,6 @@ export class CustodianSessionStore {
     if (!contextChanged && this.variant === variant) {
       return;
     }
-    // Subscriptions may publish synchronously, so install the requested mode first.
     this.variant = variant;
     if (contextChanged) {
       this.gatewayCleanup?.();
@@ -118,15 +113,12 @@ export class CustodianSessionStore {
       this.context = context;
       this.inputDrafts.connect(context, () => this.emit());
       const recover = this.transcript.watchAvailability(() => void this.refreshTranscriptIfIdle());
-      // Every Gateway transition retires conversation requests and reconciles reconnect recovery synchronously.
       this.gatewayCleanup = context.gateway.subscribe(() => {
-        // Reconnect hydration supersedes the queued availability recovery.
         recover();
         this.synchronizeClient();
         this.synchronizeHealthNudge();
         this.emit();
       });
-      // Agent receipts reconcile configured inference and conversation admission before another turn can start.
       this.agentCleanup = context.agents.subscribe(() => {
         this.synchronizeClient();
         this.synchronizeHealthNudge();
@@ -269,7 +261,6 @@ export class CustodianSessionStore {
     questionReply = this.hasUnresolvedQuestion(),
     admission?: CustodianTurnAdmission,
   ): Promise<CustodianSendOutcome> {
-    // Trim decides emptiness only; sensitive values may carry meaningful whitespace.
     const input = text ?? this.input;
     const message = this.sensitive ? input : input.trim();
     const client = this.activeClient;
@@ -286,7 +277,6 @@ export class CustodianSessionStore {
       if (admission && (!admission.isCurrent() || !admission.admit())) {
         return false;
       }
-      // Explicit actions do not submit the operator's unsent composer draft.
       if (text === undefined) {
         this.input = "";
       }
@@ -406,8 +396,6 @@ export class CustodianSessionStore {
   }
 
   exitSetup(destination: "chat" | "model-setup" | "profile" = "chat"): void {
-    // Leaving setup revokes navigation authority from every in-flight reply.
-    // The destination surface separately decides whether to retain or rotate context.
     this.revokeNavigationAuthority();
     navigateFromCustodianSetup(this.context, destination, this.configuredInferenceState);
   }
@@ -462,7 +450,6 @@ export class CustodianSessionStore {
       return;
     }
     this.retryParams = null;
-    // The gateway may already have acted, so keep the warning without retaining replayable text.
     this.abandonedTurnOutcomeUnknown = true;
   }
 
@@ -473,16 +460,7 @@ export class CustodianSessionStore {
       void this.refreshTranscriptIfIdle();
       return;
     }
-    // A SUBMITTED reply with an unknown outcome blocks the idle refresh by
-    // design; only a full rejoin can settle it — the Gateway session owns
-    // whether the answer was consumed and which control is live now, and its
-    // projection re-renders the authoritative state. A merely displayed
-    // unanswered card keeps its state; the session still awaits it. The outcome
-    // flags stay set until the barrier completes, so an interrupted rejoin
-    // restarts here on the next connection.
     this.rejoinBarrierPending = true;
-    // Turns persist only when they finish, so reading before the barrier would
-    // replace a running turn's optimistic row with history that lacks it.
     void this.initializeSession(client, this.initialChatParams(), !abandoned);
   }
 
@@ -543,11 +521,8 @@ export class CustodianSessionStore {
     this.sending = false;
     this.chatAvailable = false;
     if (variantChanged || ownershipChanged) {
-      // A different operator gets a new server owner binding; route changes retain
-      // the stable companion id but rebuild their visible transcript projection.
       if (ownershipChanged) {
         this.replaceSessionId();
-        // A freshly minted id cannot address a running turn.
         this.rejoinBarrierPending = false;
       }
       [this.eventNudge, this.eventNudgePending] = [null, null];
@@ -641,7 +616,6 @@ export class CustodianSessionStore {
     this.error = null;
     this.transcript.reset();
     this.inferenceState = "unverified";
-    // Initial metadata may arrive after a local draft; only replacement owners clear it.
     if (!preserveDraft) {
       this.inputDrafts.ordinary = { value: "" };
     }
@@ -683,7 +657,6 @@ export class CustodianSessionStore {
         }
         return "rejected";
       }
-      // Admission publishes the turn; dispatch before observers can rotate its owner.
       const pending = client.request<SystemAgentChatResult>("openclaw.chat", params, {
         timeoutMs: SYSTEM_AGENT_CHAT_TIMEOUT_MS,
         onSent: () => {
@@ -702,13 +675,10 @@ export class CustodianSessionStore {
       this.wizardInputPending = result.wizardInputPending === true;
       this.inferenceState = "ready";
       if (this.rejoinBarrierPending && !hasCustodianUserInput(params)) {
-        // Runs before the reply is appended, so a projected live control stays
-        // below the reconciled rows. An interrupted read re-arms through retryParams.
         const refreshed = await this.refreshTranscriptHistory(client, epoch);
         if (epoch !== this.requestEpoch || client !== this.activeClient) {
           return "sent";
         }
-        // This reply settled the live control; only history settles the turn.
         this.questionReplyUncertain = false;
         if (refreshed) {
           this.rejoinBarrierPending = this.abandonedTurnOutcomeUnknown = false;
@@ -742,8 +712,6 @@ export class CustodianSessionStore {
       return "sent";
     } catch (error) {
       if (epoch === this.requestEpoch && client === this.activeClient) {
-        // Only a known-unsent turn may restore its unchanged draft; newer edits,
-        // receipts, sensitive input and replacement conversations stay untouched.
         if (delivery === "unsent" && rollbackUnsent) {
           rollbackUnsent();
         }
@@ -751,11 +719,9 @@ export class CustodianSessionStore {
         const { inferenceUnavailable, sessionInvalidated } = custodianFailure(error);
         if (inferenceUnavailable) {
           this.inferenceState = "unverified";
-          // Recheck the runtime without replaying a user turn that may have reached the Gateway.
           this.retryParams = this.initialChatParams();
         }
         if (sessionInvalidated && hasCustodianUserInput(params)) {
-          // Retained transcript rows are display context only; the next turn needs a fresh id.
           this.restartVolatileSession(client);
           this.error = t("custodian.sessionRestarted", { error: custodianErrorMessage(error) });
         } else if (sessionInvalidated) {
@@ -765,7 +731,6 @@ export class CustodianSessionStore {
         }
       }
       if (hasCustodianUserInput(params) && this.retryParams === params) {
-        // User turns have no idempotency key and are never replayed after an ambiguous failure.
         this.retryParams = null;
       }
       return eventNudgeState.classifyCustodianSendFailure(error, delivery);

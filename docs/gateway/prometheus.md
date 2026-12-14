@@ -1091,11 +1091,12 @@ configuration.
 The `kind` values cover attempt contexts, session managers, prepared tool sets,
 model runtime generations, turn async stores, Codex host capability snapshots,
 decoded session patch entries, subagent run records, and reply operations.
-`harness` is one of `embedded`, `codex`, `cli`, or `acp`. `trigger` is one of
+`harness` is one of `embedded`, `codex`, `cli`, or `acp`. The `acp` label
+covers both ACP sessions and native ACP chat. `trigger` is one of
 `chat`, `subagent`, `announce`, `cron`, `heartbeat`, or `other`. `outcome` is
 one of `ok`, `error`, or `aborted`. Unknown harnesses and outcomes omit the
 corresponding label. In-flight counts can move to a classified series when the
-run settles.
+run settles. A CLI watchdog or ACP turn deadline counts as an aborted attempt.
 
 The JavaScript runtime delivers finalization asynchronously during normal
 garbage collection. Interpret a growing settled count over multiple collections.
@@ -1403,8 +1404,11 @@ reported by Node.js for the main isolate and instrumented workers. `kind` is
 `scavenge` (minor), `mark_sweep_compact` (major), `incremental`, or
 `weak_processing`, taken from the native GC profile's collection type. `thread` is `main`
 or an allowlisted worker script basename; unknown worker scripts use `other`.
-Native sampling reports `reason="other"`: `GCProfiler` does not expose callback
-flags. SDK producers may still supply the bounded callback-flag labels `none`,
+On the main thread, `reason="all_external_memory"` identifies major collections
+with Node's external-memory callback flag. The observer matches Node's performance
+entries to native samples in the same collection window. Unmatched collections
+and native worker samples use `reason="other"`. SDK producers can supply the bounded
+callback-flag labels `none`,
 `forced`, `synchronous_phantom_processing`, `all_available_garbage`,
 `all_external_memory`, `schedule_idle`, or `construct_retained`. These flags are
 not V8's complete internal reason for starting a collection.
@@ -1437,13 +1441,15 @@ exports are suppressed in the meantime.
 
 The histogram is absent until the first observation, so absence does not prove
 zero GC. At startup, the exporter reserves four slots within the GC family's
-384-entry ceiling for native main-thread GC (`reason="other"`), so startup traffic cannot prevent
+384-entry ceiling for native main-thread GC (`reason="other"`) plus one for major
+collections with `reason="all_external_memory"`, so startup traffic cannot prevent
 these histograms from appearing later. Reservation does not add observations.
 Queue drops, the series cap for other GC labels, observation gaps and process restarts limit
 coverage. Diagnostics disable/re-enable preserves the exporter's existing
-counters; restarting the exporter resets them as usual. One shared native profiler
-per isolate drains on an unreferenced one-second timer instead of scheduling
-JavaScript after each GC. Sampling does not force GC or collect application payloads.
+counters. Restarting the exporter resets them as usual. One shared native profiler
+per isolate drains on an unreferenced one-second timer. The main isolate also observes
+Node performance entries for callback flags. Workers use only the timer to drain
+their profiler. Sampling never forces GC or collects application payloads.
 Worker GC batches
 reuse the memory telemetry port; port closure stops its observer. Workers without
 that port, nested workers outside this registry, and runtimes without native GC
@@ -1455,7 +1461,7 @@ isolate's used heap at the native `MarkSweepCompact` epilogue. Its companion
 the existing observer drains that sample, normally within one second of collection
 but later if the event loop is blocked. V8's profiler does not expose a
 per-collection timestamp. Scavenges and incremental collections update neither
-gauge. No extra collection, polling, heap read, or observer is added.
+gauge.
 
 Both gauges are absent until an observed major collection and retain their last
 sample until another major collection or exporter restart. Use the timestamp to

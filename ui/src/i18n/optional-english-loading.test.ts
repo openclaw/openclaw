@@ -86,8 +86,6 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
 });
 let restoreElementRegistration: (() => void) | undefined;
 beforeEach(() => {
-  // Cold imports rerun module registrars; jsdom keeps its element registry.
-  // These catalog tests import consumers without mounting their elements.
   const define = customElements.define.bind(customElements);
   const registration = vi
     .spyOn(customElements, "define")
@@ -325,7 +323,6 @@ it.each([
 
   expect(manager.t(key)).toBe(copy);
   if (key.startsWith("chat.sessionHeader.continueInTerminal.disconnected")) {
-    // The header menu also owns its sharing submenu.
     expect(manager.t("chat.sessionSharing.copyPublicLink")).toBe("Copy public link");
   } else if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
     expect(manager.t("chat.sessionDetails.contextProject")).toBe(

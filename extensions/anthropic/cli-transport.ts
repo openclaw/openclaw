@@ -21,7 +21,16 @@ export type ClaudeCliTransport = {
   initialize(): Promise<Record<string, unknown>>;
 };
 
-export async function createClaudeCliTransport(params: {
+export async function createClaudeCliTransport({
+  context: launchContext,
+  args,
+  secretInput,
+  currentContext,
+  initialize,
+  onMessage,
+  onRequest,
+  onError,
+}: {
   context: ClaudeCliProcessContext;
   args: string[];
   initialize: Record<string, unknown>;
@@ -31,17 +40,17 @@ export async function createClaudeCliTransport(params: {
   onRequest: (request: Record<string, unknown>, signal: AbortSignal) => Promise<() => unknown>;
   onError: (error: unknown) => void;
 }): Promise<ClaudeCliTransport> {
-  const owner = createClaudeCliProcessOwner(params.currentContext, params.secretInput);
+  const owner = createClaudeCliProcessOwner(currentContext, secretInput);
   let child: Awaited<ReturnType<typeof owner.spawn>>;
   try {
-    const env = { ...params.context.env };
+    const env = { ...launchContext.env };
     delete env.NODE_OPTIONS;
     delete env.DEBUG;
     child = await owner.spawn({
-      ...params.context,
-      args: params.args,
+      ...launchContext,
+      args,
       env,
-      signal: params.context.abortSignal,
+      signal: launchContext.abortSignal,
     });
   } catch (error) {
     owner[Symbol.dispose]();
@@ -119,7 +128,7 @@ export async function createClaudeCliTransport(params: {
     if (process.platform === "win32" || !isRecord(error) || error.code !== "EPIPE") {
       return undefined;
     }
-    const context = params.currentContext();
+    const context = currentContext();
     inputFailure ??= Promise.resolve()
       .then(async () => {
         beginShutdown();
@@ -142,7 +151,7 @@ export async function createClaudeCliTransport(params: {
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
       rejectReady(diagnostic);
-      params.onError(diagnostic);
+      onError(diagnostic);
       close();
     }
   };
@@ -202,7 +211,7 @@ export async function createClaudeCliTransport(params: {
     try {
       let response: () => Record<string, unknown>;
       try {
-        const reply = await params.onRequest(request, controller.signal);
+        const reply = await onRequest(request, controller.signal);
         response = () => ({
           subtype: "success",
           request_id: id,
@@ -260,7 +269,7 @@ export async function createClaudeCliTransport(params: {
         requests.get(message.request_id)?.abort();
       }
     } else if (message.type !== "keep_alive") {
-      await params.onMessage(message);
+      await onMessage(message);
     }
   };
   const read = async () => {
@@ -343,7 +352,7 @@ export async function createClaudeCliTransport(params: {
           Promise.race([result.promise, reading]),
           REPLY_USAGE_GRACE_MS,
           () => undefined,
-          { signal: params.currentContext()?.abortSignal },
+          { signal: currentContext()?.abortSignal },
         );
       } finally {
         close();
@@ -371,7 +380,7 @@ export async function createClaudeCliTransport(params: {
       await send({
         type: "control_request",
         request_id: initializeId,
-        request: { subtype: "initialize", ...params.initialize },
+        request: { subtype: "initialize", ...initialize },
       });
       return await ready;
     },

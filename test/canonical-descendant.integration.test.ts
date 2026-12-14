@@ -95,7 +95,6 @@ import { openOpenClawStateDatabase } from "../src/state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../src/test-utils/gateway-scheduler-clock.js";
 import { useCanonicalDescendantState } from "./helpers/canonical-descendant-state.js";
 
-// Native transport mocks own the source graph, so discovery must use that graph.
 const withState = useCanonicalDescendantState({
   OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(new URL("../extensions", import.meta.url)),
 });
@@ -494,8 +493,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             origin: manifest.origin,
             ...artifact,
           });
-          // Register the selected artifact itself so retained tool ownership agrees
-          // with both source-only and built metadata discovery.
           bindPluginRuntimeArtifactSelection(record, {
             ...manifest,
             preferBuiltPluginArtifacts: false,
@@ -653,7 +650,6 @@ describe("canonical descendant lifecycle through real owners", () => {
           const recorded = bindingFor(fixture, childKey)?.userMcpServersFingerprint;
           expect(recorded).toEqual(expect.any(String));
 
-          // Once recorded, a different projection still refuses to replace the thread.
           fixture.config.tools = {
             ...fixture.config.tools,
             profile: "minimal",
@@ -741,7 +737,6 @@ describe("canonical descendant lifecycle through real owners", () => {
           admissions.at(-1)?.recorder.getPersistedMessage?.()?.["__openclaw"],
         ).not.toHaveProperty("mirrorIdentity");
         const lastClient = calls.find((call) => call.method === "thread/inject_items")?.client;
-        // A separately admitted cold run may reassert once on a new physical client.
         await fixture.turn(source.sessionKey, "independent retry");
         expect(
           fixture.native.calls.findLast((call) => call.method === "thread/resume")?.client,
@@ -965,7 +960,6 @@ describe("canonical descendant lifecycle through real owners", () => {
       const recorded = await loadTranscriptEvents(target);
       const nativeMeta = (recorded.at(-1) as { message: { __openclaw: Record<string, unknown> } })
         .message["__openclaw"];
-      // Model the observed pre-fix stored shape, not an inferred native-to-local mapping.
       await replaceTranscriptEvents(
         target,
         expectDefined(admissions.at(-1), "pre-fix admission").before,
@@ -1172,7 +1166,6 @@ describe("canonical descendant lifecycle through real owners", () => {
         "canonical fork request",
       );
       const turnOffset = fixture.native.calls.length;
-      // Live supervision turns use another app-server process on the same Codex home.
       const continued = await fixture.turn(childKey, "warm child turn", {
         separateConnection: true,
       });
@@ -1309,7 +1302,6 @@ describe("canonical descendant lifecycle through real owners", () => {
       });
       expect(current.model).toBe("gpt-5.6-luna");
 
-      // Supervision strips the outer runtime plan, so the native provider owns this guidance.
       const parentBase = expectDefined(
         nativeCalls(fixture, "thread/start").at(-1)?.params.baseInstructions,
         "supervised parent base",
@@ -1440,7 +1432,6 @@ describe("canonical descendant lifecycle through real owners", () => {
               arguments: { action: "list" },
             });
             expect(result.success).toBe(false);
-            // The declared executor rejects nonowners before sending any native request.
             expect(result.executionStarted, JSON.stringify(result.contentItems)).toBe(true);
             expect(JSON.stringify(result.contentItems)).toContain("owner-authorized sender");
             expect(fixture.native.calls).toHaveLength(calls);
@@ -1481,8 +1472,6 @@ describe("canonical descendant lifecycle through real owners", () => {
                       }
                     : {}),
                 };
-          // Canonical creation has no inference turn; its first and subsequent turns are supervised.
-          // Keep the same native mode at fork and cold resume, even for an opted-in endpoint.
           for (const request of [forked, resumed]) {
             const feature =
               isRecord(request.params.config) && request.params.config["features.code_mode"];
@@ -2025,14 +2014,11 @@ describe("canonical descendant lifecycle through real owners", () => {
     await withFixture(async (fixture, fork) => {
       const { source, selected } = await canonicalSource(fixture, "canonical");
       for (const delta of [-90_000, 90_000]) {
-        // Skew only Date.now between rooting the sessions directory and arming
-        // the reader's timer. Real timers and performance.now stay untouched.
         const realDateNow = Date.now;
         let skewActive = false;
         let rootTriggered = false;
         const rootOriginal = fileAccessRuntime.root;
         const rootSpy = vi.spyOn(fileAccessRuntime, "root").mockImplementation(((...args) => {
-          // Match both Windows and POSIX paths.
           if (!rootTriggered && path.basename(args[0]) === "sessions") {
             rootTriggered = true;
             skewActive = true;
@@ -2063,7 +2049,6 @@ describe("canonical descendant lifecycle through real owners", () => {
           setTimeoutSpy.mockRestore();
         }
         expect(result?.ok, result?.message).toBe(true);
-        // Disk I/O may consume the budget; wall-clock skew must not inflate it.
         expect(readerArmedDelay).toBeGreaterThanOrEqual(1);
         expect(readerArmedDelay).toBeLessThanOrEqual(5_000);
       }

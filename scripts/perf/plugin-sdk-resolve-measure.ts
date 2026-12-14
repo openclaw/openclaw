@@ -1,10 +1,3 @@
-// Native SDK resolve-hook owner benchmark, with 40 prepared synthetic SDK contexts.
-// Run unchanged on base/candidate: node --import ./scripts/tsx.mjs
-// scripts/perf/plugin-sdk-resolve-measure.ts --iterations 5000 [--allocations]
-// Each warmed import resolves an ordinary module, outside SDK roots. Preserve its identity;
-// accept less CPU/allocation and zero SDK-context scans. This is not whole-Gateway proof.
-// Timing and allocation passes are separate; allocation-pass timing is diagnostic only.
-// --sdk-requires measures repeated SDK access from one transformed plugin instead.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

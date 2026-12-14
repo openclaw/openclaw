@@ -14,21 +14,9 @@ import {
   type SystemAgentVerifiedInferenceBinding,
 } from "./verified-inference.js";
 
-/**
- * Approval detection for pending mutations. The host — not the conversation
- * model — decides whether a turn is armed, so the agent loop can never
- * self-approve (see system-agent-tool.ts). Users approve in their own words:
- * unambiguous replies resolve instantly from a closed list, everything else is
- * judged by a separate single-shot model call that sees only the user's
- * message and the proposal description, never tool output. When no completion
- * model is usable the closed list is the whole decision — "other" (the safe
- * default) keeps the proposal pending and the conversation re-asks.
- */
 export type SystemAgentApprovalClassifier = (params: {
   message: string;
-  /** Human-readable proposal description when the host knows it. */
   proposal?: string;
-  /** Exact execution owner that completed the live OpenClaw inference gate. */
   verifiedInference: SystemAgentVerifiedInferenceBinding;
 }) => Promise<SystemAgentApprovalIntent>;
 
@@ -44,13 +32,6 @@ const APPROVAL_INTENT_SYSTEM_PROMPT = [
   "Only classify consent for the pending change itself. A message asking to change the proposal is not approval.",
 ].join("\n");
 
-/**
- * Judge whether a message approves the pending proposal. Closed-list answers
- * short-circuit so a literal "yes" cannot be reinterpreted by the conversation
- * model; ambiguous messages go to a separate configured completion call.
- * CLI-harness routes do not spawn a second harness for that check, so their
- * ambiguous replies stay "other" and the conversation asks for a clear yes.
- */
 export async function classifySystemAgentApprovalIntent(params: {
   message: string;
   proposal?: string;
@@ -62,8 +43,6 @@ export async function classifySystemAgentApprovalIntent(params: {
   }
   try {
     const route = await resolveSystemAgentVerifiedInferenceRoute(params.verifiedInference);
-    // A second direct completion would bypass CLI and plugin-harness execution
-    // ownership. Those routes require an exact closed-list approval instead.
     if (!route || route.runner !== "embedded" || route.agentHarnessRuntimeOverride !== "openclaw") {
       return "other";
     }
@@ -72,7 +51,6 @@ export async function classifySystemAgentApprovalIntent(params: {
       : route.modelLabel;
     const callerResult = createDeferredCore<SystemAgentApprovalIntent>();
     const trackOwner = captureAsyncWorkTracker();
-    // Reporting a verdict does not settle response callbacks or cancellation work.
     void trackOwner(async () => {
       const prepared = await acquireSimpleCompletionModelForAgent({
         cfg: route.runConfig,
@@ -154,7 +132,6 @@ export async function classifySystemAgentApprovalIntent(params: {
     }).catch(() => callerResult.resolve("other"));
     return await callerResult.promise;
   } catch {
-    // Approval must fail closed: an unreachable model means no arming.
     return "other";
   }
 }
