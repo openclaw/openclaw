@@ -402,7 +402,14 @@ it("does not mistake a reachable Docker socket for an absent daemon", async () =
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   config.agents!.defaults!.sandbox!.backend = "ssh";
-  const socketPath = path.join(state.root, "engine.sock");
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\openclaw-${path.basename(state.root)}`
+      : path.join(state.root, "engine.sock");
+  const endpoint =
+    process.platform === "win32"
+      ? `npipe://${socketPath.replaceAll("\\", "/")}`
+      : `unix://${socketPath}`;
   const server = net.createServer((socket) => socket.destroy());
   await new Promise<void>((resolve) => {
     server.listen(socketPath, resolve);
@@ -411,7 +418,7 @@ it("does not mistake a reachable Docker socket for an absent daemon", async () =
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "docker" && args[0] === "info") {
       throw new Error(
-        `Cannot connect to the Docker daemon at unix://${socketPath}. Is the docker daemon running?`,
+        `Cannot connect to the Docker daemon at ${endpoint}. Is the docker daemon running?`,
       );
     }
     return await execute(engine, args, options);
@@ -547,7 +554,7 @@ it.each(["missing-command", "missing-socket", "docker-27"])(
           ? new SandboxContainerEngineNotFoundError(engine, new Error("ENOENT"))
           : new Error(
               reason === "docker-27"
-                ? `Cannot connect to the Docker daemon at unix://${path.join(state.root, "absent.sock")}. Is the docker daemon running?`
+                ? `Cannot connect to the Docker daemon at ${process.platform === "win32" ? `npipe:////./pipe/openclaw-absent-${path.basename(state.root)}` : `unix://${path.join(state.root, "absent.sock")}`}. Is the docker daemon running?`
                 : "dial unix /tmp/absent.sock: connect: no such file or directory",
             );
       }

@@ -41,14 +41,22 @@ import type { SandboxConfig } from "./types.js";
 
 async function absentDockerSocket(detail: string, signal: AbortSignal): Promise<boolean> {
   const endpoint =
-    /^Cannot connect to the Docker daemon at (unix:\/\/\/[^\n]+)\. Is the docker daemon running\?$/u.exec(
+    /^Cannot connect to the Docker daemon at ([^\n]+)\. Is the docker daemon running\?$/u.exec(
       detail,
     )?.[1];
-  if (!endpoint) {
+  const socketPath = endpoint?.startsWith("unix:///")
+    ? endpoint.slice("unix://".length)
+    : process.platform === "win32"
+      ? (endpoint?.startsWith("npipe:////./pipe/")
+          ? endpoint.slice("npipe://".length)
+          : /\bopen (\/\/\.\/pipe\/[^:\n]+):/u.exec(detail)?.[1]
+        )?.replaceAll("/", "\\")
+      : undefined;
+  if (!socketPath) {
     return false;
   }
   return await new Promise<boolean>((resolve) => {
-    const socket = net.createConnection({ path: endpoint.slice("unix://".length), signal });
+    const socket = net.createConnection({ path: socketPath, signal });
     socket.once("connect", () => {
       socket.destroy();
       resolve(false);

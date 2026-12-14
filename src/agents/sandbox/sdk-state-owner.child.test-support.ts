@@ -11,7 +11,7 @@ import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { registerSandboxBackend } from "./backend.js";
-import { readRegistry } from "./registry.js";
+import { readRegistry, updateRegistry } from "./registry.js";
 
 const root = process.env.OPENCLAW_HOME!;
 const control = path.join(root, "control");
@@ -22,11 +22,22 @@ let backendCalls = 0;
 const unusedCommand = async () => {
   throw new Error("This fixture never executes a sandbox command");
 };
-const restoreBackend = registerSandboxBackend("sdk-owner-proof", async (params) => {
+const restoreBackend = registerSandboxBackend("docker", async (params) => {
   backendCalls++;
+  const runtimeId = `synthetic-${params.sessionKey}`;
+  const now = Date.now();
+  await updateRegistry({
+    containerName: runtimeId,
+    backendId: "docker",
+    workspaceLayoutVersion: 1,
+    sessionKey: params.scopeKey,
+    createdAtMs: now,
+    lastUsedAtMs: now,
+    image: params.cfg.docker.image,
+  });
   return {
-    id: "sdk-owner-proof",
-    runtimeId: `synthetic-${params.sessionKey}`,
+    id: "docker",
+    runtimeId,
     runtimeLabel: "synthetic SDK owner proof",
     workdir: "/workspace",
     buildExecSpec: unusedCommand,
@@ -36,7 +47,6 @@ const restoreBackend = registerSandboxBackend("sdk-owner-proof", async (params) 
 const runtime = createPluginRuntime();
 function makeConfig(mode: "all" | "off"): OpenClawConfig {
   const sandbox = {
-    backend: "sdk-owner-proof",
     mode,
     scope: "session",
     workspaceAccess: "rw",

@@ -163,7 +163,12 @@ export async function removeSandboxRuntimeGeneration(params: {
     );
     await revalidateGeneration();
     assertCurrent();
-    if (named.code === 0 || !/no such (?:container|object)|does not exist/iu.test(named.stderr)) {
+    if (
+      named.code === 0 ||
+      !/no such (?:container|object)|container .* does not exist|no container with name or id .* found/iu.test(
+        named.stderr,
+      )
+    ) {
       throw new Error(
         "Sandbox runtime generation changed or removal is unconfirmed; custody retained",
       );

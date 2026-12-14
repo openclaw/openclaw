@@ -54,9 +54,7 @@ function expectedOutcomes(sandboxed: boolean, workspaceAccess = "rw") {
   return [
     {
       api: "resolveSandboxContext",
-      result: sandboxed
-        ? expect.objectContaining({ enabled: true, backendId: "sdk-owner-proof" })
-        : null,
+      result: sandboxed ? expect.objectContaining({ enabled: true, backendId: "docker" }) : null,
     },
     { api: "prepareWorkspaceAuthority", result: { sandboxed, workspaceAccess } },
   ];
