@@ -69,17 +69,11 @@ async function assertWorkspace(workspace: Workspace): Promise<void> {
   }
 }
 
-/**
- * Owns provider I/O in the dedicated runtime process. In particular, do not import
- * src/llm/stream: that facade installs Gateway transport policy and auth state.
- */
 export async function createNativeRuntime(
   config: NativeRuntimeConfig,
   credentials: Readonly<Record<string, string>>,
 ): Promise<NativeRuntime> {
   const parsed = NativeRuntimeConfigSchema.parse(config);
-  // The embedded loop can import the Gateway facade. Keep its process policy
-  // out of this runtime's provider requests without resetting anyone else's host.
   const runtime = createNodeLlmRuntime(undefined, {
     buildModelFetch: buildNativeRuntimeFetch,
     requiresManagedTransport: () => true,
@@ -89,7 +83,6 @@ export async function createNativeRuntime(
   const protocolSecrets = new Set<string>();
   const addProtocolSecret = (value: string) => {
     protocolSecrets.add(value);
-    // HTTP Headers removes surrounding whitespace; guard that effective value too.
     const normalized = value.trim();
     if (normalized) {
       protocolSecrets.add(normalized);
@@ -111,8 +104,6 @@ export async function createNativeRuntime(
     const headers = Object.fromEntries(
       Object.entries(configuredHeaders ?? {}).map(([name, value]) => [name.toLowerCase(), value]),
     );
-    // The OpenAI SDK otherwise adds ambient organization/project headers. Empty
-    // explicit values suppress that fallback without reading those env variables.
     if (entry.api === "openai-completions" || entry.api === "openai-responses") {
       headers["openai-organization"] ??= "";
       headers["openai-project"] ??= "";
@@ -134,8 +125,6 @@ export async function createNativeRuntime(
       if (!value) {
         continue;
       }
-      // Canonical provider headers are secret-bearing inputs. Model headers are
-      // conservatively guarded too because startup has no second classification surface.
       addProtocolSecret(value);
       if (isCredentialFieldName(name)) {
         const token = /^(?:Bearer|Basic)\s+(\S+)$/iu.exec(value.trim())?.[1];
@@ -221,8 +210,6 @@ export async function createNativeRuntime(
       assertOpen();
       const controller = new AbortController();
       activeTurns.add(controller);
-      // A per-admission identifier prevents provider connection/cache state from
-      // being shared across Gateway sessions or repeated external identifiers.
       const sessionId = randomUUID();
       const assertActive = () => {
         assertOpen();
@@ -238,11 +225,8 @@ export async function createNativeRuntime(
         await assertWorkspace(workspace);
         await assertWorkspace(assignedWorkspace);
         assertActive();
-        // Do not spread caller options: agent-loop options also contain config,
-        // callbacks and provider-specific overrides outside SimpleStreamOptions.
         const localOptions: SimpleStreamOptions = {
           temperature: options?.temperature,
-          // The startup registry owns the output budget, not Gateway model metadata.
           maxTokens: registered.model.maxTokens,
           reasoning: options?.reasoning,
           thinkingBudgets: options?.thinkingBudgets,

@@ -472,8 +472,6 @@ async function runGatewayProtocolArtifactsProducer(
         "scripts/protocol-gen-swift.ts",
         "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayProtocolGeneratedModelsTests.swift",
       ],
-      // The testing reference is an index over docs/reference/test/*; point at
-      // the page that owns the commands this proof runs, not the index.
       docsRefs: ["docs/gateway/protocol.md", "docs/reference/test/local.md"],
       id: "gateway-protocol-artifacts",
       sourcePath: SOURCE_PATH,

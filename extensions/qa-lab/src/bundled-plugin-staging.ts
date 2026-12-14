@@ -241,8 +241,6 @@ export async function createQaBundledPluginsDir(params: {
   for (const [pluginId, { sourceDir, manifestPath }] of stagedPluginSources) {
     const targetDir = path.join(bundledPluginsDir, pluginId);
     await fs.cp(sourceDir, targetDir, { recursive: true });
-    // Compiled extension trees omit static manifests. Restore the canonical
-    // source manifest so activation and tool metadata match the built code.
     if (manifestPath) {
       await fs.copyFile(manifestPath, path.join(targetDir, "openclaw.plugin.json"));
     }

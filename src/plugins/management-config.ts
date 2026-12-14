@@ -1,4 +1,3 @@
-// Captures validated source config and write ownership for plugin lifecycle operations.
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   assertConfigWriteAllowedInCurrentMode,

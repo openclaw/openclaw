@@ -33,7 +33,6 @@ it.each(["refreshing", "error"] as const)(
     let usageReads = 0;
     h.request.mockImplementation(async (method: string) => {
       if (method === "models.authStatus") {
-        // A provider-wide plan is shown only when it describes a single account.
         return createAuthStatus([{ profiles: [profile("openai:one")] }]);
       }
       if (method === "models.list") {

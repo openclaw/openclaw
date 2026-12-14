@@ -375,7 +375,6 @@ it("selects entitled exec records before unrelated reviewers can exhaust replay"
         broadcastToConnIds: vi.fn(),
         getLiveManager: () => manager,
       });
-      // The session runtime learns participation bindings from the manager's lifecycle.
       runtime.publish({ phase: "pending", record: rows.at(-1)! });
       for (const [client, id] of [
         [entries[0]!.client, participating.id],

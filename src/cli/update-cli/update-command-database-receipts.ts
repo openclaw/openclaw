@@ -15,8 +15,6 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 
-// The installed driver records the first Doctor receipt here. Its existing backup
-// object is the operation identity shared with post-plugin convergence. No durable cache.
 const historicalScans = new WeakMap<UpdateDatabaseBackup, UpdateDoctorHistoricalScans>();
 
 export async function observeUpdateParentDatabaseWrites(
@@ -37,7 +35,6 @@ export async function observeUpdateParentDatabaseWrites(
   const refuse = (error: unknown) =>
     (backup.restoreRefusal ??= `update ledger database generation could not be observed: ${formatErrorMessage(error)}`);
   try {
-    // Close first so Doctor receives the post-close fingerprint and can take native exclusion.
     await closeOpenClawStateDatabaseByPathAsync(pathname);
   } catch (error) {
     refuse(error);
@@ -55,7 +52,6 @@ export async function observeUpdateParentDatabaseWrites(
       throw new Error("Update ledger database is unavailable before Doctor admission.");
     }
   } catch (error) {
-    // Losing this generation only withdraws automatic restoration; Doctor still runs.
     refuse(error);
     if (hasCommandProcessCleanupError(error)) {
       throw error;
@@ -64,8 +60,6 @@ export async function observeUpdateParentDatabaseWrites(
     return;
   }
   options.assertCurrent?.();
-  // Like native Doctor close, this can absorb raw outside writes during
-  // the update window to the state database the parent itself writes.
   if (!backup.restoreRefusal) {
     backup.migration = {
       name: backup.migration?.name ?? "update ledger writes",
@@ -86,8 +80,6 @@ export function consumeUpdateDoctorHistoricalScans(
   if (!encoded) {
     return undefined;
   }
-  // Windows bounds the entire UTF-16 environment block, not each variable.
-  // Optional reuse must never turn an otherwise valid Doctor spawn into failure.
   const environmentLength = Object.entries(env).reduce(
     (length, [key, value]) => length + (value === undefined ? 0 : key.length + value.length + 2),
     1,
@@ -124,7 +116,6 @@ export function recordUpdateDatabaseWrites(
     ];
   } else {
     const expected = backup.migration?.to ?? backup.sourceGenerations;
-    // Released Doctor receipts bind their input through unchanged; new ones also report that input.
     const from = writes.fromGenerations ?? expected;
     const fingerprint = sha256Hex(
       JSON.stringify(paths.map((file) => [file, writes.generations[file]])),
@@ -148,12 +139,10 @@ export function recordUpdateDatabaseWrites(
     }
   }
   if (backup.restoreRefusal) {
-    // Repeated Doctor receipts share a ledger key; keep the first refusal's provenance.
     receipt.diagnostics = backup.restoreRefusalDiagnostics ??= [
       `First restoration refusal observed at ${new Date().toISOString()} during ${step.name}: ${backup.restoreRefusal}.`,
       ...(receipt.diagnostics ?? []),
     ];
-    // The first warning owns the retained ledger key, regardless of Doctor's other warnings.
     receipt.warnings = [
       `Automatic database restoration unavailable: ${backup.restoreRefusal}. Snapshots retained at ${backup.directory}.`,
       ...(receipt.warnings ?? []),

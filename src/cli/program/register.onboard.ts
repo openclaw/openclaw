@@ -1,4 +1,3 @@
-// Commander registration for onboard setup flags and lazy onboard runtime execution.
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { Option, type Command } from "commander";
 import { formatAuthChoiceChoicesForCli } from "../../commands/auth-choice-options.js";
@@ -53,7 +52,6 @@ function resolveRecommendationAgentOption(command: Command): string | undefined 
   );
 }
 
-// Provider manifests can add auth flags; keep duplicate CLI aliases out of Commander.
 const seenCliFlags = new Set<string>();
 const ONBOARD_AUTH_FLAGS: ReturnType<typeof resolveProviderOnboardAuthFlags> = [];
 for (const flag of resolveProviderOnboardAuthFlags()) {
@@ -221,7 +219,6 @@ export async function runOnboardCommand(
     tailscale: opts.tailscale as OnboardOptions["tailscale"],
     reset: Boolean(opts.reset),
     resetScope: opts.resetScope as OnboardOptions["resetScope"],
-    // Explicit --skip-daemon wins over either install-daemon flag.
     installDaemon:
       command.getOptionValueSource("skipDaemon") === "cli"
         ? false

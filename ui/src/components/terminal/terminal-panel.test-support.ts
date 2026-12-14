@@ -29,7 +29,6 @@ vi.mock("./terminal-runtime.ts", () => ({
   },
 }));
 
-/** Direct session-boot fixtures can own a viewport outside a mounted panel. */
 export function registerTestTerminalViewport(
   viewport: HTMLElement,
   factory: CreateGhosttyTerminalMock,

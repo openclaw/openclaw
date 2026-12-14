@@ -18,8 +18,6 @@ export async function isTelegramMiniAppOwner(params: {
     ...(account.allowFrom ?? []),
     ...resolveCommandOwnerEntries({ ...params, channelId: "telegram" }),
   ];
-  // Dashboard access is stricter than core senderIsOwner: wildcard and username
-  // allowFrom entries never grant the numeric-id match that mints an operator credential.
   const expanded = await expandAllowFromWithAccessGroups({
     cfg: params.cfg,
     channel: "telegram",

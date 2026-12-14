@@ -37,8 +37,6 @@ export function systemName(row: SystemsInventoryRow): string {
   }
   const worker = row.environment.worker;
   if (worker) {
-    // A worker is best known by the session placed on it; otherwise by its
-    // provider profile, matching the chat placement label.
     const placed = row.sessions.find((relation) => relation.kind === "placement")?.session;
     if (placed) {
       return placed.displayName ?? placed.label ?? placed.key;
@@ -50,7 +48,6 @@ export function systemName(row: SystemsInventoryRow): string {
   return row.environment.id;
 }
 
-/** Short, stable fragment of a Gateway-owned id for telling same-profile workers apart. */
 function shortId(id: string): string {
   return id.slice(id.lastIndexOf(":") + 1, id.lastIndexOf(":") + 7);
 }
@@ -62,7 +59,6 @@ function systemKind(row: SystemsInventoryRow): "host" | "worker" | "node" | "dev
   if (row.environment.type === "node") {
     return "node";
   }
-  // Provider metadata distinguishes provisioned cloud devices from generic workers.
   return row.environment.worker && row.environment.worker.providerId !== "device"
     ? "worker"
     : "device";
@@ -151,7 +147,6 @@ function SystemsInventory(props: { controller: Systems }) {
       });
   });
   let list: HTMLDivElement;
-  // A keyed move can blur the same button. Recover only a surviving row, not one filtered out.
   createPendingFocus(
     () => {
       rows();

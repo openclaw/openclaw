@@ -11,7 +11,6 @@ import {
   runSessionCollaborationWrite,
 } from "./session-sharing-store.async.js";
 
-/** Prepared rows stay with the broker; only target identities cross the admission boundary. */
 export function updateSessionGroupCategoriesInWorker(params: {
   scope: SessionCollaborationScope & { agentId: string };
   from: string;

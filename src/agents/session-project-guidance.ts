@@ -9,7 +9,6 @@ import { resolveUserPath } from "../utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 
-/** Home is identified by routing configuration, not its label or workspace path. */
 export function isHomeProjectSession(
   cfg: OpenClawConfig,
   agentId: string,
@@ -45,7 +44,6 @@ export function isSessionProjectMoveEligible(
   );
 }
 
-/** The harness requests this guidance only if it actually offers session_project. */
 export function sessionProjectGuidanceSource(params: {
   workspaceDir: string;
   config?: OpenClawConfig;

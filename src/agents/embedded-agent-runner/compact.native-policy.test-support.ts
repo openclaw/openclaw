@@ -9,7 +9,6 @@ import { checkpointText } from "../sessions/compaction/checkpoint.test-support.j
 import type { createDelegateCompactionFixture } from "./compact.delegate.test-support.js";
 import { hookRunner } from "./compact.hooks.harness.js";
 
-/** Real native delegate regressions reuse the durable suite's external provider fixture. */
 export function registerNativeCompactionPolicyTests(params: {
   createFixture: () => ReturnType<typeof createDelegateCompactionFixture>;
   runtime: () => {

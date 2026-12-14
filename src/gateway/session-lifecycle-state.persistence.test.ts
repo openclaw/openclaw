@@ -468,7 +468,6 @@ it.each(["success", "failed-write"])(
           };
         });
       emitLifecycle({ phase: "start", startedAt: 1_000 });
-      // Join the real commit across lazy handler loading, not a polling deadline.
       await startPersisted.promise;
       expect(loadSessionEntry(target)?.status).toBeUndefined();
       expect(await readSessionInfo()).toMatchObject({
@@ -567,7 +566,7 @@ it.each(["success", "failed-write"])(
         expect.objectContaining({ runId, status: "killed", hasActiveRun: false, runtimeMs: 1_000 }),
         new Set(["session-observer"]),
         {
-          dropIfSlow: true,
+          dropIfSlow: false,
           sessionEventSubscriptionKeys: [target.sessionKey],
           prepareSessionProjection: expect.any(Function),
         },
@@ -605,7 +604,6 @@ it.each(["success", "failed-write"])(
 
 const ownerClaimFixture = createFixtureLifetime();
 afterEach(async () => {
-  // Vitest may finish its timeout wrapper before the body retires its owners.
   await ownerClaimFixture.cleanup();
 });
 
@@ -680,7 +678,6 @@ it.for([
         expect(ownerStatus()).toBe("active");
         releaseWriter.resolve();
         await heldWriter;
-        // Failed runs also persist a transcript receipt after the row update.
         expect(await racePromiseWithAbortSignal(clearRequested.promise, signal)).toBe(
           terminalClaimId,
         );

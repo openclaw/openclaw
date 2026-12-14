@@ -57,7 +57,6 @@ export function transcriptSummaryInputRevisionFromRow(
   });
 }
 
-/** Descriptor custody tolerates accepted speech, but not changed metadata. */
 export function transcriptSessionInputRevisionFromRow(
   row: Pick<MeetingTranscriptSessionRow, "title" | "source_json" | "metadata_json" | "stopped_at">,
 ): string {
@@ -78,7 +77,6 @@ export function readTranscriptSummaryInputRevision(
       "stopped_at",
     ]),
   );
-  // Export bookkeeping is not summary input and must not invalidate a reader.
   return row ? transcriptSummaryInputRevisionFromRow(row) : undefined;
 }
 
@@ -158,7 +156,6 @@ export function appendMeetingTranscriptUtterance(params: {
   const db = meetingTranscriptDb(database);
   if (
     utterance.id &&
-    // SQLite bindings replace lone surrogates, so these cannot exactly match stored text.
     ![
       utterance.startedAt,
       utterance.endedAt,

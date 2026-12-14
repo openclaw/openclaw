@@ -5,7 +5,6 @@ import {
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
 
-/** Classify backing identity; profile applicability owns route and runtime scope. */
 export function resolveModelProfileClasses(
   ctx: ProviderModelProfileClassesContext,
 ): readonly string[] | undefined {

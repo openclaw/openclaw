@@ -14,7 +14,6 @@ it("decodes only the window's sessions, and only the fields the overview reads",
   await withOpenClawTestState({ label: "usage-overview-scope" }, async (state) => {
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
     const now = Date.now();
-    // Session metadata the overview never reads; whole-entry decoding would carry it.
     const unread = "unread-".repeat(64);
     const target = (sessionId: string) => ({
       agentId: "main",
@@ -28,10 +27,16 @@ it("decodes only the window's sessions, and only the fields the overview reads",
         sessionId: scope.sessionId,
         updatedAt: now - 60_000,
         label: `${unread}${index}`,
+        ...(index === 1 ? { visibility: "draft" } : {}),
+        ...(index === 2
+          ? {
+              visibility: "draft",
+              createdActor: { type: "human", source: "profile", id: "fixture-viewer" },
+            }
+          : {}),
       });
       await writeUsage(scope, state.workspaceDir, 100, now - 60_000 - index * 1_000);
     }
-    // Sessions without transcript activity in the range are outside the report population.
     const idle = Array.from({ length: 12 }, (_, index) => `idle-${index}`);
     for (const sessionId of idle) {
       await upsertSessionEntryCore(target(sessionId), {
@@ -51,6 +56,16 @@ it("decodes only the window's sessions, and only the fields the overview reads",
 
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const parse = vi.spyOn(sessionEntryJson, "admitCanonicalSessionEntry");
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const original = db.prepare.bind(db);
+    const visibilityColumns: string[] = [];
+    const prepare = vi.spyOn(db, "prepare").mockImplementation((query: string) => {
+      const statement = original(query);
+      if (query.includes(" AS member")) {
+        visibilityColumns.push(...statement.columns().map(({ name }) => name));
+      }
+      return statement;
+    });
     try {
       const result = await readUsageOverviewSqlInWorker({
         operation: {
@@ -60,14 +75,17 @@ it("decodes only the window's sessions, and only the fields the overview reads",
           dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
           grouping: "family",
           page: { size: 50, sort: "recent", ascending: false, selected: [] },
+          viewer: { creatorIds: ["fixture-viewer"], sessionCap: "view" },
         },
         agentId: "main",
         listFiles: async () => [],
         sessionFileOf: (sessionId) => sessionId,
-        readCache: async (read) => read(openOpenClawAgentDatabase({ agentId: "main" }).db),
+        readCache: async (read) => read(db),
         isCacheStore: () => true,
       });
-      expect("report" in result && result.report.population).toBe(3);
+      expect("report" in result && result.report.population).toBe(2);
+      expect("report" in result && result.report.tableTotals.tokens).toBe(200);
+      expect(visibilityColumns).toEqual(["session_key", "shared", "member"]);
       const decoded = parse.mock.calls.map(([record]) => JSON.stringify(record));
       expect(decoded.length).toBeGreaterThan(0);
       for (const json of decoded) {
@@ -75,6 +93,7 @@ it("decodes only the window's sessions, and only the fields the overview reads",
         expect(json).not.toMatch(/idle-/u);
       }
     } finally {
+      prepare.mockRestore();
       parse.mockRestore();
     }
   });
@@ -90,7 +109,6 @@ it("sums a store whose cron job and run keys share a session id in SQL", async (
       sessionId: "run-1",
       storePath,
     });
-    // Cron continuation keeps the job key and its run key on one session id.
     const run = target("agent:main:cron:job-1:run:run-1");
     for (const scope of [target("agent:main:cron:job-1"), run]) {
       await upsertSessionEntryCore(scope, { sessionId: "run-1", updatedAt: now - 60_000 });
@@ -167,7 +185,7 @@ it("keeps the date-selection statement under SQLite's CTE expansion cursor limit
             selected: [],
             days: [new Date(now - 60_000).toISOString().slice(0, 10)],
           },
-          viewer: { visibleKeys: ["agent:main:main"], creatorIds: [], shared: false },
+          viewer: { creatorIds: [], sessionCap: "view" },
         },
         agentId: "main",
         listFiles: async () => [],
@@ -179,8 +197,6 @@ it("keeps the date-selection statement under SQLite's CTE expansion cursor limit
     } finally {
       prepare.mockRestore();
     }
-    // SQLite 3.54 refuses a statement once expanding its CTE references reaches 1000 cursors
-    // ("VIEWs and/or subqueries nested too deep"); older engines run it, so measure it.
     const statement = prepared.reduce((longest, text) =>
       text.length > longest.length ? text : longest,
     );
@@ -203,7 +219,6 @@ it("pages exactly the page size of sessions tied in table order, in session key 
       await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: now - 60_000 });
       await writeUsage(scope, state.workspaceDir, 100, now - 60_000);
     }
-    // Bulk-written sessions share one `updatedAt`.
     openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
       `UPDATE session_nodes SET updated_at = ${now}, entry_json = json_set(entry_json, '$.updatedAt', ${now})`,
     );
@@ -235,7 +250,6 @@ it("pages exactly the page size of sessions tied in table order, in session key 
       });
       return "report" in result ? result.report.page.map((row) => row.sessionKey).toSorted() : [];
     };
-    // `usageOverviewPage` orders tied rows by session key, ascending in a descending table.
     expect(await page(2, "recent", false)).toEqual(keys.slice(0, 2));
     expect(await page(4, "recent", false)).toEqual(keys.slice(0, 4));
     expect(await page(2, "tokens", true)).toEqual(keys.slice(3));

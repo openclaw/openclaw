@@ -39,7 +39,6 @@ it.each([
   void child.catch(() => {});
   let listedSession = { ...settledSession, ...overrides };
   const call = vi.fn(async (method: string, params: unknown, options: unknown) => {
-    // Published 2026.9.4 rejects newer filters such as excludeSubagents.
     expect([method, params, options]).toEqual([
       "sessions.list",
       { agentId: requester.agentId, search: requester.sessionKey, limit: 100 },
@@ -81,7 +80,6 @@ it.each([false, true])("waits for settlement or timeout (settle=%s)", async (set
   await vi.advanceTimersByTimeAsync(31_000);
   expect(completed).not.toHaveBeenCalled();
   if (settle) {
-    // Older Gateways omit lifecycle status; inactive ownership still settles.
     await gate.settle({
       call: async () => ({ sessions: [{ ...settledSession, status: undefined }] }),
     });

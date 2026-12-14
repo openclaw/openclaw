@@ -1,23 +1,24 @@
 import type { SessionActivitySummary } from "../config/sessions/activity-summary.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 
+type PreparedActivitySummary = { summary: SessionActivitySummary; signal: AbortSignal };
+
 export type SessionActivitySummaryCompletion = {
-  take(): SessionActivitySummary | undefined;
+  take(): PreparedActivitySummary | undefined;
   committed(entry: SessionEntry): void;
   release(): void;
 };
 
 export type PendingSessionActivitySummaryCompletion = SessionActivitySummaryCompletion & {
   markTerminal(): void;
-  offer(summary: SessionActivitySummary): Promise<SessionEntry | undefined> | undefined;
+  offer(summary: PreparedActivitySummary): Promise<SessionEntry | undefined> | undefined;
 };
 
-/** A ready terminal recap borrows the turn's existing commit; late recaps write normally. */
 export function beginActivitySummaryCompletion(owner: {
   completion?: PendingSessionActivitySummaryCompletion;
 }): SessionActivitySummaryCompletion {
   owner.completion?.release();
-  let summary: SessionActivitySummary | undefined;
+  let summary: PreparedActivitySummary | undefined;
   let settle: ((entry: SessionEntry | undefined) => void) | undefined;
   let closed = false;
   let terminal = false;
@@ -35,7 +36,6 @@ export function beginActivitySummaryCompletion(owner: {
       });
     },
     take() {
-      // Completion takes only an already-ready recap; it never waits for the model.
       closed = true;
       return summary;
     },

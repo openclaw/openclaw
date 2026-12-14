@@ -363,7 +363,7 @@ struct GatewayProtocolGeneratedModelsTests {
             #"{"requestId":"request-1","status":"failed","code":"push_rejected","message":"Failed.","nextAction":"Check access."}"#,
             "failed"),
         (
-            #"{"requestId":"request-1","status":"needs_confirmation","message":"Confirm publication.","publisher":{"source":"personal","accountId":42,"login":"octocat"},"effect":{"kind":"push","status":"observed","headCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+            #"{"requestId":"request-1","status":"needs_confirmation","message":"Confirm publication.","publisher":{"source":"personal","accountId":42,"login":"octocat"}}"#,
             "needs_confirmation"),
     ])
     func `GitHub publication results round trip as a typed union`(

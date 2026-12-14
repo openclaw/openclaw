@@ -31,9 +31,7 @@ export function loadTalkChimes(audio: AudioContext): void {
         return undefined;
       });
     }
-  } catch {
-    // Audio is optional: unsupported playback must not affect Talk.
-  }
+  } catch {}
 }
 
 function cancelTalkChime(): void {
@@ -67,9 +65,7 @@ async function playTalkChime(cue: Cue): Promise<void> {
     );
     source.start();
     playing = source;
-  } catch {
-    // Fail silently instead of disrupting the call.
-  }
+  } catch {}
 }
 
 export class TalkChimes {

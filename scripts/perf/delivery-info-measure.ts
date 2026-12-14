@@ -1,8 +1,3 @@
-// Delivery-owner microbenchmark over 10,000 canonical session rows, with fixed store I/O.
-// node --import ./scripts/tsx.mjs scripts/perf/delivery-info-measure.ts [--owner saved-owner.ts]
-// Use --allocations for a separate sampled-allocation pass; its timing is diagnostic only.
-// --scenario signal measures the retained folded-Signal fallback. --iterations defaults to 3000.
-// This measures delivery selection/index work, not SQLite, worker transport, or Gateway latency.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -98,8 +93,6 @@ replaceImport(
   "./session-accessor.memory-exact-read.ts",
   'export const captureMemoryExactSessionReader = () => { throw new Error("Unexpected memory read"); };',
 );
-// All fixtures are qualified main-agent keys and use generic thread grammar. Keep the real
-// normalization/alias/delivery selection code; replace upstream routing and plugin discovery.
 replaceImport(
   "../../gateway/session-store-key.ts",
   `import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";

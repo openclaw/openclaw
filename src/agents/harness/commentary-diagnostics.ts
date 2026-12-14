@@ -10,7 +10,6 @@ import { isCompleteAgentPreamble } from "../agent-activity-presentation.js";
 
 const MAX_COMMENTARY_CHARS = 16_384;
 
-/** Observe accepted, completed preambles for one harness attempt. */
 export function subscribeAgentCommentaryDiagnostics(
   config: unknown,
   base: Omit<DiagnosticHarnessRunStartedEvent, "type" | "seq" | "ts">,
@@ -40,8 +39,6 @@ export function subscribeAgentCommentaryDiagnostics(
       contentCaptured: capture,
       contentTruncated: capture && text.length > MAX_COMMENTARY_CHARS,
     };
-    // Capture the harness trace at registration: warm transport callbacks may
-    // arrive outside its async scope. Gate and bound private text before enqueue.
     emitTrustedDiagnosticEventWithPrivateData(
       event,
       capture

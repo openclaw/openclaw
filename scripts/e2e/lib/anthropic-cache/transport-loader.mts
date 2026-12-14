@@ -46,8 +46,6 @@ export async function loadAnthropicProviderInternals(
   }
   return {
     streamAnthropic: module.streamAnthropic,
-    // Packages predating the prefix-binding contract cannot expose a model
-    // that requires it. Keep the fallback scoped to that missing capability.
     bindsClaudeThinkingPrefix: module.bindsClaudeThinkingPrefix ?? (() => false),
   };
 }

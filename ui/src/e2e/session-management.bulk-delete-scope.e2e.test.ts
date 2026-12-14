@@ -146,8 +146,6 @@ suite.define(() => {
         await loadMore.waitFor({ state: "visible" });
         await expect.poll(settledResearchRevision).toBeGreaterThan(0);
         const revision = await settledResearchRevision();
-        // Both deletes settle before the mutation owner reconciles the current
-        // roster. Wait for its accepted publication before testing pagination.
         const researchQuery = { agentId: "research", includeGlobal: true };
         const previous = (await gateway.getRequests("sessions.list", researchQuery)).length;
         const filteredQuery = { agentId: "research", archived: true };
@@ -156,7 +154,6 @@ suite.define(() => {
         await page.clock.install();
         await pauseVirtualClock(page);
         await gateway.resolveDeferred("sessions.delete");
-        // Advance the managed-list refresh window and nested mock response timers.
         await page.clock.runFor(5_001);
         await page.clock.resume();
         await gateway.waitForRequest("sessions.delete", { match: { key: targets[1]!.key } });
@@ -194,7 +191,7 @@ suite.define(() => {
         await gateway.resolveDeferred("sessions.list");
         await expect.poll(() => loadMore.isDisabled()).toBe(false);
         await ui.expectAttribute(loadMore, "aria-busy", "false");
-        await ui.expectAttribute(loadMore, "aria-label", "Show more");
+        await ui.expectAttribute(loadMore, "aria-label", "Load more sessions");
         await loadMore.click();
         await expect
           .poll(() =>

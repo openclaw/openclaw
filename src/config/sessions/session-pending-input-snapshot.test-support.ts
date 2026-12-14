@@ -1,7 +1,6 @@
 import { assert } from "vitest";
 import { preparePendingInputStore, type PendingInputScope } from "./session-pending-input-store.js";
 
-/** Inspect retained rows that ordinary pending-input history intentionally hides. */
 export async function readPendingInputSnapshotForTest(
   scope: PendingInputScope,
   idempotencyKey: string,

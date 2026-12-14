@@ -1,9 +1,5 @@
 import { parseByteSize } from "../cli/parse-bytes.js";
 
-/**
- * Parse an optional byte-size value from config.
- * Accepts non-negative numbers or strings like "2mb".
- */
 export function parseNonNegativeByteSize(value: unknown): number | null {
   if (typeof value === "number") {
     const int = Math.floor(value);
@@ -15,7 +11,6 @@ export function parseNonNegativeByteSize(value: unknown): number | null {
       return null;
     }
     try {
-      // Bare numbers in config strings are bytes, matching numeric config values.
       const bytes = parseByteSize(trimmed);
       return bytes >= 0 ? bytes : null;
     } catch {
@@ -25,7 +20,6 @@ export function parseNonNegativeByteSize(value: unknown): number | null {
   return null;
 }
 
-/** Validates byte-size strings accepted by agent default byte-threshold config. */
 export function isValidNonNegativeByteSizeString(value: string): boolean {
   return parseNonNegativeByteSize(value) !== null;
 }

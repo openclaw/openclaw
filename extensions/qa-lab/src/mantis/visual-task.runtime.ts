@@ -205,9 +205,7 @@ function parseJsonObjectFromText<T>(text: string, accepts: (value: unknown) => v
         if (accepts(parsed)) {
           return parsed;
         }
-      } catch {
-        // Keep scanning: command wrappers can echo prompt schemas before the real JSON.
-      }
+      } catch {}
     }
   }
   return undefined;

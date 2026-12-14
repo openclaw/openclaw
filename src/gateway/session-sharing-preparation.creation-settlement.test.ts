@@ -250,7 +250,6 @@ it.for([
     const storage = await storagePreparation.preparations[0]!;
     const prepared = await prepareMissing(cfg, sessionKey);
     const observed: unknown[] = [];
-    // Observe after the prepared reader, while creation custody is still active.
     const stop = sessionChanges.subscribe((change) => {
       if (
         "sessionKey" in change &&
@@ -282,7 +281,6 @@ it.for([
                 const result = await worker.execute(command, options);
                 if (initializing) {
                   assert(admission, "Creation command did not retain its real admission");
-                  // Drain the real receipt before reading or faulting native settlement.
                   const committed = admission.committed;
                   assert(committed, "Creation command did not retain its real COMMIT receipt");
                   expect(committed.facts).toMatchObject({

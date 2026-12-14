@@ -194,7 +194,6 @@ function renderWikiInsightBody(card: WikiInsightCard) {
   );
 }
 
-/** Title, one-line gist and what needs a look; everything else is one press away. */
 function WikiInsightRow(props: { owner: DreamingProps; card: WikiInsightCard }) {
   const owner = () => props.owner;
   const item = () => props.card.item;

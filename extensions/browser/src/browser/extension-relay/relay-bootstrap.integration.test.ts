@@ -114,7 +114,6 @@ it.each(["owned", "borrowed"] as const)(
           ]);
           void listing.catch(() => {});
           await barrier.held.promise;
-          // Unrelated bootstrap commands must progress while frame-tree publication waits.
           await barrier.later.promise;
           barrier.release.resolve();
           await listing;

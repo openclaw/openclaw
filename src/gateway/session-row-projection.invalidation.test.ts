@@ -8,6 +8,13 @@ import {
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import {
+  claimWorktreeRemovalRow,
+  finalizeWorktreeRemovalRows,
+  insertRegistryWorktree,
+  updateRegistryWorktree,
+} from "../agents/worktrees/registry.js";
+import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
+import {
   createConfigResolutionFacts,
   setConfigResolutionFacts,
 } from "../config/resolution-facts.js";
@@ -67,6 +74,61 @@ import {
 import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("keeps session rows clean during lease-only worktree finalization", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const cfg = { agents: { entries: { [agentId]: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    for (const id of ["first", "second"]) {
+      const sessionKey = `agent:main:${id}`;
+      const worktree = makeWorktreeRecord(state.workspaceDir, id, { ownerId: sessionKey });
+      await insertRegistryWorktree(state.env, worktree);
+      replaceSessionEntrySync(
+        { agentId, sessionKey },
+        { sessionId: id, updatedAt: 1, worktree: { id, branch: id, repoRoot: worktree.repoRoot } },
+      );
+    }
+    const claim = { worktreeId: "first", token: "removal" };
+    await claimWorktreeRemovalRow(state.env, {
+      ...claim,
+      pid: process.pid,
+      startTime: null,
+      now: 1,
+    });
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const worktreeStates = async () =>
+      Object.fromEntries(
+        (await listProjectedSessions({ projection, opts: {} })).sessions.map((row) => [
+          row.sessionId,
+          row.worktreeState,
+        ]),
+      );
+    expect(await worktreeStates()).toEqual({ first: "ready", second: "ready" });
+    const warmCount = projection.materializedCount;
+
+    await expect(
+      finalizeWorktreeRemovalRows(state.env, { ...claim, lastActiveAt: 2 }),
+    ).rejects.toThrow("Worktree removal lifecycle changed");
+    expect(projection.dirtyRowCount).toBe(0);
+    await finalizeWorktreeRemovalRows(state.env, { ...claim, lastActiveAt: 1 });
+    expect(projection.dirtyRowCount).toBe(0);
+    await projection.ensureMaterialized();
+    expect(projection.materializedCount).toBe(warmCount);
+
+    await updateRegistryWorktree(state.env, claim.worktreeId, {
+      snapshotRef: "refs/openclaw/snapshots/first",
+    });
+    expect(projection.dirtyRowCount).toBe(0);
+    expect(await worktreeStates()).toEqual({ first: "ready", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount);
+
+    await updateRegistryWorktree(state.env, claim.worktreeId, { removedAt: 2 });
+    expect(await worktreeStates()).toEqual({ first: "removed-snapshot", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount + 1);
+  });
+});
 
 it("indexes and filters the causal creator without publishing its isolation actor", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -188,7 +250,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
         catalog = view("original");
         notifyPreparedModelRuntimePublication({ phase: "published" });
         await projection.ensureMaterialized();
-        // An ordinary exact refresh must reuse the retained catalog's prepared facts too.
         sessionChanges.emit({ agentId: "main", sessionKey: keys[0]!, scope: "automation" });
         await projection.ensureMaterialized();
         expect(projection.state.rowContext.thinkingFactsByModelRef).toBe(thinkingFacts);
@@ -196,7 +257,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
         expect(JSON.stringify((await list()).sessions)).toBe(originalBytes);
       }
       const afterEquivalent = sequences();
-      // Captured code changes still invalidate policy even with the same registration shape.
       const beforeCodeChange = projection.state.rowContext.thinkingFactsByModelRef;
       catalog = view("original", "changed-code");
       notifyPreparedModelRuntimePublication({ phase: "published" });
@@ -205,7 +265,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
       expect(sequences()).not.toEqual(afterEquivalent);
       expect(projection.state.rowContext.thinkingFactsByModelRef).not.toBe(beforeCodeChange);
       const beforeNormalization = sequences();
-      // A manifest policy edit still changes rows even when catalog entries stay identical.
       catalog = view("replacement", "changed-code");
       notifyPreparedModelRuntimePublication({ phase: "published" });
       await projection.ensureMaterialized();
@@ -588,7 +647,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A source-only restamp is a full no-op for runtime publication and resident rows.
           const previousSource = getRuntimeConfigSourceSnapshot();
           const previousMetadata = getRuntimeConfigSnapshotMetadata();
           const rewritten = source("2");
@@ -607,18 +665,14 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await listProjectedSessions({ projection, opts: {} });
           expect(projection.dirtyRowCount).toBe(0);
 
-          // The first publication of a config is a real change: every row is invalidated.
           setRuntimeConfigSnapshot(structuredClone(cfg));
           expect(projection.dirtyRowCount).toBeGreaterThan(0);
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // The same config published again is not a session-data change, so no row is
-          // invalidated and no drain starts.
           setRuntimeConfigSnapshot(structuredClone(cfg));
           expect(projection.dirtyRowCount).toBe(0);
 
-          // Equal values with different resolution provenance can resolve differently, so rows refresh.
           const reresolved = structuredClone(cfg);
           setConfigResolutionFacts(
             reresolved,
@@ -631,8 +685,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A source-only republish that changes provenance copies it onto the published object in
-          // place, so it reaches rows through the same-object path.
           expect(
             setRuntimeConfigSourceSnapshotIfCurrent({
               expectedRevision: getRuntimeConfigSnapshotMetadata()?.revision ?? 0,
@@ -643,7 +695,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A real config change still dirties every row.
           setRuntimeConfigSnapshot({
             ...structuredClone(cfg),
             agents: { ...cfg.agents, defaults: { model: "unit-test/model" } },

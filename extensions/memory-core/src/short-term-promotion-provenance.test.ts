@@ -1,4 +1,3 @@
-// Promotion keeps memory artifact provenance on the bytes it publishes.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -111,7 +110,6 @@ it("does not promote a trusted recall candidate from a quarantined daily file", 
   const workspaceDir = await createWorkspace("daily");
   const notePath = path.join(workspaceDir, dailyPath);
   await writeFromTaintedTurn(workspaceDir, dailyPath, `${snippet}\n`);
-  // An unrecorded inline dreaming block must not lift the daily-file quarantine.
   await writeDailyDreamingPhaseBlock({
     workspaceDir,
     phase: "light",

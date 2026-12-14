@@ -37,7 +37,6 @@ type SummaryCandidate = {
 
 type SessionStoreSummary = { count: number; recent: SessionEntrySummary[] };
 
-/** Reads counts and bounded recent session payloads without warming the store cache. */
 export function readSessionStoreSummaryReadOnly(
   scope: Pick<SessionAccessScope, "agentId" | "defaultAgentId" | "env" | "storePath">,
   options: {
@@ -61,10 +60,6 @@ export function readSessionStoreSummaryReadOnly(
           runSqliteReadSnapshotSync(database.db, () => {
             assertCanonicalSqliteSessionKeysCurrent(database);
             const db = getSessionKysely(database.db);
-            // The read transaction keeps count, ordering, and selected payloads on one
-            // generation. Existing keys/indexes bound JSON work, not the cold canonical check.
-            // Small stores keep their bounded recent payloads; shared stores amortize
-            // hydration without retaining every pending row or assuming entry_valid can parse.
             const batchSize = Math.min(
               128,
               Math.max(1, Math.ceil(options.recentLimit) || 1) * Math.max(1, summary.byAgent.size),
@@ -96,8 +91,6 @@ export function readSessionStoreSummaryReadOnly(
                   agent.count += 1;
                   continue;
                 }
-                // Uncertified rows retain entry_valid = 0. Preserve listing's warm-row semantics:
-                // skip unreadable JSON/retained placeholders, but include readable pending rows.
                 const stored = storedRows.get(sessionKey);
                 if (!stored) {
                   continue;
@@ -114,7 +107,6 @@ export function readSessionStoreSummaryReadOnly(
                   summary.recent.push(selected);
                 }
                 agent.count += 1;
-                // Retain each namespace's window so publication can refill after deletion.
                 if (agent.recent.length < options.recentLimit) {
                   agent.recent.push(selected);
                 }

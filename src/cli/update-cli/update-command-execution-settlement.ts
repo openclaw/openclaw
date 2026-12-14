@@ -37,8 +37,6 @@ export async function settleMutableUpdateResult(
   const { databaseBackup, databaseCaptureStep, activationSteps, packageTransaction } = settlement;
   const originalRun = settlement.originalRun;
   let result = recordMutableUpdateInterruption(opts, settlement.result);
-  // Without a service restart nothing boots the activated release; a failed boot
-  // reaches the same post-activation rollback as a failed Doctor.
   const boot = () =>
     checkActivatedRelease(params, result, settlement.env, settlement.assertCurrent);
   result =
@@ -67,10 +65,6 @@ export async function settleMutableUpdateResult(
     settlement.doctorDelegated &&
     !hasCommandProcessCleanupError(settlement.failure?.cause);
   if (databaseBackup && originalRun && result.status === "error" && doctorSettled) {
-    // A legacy Doctor has no attributable migration receipt. Leave compatible
-    // databases in place; the rollback owner checks schemas before restoring.
-    // Execution has not entered finalization or admitted any candidate Gateway.
-    // Restore before schema inspection can hand an incompatible ledger to the candidate.
     await runMutableUpdateRecovery(() =>
       restoreFailedUpdateDatabases({
         backup: databaseBackup,

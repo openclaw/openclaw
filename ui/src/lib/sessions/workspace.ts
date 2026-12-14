@@ -17,7 +17,6 @@ export function isSessionWorkspaceFileSelected(
   path: string,
   workspacePath?: string,
 ): boolean {
-  // Requests and Show in Files can select a row before its canonical read completes.
   return (
     activeId === `file:${path}` ||
     activeId === sessionWorkspaceFileKey(sessionKey, root, workspacePath ?? path)
@@ -47,8 +46,6 @@ export function resolveSessionWorkspace(params: {
       label: row.repository ? pathBasename(row.repository.url).replace(/\.git$/u, "") : null,
     };
   }
-  // Exec-node paths belong to that node. Mirror loadSessionFileRoot precedence;
-  // an unresolved worktree must never borrow the agent's different checkout.
   const root = row.execNode
     ? row.execCwd?.trim() || null
     : row.spawnedWorkspaceDir?.trim() ||
@@ -62,7 +59,6 @@ export function resolveSessionWorkspace(params: {
       ? pathBasename(root)
       : null;
   const agentId = parseAgentSessionKey(row.key)?.agentId ?? row.agentId;
-  // Default agent folders are storage identities, not user-chosen project names.
   if (
     agentId &&
     root === params.agentWorkspace?.trim() &&

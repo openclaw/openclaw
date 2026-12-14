@@ -6,10 +6,6 @@ import type {
 } from "./config-gateway-operations.ts";
 import { isCurrentConfigConnection, type RuntimeConfigState } from "./config-state-model.ts";
 
-/** Lets a write outside the form draft report like any other edit: Saving, then Saved or
-    failed. A failure recovers through that write's owner; the form draft has no part in it.
-    A paused, conflicted or unconfirmed form keeps its own status; the write then reports
-    through its owner instead. */
 export function createConfigExternalSaveStatus(state: RuntimeConfigState, publish: () => void) {
   let failed: ConfigExternalSaveStatus | null = null;
   const reporting = new WeakSet<object>();
@@ -26,7 +22,6 @@ export function createConfigExternalSaveStatus(state: RuntimeConfigState, publis
         state.configSaveReceipts += 1;
       }
     } else if (result.reason === "unavailable" || result.reason === "suspended") {
-      // Nothing was attempted; the caller reports why.
       state.configAutoSaveStatus = "idle";
       reported = false;
     } else {
@@ -53,7 +48,6 @@ export function createConfigExternalSaveStatus(state: RuntimeConfigState, publis
         return task(client);
       };
     },
-    /** Returns the result; a failure says whether the shared status shows it. */
     settle<T>(
       result: RuntimeConfigExternalMutationResult<T>,
       options: RuntimeConfigExternalMutationOptions<T>,
@@ -66,17 +60,14 @@ export function createConfigExternalSaveStatus(state: RuntimeConfigState, publis
       const reported =
         (reporting.delete(options.saveStatus) &&
           isCurrentConfigConnection(state, client, connectionEpoch) &&
-          // The form may have taken the status over while this write ran.
           (state.configAutoSaveStatus === "saving" || formIsQuiet()) &&
           report(result, options.saveStatus)) ||
-        // An earlier edit's "Saved; waiting to apply" already describes this write.
         (!result.ok && result.reason === "deferred" && state.configAutoSaveStatus === "deferred");
       return result.ok ? result : { ...result, reported };
     },
     get hasRetry() {
       return failed !== null;
     },
-    /** Null when no independent write failed, so the form draft's own retry applies. */
     retry(): Promise<boolean> | null {
       if (!failed) {
         return null;

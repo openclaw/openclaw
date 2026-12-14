@@ -132,7 +132,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
-// Release blocked operations before service cleanup, even when an assertion fails.
 function pause() {
   const entered = createDeferred<void>(),
     release = createDeferred<void>();
@@ -400,7 +399,6 @@ it("denies synchronous session targets while a binding write is pending or has u
   } finally {
     failCommitReply.mockRestore();
   }
-  // A readable durable row cannot restore authority after an unknown commit outcome.
   expect(native.lookup(sessionKey)).toEqual(uncertain);
   expect(target()).toBeUndefined();
 });
@@ -441,7 +439,6 @@ it("rejects stale discussion indexes after native binding replacement and remova
       ).toBe(true);
     }
     native.register(key, successor);
-    // The owning wrapper sees the successor row, so it cannot unindex its predecessor.
     await bindings.setIfCurrent(key, successor, successor);
 
     expect((await checkToolTarget(previousRoute.sessionKey))?.block).toBe(true);
@@ -472,7 +469,6 @@ it.each(
     await f.service.open(sessionKey);
     const native = nativeBindings(f.env);
     const previous = requireBinding(native.lookup(sessionKey));
-    // The selector changes while resolving to the same workspace, retiring the old binding.
     f.config.channels!.clickclack!.discussions!.workspace = "wsp_team";
     const successor: ClickClackDiscussionBinding = {
       ...previous,

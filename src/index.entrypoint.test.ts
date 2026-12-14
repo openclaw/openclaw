@@ -1,4 +1,3 @@
-// Tests executable behavior for the legacy package entrypoint.
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,26 +60,9 @@ vi.mock("./infra/package-lifecycle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./infra/package-lifecycle.js")>()),
   completePendingPackageLifecycle: vi.fn(async () => {}),
 }));
-vi.mock("./library.js", () => ({
-  applyTemplate: vi.fn(),
-  createDefaultDeps: vi.fn(),
-  deriveSessionKey: vi.fn(),
-  describePortOwner: vi.fn(),
-  ensureBinary: vi.fn(),
-  ensurePortAvailable: vi.fn(),
-  getReplyFromConfig: vi.fn(),
-  handlePortError: vi.fn(),
-  loadConfig: vi.fn(),
-  monitorWebChannel: vi.fn(),
-  normalizeE164: vi.fn(),
-  PortInUseError: class PortInUseError extends Error {},
-  promptYesNo: vi.fn(),
-  resolveSessionKey: vi.fn(),
-  resolveStorePath: vi.fn(),
-  runCommandWithTimeout: vi.fn(),
-  runExec: vi.fn(),
-  waitForever: vi.fn(),
-}));
+
+// mock-isolation: Exercise the library facade without loading config IO.
+vi.mock("./config/config.js", () => ({ loadConfig: vi.fn() }));
 
 const originalArgv = process.argv;
 const originalExitCode = process.exitCode;
@@ -94,15 +76,9 @@ describe("legacy package executable entrypoint", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     vi.resetModules();
-    // Module resets retain mock factories; each entry case needs a fresh import witness.
-    vi.doMock("./cli/failure-output.js", async (importOriginal) => {
+    vi.doMock("./cli/failure-output.js", (importOriginal) => {
       lifecycleImports.failureOutput();
-      return {
-        ...(await importOriginal<typeof import("./cli/failure-output.js")>()),
-        formatCliFailureLines: vi.fn(() => []),
-        formatCliJsonFailure: vi.fn(),
-        isExpectedCliError: vi.fn(() => false),
-      };
+      return importOriginal<typeof import("./cli/failure-output.js")>();
     });
     vi.mocked(isMainModule).mockReturnValue(true);
     vi.mocked(tryHandleRootVersionFastPath).mockReturnValue(false);
@@ -114,7 +90,6 @@ describe("legacy package executable entrypoint", () => {
     compileCache.directory.mockReturnValue(undefined);
     const { constants } = await import("node:module");
     compileCache.enable.mockReturnValue({ status: constants.compileCacheStatus.ALREADY_ENABLED });
-    process.argv = ["node", "dist/index.js", "status"];
   });
 
   afterEach(() => {

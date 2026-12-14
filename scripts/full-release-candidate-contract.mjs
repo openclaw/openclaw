@@ -10,8 +10,6 @@ import {
   parseUpgradeSurvivorScenarios,
 } from "./lib/upgrade-survivor-policy.mjs";
 
-// Retained evidence must keep its producer schema so its immutable request and
-// manifest digests remain reproducible. Fresh candidate requests stay v3-only.
 const RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS = new Set([
   "openclaw.full-release-candidate-request/v1",
   "openclaw.full-release-candidate-request/v2",
@@ -273,7 +271,6 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
     value.upgradeSurvivorScenarios,
     "full release candidate request upgradeSurvivorScenarios",
   );
-  // Retained v2 evidence keeps its original scenario bytes and request digest.
   const activeScenarios = scenarios.filter((scenario) => scenario !== "msteams-polls");
   if (
     new Set(scenarios).size !== scenarios.length ||

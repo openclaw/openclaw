@@ -1,7 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/spool-removal-measure.mjs
-// --baseline <saved-spool-owner.ts> --output <new-directory> [--mode timing|resources|counts]
-// Cold worker startup, five A/A controls, then five alternating A/B pairs; retained compiled worker.
-// Timing and resource/counter passes stay separate. No Gateway/minute inference.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -77,7 +73,6 @@ try {
   );
   const { runtimeProcessEntrypoints } =
     await import("../../src/infra/runtime-process-entrypoints.ts");
-  // Select the existing explicit-root resolver contract; hold its generation through all effects.
   Object.assign(runtimeProcessEntrypoints.fsSafeCopy, { root: compiled.descriptor.directory });
   const baseline = (await import(baselineUrl)).releaseSpoolArtifacts;
   const candidate = (await import(ownerUrl.href)).releaseSpoolArtifacts;
