@@ -1115,6 +1115,7 @@ it("counts the Memory failure whose prompt is on the previous page", async () =>
 it("excludes a completed Memory import from the count when stopped after its report", async () => {
   const label = "Scribe · Learn from Memory";
   const runId = "knowledge:scribe:memory:memory:first";
+  const report = { ...statusLine("done", "Checked."), timestamp: 2000 };
   const session = {
     key: "memory",
     displayName: label,
@@ -1124,7 +1125,7 @@ it("excludes a completed Memory import from the count when stopped after its rep
   };
   const { ui, render, calls, scribesTab } = fixture({
     sessions: { [label]: session },
-    history: { memory: [{ ...statusLine("done", "Checked."), timestamp: 2000 }] },
+    history: { memory: [report] },
     olderHistory: { messages: [{ ...userText("Import"), idempotencyKey: runId }] },
   });
   const count = await countScribesOn(ui.s.context.host, "main");
@@ -1134,6 +1135,12 @@ it("excludes a completed Memory import from the count when stopped after its rep
   session.startedAt = 3000;
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
   expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(2);
+  Object.assign(session, { startedAt: undefined });
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  ui.s.scribe = "memory";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  Object.assign(report, { __openclaw: { runId } });
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
 });
 
 it("skips the older page when the completed result cannot change the count", async () => {
@@ -1171,6 +1178,7 @@ it("targets only a confirmed running import when two are active", async () => {
 it("confirms stopping an import queued behind a running question", async () => {
   const label = "Scribe · Learn from Memory";
   const runId = "knowledge:scribe:memory:memory:queued";
+  const messages = [userText("Show an example of a failure.")];
   const session = {
     key: "memory",
     displayName: label,
@@ -1179,7 +1187,7 @@ it("confirms stopping an import queued behind a running question", async () => {
   };
   const { render, ui, calls } = fixture({
     sessions: { [label]: session },
-    history: { memory: [userText("What did you find?")] },
+    history: { memory: messages },
     inFlightRun: { runId: "question", startedAt: 1000 },
   });
   ui.s.scribe = "memory";
@@ -1198,6 +1206,9 @@ it("confirms stopping an import queued behind a running question", async () => {
   expect(buttonNamed(view, "Start again…").disabled).toBe(false);
   Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
   expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
+  messages.push(statusLine("failed", "Example only."));
+  expect((await render()).textContent).not.toContain("Example only.");
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
   session.status = "failed";
   const failedQuestion = await render();
   expect(failedQuestion.querySelector(".scribe-status")?.textContent).toBe("Available");
