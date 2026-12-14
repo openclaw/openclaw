@@ -283,11 +283,13 @@ const recoveryCases = [
   "Claim during Retry",
   "Unsupported",
   "Role unavailable",
+  "Saved invite missing",
 ];
 
 it.each(recoveryCases)("same invite: %s", async (action) => {
   let link = await ownerLink();
   const authority: Record<string, unknown>[] = [];
+  const missing = action === "Role unavailable" || action === "Saved invite missing";
   let retries = 0;
   const request = vi.fn(async (method: string, params?: unknown) => {
     if (method === "openclawId.people") {
@@ -297,16 +299,16 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
       throw new Error("Missing invitation");
     }
     authority.push(params);
-    if (action === "Role unavailable") {
-      if (params.action === "register_invite") {
+    if (params.action === "register_invite") {
+      if (action === "Role unavailable") {
         throw Object.assign(new Error("Interrupted"), { gatewayCode: "UNAVAILABLE" });
       }
-      return { status: "missing" };
-    }
-    if (params.action === "register_invite") {
       throw Object.assign(new Error("Publication pending"), {
         details: { code: "invite_publication_pending" },
       });
+    }
+    if (missing) {
+      return { status: "missing" };
     }
     if (action === "Unsupported") {
       throw Object.assign(
@@ -347,11 +349,18 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   if (action === "Role unavailable") {
     link.roles = [{ ...guest, sessions: "none" }];
   }
-  if (action === "Unsupported" || action === "Role unavailable") {
+  if (action === "Unsupported" || missing) {
     button("Retry")!.click();
     await vi.waitFor(() => expect(button("Retry")).toBeUndefined());
     const message = document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
-    expect(message).toMatch(action === "Unsupported" ? /recover/i : /close.*new invitation/i);
+    expect(message).toMatch(
+      action === "Unsupported" ? /recover/i : /close.*new invitation.*@ menu/i,
+    );
+    if (action === "Saved invite missing") {
+      expect(document.querySelector(".chat-mention-invite details code")?.textContent).toContain(
+        "invite_unknown",
+      );
+    }
     expect(authority.map((entry) => entry.action)).toEqual([
       "register_invite",
       "retry_invite_publication",

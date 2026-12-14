@@ -318,6 +318,13 @@ export function showMentionInviteDialog(params: {
             }
             const issue = peopleError(failure, { retryInvite: invite.publication }, host.redact);
             if (
+              invite.publication === "pending" &&
+              failure instanceof Error &&
+              "code" in failure &&
+              failure.code === "invite_unknown"
+            ) {
+              setError({ ...issue, message: t("chat.mentions.inviteUnavailable") });
+            } else if (
               code === "malformed" &&
               failure instanceof Error &&
               failure.message.startsWith("action must be ") &&
