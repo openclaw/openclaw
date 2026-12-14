@@ -25,6 +25,7 @@ export async function readMovedUsage(
   const earlier = new Map<string, typeof source>();
   const usage = createEmptyCostUsageTotals();
   let partial = !own;
+  let settling = false;
   let measured = Boolean(own);
   if (own) {
     addCostUsageTotals(usage, own);
@@ -82,9 +83,17 @@ export async function readMovedUsage(
       partial = true;
       break;
     }
-    partial ||= Boolean(response?.partial || row?.computing || !row?.usage);
-    if (!row?.computing && !session.activeRunIds?.includes(throughMovedRunId)) {
-      earlier.delete(sessionId);
+    const incomplete = Boolean(
+      response?.partial || (response?.cacheStatus?.status ?? "fresh") !== "fresh",
+    );
+    partial ||= incomplete || Boolean(row?.computing) || !row?.usage;
+    if (!session.activeRunIds?.includes(throughMovedRunId)) {
+      settling ||= Boolean(
+        row?.computing || (incomplete && response?.partial?.reason !== "aggregate-boundary"),
+      );
+      if (!row?.computing) {
+        earlier.delete(sessionId);
+      }
     }
     next =
       session.movedRunId && session.forkSource
@@ -122,6 +131,7 @@ export async function readMovedUsage(
   return {
     usage: measured ? usage : undefined,
     partial,
+    settling,
     retryAfterMs,
     watching: earlier.size > 0,
   };

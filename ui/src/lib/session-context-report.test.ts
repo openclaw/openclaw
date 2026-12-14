@@ -893,6 +893,7 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   const earlier = { sessionKey: "agent:main:earlier", sessionId: "earlier-instance" };
   const payload = { ...earlier, runId: "stock-check" };
   let settleDuringRead = false;
+  let sourceReport: Record<string, unknown> = {};
   let failOnce: string | undefined;
   const earlierRow = {
     key: earlier.sessionKey,
@@ -904,7 +905,7 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   };
   const readMoved = async (originalRow: Record<string, unknown>, repeated = false) => {
     const rows = [
-      { key: target.sessionKey, sessionId: target.sessionId, usage: usage(1) },
+      { key: target.sessionKey, sessionId: target.sessionId, usage: usage(1), contextWeight: null },
       {
         key: original.sessionKey,
         sessionId: original.sessionId,
@@ -944,7 +945,10 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
         });
         return { sessions: [{ ...row, computing: true, usage: usage(0.5) }] };
       }
-      return { sessions: row ? [row] : [] };
+      return {
+        sessions: row ? [row] : [],
+        ...(row?.key === original.sessionKey ? sourceReport : {}),
+      };
     });
     await store.refresh(moved);
     return store.get(moved).cost;
@@ -959,6 +963,28 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   });
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   try {
+    sourceReport = {
+      partial: { reason: "aggregate-boundary" },
+      cacheStatus: { status: "partial" },
+    };
+    expect(await readMoved({ usage: usage(2) })).toMatchObject({
+      usd: 3,
+      partial: true,
+      cacheHitRate: null,
+    });
+    request.mockClear();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(request).not.toHaveBeenCalled();
+    for (const pending of [
+      { partial: { reason: "summarizing" } },
+      { cacheStatus: { status: "stale" } },
+    ]) {
+      sourceReport = pending;
+      expect(await readMoved({ usage: usage(2) })).toMatchObject({ partial: true });
+      sourceReport = {};
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(store.get(moved).cost).toMatchObject({ usd: 3, partial: false });
+    }
     for (const method of ["sessions.usage", "sessions.describe"]) {
       failOnce = method;
       expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ partial: true });

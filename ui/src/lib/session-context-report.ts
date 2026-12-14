@@ -212,6 +212,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         }
         const usage = moved?.usage ?? own;
         const settling = Boolean(
+          moved?.settling ||
           response.partial ||
           row?.computing ||
           (response.cacheStatus?.status ?? "fresh") !== "fresh",
