@@ -341,6 +341,13 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
   }
 
   if (
+    detectedContentType === "application/pdf" ||
+    normalizeLowercaseStringOrEmpty(contentType).split(";")[0]?.trim() === "application/pdf"
+  ) {
+    return { fileType: "pdf", msgType: "file" };
+  }
+
+  if (
     [".mp4", ".mov", ".avi"].includes(ext) ||
     contentType === "video/mp4" ||
     contentType === "video/quicktime" ||

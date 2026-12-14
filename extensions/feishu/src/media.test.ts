@@ -229,6 +229,17 @@ describe("sendMediaFeishu msg_type routing", () => {
     expect(messageData()).toMatchObject({ msg_type: "file" });
   });
 
+  it("keeps verified PDF content out of the video upload path", async () => {
+    loadWebMediaMock.mockResolvedValueOnce(
+      webMedia("report.mp4", "application/pdf", "%PDF-1.7 document"),
+    );
+
+    await sendMedia({ mediaUrl: "/tmp/report.mp4", fileName: "report.pdf" });
+
+    expect(uploadData()).toMatchObject({ file_type: "pdf", file_name: "report.pdf" });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
   it("rejects images exceeding the platform image-upload limit before contacting Feishu", async () => {
     const oversizedImage = Buffer.alloc(10 * 1024 * 1024 + 1);
     validPngImage.copy(oversizedImage);
