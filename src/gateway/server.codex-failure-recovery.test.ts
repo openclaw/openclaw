@@ -52,6 +52,9 @@ const { getRpcSource } = requireHost(
 const { captureSessionControllerSourceSettlement, sessionControllerMailboxes } = requireHost(
   "../sessions/session-controller.mailbox.ts",
 ) as typeof import("../sessions/session-controller.mailbox.js");
+const { onGatewayWorkMetricsChanged } = requireHost(
+  "../infra/gateway-work-metrics-events.ts",
+) as typeof import("../infra/gateway-work-metrics-events.js");
 
 async function startNativeGatewayWithClient(
   params: Pick<
@@ -816,6 +819,20 @@ module.exports = {
           await withinTest(sourceSettlement, signal);
           expect(source.input.phase).toBe("consumed");
           expect(source.input.mailbox.entries).not.toContain(source.input);
+          const sourceReservations = new Map<string, string>();
+          const stopObservingReservations = onGatewayWorkMetricsChanged(() => {
+            for (const mailbox of sessionControllerMailboxes()) {
+              if (mailbox.key !== sessionKey) {
+                continue;
+              }
+              for (const input of mailbox.entries) {
+                if (input.protocolRunId) {
+                  sourceReservations.set(input.instance.id, input.protocolRunId);
+                }
+              }
+            }
+          });
+          onTestFinished(stopObservingReservations);
           const successorStartedAt = performance.now();
           const successor = await start("Continue after the failed startup.", "after-shutdown");
           const successorSource = getRpcSource(successor.runId);
@@ -853,8 +870,9 @@ module.exports = {
             const currentMailboxes = () =>
               [...sessionControllerMailboxes()].filter((mailbox) => mailbox.key === sessionKey);
             expect(currentMailboxes()).toHaveLength(0);
-            const mailboxSequenceAfterRecovery = successorMailbox.nextSequence;
-            const mailboxEntriesAfterRecovery = [...successorMailbox.entries];
+            const reservationsForSuccessor = () =>
+              [...sourceReservations.values()].filter((runId) => runId === successor.runId);
+            expect(reservationsForSuccessor()).toHaveLength(1);
             expect(successorMailbox.items).toHaveLength(0);
             const providerRequestsAfterRecovery = requests.length;
             const nativeProcessesAfterRecovery = nativeProcesses.size;
@@ -866,8 +884,7 @@ module.exports = {
               expect(requests).toHaveLength(providerRequestsAfterRecovery);
               expect(nativeProcesses.size).toBe(nativeProcessesAfterRecovery);
               expect(currentMailboxes()).toHaveLength(0);
-              expect(successorMailbox.nextSequence).toBe(mailboxSequenceAfterRecovery);
-              expect(successorMailbox.entries).toEqual(mailboxEntriesAfterRecovery);
+              expect(reservationsForSuccessor()).toHaveLength(1);
               expect(successorMailbox.items).toHaveLength(0);
             }
           }

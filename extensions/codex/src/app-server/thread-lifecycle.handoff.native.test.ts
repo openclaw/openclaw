@@ -213,6 +213,13 @@ it.for(["stop", "timeout"] as const)(
       });
       const stop = new AbortController();
       const successorRequests = vi.spyOn(successor, "request");
+      const siblingResumeRequests = () =>
+        successorRequests.mock.calls.filter(
+          ([method, input]) =>
+            method === "thread/resume" &&
+            isJsonObject(input) &&
+            input.threadId === sibling.threadId,
+        );
       const handoffStartedAt = performance.now();
       let abandonedBeforeWrite = false;
       let settled = false;
@@ -244,9 +251,7 @@ it.for(["stop", "timeout"] as const)(
           expect(stop.signal.aborted).toBe(false);
         }
         expect(abandonedBeforeWrite).toBe(true);
-        expect(
-          successorRequests.mock.calls.filter(([method]) => method === "thread/resume"),
-        ).toHaveLength(0);
+        expect(siblingResumeRequests()).toHaveLength(0);
         expect(old.getCloseError()).toBeUndefined();
         expect(providerRequests).toBe(3);
         console.info(
@@ -256,6 +261,7 @@ it.for(["stop", "timeout"] as const)(
         if (mode === "timeout") {
           await expect(
             runNativeTurn(successor, resumed.threadId, "Reply after the handoff timed out.", {
+              timeoutMs: 5_000,
               completionTimeoutMs: 5_000,
             }),
           ).resolves.toMatchObject({ status: "completed" });
@@ -275,6 +281,7 @@ it.for(["stop", "timeout"] as const)(
           } finally {
             stopWatchingSibling();
           }
+          expect(siblingResumeRequests()).toHaveLength(0);
           const recoveredSibling = await startOrResumeThread({
             ...siblingCommon,
             client: successor,
@@ -283,8 +290,10 @@ it.for(["stop", "timeout"] as const)(
             threadId: sibling.threadId,
             lifecycle: { action: "resumed" },
           });
+          expect(siblingResumeRequests()).toHaveLength(1);
           await expect(
             runNativeTurn(successor, recoveredSibling.threadId, "Continue the recovered sibling.", {
+              timeoutMs: 5_000,
               completionTimeoutMs: 5_000,
             }),
           ).resolves.toMatchObject({ status: "completed" });
