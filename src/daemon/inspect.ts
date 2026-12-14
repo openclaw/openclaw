@@ -123,7 +123,7 @@ async function scanLaunchdDir(params: {
       detail: `plist: ${fullPath}`,
       sourcePath: fullPath,
       scope: params.scope,
-      marker,
+      marker: marker === "unverified" ? "clawdbot" : marker,
       legacy: marker === "clawdbot",
       managedGateway: marker === "openclaw" && (serviceMarker || executionMarker === "openclaw"),
       extra:

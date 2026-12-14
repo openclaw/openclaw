@@ -50,7 +50,7 @@ export const gatewayServicesExtraCheck: HealthCheck = {
   },
   async repair(ctx: HealthRepairContext & GatewayServicesContext) {
     const { services } = await inspectGatewayServices(ctx);
-    const { names, backups } = classifyLegacyServices(services);
+    const { names, backups } = await classifyLegacyServices(services);
     const effects: HealthRepairEffect[] = names.map((target) => ({
       kind: "service",
       action: "would-remove-legacy-gateway-service",

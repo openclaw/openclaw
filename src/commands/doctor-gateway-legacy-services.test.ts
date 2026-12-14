@@ -153,7 +153,7 @@ it.each([
     } else {
       expectNoNoteContaining("custom-gateway.service", "Other gateway-like services detected");
     }
-    expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
+    expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
   },
 );
 
@@ -173,7 +173,7 @@ it("keeps Windows Node diagnostics with inspection advice", async () => {
   expectNoteContaining("\\OpenClaw Node", "Other gateway-like services detected");
   expectNoteContaining('schtasks /Query /TN "\\OpenClaw Node" /V /FO LIST', "Inspection hints");
   expectNoNoteContaining("/Delete", "Cleanup hints");
-  expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
+  expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
   expect(mocks.execLaunchctl).not.toHaveBeenCalled();
 });
 
@@ -212,7 +212,7 @@ it("reports incomplete inspection without offering unverified cleanup", async ()
   expect(mocks.renderGatewayServiceCleanupHints).not.toHaveBeenCalled();
   expect(prompts.confirmRuntimeRepair).not.toHaveBeenCalled();
   expect(mocks.execLaunchctl).not.toHaveBeenCalled();
-  expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
+  expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
 });
 
 it("skips host-service discovery in containers without an OpenClaw service", async () => {
@@ -253,6 +253,7 @@ it("removes only the orphaned backup without stopping a same-named unit", async 
   const unlink = vi.spyOn(fs, "unlink").mockResolvedValue(undefined);
   const prompts = makeDoctorPrompts();
   await scan(false, undefined, prompts);
+  expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
   expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
   expect(unlink).toHaveBeenCalledExactlyOnceWith(sourcePath);
   expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
@@ -260,19 +261,38 @@ it("removes only the orphaned backup without stopping a same-named unit", async 
   );
 });
 
-it.each(["recognized", "unsupported", "external"])(
+it.each(["recognized", "unsupported", "external", "shadowed", "changed", "reloaded"])(
   "handles %s legacy Linux services without unrelated cleanup",
   async (kind) => {
     mockProcessPlatform("linux");
     const label =
       kind === "unsupported" ? "clawdbot-gateway-custom.service" : "clawdbot-gateway.service";
-    inventory([fileService("linux", label, "user", true)]);
-    mocks.uninstallLegacySystemdUnits.mockResolvedValue([
-      {
-        name: "clawdbot-gateway",
-        unitPath: "/home/test/.config/systemd/user/clawdbot-gateway.service",
-      },
-    ]);
+    const service = fileService("linux", label, "user", true);
+    inventory([service]);
+    vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
+      true,
+    );
+    const read = vi.spyOn(
+      await import("../daemon/systemd-service-files.js"),
+      "readSystemdServiceExecStart",
+    );
+    const command = {
+      programArguments: ["/usr/bin/clawdbot", "gateway"],
+      sourcePath: service.sourcePath,
+    };
+    read.mockResolvedValue(command);
+    vi.spyOn(
+      await import("../daemon/systemd-runtime.js"),
+      "readSystemdServiceRuntime",
+    ).mockResolvedValue(
+      kind === "reloaded" ? { status: "running", pid: process.pid } : { status: "stopped" },
+    );
+    if (kind === "shadowed" || kind === "changed") {
+      if (kind === "changed") {
+        read.mockResolvedValueOnce(command);
+      }
+      read.mockResolvedValue({ ...command, sourcePath: `/other/${label}` });
+    }
     const runtime = makeDoctorIo();
     const prompts = makeDoctorPrompts();
     await withEnvAsync(
@@ -281,13 +301,15 @@ it.each(["recognized", "unsupported", "external"])(
     );
     expectNoteContaining(label, "Other gateway-like services detected");
     if (kind === "recognized") {
-      expect(mocks.uninstallLegacySystemdUnits).toHaveBeenCalledExactlyOnceWith({
-        env: process.env,
+      expect(mocks.uninstallUserSystemdGatewayUnit).toHaveBeenCalledExactlyOnceWith({
+        target: { scope: "user", unitName: label, unitPath: service.sourcePath },
+        env: expect.objectContaining({ OPENCLAW_SYSTEMD_UNIT: label }),
         stdout: process.stdout,
       });
       expectNoteContaining(label, "Legacy gateway removed");
     } else {
-      expect(prompts.confirmRuntimeRepair).not.toHaveBeenCalled();
+      expect(prompts.confirmRuntimeRepair).toHaveBeenCalledTimes(kind === "changed" ? 1 : 0);
+      expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
       expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
       expect(mocks.note.mock.calls.some(([, title]) => title === "Legacy gateway removed")).toBe(
         false,
@@ -295,6 +317,11 @@ it.each(["recognized", "unsupported", "external"])(
       if (kind === "external") {
         expect(mocks.note).toHaveBeenCalledWith(
           formatServiceRepairDeferredNote("external"),
+          "Legacy gateway cleanup skipped",
+        );
+      } else if (kind !== "unsupported") {
+        expectNoteContaining(
+          "could not verify which service would stop",
           "Legacy gateway cleanup skipped",
         );
       } else {

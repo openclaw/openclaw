@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtraGatewayService, GatewayServiceInventory } from "../daemon/inspect.js";
 import { createCoreHealthChecks } from "./doctor-core-checks.js";
 
@@ -23,6 +23,7 @@ function service(
   return { platform, label, scope, legacy, detail };
 }
 
+afterEach(() => vi.restoreAllMocks());
 beforeEach(() => mocks.detectExtraGatewayServiceIssues.mockClear());
 
 it.each([
@@ -32,6 +33,9 @@ it.each([
 ] as const)(
   "reports inventory with verified cleanup (dryRun=%s, empty=%s)",
   async (dryRun, empty) => {
+    vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
+      false,
+    );
     mocks.detectExtraGatewayServiceIssues.mockResolvedValue({
       services: empty
         ? []
@@ -42,7 +46,10 @@ it.each([
               sourcePath: "/Users/test/Library/LaunchAgents/com.clawdbot.gateway.plist",
             },
             service("darwin", "missing-plist"),
-            service("linux", "clawdbot-gateway.service"),
+            {
+              ...service("linux", "clawdbot-gateway.service"),
+              sourcePath: "/home/test/.config/systemd/user/clawdbot-gateway.service",
+            },
             service("win32", "Clawdbot Gateway"),
             { ...service("linux", "clawdbot-gateway-custom.service"), marker: "clawdbot" },
             service("linux", "clawdbot-system.service", "system"),

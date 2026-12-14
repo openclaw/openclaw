@@ -143,7 +143,7 @@ export function areSystemdCommandsMaintenance(commands: readonly SystemdExecutio
 
 export async function detectLaunchdGatewayExecutionMarker(
   plist: Record<string, unknown>,
-): Promise<Marker | null> {
+): Promise<Marker | "unverified" | null> {
   const args = plist.ProgramArguments;
   if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
     return null;
@@ -161,30 +161,30 @@ export async function detectLaunchdGatewayExecutionMarker(
     return null;
   }
   const raw = command.args[command.entryIndex]!;
-  const managed = normalizeLowercaseStringOrEmpty(raw).includes("openclaw");
+  const rawEntry = normalizeLowercaseStringOrEmpty(raw);
   const cwd = command.entryIndex > 0 || raw.includes("/") ? plist.WorkingDirectory : undefined;
   const script = path.isAbsolute(raw)
     ? await realpathOrResolve(raw)
     : typeof cwd === "string" && path.isAbsolute(cwd)
       ? await fs.realpath(path.resolve(cwd, raw)).catch(() => undefined)
       : undefined;
-  if (!script) {
-    return managed ? "openclaw" : null;
-  }
   const entry = normalizeLowercaseStringOrEmpty(script);
   const dist = /\/dist\/(?:entry|index)\.m?js$/u.test(entry);
   const launcher = path.posix.basename(entry);
-  if (dist || launcher === "clawdbot" || launcher === "clawdbot.mjs") {
+  if (script && (dist || launcher === "clawdbot" || launcher === "clawdbot.mjs")) {
     const root = dist ? path.dirname(path.dirname(script)) : path.dirname(script);
     const name = await readPackageName(root);
     if (name) {
       return name === "openclaw" || name === "clawdbot" ? name : null;
     }
-    if (launcher === "clawdbot" || root.endsWith("/node_modules/clawdbot")) {
+    if (dist && root.endsWith("/node_modules/clawdbot")) {
       return "clawdbot";
     }
   }
-  return managed || entry.includes("openclaw") ? "openclaw" : null;
+  if (rawEntry.includes("openclaw") || entry.includes("openclaw")) {
+    return "openclaw";
+  }
+  return rawEntry.includes("clawdbot") || entry.includes("clawdbot") ? "unverified" : null;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {

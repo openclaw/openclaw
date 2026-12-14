@@ -535,8 +535,19 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
     path.join(userDir, "alias.plist"),
     plist("ai.openclaw.alias", ["node", "./clawdbot.mjs", "gateway"], "", cwd),
   );
-  await write(path.join(home, "clawdbot"), "");
+  await write(path.join(home, "clawdbot"), '#!/bin/sh\nexec /usr/bin/openclaw "$@"\n');
+  const alias = path.join(home, "bin", "openclaw");
+  await fs.mkdir(path.dirname(alias));
+  await fs.symlink("../clawdbot", alias);
+  await write(
+    path.join(userDir, "wrapper.plist"),
+    plist("ai.openclaw.wrapper", [alias, "gateway"]),
+  );
   await write(path.join(userDir, "bare.plist"), plist("bare", ["clawdbot", "gateway"], "", cwd));
+  await write(
+    path.join(userDir, "missing.plist"),
+    plist("missing", ["node", "/opt/clawdbot/dist/entry.js", "gateway"]),
+  );
   const other = path.join(home, "openclaw", "other");
   await write(path.join(other, "package.json"), '{"name":"other"}');
   await write(path.join(other, "dist", "entry.js"), "");
@@ -549,6 +560,7 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
     { label: "ai.openclaw.alias", legacy: false },
     { label: "org.example.clawdbot.current", legacy: false },
     { label: "ai.openclaw.current", legacy: false },
+    { label: "ai.openclaw.wrapper", legacy: false },
   ]);
   const legacy = "/Users/openclaw/lib/node_modules/clawdbot/dist/entry.js";
   const args = ["/usr/bin/other", "gateway", "run", "--config", "/Users/test/.clawdbot/other.json"];
@@ -560,7 +572,9 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
   const { services } = await findExtraGatewayServices({ HOME: home });
   expect(services).toMatchObject([
     { label: "ai.clawdbot.gateway", legacy: true },
+    { label: "bare", legacy: false },
     { label: "org.example.clawdbot.current", legacy: false },
+    { label: "missing", legacy: false },
   ]);
 });
 

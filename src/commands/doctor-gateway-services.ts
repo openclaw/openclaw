@@ -675,7 +675,7 @@ export async function maybeScanExtraGatewayServices(
   );
 
   const { darwinUserServices, linuxUserServices, names, backups, failed } =
-    classifyLegacyServices(extraServices);
+    await classifyLegacyServices(extraServices);
   const targets = [...names, ...backups.map((file) => `the backup file ${path.basename(file)}`)];
   if (targets.length > 0) {
     const policy = resolveServiceRepairPolicy();
@@ -703,11 +703,9 @@ export async function maybeScanExtraGatewayServices(
           failed.push(`${service.label} (${result.reason})`);
         }
       }
-      if (linuxUserServices.length > 0) {
-        const result = await cleanupLegacyLinuxUserServices(linuxUserServices, runtime);
-        removed.push(...result.removed);
-        failed.push(...result.failed);
-      }
+      const linux = await cleanupLegacyLinuxUserServices(linuxUserServices, runtime);
+      removed.push(...linux.removed);
+      failed.push(...linux.failed);
       for (const file of backups) {
         try {
           await fs.unlink(file);
@@ -726,7 +724,7 @@ export async function maybeScanExtraGatewayServices(
   }
 
   const cleanupHints = renderGatewayServiceCleanupHints(
-    extraServices.filter((service) => service.legacy !== true),
+    extraServices.filter((service) => !service.legacy && service.marker !== "clawdbot"),
   );
   if (cleanupHints.length > 0) {
     note(

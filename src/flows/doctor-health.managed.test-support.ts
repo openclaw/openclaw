@@ -106,6 +106,9 @@ async function runManagedRepair(
     const interactive = outcome.startsWith("interactive-");
     const legacyService = outcome === "interactive-ready" && process.platform === "linux";
     if (legacyService) {
+      vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
+        false,
+      );
       vi.stubEnv("XDG_CONFIG_HOME", state.stateDir);
       await state.writeText(
         "systemd/user/clawdbot-gateway.service",
@@ -598,7 +601,7 @@ async function runManagedRepair(
       archiveRepair?.mockRestore();
       archiveTransform?.mockRestore();
       releaseOpenClawAgentDatabaseLease(leaseId, { env });
-      if (linuxService) {
+      if (linuxService || legacyService) {
         vi.restoreAllMocks();
       }
     }
