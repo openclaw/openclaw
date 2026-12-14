@@ -252,7 +252,7 @@ it.skipIf(process.platform === "win32").each(["workspace-support", "workspace-su
 
 it
   .skipIf(process.platform === "win32")
-  .each(["intermediate", "raw-parent", "raw-link-parent"] as const)(
+  .each(["intermediate", "raw-parent", "raw-link-parent", "lock-parent"] as const)(
   "built uninstall retains %s workspace dependencies without retaining unrelated state",
   async (kind) => {
     const fixture = await createFixture();
@@ -260,17 +260,17 @@ it
     await fixture.writeConfig(false);
     const dependency = path.join(
       fixture.state,
-      kind === "intermediate" ? "projects-current" : "pivot",
+      kind === "intermediate" ? "projects-current" : kind === "lock-parent" ? "tmp" : "pivot",
     );
     const external = path.join(fixture.home, "external");
     const actual =
-      kind === "raw-parent"
-        ? path.join(fixture.state, "actual")
+      kind === "raw-parent" || kind === "lock-parent"
+        ? path.join(fixture.state, kind === "lock-parent" ? "projects/support" : "actual")
         : path.join(external, kind === "intermediate" ? "support" : "actual");
     await fs.mkdir(actual, { recursive: true });
     const notes = path.join(actual, "MEMORY.md");
     await fs.writeFile(notes, "Reachable workspace notes");
-    if (kind === "raw-parent") {
+    if (kind === "raw-parent" || kind === "lock-parent") {
       await fs.mkdir(dependency);
       await fs.writeFile(path.join(dependency, "discard.txt"), "unrelated pivot contents");
     } else {
@@ -279,7 +279,11 @@ it
       await fs.symlink(target, dependency);
     }
     await fs.symlink(
-      kind === "intermediate" ? "projects-current/support" : "pivot/../actual",
+      kind === "intermediate"
+        ? "projects-current/support"
+        : kind === "lock-parent"
+          ? "tmp/../projects/support"
+          : "pivot/../actual",
       fixture.support,
     );
     const discard = path.join(fixture.state, "discard.txt");
@@ -294,7 +298,7 @@ it
     await expect(fs.readFile(path.join(fixture.support, "MEMORY.md"), "utf8")).resolves.toBe(
       "Reachable workspace notes",
     );
-    if (kind === "raw-parent") {
+    if (kind === "raw-parent" || kind === "lock-parent") {
       await expect(fs.readdir(dependency)).resolves.toEqual([]);
     }
     fixture.run();

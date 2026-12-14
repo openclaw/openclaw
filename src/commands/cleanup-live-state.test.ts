@@ -25,7 +25,6 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import * as cleanupUtils from "./cleanup-utils.js";
 
 const gatewayService = vi.hoisted(() => ({
@@ -229,8 +228,14 @@ it.each([
 ] as const)(
   "refuses %s until the SQLite owner exits",
   async (_command, nixMode, serviceChecks, uninstall, all) => {
-    if (all) {
-      mockProcessPlatform("linux");
+    if (all && process.platform === "darwin") {
+      // Keep native parent/child lock semantics while excluding the host's installed app.
+      const removePath = cleanupUtils.removePath;
+      vi.spyOn(cleanupUtils, "removePath").mockImplementation((target, runtime, options) =>
+        target === "/Applications/OpenClaw.app"
+          ? Promise.resolve({ ok: true })
+          : removePath(target, runtime, options),
+      );
     }
     const state = await makeState();
     configState.isNixMode = nixMode;
@@ -275,7 +280,12 @@ it.each([
     await expect(readFiles(preservedPaths)).resolves.toEqual(liveBytes);
 
     await stopLiveStateOwner(owner);
-    await expect(runCleanup(uninstall, quietRuntime(), all)).resolves.toBeUndefined();
+    const releasedRuntime = quietRuntime();
+    await expect(
+      runCleanup(uninstall, releasedRuntime, all).catch((cause) => {
+        throw new Error(vi.mocked(releasedRuntime.error).mock.calls.flat().join("\n"), { cause });
+      }),
+    ).resolves.toBeUndefined();
     await expect(fs.readFile(profilePath, "utf8")).resolves.toBe(
       uninstall ? retainedProfile : completionHook + retainedProfile,
     );
@@ -437,6 +447,69 @@ describe.each(["missing", "valid-main-only", "dangling-link"] as const)(
     });
   },
 );
+
+it("preserves case-equivalent default workspace names through a roster-loss retry", async (context) => {
+  const state = await makeState({ OPENCLAW_WORKSPACE_DIR: undefined, OPENCLAW_PROFILE: undefined });
+  const directories = [state.statePath("Workspace"), state.statePath("Workspace-support")];
+  for (const directory of directories) {
+    await fs.rm(path.join(path.dirname(directory), path.basename(directory).toLowerCase()), {
+      recursive: true,
+      force: true,
+    });
+    await fs.mkdir(directory, { recursive: true });
+    const actual = await fs.lstat(directory, { bigint: true });
+    const alias = await fs
+      .lstat(path.join(path.dirname(directory), path.basename(directory).toLowerCase()), {
+        bigint: true,
+      })
+      .catch((error: unknown) => {
+        if (hasNodeErrorCode(error, "ENOENT")) {
+          return undefined;
+        }
+        throw error;
+      });
+    if (!alias || alias.dev !== actual.dev || alias.ino !== actual.ino) {
+      context.skip();
+      return;
+    }
+  }
+  expect(await fs.readdir(state.stateDir)).toEqual(
+    expect.arrayContaining(["Workspace", "Workspace-support"]),
+  );
+  const external = state.path("external-project");
+  const intermediate = state.statePath("Projects-Current");
+  const linked = state.statePath("Workspace-linked");
+  await fs.mkdir(path.join(external, "support"), { recursive: true });
+  await fs.writeFile(path.join(external, "support", "MEMORY.md"), "Linked workspace notes");
+  await fs.symlink(external, intermediate, process.platform === "win32" ? "junction" : "dir");
+  await fs.symlink(
+    state.statePath("projects-current", "support"),
+    linked,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const files = directories.map((directory) => path.join(directory, "MEMORY.md"));
+  for (const file of files) {
+    await fs.writeFile(file, "Case-equivalent workspace notes");
+  }
+  await state.writeConfig({
+    agents: { ownership: "explicit", entries: { main: {}, support: {} } },
+  });
+  const runtime = quietRuntime();
+  const uninstall = (dryRun = false) =>
+    uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, dryRun });
+
+  await expect(uninstall()).resolves.toBeUndefined();
+  await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(uninstall(true)).resolves.toBeUndefined();
+  await expect(uninstall()).resolves.toBeUndefined();
+  for (const file of files) {
+    await expect(fs.readFile(file, "utf8")).resolves.toBe("Case-equivalent workspace notes");
+  }
+  await expect(fs.readFile(path.join(linked, "MEMORY.md"), "utf8")).resolves.toBe(
+    "Linked workspace notes",
+  );
+  await expect(fs.readlink(intermediate)).resolves.toBe(external);
+});
 
 it.for(["directory", "regular file"] as const)(
   "retains a workspace link and marker-named %s through state-only uninstall retry",

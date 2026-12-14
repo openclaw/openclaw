@@ -36,7 +36,11 @@ import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-pr
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
-import { collectCleanupPathDependencies } from "./cleanup-path-dependencies.js";
+import {
+  captureCleanupPath,
+  collectCleanupPathDependencies,
+  isCleanupEntryInside,
+} from "./cleanup-path-dependencies.js";
 import { removeAgentSessionStores } from "./cleanup-session-stores.js";
 
 type RemovalResult = {
@@ -261,15 +265,13 @@ async function removePathPreserving(
     runtime.error(`Refusing to remove unsafe path: ${displayLabel}`);
     return { ok: false };
   }
-  if (preservePaths.some((preservePath) => isPathInside(preservePath, resolved))) {
+  if (preservePaths.some((preservePath) => isCleanupEntryInside(preservePath, resolved))) {
     return { ok: true };
   }
   const preserveEntries = opts?.preserveEntries ?? [];
-  const keepEntry = preserveEntries.some(
-    (entry) => isPathInside(entry, resolved) && isPathInside(resolved, entry),
-  );
+  const keepEntry = preserveEntries.includes(resolved);
   const nestedPreservedPaths = [...new Set([...preservePaths, ...preserveEntries])].filter(
-    (preservePath) => isPathInside(resolved, preservePath),
+    (preservePath) => isCleanupEntryInside(resolved, preservePath),
   );
   if (opts?.dryRun) {
     const suffix = nestedPreservedPaths.length
@@ -341,7 +343,12 @@ async function captureStateCleanupAncestors(
 ): Promise<CleanupDirectoryIdentity[]> {
   const directories = new Map<string, CleanupDirectoryIdentity>();
   for (const lockDir of lockDirs) {
-    for (let current = lockDir; isPathInside(stateDir, current); current = path.dirname(current)) {
+    const directory = (await captureCleanupPath(lockDir)).entry;
+    for (
+      let current = directory;
+      isCleanupEntryInside(stateDir, current);
+      current = path.dirname(current)
+    ) {
       if (!directories.has(current)) {
         const observed = await fs.lstat(current, { bigint: true });
         if (!observed.isDirectory()) {
@@ -359,7 +366,11 @@ async function captureStateCleanupAncestors(
   return [...directories.values()].toSorted((left, right) => right.path.length - left.path.length);
 }
 
-async function removeEmptyStateAncestors(directories: readonly CleanupDirectoryIdentity[]) {
+async function removeEmptyStateAncestors(
+  directories: readonly CleanupDirectoryIdentity[],
+  preservePaths: readonly string[],
+  preserveEntries: readonly string[],
+) {
   for (const expected of directories) {
     try {
       const observed = await fs.lstat(expected.path, { bigint: true });
@@ -369,6 +380,12 @@ async function removeEmptyStateAncestors(directories: readonly CleanupDirectoryI
         observed.ino !== expected.ino
       ) {
         throw stateCleanupInterrupted();
+      }
+      if (
+        preservePaths.some((target) => isCleanupEntryInside(target, expected.path)) ||
+        preserveEntries.includes(expected.path)
+      ) {
+        continue;
       }
       await fs.rmdir(expected.path);
     } catch (error) {
@@ -382,7 +399,9 @@ async function removeEmptyStateAncestors(directories: readonly CleanupDirectoryI
 
 async function resolveStateCleanupLockPaths(lock: GatewayLockHandle): Promise<string[]> {
   return Promise.all(
-    [...new Set([lock.lockPath, lock.stateLockPath])].map(resolveMoveToTrashSourcePath),
+    [...new Set([lock.lockPath, lock.stateLockPath])].map(
+      async (target) => (await captureCleanupPath(target)).entry,
+    ),
   );
 }
 
@@ -390,7 +409,11 @@ async function resolveLinkedCleanupPath(target: string, lockPaths: readonly stri
   if (!(await pathExists(target))) {
     return undefined;
   }
-  const entry = await resolveMoveToTrashSourcePath(path.resolve(target));
+  const captured = await captureCleanupPath(path.resolve(target));
+  if (!captured.stat) {
+    return undefined;
+  }
+  const entry = captured.entry;
   assertCleanupEntryOutsideLocks(entry, target, lockPaths);
   return entry;
 }
@@ -400,7 +423,7 @@ function assertCleanupEntryOutsideLocks(
   target: string,
   lockPaths: readonly string[],
 ) {
-  if (lockPaths.some((lockPath) => isPathInside(entry, lockPath))) {
+  if (lockPaths.some((lockPath) => isCleanupEntryInside(entry, lockPath))) {
     throw new Error(
       `Cannot remove linked cleanup path ${shortenHomeInString(target)} because it contains an active state lock. Move the linked path outside the lock directory and retry.`,
     );
@@ -425,11 +448,7 @@ async function resolveSelectedStateEntries(
     if (!stat.isFile() && !stat.isSymbolicLink()) {
       throw new Error("Cannot remove the selected config because it is not a file or symlink.");
     }
-    if (
-      [...dependencyEntries, ...workspaceEntries].some(
-        (entry) => isPathInside(entry, config) && isPathInside(config, entry),
-      )
-    ) {
+    if ([...dependencyEntries, ...workspaceEntries].includes(config)) {
       throw new Error(
         "Cannot remove the selected config because a preserved workspace needs that path. Select a separate config file and retry.",
       );
@@ -442,11 +461,9 @@ async function resolveSelectedStateEntries(
   // Unpreserved in-state credentials are handled by the state walker already.
   const credentials =
     candidate &&
-    (!isPathInside(stateDir, candidate) ||
-      workspaceEntries.some((entry) => isPathInside(entry, candidate)) ||
-      dependencyEntries.some(
-        (entry) => isPathInside(entry, candidate) && isPathInside(candidate, entry),
-      ))
+    (!isCleanupEntryInside(stateDir, candidate) ||
+      workspaceEntries.some((entry) => isCleanupEntryInside(entry, candidate)) ||
+      dependencyEntries.includes(candidate))
       ? candidate
       : undefined;
   if (credentials) {
@@ -456,23 +473,13 @@ async function resolveSelectedStateEntries(
         `Cannot remove credentials at ${shortenHomeInString(cleanup.oauthDir)} because the selected path is unsafe. Select the actual credentials directory and retry.`,
       );
     }
-    if (
-      dependencyEntries.some(
-        (entry) => isPathInside(entry, credentials) && isPathInside(credentials, entry),
-      ) &&
-      (await fs.lstat(credentials)).isSymbolicLink()
-    ) {
+    if (dependencyEntries.includes(credentials) && (await fs.lstat(credentials)).isSymbolicLink()) {
       throw new Error(
         "Cannot remove credentials because a preserved workspace needs that link. Select a separate credentials directory and retry.",
       );
     }
   }
-  if (
-    credentials &&
-    workspaceEntries.some(
-      (entry) => isPathInside(entry, credentials) && isPathInside(credentials, entry),
-    )
-  ) {
+  if (credentials && workspaceEntries.includes(credentials)) {
     throw new Error(
       "Cannot remove credentials because the credentials directory is also a preserved workspace. Select a separate credentials directory and retry.",
     );
@@ -481,10 +488,10 @@ async function resolveSelectedStateEntries(
     config,
     credentials,
     preservedCredentials: credentials
-      ? workspaceEntries.filter((entry) => isPathInside(credentials, entry))
+      ? workspaceEntries.filter((entry) => isCleanupEntryInside(credentials, entry))
       : [],
     preservedCredentialEntries: credentials
-      ? dependencyEntries.filter((entry) => isPathInside(credentials, entry))
+      ? dependencyEntries.filter((entry) => isCleanupEntryInside(credentials, entry))
       : [],
   };
 }
@@ -527,6 +534,13 @@ async function removeSelectedStateEntries(
   }
 }
 
+function isDefaultWorkspaceName(name: string): boolean {
+  return (
+    name === "workspace" ||
+    (name.startsWith("workspace-") && isValidAgentId(name.slice("workspace-".length)))
+  );
+}
+
 async function resolveStateCleanupWorkspaces(
   targets: readonly string[],
   stateDir: string,
@@ -547,25 +561,32 @@ async function resolveStateCleanupWorkspaces(
       }
       throw error;
     });
-    hasLegacyStateDirectory = children.some(
-      (child) => child.name === LEGACY_WORKSPACE_ATTESTATION_DIRNAME && child.isDirectory(),
-    );
     for (const child of children) {
       // Preserve workspace links themselves without inspecting their targets.
+      const canonicalName = child.name.toLowerCase();
       if (
         (!child.isDirectory() && !child.isSymbolicLink()) ||
-        (child.name !== "workspace" &&
-          (!child.name.startsWith("workspace-") ||
-            !isValidAgentId(child.name.slice("workspace-".length))))
+        !isDefaultWorkspaceName(canonicalName)
       ) {
         continue;
       }
       const dir = path.join(stateDir, child.name);
-      if (
-        child.isDirectory() &&
-        child.name === LEGACY_WORKSPACE_ATTESTATION_DIRNAME &&
-        (await isLegacyWorkspaceAttestationDirectory(stateDir))
-      ) {
+      let canonicalEntry = child.name === canonicalName;
+      if (!canonicalEntry) {
+        // A differently cased default is equivalent only when the filesystem
+        // resolves both spellings to the same entry.
+        const alias = await captureCleanupPath(path.join(stateDir, canonicalName));
+        canonicalEntry = Boolean(alias.stat && alias.entry === dir);
+        if (!canonicalEntry && !isDefaultWorkspaceName(child.name)) {
+          continue;
+        }
+      }
+      const legacyDirectory =
+        canonicalEntry &&
+        canonicalName === LEGACY_WORKSPACE_ATTESTATION_DIRNAME &&
+        child.isDirectory();
+      hasLegacyStateDirectory ||= legacyDirectory;
+      if (legacyDirectory && (await isLegacyWorkspaceAttestationDirectory(stateDir))) {
         continue;
       }
       for (const discovered of [dir, path.join(requestedStateDir, child.name)]) {
@@ -631,7 +652,7 @@ function assertWorkspaceDependencies(
         continue;
       }
       throw new Error(
-        `Cannot verify preserved workspace path ${shortenHomeInString(unresolved.requested)}. Restore access or repair its links, then retry.`,
+        `Cannot verify preserved workspace path ${shortenHomeInString(unresolved.requested)}. Use the exact on-disk entry spelling, restore access or repair its links, then retry.`,
       );
     }
   }
@@ -654,8 +675,12 @@ export async function removeStateAndLinkedPaths(
       preserveDefaultWorkspaces,
       true,
     );
-    const preservePaths = workspaces.subtrees.filter((entry) => isPathInside(stateDir, entry));
-    const preserveEntries = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
+    const preservePaths = workspaces.subtrees.filter((entry) =>
+      isCleanupEntryInside(stateDir, entry),
+    );
+    const preserveEntries = workspaces.entries.filter((entry) =>
+      isCleanupEntryInside(stateDir, entry),
+    );
     const selected = await resolveSelectedStateEntries(
       cleanup,
       stateDir,
@@ -747,8 +772,12 @@ export async function removeStateAndLinkedPaths(
       preserveDefaultWorkspaces,
       false,
     );
-    const preservePaths = workspaces.subtrees.filter((entry) => isPathInside(stateDir, entry));
-    const preserveEntries = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
+    const preservePaths = workspaces.subtrees.filter((entry) =>
+      isCleanupEntryInside(stateDir, entry),
+    );
+    const preserveEntries = workspaces.entries.filter((entry) =>
+      isCleanupEntryInside(stateDir, entry),
+    );
     const selected = await resolveSelectedStateEntries(
       cleanup,
       stateDir,
@@ -761,7 +790,9 @@ export async function removeStateAndLinkedPaths(
       ...(selected.credentials ? [selected.credentials] : []),
     ]);
     const overlappingPreservePath = preservePaths.find((target) =>
-      lockDirs.some((lockDir) => isPathInside(lockDir, target) || isPathInside(target, lockDir)),
+      lockDirs.some(
+        (lockDir) => isCleanupEntryInside(lockDir, target) || isCleanupEntryInside(target, lockDir),
+      ),
     );
     if (overlappingPreservePath) {
       throw new Error(
@@ -817,11 +848,15 @@ export async function removeStateAndLinkedPaths(
 
     removalAdmission.assertCurrent();
     await releaseLock();
-    await removeEmptyStateAncestors(directories);
+    await removeEmptyStateAncestors(directories, preservePaths, preserveEntries);
     const remainingLockPaths = await Promise.all(
-      [...lockPaths, ...lockDirs.filter((lockDir) => isPathInside(stateDir, lockDir))].map(
-        pathExists,
-      ),
+      [
+        ...lockPaths,
+        ...lockDirs.filter(
+          (lockDir) =>
+            isCleanupEntryInside(stateDir, lockDir) && !preserveEntries.includes(lockDir),
+        ),
+      ].map(pathExists),
     );
     const newStateOperationStarted =
       remainingLockPaths.some(Boolean) || (!preservesState && (await pathExists(stateDir)));

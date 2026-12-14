@@ -263,6 +263,105 @@ describe("cleanup path removals", () => {
     expect(runtime.log).not.toHaveBeenCalled();
   });
 
+  it.skipIf(process.platform === "win32").each(["ancestor", "lock-directory"] as const)(
+    "preserves a required %s entry after releasing cleanup ownership",
+    async (kind) => {
+      const { stateDir, configPath, env, remove } = await cleanupFixture();
+      const lockDirectory = resolveGatewayLockDir(stateDir);
+      const dependency = kind === "ancestor" ? path.dirname(lockDirectory) : lockDirectory;
+      const workspace = path.join(stateDir, "workspace-support");
+      const project = path.join(stateDir, "projects", "support");
+      const notes = path.join(project, "MEMORY.md");
+      await fs.mkdir(project, { recursive: true });
+      await fs.mkdir(dependency, { recursive: true });
+      await fs.writeFile(notes, "Reachable after lock release");
+      const discard = path.join(dependency, "discard.txt");
+      await fs.writeFile(discard, "Unrelated lock-ancestor data");
+      const target = `${path.relative(stateDir, dependency)}/${path.relative(dependency, project)}`;
+      await fs.symlink(target, workspace);
+
+      await expect(remove({}, { preserveDefaultWorkspaces: true })).resolves.toBe(true);
+      await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.lstat(discard)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.readFile(path.join(workspace, "MEMORY.md"), "utf8")).resolves.toBe(
+        "Reachable after lock release",
+      );
+      const nextOwner = await gatewayLocks.acquireGatewayLock({ allowInTests: true, env });
+      expect(nextOwner).toBeDefined();
+      await nextOwner?.release();
+    },
+  );
+
+  it("keeps distinct literal case names separate during preservation", async (context) => {
+    const { stateDir, remove } = await cleanupFixture();
+    const kept = path.join(stateDir, "workspace-main");
+    const removed = path.join(stateDir, "Workspace-main");
+    await fs.mkdir(kept);
+    const alias = await fs.lstat(removed).catch((error: unknown) => {
+      if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+      throw error;
+    });
+    if (alias) {
+      context.skip();
+      return;
+    }
+    await fs.mkdir(removed);
+    await fs.writeFile(path.join(kept, "notes.txt"), "Keep this workspace");
+    await fs.writeFile(path.join(removed, "discard.txt"), "Separate selected state");
+
+    await expect(remove({}, { preservePaths: [kept] })).resolves.toBe(true);
+
+    await expect(fs.readFile(path.join(kept, "notes.txt"), "utf8")).resolves.toBe(
+      "Keep this workspace",
+    );
+    await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses external parent replacement before deleting selected state",
+    async () => {
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+      const external = path.join(tmpRoot, "external");
+      const retired = path.join(tmpRoot, "retired");
+      const workspace = path.join(external, "workspace");
+      const link = path.join(stateDir, "workspace-support");
+      const selected = path.join(stateDir, "selected.txt");
+      await fs.mkdir(workspace, { recursive: true });
+      await fs.writeFile(path.join(workspace, "notes.txt"), "Retained workspace");
+      await fs.writeFile(selected, "Selected state");
+      await fs.symlink(workspace, link);
+      const lstat = fs.lstat;
+      let sawWorkspace = false;
+      let replaced = false;
+      vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+        const stat = await lstat(target, options);
+        if (String(target) === workspace) {
+          sawWorkspace = true;
+        }
+        if (String(target) === external && sawWorkspace && !replaced) {
+          replaced = true;
+          await fs.rename(external, retired);
+          await fs.mkdir(external);
+          await fs.rename(path.join(retired, "workspace"), workspace);
+        }
+        return stat;
+      });
+
+      await expect(remove({}, { preserveDefaultWorkspaces: true })).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          message: "Cleanup path changed while resolving its directory entry.",
+        }),
+      });
+
+      expect(replaced).toBe(true);
+      await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+      await expect(fs.readFile(selected, "utf8")).resolves.toBe("Selected state");
+      await expect(fs.readFile(path.join(link, "notes.txt"), "utf8")).resolves.toBe(
+        "Retained workspace",
+      );
+    },
+  );
+
   it("keeps the canonical state lock visible until state removal completes", async () => {
     const { stateDir, env, remove } = await cleanupFixture();
     const markerPath = path.join(stateDir, "keep.txt");
