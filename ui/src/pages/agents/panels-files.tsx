@@ -30,8 +30,9 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatBytes } from "../../lib/agents/display.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
-import { useApplication } from "../../lib/reactive/context.ts";
+import { useApplication, useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
@@ -103,6 +104,46 @@ function renderPreviewFact(text: string, secondary = false) {
   );
 }
 
+function OptionalScripts(props: { agentId: string }) {
+  const app = useOptionalApplication();
+  const scripts = createMemo(async () => {
+    const snapshot = app?.gateway.snapshot;
+    if (
+      !snapshot?.client ||
+      !canCallGatewayMethod(snapshot, "templates.scripts.list", "operator.admin")
+    ) {
+      return [];
+    }
+    const result = await snapshot.client.request<{ paths: string[] }>("templates.scripts.list", {
+      agentId: props.agentId,
+    });
+    return app?.gateway.snapshot.client === snapshot.client ? result.paths : [];
+  });
+  return (
+    <Errored
+      fallback={() => (
+        <InlineAlert tone="danger" role="alert">
+          {t("agents.files.scriptListFailed")}
+        </InlineAlert>
+      )}
+    >
+      <Loading>
+        <Show when={scripts().length > 0}>
+          <SettingsSection
+            title={t("agents.files.scriptsTitle")}
+            description={t("agents.files.scriptsHint")}
+          >
+            <For each={scripts()}>
+              {(path) => <TemplateScript agentId={props.agentId} path={path} />}
+            </For>
+          </SettingsSection>
+        </Show>
+      </Loading>
+    </Errored>
+  );
+}
+
+type ScriptProblem = { conflict: true } | { unavailable: true };
 type ScriptReview = { content: string; enabled: boolean; reviewToken?: string };
 function TemplateScript(props: { agentId: string; path: string }) {
   const app = useApplication();
@@ -119,20 +160,21 @@ function TemplateScript(props: { agentId: string; path: string }) {
         throw new Error();
       }
       const result = reviewToken
-        ? await client.request<{ enabled: true } | { conflict: true }>("templates.scripts.enable", {
+        ? await client.request<{ enabled: true } | ScriptProblem>("templates.scripts.enable", {
             ...target,
             reviewToken,
           })
-        : await client.request<ScriptReview | { conflict: true }>(
-            "templates.scripts.review",
-            target,
-          );
+        : await client.request<ScriptReview | ScriptProblem>("templates.scripts.review", target);
       if (app.gateway.snapshot.client !== client) {
         return;
       }
-      if ("conflict" in result) {
+      if ("conflict" in result || "unavailable" in result) {
         setReview(undefined);
-        setError(t("agents.files.scriptConflict"));
+        setError(
+          t(
+            "conflict" in result ? "agents.files.scriptConflict" : "agents.files.scriptUnavailable",
+          ),
+        );
       } else if ("content" in result) {
         setReview(result);
       } else {
@@ -362,17 +404,8 @@ export function AgentFiles(
           </InlineAlert>
         )}
       </Show>
-      <Show when={params.canWrite && Boolean(list()?.templateScripts?.length) && list()} keyed>
-        {(agentFiles) => (
-          <SettingsSection
-            title={t("agents.files.scriptsTitle")}
-            description={t("agents.files.scriptsHint")}
-          >
-            <For each={agentFiles.templateScripts}>
-              {(path) => <TemplateScript agentId={agentFiles.agentId} path={path} />}
-            </For>
-          </SettingsSection>
-        )}
+      <Show when={params.canWrite && list()} keyed>
+        {(agentFiles) => <OptionalScripts agentId={agentFiles.agentId} />}
       </Show>
       <SettingsSection
         title={t("agents.files.coreFilesTitle")}

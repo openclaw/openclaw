@@ -259,18 +259,7 @@ export const agentFileHandlers: Pick<
         );
       }),
     );
-    const { readTemplateScripts } = await import("../../templates/script-review.js");
-    const scripts = access ? undefined : await readTemplateScripts(agentId, workspaceDir);
-    respond(
-      true,
-      {
-        agentId,
-        workspace: workspaceDir,
-        files,
-        ...(scripts ? { templateScripts: scripts.files.map((f) => f.path) } : {}),
-      },
-      undefined,
-    );
+    respond(true, { agentId, workspace: workspaceDir, files }, undefined);
   },
   "agents.files.get": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesGetParams, "agents.files.get", respond)) {

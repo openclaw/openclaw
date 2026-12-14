@@ -1,15 +1,22 @@
 import {
   ErrorCodes,
   errorShape,
+  validateAgentsFilesListParams,
   validateTemplatesCatalogDetailParams,
   validateTemplatesCatalogPreviewParams,
   validateTemplatesCatalogSearchParams,
   validateTemplatesScriptsReviewParams,
   validateTemplatesScriptsEnableParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
+import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { ClawHubRequestError } from "../../infra/clawhub-client.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { assertTemplatesEnabled, TemplatesDisabledError } from "../../templates/availability.js";
+import {
+  isTemplatesEnabled,
+  assertTemplatesEnabled,
+  TemplatesDisabledError,
+} from "../../templates/availability.js";
 import {
   ClawHubSourceError,
   listClawHubTemplates,
@@ -18,7 +25,7 @@ import {
   readClawHubTemplatesOverview,
   searchClawHubTemplates,
 } from "../../templates/clawhub-source.js";
-import { reviewTemplateScript } from "../../templates/script-review.js";
+import { readTemplateScripts, reviewTemplateScript } from "../../templates/script-review.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -45,6 +52,30 @@ function mapClawHubError(error: unknown) {
 }
 
 export const templatesHandlers: GatewayRequestHandlers = {
+  "templates.scripts.list": defineValidatedGatewayHandler(
+    "templates.scripts.list",
+    validateAgentsFilesListParams,
+    async ({ params, context, client, respond }) => {
+      const config = context.getRuntimeConfig();
+      const agentId = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (!agentId) {
+        return;
+      }
+      const workspace = resolveAgentWorkspaceDir(config, agentId);
+      const scripts =
+        isTemplatesEnabled(config) && !getAgentWorkspaceAccess(workspace)
+          ? await readTemplateScripts(agentId, workspace)
+          : undefined;
+      respond(true, { paths: scripts?.files.map((file) => file.path) ?? [] });
+    },
+    () =>
+      errorShape(ErrorCodes.UNAVAILABLE, "Couldn’t load optional scripts. Refresh and try again."),
+  ),
   "templates.scripts.review": defineValidatedGatewayHandler(
     "templates.scripts.review",
     validateTemplatesScriptsReviewParams,

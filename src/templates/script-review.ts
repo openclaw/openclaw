@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -81,8 +82,11 @@ export async function reviewTemplateScript(
   const { buffer } = await source.read(
     `${templateSourceDirectory(receipt.integrity.slice(7), true)}/${TEMPLATE_SCRIPTS}/${path}`,
   );
-  if (digestTemplateBytes(buffer) !== file.digest || buffer.includes(0)) {
+  if (digestTemplateBytes(buffer) !== file.digest) {
     throw new Error("This script changed.");
+  }
+  if (!isUtf8(buffer) || buffer.includes(0)) {
+    return { unavailable: true };
   }
   const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
   const target = await root(workspace, options);

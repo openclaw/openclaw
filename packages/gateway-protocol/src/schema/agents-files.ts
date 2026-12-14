@@ -22,7 +22,6 @@ export const AgentsFilesListResultSchema = closedObject({
   agentId: NonEmptyString,
   workspace: NonEmptyString,
   files: Type.Array(AgentsFileEntrySchema),
-  templateScripts: Type.Optional(Type.Array(NonEmptyString)),
 });
 
 export const AgentsFilesGetParamsSchema = closedObject({

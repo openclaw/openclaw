@@ -461,6 +461,23 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/templates/script-review.kernel.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readTemplateScriptsInDatabase", "saveTemplateScriptsInDatabase"],
+        evidence:
+          "Only templateScripts.read and templateScripts.save in the agent execution worker call these queries. The script review adapter imports the receipt type only.",
+      },
+      {
+        tier: "T3",
+        operations: ["deleteTemplateScriptsInDatabase"],
+        evidence:
+          "Only commitSessionAgentPurgeInDatabase calls this cleanup in the same transaction as deleteAgentToolUsageInDatabase, under the agent worker or native maintenance owner.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/tool-usage.kernel.ts",
     [
       {

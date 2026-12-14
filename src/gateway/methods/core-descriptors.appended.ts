@@ -47,6 +47,7 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["talk.dictation.recovery", "talk", "operator.talk", "2026.12"],
   ["sessions.trajectoryArchive.status", "sessions-trajectory-archive", "operator.admin", "2026.12"],
   ["sessions.trajectoryArchive.ack", "sessions-trajectory-archive", "operator.admin", "2026.12"],
+  ["templates.scripts.list", "templates", "operator.admin", "2026.12", OBSERVATION],
   ["templates.scripts.review", "templates", "operator.admin", "2026.12", OBSERVATION],
   ["templates.scripts.enable", "templates", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

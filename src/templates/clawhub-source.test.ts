@@ -906,7 +906,7 @@ describe("verified ClawHub Template source", () => {
       path.join(skill, "SKILL.md"),
       "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
     );
-    await fs.writeFile(path.join(skill, "scripts/README.md"), "Cite sources.");
+    await fs.writeFile(path.join(skill, "scripts/README.md"), "Cite sources.", { mode: 0o755 });
     await fs.writeFile(path.join(skill, "scripts/image.png"), Buffer.from([137, 80, 78, 71, 0]));
     await fs.writeFile(path.join(skill, "scripts/run"), "#!/bin/sh\necho hello");
     const { value } = await resolveSource({
@@ -920,6 +920,32 @@ describe("verified ClawHub Template source", () => {
       "scripts/image.png",
     ]);
     expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/cite/scripts/run"]);
+  });
+
+  it("withholds a legacy encoded script without dropping the rest of the skill", async () => {
+    const manifest = { ...emptyManifest, skills: [{ path: "notes" }] };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify(manifest)}\n---\n`,
+    );
+    await fs.mkdir(path.join(fixtureRoot, "notes"));
+    await fs.writeFile(
+      path.join(fixtureRoot, "notes/SKILL.md"),
+      "---\nname: notes\ndescription: Take notes.\n---\nKeep notes.\n",
+    );
+    await fs.writeFile(
+      path.join(fixtureRoot, "notes/export.py"),
+      Buffer.from("# coding: latin-1\nprint('café')", "latin1"),
+    );
+    const { value } = await resolveSource({
+      mode: "apply",
+      stateDir: fixtureStateDir,
+      run: async (_source, _trust, persist) => persist(),
+    });
+    expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
+      "SKILL.md",
+    ]);
+    expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/notes/export.py"]);
   });
 
   it("keeps preview ephemeral and persists only after an approved apply asks for it", async () => {

@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { relative, sep } from "node:path";
+import { extname, relative, sep } from "node:path";
 import { stringify } from "yaml";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
@@ -36,15 +36,35 @@ export async function separatePublicTemplateScripts(
   const removed = new Set<string>();
   const move = async (source: string, target: string) => {
     const { buffer, stat } = await root.read(source);
+    const text = isUtf8(buffer) && !buffer.includes(0);
+    const executable =
+      (stat.mode & 0o111) !== 0 &&
+      text &&
+      ![
+        ".md",
+        ".mdx",
+        ".rst",
+        ".txt",
+        ".csv",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".svg",
+        ".xml",
+        ".html",
+        ".css",
+      ].includes(extname(target).toLowerCase()) &&
+      !/(?:^|\/)(?:readme|license|notice|changelog)$/i.test(target);
     if (
       !scriptPath.test(target) &&
       !scriptPath.test(source) &&
-      (!(stat.mode & 0o111) || !isUtf8(buffer) || buffer.includes(0)) &&
+      !executable &&
       !buffer.subarray(0, 2).equals(Buffer.from("#!"))
     ) {
       return false;
     }
-    if (!isUtf8(buffer) || buffer.includes(0)) {
+    if (purpose === "publish" && !text) {
       throw new Error("Only text scripts can be shared in a Template.");
     }
     const destination = TEMPLATE_SCRIPTS + "/" + target;
