@@ -50,7 +50,7 @@ import {
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget, resolveTargetKind } from "./target.js";
+import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
@@ -375,8 +375,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const upstreamRef = opts.sha ? (await installStatus()).status.git?.upstream : undefined;
-  if (opts.sha && !upstreamRef) {
+  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
+  if (needsUpstream && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );
@@ -714,9 +715,10 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
+  const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
-    before: opts.gitTag ? {} : { version: VERSION },
+    before: pin ? {} : { version: VERSION },
   });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
@@ -737,8 +739,8 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
-    gitPin: opts.gitTag
-      ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+    gitPin: pin
+      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,

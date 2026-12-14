@@ -81,7 +81,6 @@ describe.skipIf(process.platform === "win32")(
           join(paths.binDir, "openclaw"),
           `#!/bin/sh\nprintf '%s\\n' "$*" >> "$FIXTURE_CALLS"\nprintf '%s\\n' '${installed}'\n`,
         );
-        // Exercise the real install/admission phase with inert package-manager and CLI boundaries.
         const result = run(
           `
   trap - DEBUG EXIT ERR
@@ -117,7 +116,6 @@ describe.skipIf(process.platform === "win32")(
       async (packageState, installedVersion, exitCode, target) => {
         const { home, paths, state, tmp, calls, run } = installedFixture(baselineVersion);
         const redactor = join(home, "redactor.mjs");
-        // Unit diagnostics use the current source owner without loading a built SDK graph.
         writeFileSync(
           redactor,
           `import { tsImport } from ${JSON.stringify(resolve("node_modules/tsx/dist/esm/api/index.mjs"))};
@@ -133,8 +131,6 @@ export const { redactSensitiveText } = await tsImport(${JSON.stringify(resolve("
           target ? "future.tgz" : "candidate.tgz",
           { version: targetVersion, buildId: `test-${targetVersion}` },
         );
-        // Inject the package-swap/finalization fault at the executable boundary.
-        // The real update owner, package reader, assertions and exit summary still run.
         writeExecutable(
           entrypoint,
           `#!/usr/bin/env node
@@ -215,7 +211,6 @@ if (args[0] === 'update') {
         }
         expect(readFileSync(paths.updateErr, "utf8")).toContain("target Doctor fixture failed");
         const observedCalls = readJsonLines<string[]>(calls);
-        // Keep the existing failure probe; version discovery must add no CLI calls.
         expect(observedCalls.map((args) => args[0])).toEqual(["update", "config"]);
         const update = observedCalls[0];
         expect(update?.slice(update.indexOf("--tag"), update.indexOf("--tag") + 2)).toEqual([
