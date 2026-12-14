@@ -76,6 +76,7 @@ export function canApplySessionListSnapshot(
     options.archivedFilter === "snoozed" ||
     !isPrimarySessionListQuery({
       backgroundOnly: options.backgroundOnly,
+      configuredAgentsOnly: options.configuredAgentsOnly,
       activeMinutes: options.activeMinutes,
       group: options.group,
       search: options.search,
