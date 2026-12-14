@@ -223,6 +223,7 @@ const { values } = parseArgs({
     "roster-body-optional-clients": { type: "string" },
     "session-event-ancestors": { type: "string" },
     "mixed-ancestor-visibility": { type: "boolean", default: false },
+    "shared-siblings": { type: "string", default: "0" },
     "presence-deltas": { type: "boolean", default: false },
     "session-envelope-refs": { type: "boolean", default: false },
     "start-at": { type: "string" },
@@ -591,6 +592,20 @@ const sessionEventAncestors =
     ? undefined
     : integer(values["session-event-ancestors"], "--session-event-ancestors", 0);
 const mixedAncestorVisibility = values["mixed-ancestor-visibility"];
+const sharedSiblings = integer(values["shared-siblings"], "--shared-siblings", 0);
+if (
+  sharedSiblings &&
+  (scenario !== "transcript-broadcast" ||
+    !values["distinct-viewers"] ||
+    clientCount < 2 ||
+    sessionEventAncestors !== 2 ||
+    mixedAncestorVisibility ||
+    values["resume-existing-turns"])
+) {
+  throw new Error(
+    "--shared-siblings requires a fresh transcript broadcast with distinct viewers, at least two clients and two shared ancestors",
+  );
+}
 if (mixedAncestorVisibility && (!values["distinct-viewers"] || sessionEventAncestors !== 2)) {
   throw new Error(
     "--mixed-ancestor-visibility requires --distinct-viewers and --session-event-ancestors 2",
@@ -1415,7 +1430,8 @@ if (values["stress-worktree-fanout"]) {
 const viewerOrigin = "https://broadcast-measure.example.invalid";
 const viewerIdentity = (index: number) =>
   `broadcast-viewer-${values["distinct-viewers"] ? index : 0}@example.invalid`;
-const viewerIsAdmin = (index: number) => !mixedAncestorVisibility || index % 2 === 0;
+const viewerIsAdmin = (index: number) =>
+  sharedSiblings ? index === 0 : !mixedAncestorVisibility || index % 2 === 0;
 const viewerProfiles = new Set<string>();
 const cfg = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
 if (sessionEventAncestors !== undefined) {
@@ -5895,6 +5911,15 @@ try {
           diffControlOriginal = diffTargets[0]!.original;
         }
         await rpc(client, "sessions.reset", { key: parentKey });
+        for (let sibling = 0; sibling < sharedSiblings; sibling++) {
+          await rpc(client, "sessions.create", {
+            key: `agent:main:subagent:broadcast-sibling-${sibling}`,
+            parentSessionKey: parentKey,
+            spawnDepth: 1,
+            fork: false,
+            visibility: "shared",
+          });
+        }
       }
       if (values["stress-subagents"]) {
         await rpc(client, "sessions.create", {
@@ -5942,6 +5967,17 @@ try {
           worktreeToolRoots.set(keyIndex + 1, worktree);
         }
         await rpc(client, "sessions.reset", { key });
+      }
+    }
+    if (sharedSiblings && index === 1) {
+      const parent = await rpc(client, "sessions.describe", { key: parentKey });
+      if (
+        !isRecord(parent) ||
+        !isRecord(parent.session) ||
+        !Array.isArray(parent.session.childSessions) ||
+        parent.session.childSessions.length !== sharedSiblings + keys.length
+      ) {
+        throw new Error("Shared viewer did not see the expected parent and children");
       }
     }
     if (index === 0 && values["resume-existing-turns"]) {
@@ -8794,6 +8830,7 @@ try {
     compressed: proxyViewers,
     distinctViewers: values["distinct-viewers"],
     viewerProfileCount: viewerProfiles.size,
+    ...(sharedSiblings ? { sharedSiblings, nonAdminViewers: clientCount - 1 } : {}),
     cpuProfile: values["cpu-profile"],
     workloadCpuProfile: values["workload-cpu-profile"],
     captureResponses: values["capture-responses"],

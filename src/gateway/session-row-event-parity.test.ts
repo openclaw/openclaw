@@ -334,6 +334,87 @@ describe("session event privacy retained boundaries", () => {
     });
   });
 
+  it("keeps warm child visibility across repeated event audiences just over capacity", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const owner = ensureProfileForEmail("parent@fanout.test");
+      const clients = Array.from({ length: 65 }, (_, index) => {
+        const viewer = ensureProfileForEmail(`viewer-${index}@fanout.test`);
+        const client = sharingPolicyClient({ user: viewer.id });
+        prepareGatewayRecipientProfile(client);
+        return client;
+      });
+      const parent = "agent:main:fanout";
+      const keys = Array.from({ length: 255 }, (_, index) => `agent:main:subagent:fanout-${index}`);
+      const entry = {
+        updatedAt: Date.now(),
+        visibility: "shared" as const,
+        createdActor: { type: "human" as const, source: "profile" as const, id: owner.id },
+      };
+      seedRow(parent, { ...entry, sessionId: parent });
+      for (const key of keys) {
+        seedRow(key, { ...entry, sessionId: key, parentSessionKey: parent });
+      }
+      using projection = await createTestProjection({ cfg: rolePolicyConfig(), modelCatalog: [] });
+      await projection.ensureMaterialized();
+      const readVisibility = projection.readChildVisibility;
+      let checks = 0;
+      let failOnce = true;
+      projection.readChildVisibility = (record, audience, canRead, ...rest) =>
+        readVisibility(
+          record,
+          audience,
+          (...args) => {
+            checks++;
+            if (failOnce && checks === 3) {
+              failOnce = false;
+              throw new Error("interrupted visibility check");
+            }
+            return canRead(...args);
+          },
+          ...rest,
+        );
+      const publish = async (size: number, hidden?: string) => {
+        checks = 0;
+        await withPreparedEventRow(
+          projection,
+          { agentId: "main", key: keys[0]! },
+          (read, ancestors) => {
+            expect(ancestors?.map((row) => row.key)).toEqual([parent]);
+            for (const client of clients.slice(0, size)) {
+              const row = prepareProjectedSessionPresentation(read!, client).present(
+                ancestors![0]!,
+              );
+              expect(row?.key).toBe(parent);
+              expect(row?.childSessions).toHaveLength(keys.length - (hidden ? 1 : 0));
+              if (hidden) {
+                expect(row?.childSessions).not.toContain(hidden);
+              }
+            }
+          },
+        );
+        return checks;
+      };
+      await expect(publish(64)).rejects.toThrow("interrupted visibility check");
+      expect(await publish(64)).toBe(64 * keys.length);
+      expect(await publish(64)).toBe(0);
+      expect(await publish(65)).toBe(keys.length);
+      for (let pass = 0; pass < 4; pass++) {
+        const repeated = await publish(65);
+        expect(repeated).toBeGreaterThanOrEqual(keys.length);
+        expect(repeated).toBeLessThanOrEqual(2 * keys.length);
+      }
+      const hidden = keys[1]!;
+      seedRow(hidden, {
+        ...entry,
+        sessionId: hidden,
+        parentSessionKey: parent,
+        visibility: "draft",
+      });
+      await projection.ensureMaterialized();
+      await publish(65, hidden);
+    });
+  });
+
   it("updates ancestor membership after child grants change", async () => {
     const count = 500;
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

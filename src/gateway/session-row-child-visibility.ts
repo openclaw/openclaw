@@ -26,9 +26,31 @@ type Parent = {
   swarmKeys: Set<string>;
   dependencies: Set<string>;
   audiences: Map<string, Audience>;
+  newest?: string;
+  scan?: { evicted: string; misses: number };
+  replaceNewest: number;
 };
 
 const EMPTY_VISIBILITY: Visibility = Object.freeze({ revision: {} });
+
+function evictAudience(parent: Parent, variant: string) {
+  if (parent.scan?.evicted === variant) {
+    parent.replaceNewest = parent.scan.misses;
+    parent.scan = undefined;
+  }
+  if (parent.replaceNewest > 0) {
+    parent.replaceNewest--;
+    parent.audiences.delete(parent.newest!);
+    return;
+  }
+  const oldest = parent.audiences.keys().next().value!;
+  if (!parent.scan || parent.scan.misses === MAX_SESSION_ROW_AUDIENCES) {
+    parent.scan = { evicted: oldest, misses: 1 };
+  } else {
+    parent.scan.misses++;
+  }
+  parent.audiences.delete(oldest);
+}
 
 function updateExclusion(
   previous: ReadonlySet<string> | undefined,
@@ -212,24 +234,26 @@ export function createSessionRowChildVisibility() {
           swarmKeys: new Set(),
           dependencies: new Set(),
           audiences: new Map(),
+          replaceNewest: 0,
         };
         parents.set(id, parent);
       }
       reconcile(parent, record);
       const variant = `${Number(includeSwarm)}:${audienceKey}`;
       let audience = parent.audiences.get(variant);
+      const pending = audience?.dirty ?? parent.dependencies;
       if (!audience) {
         if (parent.audiences.size === MAX_SESSION_ROW_AUDIENCES) {
-          parent.audiences.delete(parent.audiences.keys().next().value!);
+          evictAudience(parent, variant);
         }
-        audience = { dirty: new Set(parent.dependencies), value: EMPTY_VISIBILITY };
+        audience = { dirty: new Set(), value: EMPTY_VISIBILITY };
         parent.audiences.set(variant, audience);
-      }
-      if (audience.dirty.size === 0) {
+        parent.newest = variant;
+      } else if (pending.size === 0) {
         return audience.value;
+      } else {
+        audience.dirty = new Set();
       }
-      const pending = audience.dirty;
-      audience.dirty = new Set();
       let children: Set<string> | undefined;
       let swarm: Set<string> | undefined;
       try {
