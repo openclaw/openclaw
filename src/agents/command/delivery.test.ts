@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -15,6 +16,7 @@ import {
   extractMessagingToolSend,
   extractMessagingToolSendResult,
 } from "../embedded-agent-messaging-extraction.js";
+import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
 import { renderAssistantRequestFailureCopy } from "../failover/assistant-request-failure-copy.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AgentCommandDeliveryResult } from "./delivery-result.js";
@@ -229,6 +231,88 @@ describe("deliverAgentCommandResult payload normalization", () => {
   afterEach(() => {
     setActivePluginRegistry(emptyRegistry);
   });
+
+  it.each([
+    "inspection first",
+    "single picture",
+    "generation first",
+    "denied",
+    "sandbox",
+    "outside",
+    "explicit",
+  ] as const)(
+    "compares path-only generation before raw WebChat agent results (%s)",
+    async (scenario) => {
+      const state = await createOpenClawTestState({ layout: "state-only" });
+      try {
+        const workspace = state.workspaceDir;
+        const generated =
+          scenario === "outside"
+            ? state.path("outside.png")
+            : path.join(workspace, "generated.png");
+        const inspected = path.join(workspace, "copy.png");
+        const blue = path.join(workspace, "blue.png");
+        const explicit = path.join(workspace, "authored.png");
+        for (const file of [generated, inspected, blue, explicit]) {
+          await fs.writeFile(
+            file,
+            createSolidPngBuffer(2, 2, { r: 1, g: 2, b: file === blue ? 255 : 3 }),
+          );
+        }
+        const files =
+          scenario === "generation first"
+            ? [generated, inspected, blue]
+            : scenario === "single picture"
+              ? [inspected, generated]
+              : [inspected, blue, generated];
+        const payloads = mergeAttemptToolMediaPayloads({
+          payloads: [
+            { text: "Picture", ...(scenario === "explicit" ? { mediaUrl: explicit } : {}) },
+          ],
+          toolMediaUrls: files,
+          hostOwnedToolMediaUrls: [generated],
+          generatedImageUrls: [generated],
+          inspectedImageUrls: [inspected, blue],
+        });
+        const delivered = await deliverForTest({
+          cfg: {
+            agents: {
+              entries: { main: { workspace } },
+              ...(scenario === "sandbox" ? { defaults: { sandbox: { mode: "all" } } } : {}),
+            },
+            tools: {
+              fs: { workspaceOnly: true },
+              ...(scenario === "denied" ? { deny: ["read"] } : {}),
+            },
+          },
+          outboundSession: { key: "agent:main:main", agentId: "main" },
+          opts: { deliver: false, json: true, messageChannel: "webchat" },
+          omitReplyTarget: true,
+          payloads,
+        });
+        const result = delivered.payloads[0];
+        expect.assert(result);
+        if (scenario === "denied" || scenario === "sandbox" || scenario === "outside") {
+          expect(result.mediaUrls).toEqual(files);
+        } else if (scenario === "single picture") {
+          expect(result.mediaUrls).toEqual([generated]);
+          expect(result.mediaUrl).not.toBe(inspected);
+        } else {
+          expect(result.mediaUrls).toEqual(
+            scenario === "generation first"
+              ? [generated, blue]
+              : scenario === "explicit"
+                ? [blue, generated, explicit]
+                : [blue, generated],
+          );
+          expect(result.mediaUrl).not.toBe(inspected);
+        }
+        expect(outboundMock).not.toHaveBeenCalled();
+      } finally {
+        await state.cleanup();
+      }
+    },
+  );
 
   it("keeps command reply media inside the producing run's sandbox", async () => {
     const state = await createOpenClawTestState({ layout: "state-only" });

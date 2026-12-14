@@ -6,6 +6,7 @@ import {
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
   type ReplyPayload,
   formatBtwTextForExternalDelivery,
 } from "../../auto-reply/reply-payload.js";
@@ -530,6 +531,24 @@ export async function deliverAgentCommandResult(
   params.assertDeliveryCurrent?.();
   const outboundPayloadPlan = createOutboundPayloadPlan(mediaNormalizedReplyPayloads);
   const normalizedPayloads = projectOutboundPayloadPlanForJson(outboundPayloadPlan);
+  if (!deliveryRequested) {
+    for (const payload of normalizedPayloads) {
+      const comparison = getReplyPayloadMetadata(payload)?.imageComparison;
+      if (comparison?.generated.size && comparison.inspected.size) {
+        const { settleAutomaticImageCopies } = await import("./automatic-image-copies.js");
+        await settleAutomaticImageCopies({
+          payload,
+          cfg,
+          opts,
+          agentId: deliveryAgentId,
+          sessionKey: effectiveSessionKey,
+          sessionEntry,
+          assertCurrent: params.assertDeliveryCurrent,
+        });
+        params.assertDeliveryCurrent?.();
+      }
+    }
+  }
   const localErrorText = new Map<string, string>();
   if (opts.local) {
     const errors = normalizedPayloads.filter((p) => p.isError && GATEWAY_LOG_ADVICE.test(p.text));
