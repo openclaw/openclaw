@@ -110,7 +110,9 @@ struct ChatSideChatDraft {
     }
 }
 
-struct ChatSideChatTranscript {
+@MainActor
+@Observable
+final class ChatSideChatTranscript {
     enum History {
         case loading, failed, loaded
     }
@@ -118,31 +120,47 @@ struct ChatSideChatTranscript {
     var history = History.loading
     private(set) var exchanges: [ChatSideChatExchange] = []
 
-    mutating func receiveHistory(_ earlier: [ChatSideChatExchange]) {
-        let existing = Set(self.exchanges.map(\.id))
-        self.exchanges.insert(contentsOf: earlier.filter { !existing.contains($0.id) }, at: 0)
+    private(set) var pending: String?
+    private(set) var failed: (question: String, message: String)?
+
+    func receiveHistory(_ history: [ChatSideChatExchange]) {
+        var ids = Set<String>()
+        self.exchanges = (history + self.exchanges).filter { ids.insert($0.id).inserted }.sorted { $0.ts < $1.ts }
         self.history = .loaded
     }
 
-    mutating func receiveAnswer(_ exchange: ChatSideChatExchange) {
-        if !self.exchanges.contains(where: { $0.id == exchange.id }) {
-            self.exchanges.append(exchange)
+    func receiveAnswer(_ exchange: ChatSideChatExchange) {
+        guard !self.exchanges.contains(where: { $0.id == exchange.id }) else { return }
+        let index = self.exchanges.firstIndex { $0.ts > exchange.ts } ?? self.exchanges.endIndex
+        self.exchanges.insert(exchange, at: index)
+    }
+
+    func send(_ question: String, using client: ChatSideChatClient) {
+        guard self.pending == nil else { return }
+        self.failed = nil
+        self.pending = question
+        Task {
+            do {
+                let exchange = try await client.ask(question)
+                self.receiveAnswer(exchange)
+            } catch {
+                self.failed = (question, ChatSideChatClient.failure(error))
+            }
+            self.pending = nil
         }
     }
 }
 
 struct ChatSideChatSheet: View {
     let client: ChatSideChatClient
+    let transcript: ChatSideChatTranscript
     @Environment(\.dismiss) private var dismiss
-    @State private var transcript = ChatSideChatTranscript()
-    @State private var pending: String?
-    @State private var failed: (question: String, message: String)?
     @State private var draft = ""
 
     var body: some View {
         NavigationStack {
             Group {
-                if self.transcript.exchanges.isEmpty, self.pending == nil, self.failed == nil,
+                if self.transcript.exchanges.isEmpty, self.transcript.pending == nil, self.transcript.failed == nil,
                    self.transcript.history == .loaded
                 {
                     ContentUnavailableView {
@@ -187,8 +205,8 @@ struct ChatSideChatSheet: View {
                         self.failure(String(localized: "Couldn’t load side chat history")) {
                             self.transcript.history = .loading
                         }
-                    } else if self.transcript.history == .loading, self.pending == nil,
-                              self.failed == nil, self.transcript.exchanges.isEmpty
+                    } else if self.transcript.history == .loading, self.transcript.pending == nil,
+                              self.transcript.failed == nil, self.transcript.exchanges.isEmpty
                     {
                         OpenClawChatWorkingLine()
                     }
@@ -196,20 +214,20 @@ struct ChatSideChatSheet: View {
                         self.question(exchange.question)
                         self.answer(exchange.answer)
                     }
-                    if let pending {
+                    if let pending = self.transcript.pending {
                         self.question(pending)
                         OpenClawChatWorkingLine(showsPhrases: true)
                     }
-                    if let failed {
+                    if let failed = self.transcript.failed {
                         self.question(failed.question)
-                        self.failure(failed.message) { self.send(failed.question) }
+                        self.failure(failed.message) { self.transcript.send(failed.question, using: self.client) }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: self.pending) { _, _ in
+            .onChange(of: self.transcript.pending) { _, _ in
                 withAnimation { proxy.scrollTo("end", anchor: .bottom) }
             }
             .onChange(of: self.transcript.exchanges.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
@@ -256,27 +274,12 @@ struct ChatSideChatSheet: View {
             OpenClawChatQuestionComposer(
                 text: self.$draft,
                 placeholder: String(localized: "Ask about this chat"),
-                canSend: self.pending == nil && draft.canSend)
+                canSend: self.transcript.pending == nil && draft.canSend)
             {
                 self.draft = ""
-                self.send(draft.question)
+                self.transcript.send(draft.question, using: self.client)
             }
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
-    }
-
-    private func send(_ question: String) {
-        guard self.pending == nil else { return }
-        self.failed = nil
-        self.pending = question
-        Task {
-            do {
-                let exchange = try await self.client.ask(question)
-                self.transcript.receiveAnswer(exchange)
-            } catch {
-                self.failed = (question, ChatSideChatClient.failure(error))
-            }
-            self.pending = nil
-        }
     }
 }

@@ -42,16 +42,18 @@ struct ChatSideChatTests {
         #expect(!ChatSideChatDraft("  \n").canSend)
     }
 
+    @MainActor
     @Test func `late history and a retry preserve the new answer exactly once`() {
-        var transcript = ChatSideChatTranscript()
+        let transcript = ChatSideChatTranscript()
         let earlier = ChatSideChatExchange(question: "Where?", answer: "Here", ts: 1)
         let recent = ChatSideChatExchange(question: "When?", answer: "Now", ts: 2)
         transcript.receiveAnswer(recent)
         #expect(transcript.exchanges == [recent])
         transcript.history = .failed
         #expect(transcript.exchanges == [recent])
-        transcript.receiveHistory([earlier, recent])
+        let newer = ChatSideChatExchange(question: "Who?", answer: "Me", ts: 3)
+        transcript.receiveHistory([earlier, recent, newer])
         #expect(transcript.history == .loaded)
-        #expect(transcript.exchanges == [earlier, recent])
+        #expect(transcript.exchanges == [earlier, recent, newer])
     }
 }
