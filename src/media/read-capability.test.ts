@@ -282,6 +282,51 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
       expect.soft(result.readFile).toBeTypeOf("function");
       expect.soft(result.localRoots).toContain(path.resolve("/Users/peter/Pictures"));
     }
+
+    // A WebChat room session resolves the room policy under the same owner sender mode:
+    // the room's toolsBySender wildcard is skipped, its ordinary tools policy is not.
+    const roomCfg = {
+      tools: { allow: ["read"] },
+      channels: {
+        webchat: {
+          groups: {
+            ops: {
+              toolsBySender: { "*": { deny: ["read"] } },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+    const roomResult = resolveAgentScopedOutboundMediaAccess({
+      cfg: roomCfg,
+      sessionKey: "agent:main:webchat:group:ops",
+      senderIsOwner: true,
+      requesterSenderId: "owner",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+    });
+    expect(roomResult.readFile).toBeTypeOf("function");
+    expect(roomResult.localRoots).toContain(path.resolve("/Users/peter/Pictures"));
+
+    const roomDenyCfg = {
+      tools: { allow: ["read"] },
+      channels: {
+        webchat: {
+          groups: {
+            ops: {
+              tools: { deny: ["read"] },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+    const roomDenyResult = resolveAgentScopedOutboundMediaAccess({
+      cfg: roomDenyCfg,
+      sessionKey: "agent:main:webchat:group:ops",
+      senderIsOwner: true,
+      requesterSenderId: "owner",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+    });
+    expect(roomDenyResult.readFile).toBeUndefined();
   });
 
   it.each([

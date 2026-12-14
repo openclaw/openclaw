@@ -9,6 +9,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getMediaDir, saveMediaBuffer } from "../../media/store.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { decideTurnGrant } from "../operator-admission.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { buildAssistantReplyContent } from "./chat-assistant-content.js";
 import {
@@ -240,6 +241,29 @@ describe("WebChat reply media workspace ownership", () => {
     const [limitedPayload] = await normalize(limited, [source]);
     expect(limitedPayload?.mediaUrls).toBeUndefined();
     expect(limitedPayload?.text).toContain("owner.png: Delivery failed.");
+
+    // The admitted turn grant decides, not the connection scopes: a narrowed
+    // continuation keeps the sender policy, and admission can grant an owner bit.
+    const narrowed = await seedScope(
+      cfg,
+      { sessionRoot: selected, permissionMode: "full" },
+      {
+        ...requester,
+        GatewayClientScopes: ["operator.admin", "operator.write"],
+        TurnGrant: decideTurnGrant([]),
+      },
+    );
+    const [narrowedPayload] = await normalize(narrowed, [source]);
+    expect(narrowedPayload?.mediaUrls).toBeUndefined();
+    expect(narrowedPayload?.text).toContain("owner.png: Delivery failed.");
+
+    const granted = await seedScope(
+      cfg,
+      { sessionRoot: selected, permissionMode: "full" },
+      { ...requester, GatewayClientScopes: [], TurnGrant: decideTurnGrant(["operator.admin"]) },
+    );
+    const [grantedPayload] = await normalize(granted, [source]);
+    await expectImage(grantedPayload?.mediaUrls?.[0]);
   });
 
   it("keeps the owner waiver on the main session the Control UI opens by default", async () => {

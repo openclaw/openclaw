@@ -62,6 +62,7 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "Provider"
   | "Surface"
   | "GatewayClientScopes"
+  | "TurnGrant"
 >;
 
 type WebchatReplyMediaScope = {
@@ -77,6 +78,12 @@ type WebchatReplyMediaScope = {
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
   const messageProvider = requester?.Surface ?? requester?.Provider;
+  // The admitted turn's grant is the authority its own tools run under; a narrowed
+  // continuation can differ from the connection's original scopes.
+  const admittedOwner =
+    requester?.TurnGrant !== undefined
+      ? requester.TurnGrant.owner
+      : requester?.GatewayClientScopes?.includes("operator.admin") === true;
   return {
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
@@ -89,12 +96,9 @@ function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterCon
     // segment; keep the surface the client authenticated so the owner check does not
     // depend on reconstructing it from the session key.
     requesterSurface: messageProvider,
-    // Same scope rule as command-auth: an operator.admin client on the internal
-    // surface owns the turn, so the media read skips the toolsBySender overlay the
-    // turn's own tools already skip. Every other requester keeps the sender policy.
-    senderIsOwner:
-      isInternalMessageChannel(messageProvider) &&
-      requester?.GatewayClientScopes?.includes("operator.admin") === true,
+    // An admitted owner turn on the internal surface skips the toolsBySender overlay
+    // its own tools already skip. Every other requester keeps the sender policy.
+    senderIsOwner: isInternalMessageChannel(messageProvider) && admittedOwner === true,
   };
 }
 

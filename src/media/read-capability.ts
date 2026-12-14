@@ -168,7 +168,6 @@ function resolveAgentScopedMediaAccess(
     senderE164: params.requesterSenderE164,
   };
   const requester = params.requesterOrigin ?? requesterPolicyParams;
-  const groupPolicy = resolveRequesterConversationToolPolicy(requesterPolicyParams);
   const senderPolicy = resolveSenderToolPolicy({
     config: params.cfg,
     agentId: params.agentId,
@@ -198,6 +197,14 @@ function resolveAgentScopedMediaAccess(
   const senderOverlayApplies = !isInternalOwnerRequester({
     messageProvider: requesterProvider,
     senderIsOwner: params.senderIsOwner,
+  });
+  const groupPolicy = resolveRequesterConversationToolPolicy({
+    ...requesterPolicyParams,
+    // The owner turn's tools resolve conversation policy with the same sender mode:
+    // skip the room's toolsBySender overlay while its ordinary tools policy still
+    // applies. Dropping only the standalone sender policy cannot undo a deny that
+    // already entered the group policy.
+    senderPolicyMode: senderOverlayApplies ? "always" : "never",
   });
   const mediaReadAllowed = isToolAllowedByPolicies("read", [
     globalPolicy,
