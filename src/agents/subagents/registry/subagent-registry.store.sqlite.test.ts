@@ -906,6 +906,7 @@ describe("subagent registry sqlite store", () => {
     const raw = new DatabaseSync(dbPath);
     try {
       raw.exec(`
+        DROP INDEX IF EXISTS idx_subagent_runs_child_session_key;
         DROP INDEX IF EXISTS idx_subagent_runs_maintenance_protected;
         ALTER TABLE subagent_runs DROP COLUMN maintenance_protected;
       `);
@@ -918,6 +919,7 @@ describe("subagent registry sqlite store", () => {
 
     const firstRepair = repairOpenClawStateDatabaseSchema();
     expect(firstRepair.warnings).toEqual([]);
+    expect(firstRepair.changes.length).toBeGreaterThan(0);
     const secondRepair = repairOpenClawStateDatabaseSchema();
     expect(secondRepair).toEqual({ changes: [], warnings: [] });
     const doctorPlan = await planOpenClawStateDatabaseDoctorRepair({
@@ -954,5 +956,12 @@ describe("subagent registry sqlite store", () => {
     expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([
       "pre-upgrade-run",
     ]);
+
+    upgraded.db.exec("DROP INDEX idx_subagent_runs_maintenance_protected;");
+    closeOpenClawStateDatabaseForTest();
+    const driftedPlan = await planOpenClawStateDatabaseDoctorRepair({
+      env: { OPENCLAW_STATE_DIR: tempStateDir! },
+    });
+    expect(driftedPlan.decision).toBe("work");
   });
 });

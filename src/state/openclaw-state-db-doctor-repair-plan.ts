@@ -202,10 +202,10 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
           pathname,
           createSqliteTableContractReader(db),
         ).some(
-          (name) =>
+          (index) =>
             !(
               allowMissingSubagentMaintenanceIndex &&
-              name === "idx_subagent_runs_maintenance_protected"
+              index.name === "idx_subagent_runs_maintenance_protected"
             ),
         );
       });

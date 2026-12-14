@@ -96,7 +96,10 @@ import {
   readStateSchemaPublicationBlocker,
   resolveStateSchemaVersionToPublish,
 } from "./openclaw-state-schema-publication.js";
-import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
+import {
+  getOpenClawStatePredecessorSchema,
+  withoutSubagentMaintenanceProtectedIndex,
+} from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
 import {
@@ -702,11 +705,15 @@ export function executeCanonicalStateSchema(
   database: DatabaseSync,
   options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
 ): void {
+  const schema = getOpenClawStateRuntimeSchema({
+    ...options,
+    includeAgentDeletionJournal:
+      options.includeAgentDeletionJournal ?? tableExists(database, "agent_deletion_journal"),
+  });
   database.exec(
-    getOpenClawStateRuntimeSchema({
-      ...options,
-      includeAgentDeletionJournal:
-        options.includeAgentDeletionJournal ?? tableExists(database, "agent_deletion_journal"),
-    }),
+    tableExists(database, "subagent_runs") &&
+      !tableHasColumn(database, "subagent_runs", "maintenance_protected")
+      ? withoutSubagentMaintenanceProtectedIndex(schema)
+      : schema,
   );
 }
