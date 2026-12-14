@@ -88,18 +88,18 @@ export function createDreamingSourceFiles({
       );
     }
     if (quarantine.has(file)) {
-      return undefined;
+      return null;
     }
     if (quarantine.size && !getMemoryWorkspaceMaintenance(workspaceDir)) {
       const target = await fs.realpath(file).catch(() => file);
       if (quarantine.has(target)) {
-        return undefined;
+        return null;
       }
     }
     return readText(file, true);
   }
   function createSelectionReader() {
-    const reads = new Map<string, Promise<string | undefined>>();
+    const reads = new Map<string, ReturnType<typeof readRecallSource>>();
     return (file: string) => {
       const existing = reads.get(file);
       if (existing) {
@@ -114,33 +114,37 @@ export function createDreamingSourceFiles({
     const readSource = createSelectionReader();
     const selected: DreamingRecallEntry[] = [];
     for (const entry of entries) {
+      let recovering = false;
       for (const [index, file] of resolveShortTermSourcePathCandidates(
         workspaceDir,
         entry.path,
       ).entries()) {
         const text = await readSource(file);
-        if (text === undefined) {
+        if (text == null) {
+          recovering ||= text === null || errors.has(file);
           continue;
         }
         const lines = text.split(/\r?\n/);
         if (lineRangeOverlapsDreamingFence(lines, entry.startLine, entry.endLine)) {
           break;
         }
-        if (index > 0) {
-          const { startLine, endLine } = entry;
-          if (startLine < 1 || endLine < startLine || endLine > lines.length) {
-            continue;
-          }
-          const range = lines.slice(startLine - 1, endLine).join(" ");
-          if (
-            truncateShortTermSnippet(normalizeSnippet(range)) !== normalizeSnippet(entry.snippet)
-          ) {
-            continue;
-          }
+        const { startLine, endLine } = entry;
+        const verified =
+          index === 0 ||
+          (startLine >= 1 &&
+            endLine >= startLine &&
+            endLine <= lines.length &&
+            truncateShortTermSnippet(
+              normalizeSnippet(lines.slice(startLine - 1, endLine).join(" ")),
+            ) === normalizeSnippet(entry.snippet));
+        if (!verified && recovering) {
+          continue;
         }
         selected.push({
           ...entry,
-          citationPath: path.relative(workspaceDir, file).replaceAll(path.sep, "/"),
+          citationPath: verified
+            ? path.relative(workspaceDir, file).replaceAll(path.sep, "/")
+            : null,
         });
         break;
       }
@@ -149,8 +153,8 @@ export function createDreamingSourceFiles({
   }
   async function readPromotionSource(file: string) {
     const text = await readRecallSource(file);
-    if (text !== undefined || !errors.has(file)) {
-      return text;
+    if (text != null || !errors.has(file)) {
+      return text ?? undefined;
     }
     return { failure: malformed.has(file) ? "invalid-utf8" : "unavailable" } as const;
   }

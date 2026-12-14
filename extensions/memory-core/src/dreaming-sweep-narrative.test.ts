@@ -429,43 +429,57 @@ describe("dreaming sweep diary publication", () => {
     expect(await sweep.readReport("rem")).toContain(`memory/${DAY}.md`);
   });
 
-  it.each(["matching", "unrelated", "invalid range", "looping alias"])(
-    "checks a %s legacy fallback",
-    async (kind) => {
-      const sweep = await createSweep();
-      const source = "2026-03-01.md";
-      const snippet = "Do not deploy on Friday.";
-      const primary = path.join(sweep.workspaceDir, source);
-      if (kind === "looping alias") {
-        await fs.symlink(source, primary, "file");
-      } else {
-        await fs.writeFile(primary, Buffer.of(0x93));
-      }
-      await fs.writeFile(
-        path.join(sweep.workspaceDir, "memory", source),
-        kind === "unrelated" ? "deploy on Friday." : snippet,
+  it.each([
+    "matching",
+    "unrelated",
+    "invalid range",
+    "looping alias",
+    "healthy list",
+    "healthy moved",
+  ])("checks a %s legacy fallback", async (kind) => {
+    const sweep = await createSweep();
+    const source = "2026-03-01.md";
+    const snippet = "Do not deploy on Friday.";
+    const primary = path.join(sweep.workspaceDir, source);
+    if (kind === "looping alias") {
+      await fs.symlink(source, primary, "file");
+    } else if (!kind.startsWith("healthy ")) {
+      await fs.writeFile(primary, Buffer.of(0x93));
+    }
+    await fs.writeFile(
+      path.join(sweep.workspaceDir, "memory", source),
+      kind === "unrelated"
+        ? "deploy on Friday."
+        : kind === "healthy list"
+          ? `- ${snippet}`
+          : kind === "healthy moved"
+            ? `\n${snippet}`
+            : snippet,
+    );
+    await recall(sweep.workspaceDir, source, snippet);
+    if (kind === "invalid range") {
+      const store = await shortTermTestState.readRecallStore(
+        sweep.workspaceDir,
+        new Date(NOW_MS).toISOString(),
       );
-      await recall(sweep.workspaceDir, source, snippet);
-      if (kind === "invalid range") {
-        const store = await shortTermTestState.readRecallStore(
-          sweep.workspaceDir,
-          new Date(NOW_MS).toISOString(),
-        );
-        for (const entry of Object.values(store.entries)) {
-          entry.startLine = 0;
-        }
-        await shortTermTestState.writeRawRecallStore(sweep.workspaceDir, store);
+      for (const entry of Object.values(store.entries)) {
+        entry.startLine = 0;
       }
-      const result = await sweep.run();
-      for (const phase of ["light", "rem"]) {
-        const report = await sweep.readReport(phase);
-        expect(report.includes(`memory/${source}:`)).toBe(
-          kind === "matching" || kind === "looping alias",
-        );
+      await shortTermTestState.writeRawRecallStore(sweep.workspaceDir, store);
+    }
+    const result = await sweep.run();
+    for (const phase of ["light", "rem"]) {
+      const report = await sweep.readReport(phase);
+      expect(report.includes(`memory/${source}:`)).toBe(
+        kind === "matching" || kind === "looping alias",
+      );
+      if (kind.startsWith("healthy ")) {
+        expect(report).toContain(snippet);
+        expect(report).not.toContain(`${source}:1-1`);
       }
-      expectHandled(result);
-    },
-  );
+    }
+    expectHandled(result);
+  });
 
   it("keeps the valid member of a duplicate recall after skipping its primary note", async () => {
     const sweep = await createSweep({ empty: true });
