@@ -671,16 +671,13 @@ extension OpenClawChatViewModel {
                     branchingUnsupported: false)
                 return
             }
-            #if os(iOS)
-            let confirmed = await self.refreshSessionBranches(confirmingBranchChange: true)
-            guard self.isCurrentSession(initiatingSession) else { return }
-            if !confirmed { self.appliedRewindRevision = nil }
-            #else
             await self.refreshSessionBranches(confirmingBranchChange: true)
-            #endif
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }
+            #if os(iOS)
+            self.appliedRewindRevision = nil
+            #endif
             self.reportFailure(String(localized: "Couldn’t go back to this message."), error, while: "rewind")
             chatSessionActionsLogger.error(
                 "sessions.rewind failed \(error.localizedDescription, privacy: .public)")
@@ -781,6 +778,13 @@ extension OpenClawChatViewModel {
                           session,
                           activeLeafEntryID: activeLeafEntryID)
                 else {
+                    #if os(iOS)
+                    if self.pendingRewindRevisions != nil, self.appliedRewindRevision != nil,
+                       self.messages.isEmpty, !response.branches.contains(where: \.active)
+                    {
+                        self.sessionBranches = response.branches
+                    }
+                    #endif
                     await self.recoverOutboxAfterSessionMutationRefreshFailure(
                         session,
                         branchingUnsupported: false)
@@ -816,6 +820,9 @@ extension OpenClawChatViewModel {
             case .reconcile:
                 self.pauseOutboxBranchScope(session)
             case .finalizeMutation:
+                #if os(iOS)
+                self.appliedRewindRevision = nil
+                #endif
                 await self.recoverOutboxAfterSessionMutationRefreshFailure(
                     session,
                     branchingUnsupported: branchingUnsupported)

@@ -83,6 +83,39 @@ final class ChatRewindRefreshTests: XCTestCase {
         }
     }
 
+    func testForegroundReadCannotConfirmFailedRewind() async throws {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let remote = try self.change("other")
+        transport.revision = "other"
+        transport.beforeRewind = { [weak model] in
+            model?.handleTransportEvent(remote)
+            await model?.resumeFromForeground().value
+        }
+        transport.failure = .rewind
+        await model.rewindToMessage(self.target)
+        XCTAssertEqual(model.messages.last?.rawText, "other")
+        XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "other")
+        XCTAssertEqual(transport.requests.last, .branches)
+    }
+
+    func testRewindToEmptyHistoryDoesNotRepeatBranchRead() async throws {
+        let transport = Transport()
+        transport.emptyPath = true
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let event = try self.change("local")
+        transport.observe = { [weak model] step in
+            if step == .history { model?.handleTransportEvent(event) }
+        }
+        await model.rewindToMessage(self.target)
+        XCTAssertEqual(transport.requests, [.rewind, .history, .branches])
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertEqual(model.sessionBranches.map(\.active), [false])
+        XCTAssertEqual(model.input, "returned")
+    }
+
     func testFailedLocalOperationDoesNotConsumeRemoteChange() async throws {
         for failure in [Phase.rewind, .history, .branches] {
             let transport = Transport()
@@ -140,6 +173,8 @@ final class ChatRewindRefreshTests: XCTestCase {
         var observe: ((Phase) -> Void)?
         var revision = "local"
         var failure: Phase?
+        var beforeRewind: (() async -> Void)?
+        var emptyPath = false
 
         func record(_ step: Phase) throws {
             self.requests.append(step)
@@ -152,13 +187,14 @@ final class ChatRewindRefreshTests: XCTestCase {
         }
 
         func rewindSession(sessionKey _: String, entryId _: String) async throws -> OpenClawChatRewindResponse {
+            await self.beforeRewind?()
             try self.record(.rewind)
             return .init(editorText: "returned", editorAttachments: nil)
         }
 
         func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
             let row = #"{"key":"\#(sessionKey)","sessionId":"id","lifecycleRevision":"\#(revision)"}"#
-            let message = #"{"role":"assistant","content":[{"type":"text","text":"\#(self.revision)"}]}"#
+            let message = self.emptyPath ? "" : #"{"role":"assistant","content":[{"type":"text","text":"\#(self.revision)"}]}"#
             let json = #"""
             {"sessionKey":"\#(sessionKey)","sessionId":"id","messages":[\#(message)],"sessionInfo":\#(row)}
             """#
@@ -172,7 +208,8 @@ final class ChatRewindRefreshTests: XCTestCase {
         {
             try self.record(.branches)
             return .init(branches: [.init(
-                leafEntryId: self.revision, headline: "Current", messageCount: 1, updatedAt: nil, active: true)])
+                leafEntryId: self.revision, headline: "Current", messageCount: 1, updatedAt: nil,
+                active: !self.emptyPath)])
         }
 
         func sendMessage(
