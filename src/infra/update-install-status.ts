@@ -8,6 +8,7 @@ import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
 import { readVerifiedGitUpdateReceipt, type VerifiedGitUpdateReceipt } from "./restart-sentinel.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "./update-channels.js";
 import { checkUpdateStatus, type UpdateCheckResult } from "./update-check.js";
+import { isGitObservationControlError } from "./update-git-metadata.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
 
@@ -59,7 +60,7 @@ export async function resolveStartupInstallStatus(
         return { root, status, installReceipt };
       }
     } catch (error) {
-      if (!timedOut) {
+      if (!timedOut || isGitObservationControlError(error)) {
         throw error;
       }
       failure = error;

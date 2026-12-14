@@ -20,6 +20,9 @@ import {
 } from "./update-channels.js";
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
+  assertCompleteGitResult,
+  ignoreUnavailableGitObservation,
+  settleGitObservations,
   readGitRefFetchTarget,
   readGitUpdateFetchTarget,
   type GitFetchTarget,
@@ -34,7 +37,7 @@ import {
 } from "./update-runner-git-commands.js";
 import { runGitCandidatePreflight } from "./update-runner-git-preflight.js";
 import { readGitTargetSchemaVersions } from "./update-runner-git-schema.js";
-import { runClassifiedGitStep, runGitConfigReadStep } from "./update-runner-git-steps.js";
+import { runClassifiedGitStep, runGitMetadataStep } from "./update-runner-git-steps.js";
 import type { CommandRunner, RunStepOptions, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
@@ -49,6 +52,7 @@ export async function classifyPartialCloneGitFailure(params: {
   runCommand: CommandRunner;
   timeoutMs: number;
 }): Promise<Awaited<ReturnType<CommandRunner>>> {
+  await assertCompleteGitResult(params.result).catch(ignoreUnavailableGitObservation);
   if (params.result.code === 0 || !UNVERIFIED_GIT_CORRUPTION.test(params.result.stderr)) {
     return params.result;
   }
@@ -66,7 +70,11 @@ export async function classifyPartialCloneGitFailure(params: {
       ],
       { cwd: params.root, timeoutMs: params.timeoutMs },
     )
-    .catch(() => undefined);
+    .then(async (result) => {
+      await assertCompleteGitResult(result);
+      return result;
+    })
+    .catch(ignoreUnavailableGitObservation);
   if (
     promisorConfig?.code === 0 &&
     promisorConfig.stdout.split("\n").some((line) => /\s(?:true|yes|on|1)$/iu.test(line.trim()))
@@ -97,7 +105,11 @@ export async function classifyPartialCloneGitFailure(params: {
         { cwd: params.root, timeoutMs: params.timeoutMs },
       ),
     )
-    .catch(() => undefined);
+    .then(async (result) => {
+      await assertCompleteGitResult(result);
+      return result;
+    })
+    .catch(ignoreUnavailableGitObservation);
   const fsckOutput = `${fsck?.stdout ?? ""}\n${fsck?.stderr ?? ""}`.trim();
   if (fsck?.code !== 0 && VERIFIED_GIT_CORRUPTION.test(fsckOutput)) {
     return withDiagnostic(`Git verified repository corruption with git fsck: ${fsckOutput}`);
@@ -141,12 +153,10 @@ export async function withGitTargetInspectionRoot<T>(
       terminateOnOutputLimit: true,
       ...options,
     });
-    if (
-      result.killed ||
-      result.signal ||
-      (result.termination && result.termination !== "exit") ||
-      (result.code !== 0 && !(allowMissing && result.code === 1))
-    ) {
+    await assertCompleteGitResult(result, options.signal);
+    const missing =
+      allowMissing && result.code === 1 && result.stdout === "" && result.stderr === "";
+    if (result.code !== 0 && !missing) {
       throw new Error(`Git target inspection ${args[0]} failed (exit ${result.code})`);
     }
     return result.stdout;
@@ -338,7 +348,12 @@ export async function readBranchName(
 ): Promise<string | null> {
   const result = await runCommand(["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"], {
     timeoutMs,
-  }).catch(() => null);
+  })
+    .then(async (result) => {
+      await assertCompleteGitResult(result);
+      return result;
+    })
+    .catch(ignoreUnavailableGitObservation);
   return result?.code === 0 ? result.stdout.trim() || null : null;
 }
 
@@ -350,7 +365,12 @@ async function resolveChannelTag(
 ): Promise<string | null> {
   const result = await runCommand(["git", "-C", root, "tag", "--list", "v*", "--sort=-v:refname"], {
     timeoutMs,
-  }).catch(() => null);
+  })
+    .then(async (result) => {
+      await assertCompleteGitResult(result);
+      return result;
+    })
+    .catch(ignoreUnavailableGitObservation);
   const tags = result?.code === 0 ? result.stdout.split("\n") : [];
   return selectChannelTag(tags, channel);
 }
@@ -379,18 +399,18 @@ export async function readGitReleaseSource(
   step: ReturnType<typeof createGitStepFactory>,
   tag?: string,
 ) {
-  const listed = await runStep(step("git-remote", "remote"));
+  const listed = await runGitMetadataStep(step("git-remote", "remote"));
   if (isFailedUpdateStep(listed)) {
     return null;
   }
-  const tracked = await runGitConfigReadStep(
+  const tracked = await runGitMetadataStep(
     step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
   );
   if (isFailedUpdateStep(tracked)) {
     return null;
   }
-  const remotes = normalizeStringEntries((listed.stdoutTail ?? "").split("\n"));
-  const preferred = tracked.stdoutTail?.trim();
+  const remotes = normalizeStringEntries(listed.stdout.split("\n"));
+  const preferred = tracked.stdout.trim();
   const remote =
     preferred && remotes.includes(preferred)
       ? preferred
@@ -403,7 +423,7 @@ export async function readGitReleaseSource(
     return { remotes, remote };
   }
   const ref = `refs/tags/${tag}`;
-  const advertised = await runStep(
+  const advertised = await runGitMetadataStep(
     step(
       "git-resolve-target",
       "ls-remote",
@@ -415,7 +435,7 @@ export async function readGitReleaseSource(
       `${ref}^{}`,
     ),
   );
-  const revision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(tag);
+  const revision = readRemoteTagRevisions(advertised.stdout)?.get(tag);
   return !isFailedUpdateStep(advertised) && revision ? { remotes, remote, revision } : null;
 }
 
@@ -457,27 +477,29 @@ export async function fetchGitUpdateTarget(params: {
         "cat-file",
         "--batch-check=%(objectname) %(objecttype)",
       );
-    const cachedTarget = await runClassifiedGitStep(
-      { ...options(), input: `${devTarget.ref}\n` },
-      (cached) => {
+    let cachedTarget = { interrupted: false, available: false };
+    await runGitMetadataStep({
+      ...options(),
+      input: `${devTarget.ref}\n`,
+      classify: (cached, raw) => {
         const interrupted =
           cached.termination === "signal" || cached.exitCode === 130 || cached.exitCode === 143;
         const available =
           !isFailedUpdateStep(cached) &&
           !cached.signal &&
           !interrupted &&
-          cached.stdoutTail?.trim() === `${devTarget.ref.toLowerCase()} commit`;
+          raw.stdout.trim() === `${devTarget.ref.toLowerCase()} commit`;
         if (!interrupted && isFailedUpdateStep(cached)) {
           cached.advisory = {
             kind: "recoverable-maintenance",
             message: `Could not inspect the cached target; continuing remote discovery. ${cached.stderrTail ?? ""}`,
           };
-        } else if (cached.stdoutTail?.trim() === `${devTarget.ref} missing`) {
+        } else if (raw.stdout.trim() === `${devTarget.ref} missing`) {
           missingPin = { sha: devTarget.ref.toLowerCase(), probe: options };
         }
-        return { interrupted, available };
+        cachedTarget = { interrupted, available };
       },
-    );
+    });
     if (cachedTarget.interrupted || cachedTarget.available) {
       return result(cachedTarget.available);
     }
@@ -501,8 +523,8 @@ export async function fetchGitUpdateTarget(params: {
     : undefined;
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
-    const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
-    return !isFailedUpdateStep(probe) ? (probe.stdoutTail?.trim() ?? "") : null;
+    const probe = await runGitMetadataStep(options);
+    return !isFailedUpdateStep(probe) ? probe.stdout.trim() : null;
   };
   devSource =
     channel !== "dev" || devTarget?.mode === "detached"
@@ -529,14 +551,14 @@ export async function fetchGitUpdateTarget(params: {
             : remotes;
   const fetchConfigKey = `remote.${devSource?.remote}.fetch`;
   const exclusions = devSource
-    ? await runGitConfigReadStep(
+    ? await runGitMetadataStep(
         step("git-config-update-upstream", "config", "--get-all", fetchConfigKey),
       )
     : undefined;
   if (exclusions && isFailedUpdateStep(exclusions)) {
     return result(false);
   }
-  const negatives = (exclusions?.stdoutTail ?? "").split("\n").filter((ref) => ref.startsWith("^"));
+  const negatives = (exclusions?.stdout ?? "").split("\n").filter((ref) => ref.startsWith("^"));
   const fetchFrom = (fetchRemote: string, sha?: string) => {
     const options = work(
       authority ? name : `${name}:${fetchRemote}`,
@@ -582,11 +604,14 @@ export async function fetchGitUpdateTarget(params: {
     return result(false);
   }
   if (missingPin && shallow === "true") {
-    const refreshed = await runStep({ ...missingPin.probe(), input: `${missingPin.sha}\n` });
+    const refreshed = await runGitMetadataStep({
+      ...missingPin.probe(),
+      input: `${missingPin.sha}\n`,
+    });
     if (isFailedUpdateStep(refreshed)) {
       return result(false);
     }
-    if (refreshed.stdoutTail?.trim() === `${missingPin.sha} missing`) {
+    if (refreshed.stdout.trim() === `${missingPin.sha} missing`) {
       for (const remote of remoteNames) {
         const pinned = await fetchFrom(remote, missingPin.sha);
         if (pinned.interrupted || pinned.fetchedSuccessfully) {
@@ -597,10 +622,10 @@ export async function fetchGitUpdateTarget(params: {
   }
   if (channel === "dev") {
     if (devSource && devSource.remote !== ".") {
-      const fetched = await runStep(
+      const fetched = await runGitMetadataStep(
         step("git-resolve-target", "rev-parse", "--verify", "FETCH_HEAD^{commit}"),
       );
-      const revision = fetched.stdoutTail?.trim();
+      const revision = fetched.stdout.trim();
       if (isFailedUpdateStep(fetched) || !revision) {
         return result(false);
       }
@@ -669,14 +694,7 @@ export async function readPreferredGitChannelTarget(params: {
       killProcessTree: true,
       terminateOnOutputLimit: true,
     });
-    if (
-      result.killed ||
-      result.signal ||
-      result.outputLimitExceeded ||
-      (result.termination && result.termination !== "exit")
-    ) {
-      throw new Error("Git target observation did not complete");
-    }
+    await assertCompleteGitResult(result, options.signal);
     return result;
   };
   let cleanupFailed = false;
@@ -739,11 +757,13 @@ export async function readPreferredGitChannelTarget(params: {
   if (!target || cleanupFailed) {
     return undefined;
   }
-  const [head, dirty] = await Promise.all([
+  const [head, dirty] = await settleGitObservations([
     runGit(["git", "-C", params.root, "rev-parse", "HEAD"], { timeoutMs: params.timeoutMs }).catch(
-      () => null,
+      ignoreUnavailableGitObservation,
     ),
-    runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(() => null),
+    runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(
+      ignoreUnavailableGitObservation,
+    ),
   ]);
   return head?.code === 0 &&
     head.stdout.trim() === params.sha &&

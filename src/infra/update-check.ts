@@ -17,6 +17,9 @@ import {
 } from "./update-channels.js";
 import { fetchNpmPackageTargetStatus } from "./update-check-package-target.js";
 import {
+  assertCompleteGitResult,
+  ignoreUnavailableGitObservation,
+  settleGitObservations,
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
   resolveGitRepositoryMetadata,
@@ -294,18 +297,28 @@ export async function resolveUpdateInstallIdentity(params: {
 }
 
 async function runUpdateGitCommand(root: string, args: string[], options: GitUpdateOptions) {
-  if (options.signal?.aborted) {
-    return null;
-  }
+  options.signal?.throwIfAborted();
   const { onGitProbeTimeout, ...commandOptions } = options;
   const result = await executeGitCommand(root, args, {
     ...commandOptions,
     operation: "update.inspect",
     killProcessTree: true,
-  }).catch(() => null);
-  if (result?.termination === "timeout" && args[0] !== "fetch") {
-    onGitProbeTimeout?.(result.timeoutMs);
-  }
+  })
+    .then(async (result) => {
+      if (result.termination === "timeout" && args[0] !== "fetch") {
+        onGitProbeTimeout?.(result.timeoutMs);
+      }
+      try {
+        await assertCompleteGitResult(result, options.signal);
+      } catch (error) {
+        ignoreUnavailableGitObservation(error, options.signal);
+        return result.termination === "timeout" || result.termination === "no-output-timeout"
+          ? result
+          : null;
+      }
+      return result;
+    })
+    .catch((error: unknown) => ignoreUnavailableGitObservation(error, options.signal));
   return result;
 }
 
@@ -313,7 +326,7 @@ async function readGitUpdateIdentity(
   root: string,
   options: GitUpdateOptions = {},
 ): Promise<NonNullable<UpdateInstallIdentity["git"]>> {
-  const [branch, tag] = await Promise.all(
+  const [branch, tag] = await settleGitObservations(
     [
       ["rev-parse", "--abbrev-ref", "HEAD"],
       ["describe", "--tags", "--exact-match"],
@@ -365,7 +378,7 @@ async function checkGitUpdateStatus(params: {
     behind: null,
     fetchOk: null,
   };
-  const [{ branch, tag, error }, sha, commitAtRaw, dirtyRes] = await Promise.all([
+  const [{ branch, tag, error }, sha, commitAtRaw, dirtyRes] = await settleGitObservations([
     params.identity,
     readGit("rev-parse", "HEAD"),
     readGit("show", "-s", "--format=%ct", "HEAD"),
@@ -452,7 +465,7 @@ async function checkGitUpdateStatus(params: {
       : null;
   if (counts && mergeBases && (await readGit("rev-parse", "--is-shallow-repository")) !== "false") {
     for (const mergeBase of mergeBases.split("\n")) {
-      const ancestryCounts = await Promise.all(
+      const ancestryCounts = await settleGitObservations(
         [
           [sha, upstreamCommit],
           [upstreamCommit, sha],
@@ -689,22 +702,25 @@ export async function checkUpdateStatus(params: {
         : fetchRegistry(registryChannel)
       : undefined;
   });
-  const [git, deps, registry] = await Promise.all([
-    identity
-      ? checkGitUpdateStatus({
-          root,
-          identity,
-          timeoutMs: params.timeoutMs,
-          signal: params.signal,
-          onGitProbeTimeout: params.onGitProbeTimeout,
-          fetch: Boolean(params.fetchGit),
-          useDetachedDevUpstream: params.useDetachedDevUpstream,
-          gitSourceHint: params.gitSourceHint,
-        })
-      : Promise.resolve(undefined),
-    checkDepsStatus({ root, manager: packageManager }),
-    registryPromise,
-  ]);
+  const [git, deps, registry] = await settleGitObservations(
+    [
+      identity
+        ? checkGitUpdateStatus({
+            root,
+            identity,
+            timeoutMs: params.timeoutMs,
+            signal: params.signal,
+            onGitProbeTimeout: params.onGitProbeTimeout,
+            fetch: Boolean(params.fetchGit),
+            useDetachedDevUpstream: params.useDetachedDevUpstream,
+            gitSourceHint: params.gitSourceHint,
+          })
+        : Promise.resolve(undefined),
+      checkDepsStatus({ root, manager: packageManager }),
+      registryPromise,
+    ],
+    params.signal,
+  );
 
   params.signal?.throwIfAborted();
 

@@ -1,9 +1,110 @@
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import hostedGitInfo from "hosted-git-info";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  CommandProcessCleanupError,
+  hasCommandProcessCleanupError,
+  readCommandProcessCleanup,
+  readCommandProcessFailure,
+  recordCommandProcessFailure,
+} from "../process/exec-result.js";
+import { isAbortError } from "./abort-signal.js";
 import { executeGitCommand } from "./git-exec.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import { isFullGitObjectId } from "./update-dev-target.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
+import type { CommandRunner } from "./update-runner-types.js";
+
+export function isGitObservationControlError(error: unknown): boolean {
+  const outcome = readCommandProcessFailure(error);
+  return (
+    hasCommandProcessCleanupError(error) ||
+    collectNestedErrorCandidates(error).some(isAbortError) ||
+    outcome?.termination === "signal" ||
+    outcome?.killIssuedByAbort === true ||
+    outcome?.outputLimitExceeded === true
+  );
+}
+
+export function ignoreUnavailableGitObservation(error: unknown, signal?: AbortSignal): null {
+  if (isGitObservationControlError(error)) {
+    throw error;
+  }
+  signal?.throwIfAborted();
+  return null;
+}
+
+export async function assertSettledGitResult(
+  result: Awaited<ReturnType<CommandRunner>>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const cleanup = await readCommandProcessCleanup(result)?.catch((cause: unknown) => {
+    throw new CommandProcessCleanupError({ cause });
+  });
+  if (cleanup === "uncertain" || result.cleanup === "uncertain") {
+    throw new CommandProcessCleanupError();
+  }
+  signal?.throwIfAborted();
+  const interrupted =
+    result.termination !== "timeout" &&
+    result.termination !== "no-output-timeout" &&
+    (result.termination === "signal" ||
+      Boolean(result.signal) ||
+      result.code === 130 ||
+      result.code === 143);
+  if (
+    interrupted ||
+    result.code === null ||
+    result.killed ||
+    (result.termination && result.termination !== "exit")
+  ) {
+    throw recordCommandProcessFailure(new Error("Git observation did not complete"), {
+      pid: result.pid,
+      code: result.code,
+      cleanup: cleanup ?? result.cleanup,
+      termination: interrupted ? "signal" : (result.termination ?? "exit"),
+      killIssuedByAbort: result.killIssuedByAbort,
+      outputLimitExceeded: result.outputLimitExceeded,
+    });
+  }
+}
+
+export async function assertCompleteGitResult(
+  result: Awaited<ReturnType<CommandRunner>>,
+  signal?: AbortSignal,
+): Promise<void> {
+  await assertSettledGitResult(result, signal);
+  if (result.outputLimitExceeded || result.stdoutTruncatedBytes || result.stderrTruncatedBytes) {
+    throw recordCommandProcessFailure(new Error("Git observation did not complete"), {
+      pid: result.pid,
+      code: result.code,
+      cleanup: result.cleanup,
+      termination: result.termination ?? "exit",
+      outputLimitExceeded: true,
+    });
+  }
+}
+
+export async function settleGitObservations<const T extends readonly unknown[]>(
+  observations: T,
+  signal?: AbortSignal,
+): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> {
+  const settled = await Promise.allSettled(observations);
+  const failures = settled.filter((result) => result.status === "rejected");
+  const failure =
+    failures.find((result) => hasCommandProcessCleanupError(result.reason)) ??
+    failures.find((result) => isGitObservationControlError(result.reason));
+  if (failure) {
+    throw failure.reason;
+  }
+  signal?.throwIfAborted();
+  if (failures.length) {
+    throw failures[0]!.reason;
+  }
+  return settled.map((result) => (result as PromiseFulfilledResult<unknown>).value) as {
+    -readonly [P in keyof T]: Awaited<T[P]>;
+  };
+}
 
 export type GitFetchTarget = { remote: string; mergeRef: string };
 export type GitUpdateSourceHint = { root: string; sha: string; upstreamRef?: string };
@@ -28,7 +129,7 @@ export async function readGitUpdateFetchTarget(
     fetchRemote: boolean;
   },
 ): Promise<GitUpdateFetchTarget | null> {
-  const [remote, mergeRefs] = await Promise.all([
+  const [remote, mergeRefs] = await settleGitObservations([
     readGit("config", "--get", `branch.${branch}.remote`),
     readGit("config", "--get-all", `branch.${branch}.merge`),
   ]);
@@ -142,7 +243,9 @@ export async function readGitRefFetchTarget(
   const revisions = resolved
     ? [resolved]
     : (
-        await Promise.all(spellings.map((ref) => readGit("check-ref-format", "--normalize", ref)))
+        await settleGitObservations(
+          spellings.map((ref) => readGit("check-ref-format", "--normalize", ref)),
+        )
       ).filter((ref): ref is string => Boolean(ref));
   const refspecs =
     (await readGit("config", "--get-regexp", "^remote\\..*\\.fetch$"))?.split("\n") ?? [];
@@ -252,8 +355,20 @@ export async function resolveDevGitCommits(params: {
       killProcessTree: true,
       maxOutputBytes: { stdout: DEV_COMMIT_LOG_MAX_OUTPUT_BYTES, stderr: 1024 },
     },
-  ).catch(() => null);
-  if (!result || result.code !== 0 || result.termination !== "exit") {
+  )
+    .then(async (result) => {
+      await assertSettledGitResult(result, params.signal);
+      return result;
+    })
+    .catch((error: unknown) => ignoreUnavailableGitObservation(error, params.signal));
+  if (
+    !result ||
+    result.code !== 0 ||
+    result.termination !== "exit" ||
+    result.outputLimitExceeded ||
+    result.stdoutTruncatedBytes ||
+    result.stderrTruncatedBytes
+  ) {
     return [];
   }
   return result.stdout

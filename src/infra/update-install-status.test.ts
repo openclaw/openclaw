@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
+import { CommandProcessCleanupError, recordCommandProcessFailure } from "../process/exec-result.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ownImmutableFixture } from "./package-update-activation-fixtures.test-support.js";
 import {
@@ -121,3 +122,87 @@ it.each(["recover", "exhaust", "abort"] as const)(
     await settled;
   },
 );
+
+it.each(["cleanup", "signal"] as const)(
+  "propagates late %s failure instead of retrying an earlier timed-out observation",
+  async (kind) => {
+    const root = dirs.make("openclaw-update-control-");
+    await fs.mkdir(path.join(root, ".git"));
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      '{"name":"openclaw","packageManager":"pnpm@10.0.0"}',
+    );
+    mocks.root.mockResolvedValue(root);
+    const timedOut = createDeferredCore<void>();
+    const failure =
+      kind === "cleanup"
+        ? new CommandProcessCleanupError()
+        : recordCommandProcessFailure(new Error("native signal"), {
+            code: 143,
+            termination: "signal",
+            cleanup: "normal",
+          });
+    let ownershipReads = 0;
+    mocks.git.mockImplementation(async (_root, args, options) => {
+      if (args.includes("--show-toplevel")) {
+        ownershipReads++;
+      }
+      if (args.includes("describe")) {
+        timedOut.resolve();
+        return {
+          code: 124,
+          stdout: "",
+          stderr: "",
+          signal: "SIGTERM",
+          killed: true,
+          termination: "timeout",
+          timeoutMs: options?.timeoutMs ?? 0,
+        };
+      }
+      if (args.includes("--abbrev-ref")) {
+        await timedOut.promise;
+        throw failure;
+      }
+      return {
+        code: 0,
+        stdout: args.includes("--show-toplevel") ? root : "",
+        stderr: "",
+        signal: null,
+        killed: false,
+        termination: "exit",
+        timeoutMs: options?.timeoutMs ?? 0,
+      };
+    });
+    await expect(resolveStartupInstallStatus(false, new AbortController().signal)).rejects.toBe(
+      failure,
+    );
+    expect(ownershipReads).toBe(1);
+  },
+);
+
+it("keeps available Git identity when an ordinary tag observation is unavailable", async () => {
+  const root = dirs.make("openclaw-update-partial-");
+  await fs.mkdir(path.join(root, ".git"));
+  await fs.writeFile(
+    path.join(root, "package.json"),
+    '{"name":"openclaw","packageManager":"pnpm@10.0.0"}',
+  );
+  mocks.root.mockResolvedValue(root);
+  mocks.git.mockImplementation(async (_root, args, options) => {
+    if (args.includes("describe")) {
+      throw new Error("no tag");
+    }
+    return {
+      code: 0,
+      stdout: args.includes("--show-toplevel") ? root : args.includes("--abbrev-ref") ? "main" : "",
+      stderr: "",
+      signal: null,
+      killed: false,
+      termination: "exit",
+      timeoutMs: options?.timeoutMs ?? 0,
+    };
+  });
+  const observed = await resolveStartupInstallStatus(false, new AbortController().signal);
+  expect(observed.status.git).toMatchObject({ branch: "main", tag: null });
+  expect(observed.status.error).toBeUndefined();
+});

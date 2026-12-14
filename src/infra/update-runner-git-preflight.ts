@@ -11,7 +11,12 @@ import {
   type DevUpdateTarget,
   type HistoricalDevCursor,
 } from "./update-dev-target.js";
-import { resolveGitUpdateTrackingRef, type GitFetchTarget } from "./update-git-metadata.js";
+import {
+  assertCompleteGitResult,
+  ignoreUnavailableGitObservation,
+  resolveGitUpdateTrackingRef,
+  type GitFetchTarget,
+} from "./update-git-metadata.js";
 import { warnOnUpdateCleanupFailure } from "./update-maintenance.js";
 import {
   parsePnpmPackageManagerVersion,
@@ -47,6 +52,7 @@ import {
   resolveExplicitGitPreflightTarget,
   runClassifiedGitStep,
   runGitCleanCheckStep,
+  runGitMetadataStep,
 } from "./update-runner-git-steps.js";
 import type { CommandRunner, UpdateRunResult, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
@@ -119,6 +125,12 @@ async function testPreflightCandidate(
       timeoutMs: params.timeoutMs,
     },
   );
+  try {
+    await assertCompleteGitResult(candidateHead);
+  } catch (error) {
+    ignoreUnavailableGitObservation(error);
+    return { status: "failed" };
+  }
   if (candidateHead.code !== 0 || !candidateHead.stdout.trim()) {
     return { status: "failed" };
   }
@@ -351,12 +363,10 @@ export async function runGitCandidatePreflight(params: {
   let implicitTip: string | undefined;
   const cursor = params.devTarget?.mode === "detached" ? params.devTarget.cursor : undefined;
   const readWindow = async (tip: string) => {
-    const list = await runStep(
+    const list = await runGitMetadataStep(
       step("git-rev-list", "rev-list", "--max-count=" + DEV_UPDATE_CANDIDATE_LIMIT, tip),
     );
-    return isFailedUpdateStep(list)
-      ? null
-      : normalizeStringEntries((list.stdoutTail ?? "").split("\n"));
+    return isFailedUpdateStep(list) ? null : normalizeStringEntries(list.stdout.split("\n"));
   };
   let localDevBranchExists: boolean | null = null;
   let localDevBranchSha: string | undefined;
@@ -368,6 +378,12 @@ export async function runGitCandidatePreflight(params: {
         timeoutMs: params.timeoutMs,
       },
     );
+    try {
+      await assertCompleteGitResult(result);
+    } catch (error) {
+      ignoreUnavailableGitObservation(error);
+      return { status: "error", reason: "no-target-sha" };
+    }
     if (result.code !== 0 || !result.stdout.trim()) {
       return { status: "error", reason: "no-target-sha" };
     }
@@ -402,18 +418,18 @@ export async function runGitCandidatePreflight(params: {
     }
   } else {
     if (params.needsCheckoutMain) {
-      const localMainStep = await runStep(
+      const localMainStep = await runGitMetadataStep(
         step("git-show-branch", "show-ref", "--verify", `refs/heads/${DEV_BRANCH}`),
       );
       if (isInterruptedGitStep(localMainStep)) {
         return { status: "error", reason: "preflight-no-good-commit" };
       }
       localDevBranchExists = localMainStep.exitCode === 0;
-      localDevBranchSha = localMainStep.stdoutTail?.trim().split(" ")[0];
+      localDevBranchSha = localMainStep.stdout.trim().split(" ")[0];
     }
     const readGit = async (...args: string[]) => {
-      const result = await runStep(step("upstream-check", ...args));
-      return !isFailedUpdateStep(result) ? result.stdoutTail?.trim() || null : null;
+      const result = await runGitMetadataStep(step("upstream-check", ...args));
+      return !isFailedUpdateStep(result) ? result.stdout.trim() || null : null;
     };
     const source = params.devSource;
     if (!source || (source.remote !== "." && !params.refreshedRemotes.includes(source.remote))) {
@@ -461,9 +477,15 @@ export async function runGitCandidatePreflight(params: {
       cwd: params.gitRoot,
       timeoutMs: params.timeoutMs,
     });
-    const relation = await runClassifiedGitStep(
-      step("preflight-local-history", ...noLazyFetchArgs, "merge-base", rebaseFrom, candidates[0]!),
-      (result) => {
+    const relation = await runGitMetadataStep({
+      ...step(
+        "preflight-local-history",
+        ...noLazyFetchArgs,
+        "merge-base",
+        rebaseFrom,
+        candidates[0]!,
+      ),
+      classify: (result) => {
         if (
           result.exitCode === 1 &&
           !isInterruptedGitStep(result) &&
@@ -478,10 +500,9 @@ export async function runGitCandidatePreflight(params: {
               "Local main has no visible shared history with the update target (shallow or unrelated history); validating upstream without replay. Excluded commits are preserved before main moves.",
           };
         }
-        return result;
       },
-    );
-    if (!cursor && params.release && relation.stdoutTail?.trim() === rebaseFrom) {
+    });
+    if (!cursor && params.release && relation.stdout.trim() === rebaseFrom) {
       rebaseFrom = undefined;
     }
     if (isFailedUpdateStep(relation)) {
@@ -493,16 +514,13 @@ export async function runGitCandidatePreflight(params: {
     if (params.referenceSource || (canSkipActivation && sha === params.beforeSha)) {
       return true;
     }
-    if (
-      rebaseFrom &&
-      (
-        await params.runCommand(
-          ["git", "-C", params.gitRoot, "merge-base", "--is-ancestor", rebaseFrom, sha],
-          { cwd: params.gitRoot, timeoutMs: params.timeoutMs },
-        )
-      ).code !== 0
-    ) {
-      return true;
+    if (rebaseFrom) {
+      const ancestry = await runGitMetadataStep(
+        step("preflight-node-ancestry", "merge-base", "--is-ancestor", rebaseFrom, sha),
+      );
+      if (isFailedUpdateStep(ancestry)) {
+        return true;
+      }
     }
     const target = await readGitTargetSchemaVersions({
       ...params,
