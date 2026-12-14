@@ -189,7 +189,6 @@ describe("manifest theme catalog", () => {
       avatarHat: "beret",
       critters: ["ferris"],
     });
-    // Publication freezes the snapshot; captured raster bytes must survive it.
     const before = finalizePluginMetadataSnapshot(plugin.readSnapshot());
     const original = catalog(before)[0];
     expect(original?.artwork?.icons?.rocket?.url).toMatch(/\/neon\/icon\/rocket\?v=[a-f0-9]{12}$/);

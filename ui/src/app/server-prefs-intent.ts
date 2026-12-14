@@ -13,8 +13,6 @@ let requestedUiPrefIntents: Partial<Record<SyncedPrefKey, UiPrefIntent>> = {};
 
 export function requestServerUiPrefIntent(key: SyncedPrefKey, intent: UiPrefIntent): void {
   const previous = requestedUiPrefIntents[key];
-  // Match the former request sets: local resets suppress server resets and writes;
-  // server resets suppress writes. Each preference consumes exactly one intent.
   if (previous !== "device-local" && (previous !== "server" || intent === "device-local")) {
     requestedUiPrefIntents[key] = intent;
   }
@@ -24,7 +22,6 @@ export function resetServerUiPrefIntent(): void {
   requestedUiPrefIntents = {};
 }
 
-/** Synced-key delta between two local settings snapshots, for the push path. */
 export function changedServerUiPrefs(previous: UiSettings, next: UiSettings): ServerUiPrefs | null {
   const prefs: ServerUiPrefs = {};
   for (const key of SYNCED_PREF_KEYS) {
@@ -44,7 +41,6 @@ export function changedServerUiPrefs(previous: UiSettings, next: UiSettings): Se
       continue;
     }
     if (nextValue === undefined) {
-      // JSON merge patch removes keys via explicit null.
       if (specification.write) {
         prefs[key] = null;
       }
@@ -58,7 +54,6 @@ export function changedServerUiPrefs(previous: UiSettings, next: UiSettings): Se
   }
   return Object.keys(prefs).length > 0 ? prefs : null;
 }
-/** The observed base is part of pin intent, not independently acknowledgeable metadata. */
 export function prefIntentMatches(left: ServerUiPrefs, right: ServerUiPrefs, key: string): boolean {
   return (
     prefValuesEqual(left[key], right[key]) &&
@@ -68,39 +63,47 @@ export function prefIntentMatches(left: ServerUiPrefs, right: ServerUiPrefs, key
   );
 }
 
-/** Preserve observations of untouched entries while folding explicit additions/removals. */
 export function foldSidebarEntriesBase(
   base: readonly string[],
   previous: readonly string[],
   next: readonly string[],
 ): string[] {
+  const baseEntries = new Set(base);
+  const previousEntries = new Set(previous);
+  const nextEntries = new Set(next);
   return [
-    ...base.filter((entry) => previous.includes(entry) || !next.includes(entry)),
-    ...previous.filter((entry) => !next.includes(entry) && !base.includes(entry)),
+    ...base.filter((entry) => previousEntries.has(entry) || !nextEntries.has(entry)),
+    ...previous.filter((entry) => !nextEntries.has(entry) && !baseEntries.has(entry)),
   ];
 }
 
 export function hasSidebarOrderIntent(prefs: ServerUiPrefs): boolean {
-  // Common entries must retain increasing positions; membership edits alone do not reorder.
-  const base = prefs.sidebarEntriesBase ?? [];
-  let index = -1;
-  return (
-    prefs.sidebarEntriesOrder === true ||
-    Boolean(
-      prefs.sidebarEntries?.some((entry) => {
-        const position = base.indexOf(entry);
-        if (position < 0) {
-          return false;
-        }
-        const reordered = position < index;
-        index = position;
-        return reordered;
-      }),
-    )
-  );
+  if (prefs.sidebarEntriesOrder === true) {
+    return true;
+  }
+  if (!prefs.sidebarEntries?.length || !prefs.sidebarEntriesBase?.length) {
+    return false;
+  }
+  const firstPosition = new Map<string, number>();
+  prefs.sidebarEntriesBase.forEach((entry, index) => {
+    if (!firstPosition.has(entry)) {
+      firstPosition.set(entry, index);
+    }
+  });
+  let previous = -1;
+  for (const entry of prefs.sidebarEntries) {
+    const position = firstPosition.get(entry);
+    if (position === undefined) {
+      continue;
+    }
+    if (position < previous) {
+      return true;
+    }
+    previous = position;
+  }
+  return false;
 }
 
-/** Fold local operations into durable intent; untouched entries keep their observation. */
 export function mergePendingUiPrefs(
   pending: ServerUiPrefs | null,
   next: ServerUiPrefs,
@@ -115,9 +118,6 @@ export function mergePendingUiPrefs(
     pending.sidebarEntriesBase &&
     prefValuesEqual(next.sidebarEntriesBase, pending.sidebarEntries)
   ) {
-    // Added entries must still be additions if an older write never commits; removed local
-    // additions must remain removals if it does commit, including after this tab reloads.
-    // A reorder followed by its inverse is still authored order while either write is uncertain.
     merged.sidebarEntriesBase = foldSidebarEntriesBase(
       pending.sidebarEntriesBase,
       pending.sidebarEntries,
@@ -132,7 +132,6 @@ export function mergePendingUiPrefs(
   return merged;
 }
 
-/** Browser metadata belongs to its owning intent, never an independently dispatched/settled key. */
 export function pendingUiPrefKeys(prefs: ServerUiPrefs): string[] {
   return Object.keys(prefs).filter(
     (key) => !["sidebarEntriesBase", "sidebarEntriesOrder", "navigationConfirmation"].includes(key),

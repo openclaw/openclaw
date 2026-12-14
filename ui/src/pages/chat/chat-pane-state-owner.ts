@@ -51,13 +51,15 @@ import {
 import { createMobileSheetScrollFades } from "./chat-mobile-scroll-fades.ts";
 import { createChatPaneDiscussionState } from "./chat-pane-discussion-state.ts";
 import { createChatPanePresence } from "./chat-pane-presence.ts";
+import type { ContinueInTerminalDialogState } from "./chat-pane-session-menu-contract.ts";
 import type { PendingSessionPanelToggle } from "./chat-pane-session-panel-toggle.ts";
-import type { ChatPaneConnectionScope, PaneSessionChangeOptions } from "./chat-pane-shared.ts";
+import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import { SessionParticipationTracker } from "./chat-pane-state.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import type { SubagentReaderHeader } from "./chat-subagent-reader-header.tsx";
 import type {
   ChatTypingActorState,
   ChatTypingActorView,
@@ -89,7 +91,6 @@ export type ChatPaneInputChanges = {
   routeResolutionPending?: boolean;
 };
 
-/** Synchronous pane facts and domain resources; Solid owns publication and commits. */
 export abstract class ChatPaneStateOwner {
   protected readonly mobileScrollFades = createMobileSheetScrollFades();
   readonly presentation = {
@@ -141,7 +142,6 @@ export abstract class ChatPaneStateOwner {
   abstract synchronizeInputs(changes: ChatPaneInputChanges): void;
   abstract afterRender(focusComposerChanged: boolean): void;
   private paneLifecycleRoot: Element | null = null;
-  // The first Solid render initializes hidden panes; later hidden work parks.
   private readonly handleVisibilityChange = () => {
     this.presentation.documentVisible = document.visibilityState !== "hidden";
     if (document.visibilityState !== "hidden") {
@@ -152,14 +152,11 @@ export abstract class ChatPaneStateOwner {
       return;
     }
     if (state.chatStreamRenderFrame != null) {
-      // Publish before the browser suspends animation frames; the hidden view stays parked.
       chatRunPresentation(state).publish();
     }
     const liveDraft = getChatComposerState(this.presentationId).composerTextarea?.value;
     const draftChanged = liveDraft !== undefined && liveDraft !== state.chatMessage;
     if (draftChanged) {
-      // Page suspension can interrupt IME before compositionend; commit the
-      // live textarea while visibility change can still reach browser storage.
       state.handleChatDraftChange(liveDraft);
     }
     state.composerDraftChanged?.();
@@ -174,12 +171,10 @@ export abstract class ChatPaneStateOwner {
     this.isConnected = true;
     this.transcript.start();
     this.refreshBoardSubscriptions();
-    // Focus ownership hands off draft persistence synchronously, before another input event.
     this.chatState.addCleanup(
       chatInputOwnerForContext(this.context).subscribe(() => this.activeChanged(this.active)),
     );
     this.activeChanged(this.active);
-    // Approval publications reconcile live request ownership even when rendering is parked.
     this.chatState.addCleanup(
       this.context.overlays?.subscribe((snapshot) => {
         if (this.state) {
@@ -187,7 +182,6 @@ export abstract class ChatPaneStateOwner {
         }
       }) ?? (() => {}),
     );
-    // Configuration publications reconcile the scoped swarm hydrator outside rendering.
     this.chatState.addCleanup(
       this.context.runtimeConfig?.subscribe(() => {
         this.refreshSwarmRoster();
@@ -205,35 +199,28 @@ export abstract class ChatPaneStateOwner {
     this.stopBoardSubscriptions?.();
     this.stopBoardSubscriptions = undefined;
     this.boardPresentation.provider = undefined;
-    // A removed Home pane cannot bubble its final loading edge. Notify its
-    // former shell so background history does not stay blocked on that pane.
     const paneRoot = this.paneLifecycleRoot;
     this.paneLifecycleRoot = null;
     this.conversationVisible = false;
     paneRoot?.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
   }
 
-  // Optional inputs need own fields after TypeScript erasure so their first value publishes.
   mcpAppLaunch?: import("../../components/mcp-app-launch.ts").McpAppOpenDetail = undefined;
   paneId = "single";
   paneLabel?: string = undefined;
   presentationId = "single";
   chatMessagesBySession?: ChatMessageCache = undefined;
   sessionSnapshotStore?: SessionSnapshotStore = undefined;
-  // Empty means unresolved route data: boot on the page state's default session
-  // without canonicalizing until the container supplies a real key.
   sessionKey = "";
   catalogProfileRelation: SessionCatalogProfileRelation | undefined = undefined;
-  // This session-keyed pane retains its initial skeleton through URL canonicalization.
   routeLoadingSkeleton = false;
   routeResolutionPending = false;
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;
-  onBackToSubagents?: () => void = undefined;
+  subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
   workContext?: ChatWorkContext = undefined;
-  // Route ownership settles after retained-pane preview; dashboard activity follows
-  // the pane the user can already see so its warmed runtime paints immediately.
+  workContextAttachment?: ChatWorkContext = undefined;
   private conversationVisible = false;
   get visuallyPresented(): boolean {
     return this.presentation.visuallyPresented;
@@ -248,7 +235,6 @@ export abstract class ChatPaneStateOwner {
     this.element.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     this.notifyConversationPresentation(wasConversationPresented);
   }
-  /** The pane's committed layout and both visual and route ownership permit idle warming. */
   get conversationPresented(): boolean {
     return this.presented && this.visuallyPresented && this.conversationVisible;
   }
@@ -282,11 +268,9 @@ export abstract class ChatPaneStateOwner {
     this.synchronizeForegroundTranscript();
   }
   protected presentedChanged(_presented: boolean): void {}
-  /** True while the authoritative transcript for this pane is still being fetched. */
   get transcriptLoading(): boolean {
     return Boolean(this.state && isChatHistoryLoading(getChatHistoryLoadState(this.state)));
   }
-  /** Scoped transient recovery is presented once in the shell connection indicator. */
   get historyRecovering(): boolean {
     return Boolean(
       this.state &&
@@ -294,7 +278,6 @@ export abstract class ChatPaneStateOwner {
       isChatHistoryRetrying(this.state),
     );
   }
-  /** The initial authoritative transcript has a visible result, including errors. */
   get transcriptReady(): boolean {
     if (!this.state?.connected || this.state.client !== this.context?.gateway.snapshot.client) {
       return false;
@@ -313,7 +296,6 @@ export abstract class ChatPaneStateOwner {
         ? {
             sessionKey: resolveChatSnapshotKey(this.state, { sessionKey: this.state.sessionKey }),
             client: this.state.client,
-            // Established history stays authoritative during live-event reconciliation.
             ready: this.transcriptReady || getAcceptedChatHistorySession(this.state) !== undefined,
           }
         : null,
@@ -329,7 +311,6 @@ export abstract class ChatPaneStateOwner {
     return this.presentation.active;
   }
   get active(): boolean {
-    // The selected split pane stays selected while another region owns input.
     return (
       this.presentation.active &&
       (!this.context || chatInputOwnerForContext(this.context).current === this.inputRegion)
@@ -345,9 +326,6 @@ export abstract class ChatPaneStateOwner {
     this.synchronizeForegroundTranscript();
   }
   protected activeChanged(_active: boolean): void {}
-  // Call wherever connectionGeneration itself advances (reconnect, capability
-  // replacement, pane teardown) so a header confirm dialog open across that
-  // boundary dismisses itself instead of confirming into a retired scope.
   protected retireHeaderSessionMutations(): void {
     this.headerSessionMutationAbortController.abort();
     this.headerSessionMutationAbortController = new AbortController();
@@ -358,7 +336,6 @@ export abstract class ChatPaneStateOwner {
   }
   draft?: string = undefined;
   focusComposer = false;
-  /** The active pane for the route's session adopts the document's boot composer. */
   ownsRouteComposer = false;
   dashboardExpanded = false;
   routeFace?: BoardFace = undefined;
@@ -375,12 +352,17 @@ export abstract class ChatPaneStateOwner {
     replacementSessionKey: string,
     preserveDraft?: boolean,
   ) => void = undefined;
-  narrow = false;
-  mergedChrome = false;
-  navDrawerOpen = false;
-  gatewayStatus: GatewayStatusProps | null = null;
+  viewport?: {
+    readonly narrow?: boolean;
+    readonly mergedChrome?: boolean;
+    readonly onOpenSplitView?: () => void;
+    readonly navDrawerOpen?: boolean;
+    readonly gatewayStatus?: GatewayStatusProps | null;
+  } = undefined;
+  get mergedChrome(): boolean {
+    return this.viewport?.mergedChrome === true;
+  }
   onboarding = false;
-  onOpenSplitView?: () => void = undefined;
   onSplitDown?: (paneId: string) => void = undefined;
   onSplitRight?: (paneId: string) => void = undefined;
   onClosePane?: (paneId: string) => void = undefined;
@@ -439,6 +421,7 @@ export abstract class ChatPaneStateOwner {
     getComposerFloat: () => (this.usesMobileHost ? this.composerFloat : null),
     getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
     onViewportResize: () => this.chatState.handleTranscriptResize(),
+    deferInitialReveal: () => this.evaluateHistoryEdge(true),
     canFollowEnd: () => this.state !== undefined && canAutoFollowChat(this.state),
     hasPendingScrollCommand: () =>
       this.state !== undefined && hasPendingManualChatScroll(this.state),
@@ -486,7 +469,6 @@ export abstract class ChatPaneStateOwner {
       return identity;
     }
     const session = getAcceptedChatHistorySession(state);
-    // Raw retained panes follow their accepted history owner, never the selected assistant.
     if (session && parseAgentSessionKey(session.key)) {
       return resolveUiConversationIdentity(state, session.key);
     }
@@ -504,7 +486,6 @@ export abstract class ChatPaneStateOwner {
       subagentSessionsHydrated: Boolean(target && this.swarm.hydrator?.hydrated),
       subagentSessionsUnavailable: Boolean(target && this.swarm.hydrator?.childrenUnavailable),
       subagentSessionsPending: Boolean(target && this.swarm.hydrator?.pendingChildRead),
-      // Carry the admitted owner forward; route aliases do not identify child ancestry.
       subagentParentKey: target
         ? scopedSessionArtifactKey(target.sessionKey, target.agentId)
         : undefined,
@@ -521,24 +502,16 @@ export abstract class ChatPaneStateOwner {
     );
   }
 
-  /** Inside the Undo window the session presents as archived, but its draft is kept
-   * until the archive commits, so Undo returns the conversation untouched. */
   protected isCurrentSessionArchivePending(state: ChatPageHost): boolean {
     const key = selectedChatSessionRow(state)?.key ?? state.sessionKey;
     return this.context.sessions.archiveVisibility(key) === "pending";
   }
-  /* Infinity until the first ResizeObserver tick so an unmeasured pane keeps
-   * the wide side-by-side layout instead of flashing the stacked one. */
   paneWidth = Number.POSITIVE_INFINITY;
   protected paneResizeObserver: ResizeObserver | null = null;
   protected connectedClient: GatewayBrowserClient | null = null;
   protected boardProviderLease: (BoardProviderLease & { cacheKey: string }) | undefined;
   protected boardProviderLifecycleConnected = false;
   connectionGeneration = 0;
-  // Owns the abort signal handed to header-scoped destructive confirm dialogs.
-  // Retiring it alongside every connectionGeneration bump lets a dialog open
-  // across a reconnect or pane teardown dismiss itself, matching
-  // SessionDataController's own epoch-scoped controller for the sidebar.
   protected headerSessionMutationAbortController = new AbortController();
   headerSessionDraftAbortController = new AbortController();
 
@@ -547,18 +520,11 @@ export abstract class ChatPaneStateOwner {
     renameSession: Pick<GatewaySessionRow, "key" | "sessionId" | "label"> | null;
     platform: string | null;
     copiedAction: ChatPaneHeaderAction | null;
-    continueInTerminalDialog: {
-      qualifiedSessionKey: string;
-      selectedGatewayUrl: string;
-      clientGatewayUrl: string;
-      scope: ChatPaneConnectionScope;
-    } | null;
+    continueInTerminalDialog: ContinueInTerminalDialogState | null;
     placementMovingKey: string | null;
     placementReclaimingKey: string | null;
     placementRestartingKey: string | null;
-    // A checkout path belongs to a worktree ID, never a reused session key.
     worktreePaths: Map<string, { loading?: boolean; path?: string | null }>;
-    // Branches belong to checkout roots and refresh when their menu opens.
     branches: Map<string, { loading?: boolean; value?: string | null }>;
   } = {
     renameValue: "",
@@ -585,7 +551,7 @@ export abstract class ChatPaneStateOwner {
     suggestions: SessionSuggestion[];
     liveResolutions: Map<string, boolean>;
     role: SessionSharingRole | undefined;
-    busyIds: Set<string>;
+    resolutions: Map<string, { hideRow: boolean }>;
     addOperation: symbol | undefined;
     editOperation: symbol | undefined;
     typingViews: ChatTypingActorView[];
@@ -596,7 +562,7 @@ export abstract class ChatPaneStateOwner {
     suggestions: [],
     liveResolutions: new Map(),
     role: undefined,
-    busyIds: new Set(),
+    resolutions: new Map(),
     addOperation: undefined,
     editOperation: undefined,
     typingViews: [],
@@ -671,7 +637,7 @@ export abstract class ChatPaneStateOwner {
     catalogMessages: unknown[];
     catalogLoading: boolean;
     loadingOlder: boolean;
-    olderError: string | null;
+    olderError: { message: string; retryMessage?: boolean } | null;
     catalogCursor: string | undefined;
     catalogSession: SessionCatalogSession | null;
     catalogHost: SessionCatalogHost | null;
@@ -692,9 +658,6 @@ export abstract class ChatPaneStateOwner {
   protected historyAutoLoadBlocked = false;
   protected historyIntentTimer: number | null = null;
   protected transcriptScrollTop: number | null = null;
-  // Older cursors already requested this session. A provider that cycles cursors
-  // (c1 -> c2 -> c1) on empty/duplicate pages would otherwise loop forever, since
-  // the sentinel never scrolls out of view when nothing new renders.
   protected readonly olderCursorsSeen = new Set<string>();
 
   constructor(
@@ -717,7 +680,6 @@ export abstract class ChatPaneStateOwner {
     }
     this.stopBoardSubscriptions?.();
     this.boardPresentation.provider = provider;
-    // Commands must reach the synchronous pane owner in order, including while parked.
     this.stopBoardSubscriptions = provider.events.subscribe((event) =>
       this.handleBoardCommand(event),
     );
@@ -754,6 +716,7 @@ export abstract class ChatPaneStateOwner {
   protected abstract cancelHeaderRename(): void;
   protected abstract handleArchiveSessionShortcut(event: KeyboardEvent): boolean;
   protected abstract resetOlderMessagesViewport(): void;
+  protected abstract evaluateHistoryEdge(beforeInitialReveal?: boolean): boolean | void;
   protected abstract handleTranscriptScroll(event: Event): void;
   protected abstract syncQueuedEditRetention(): void;
 }

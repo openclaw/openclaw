@@ -2,8 +2,6 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/bro
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { generateUUID } from "./uuid.ts";
 
-// A slow resource gets a notice without throwing away its in-flight work. The
-// terminal deadline uses the same budget as ordinary Gateway reads.
 export const WIDGET_LOAD_NOTICE_MS = 10_000;
 export const WIDGET_LOAD_TIMEOUT_MS = DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
 export class WidgetRenderTimeoutError extends Error {}
@@ -14,10 +12,12 @@ type WidgetSandboxHostOptions = {
   sandboxUrl: string;
   sandboxShellHtml?: string;
   documentKey: string;
-  /** Restricts the untrusted inner document, not the trusted transport shell. */
+  documentUrl?: string;
   allowScripts?: boolean;
+  fitToSlot?: boolean;
   loadDocument: (signal: AbortSignal) => Promise<string>;
   onLoaded: () => void;
+  onProxyReload?: () => void;
   onRendered?: () => void;
   onError: (error: unknown) => void;
   onReadyTimeout: () => void;
@@ -25,7 +25,6 @@ type WidgetSandboxHostOptions = {
   retryDocument?: (error: unknown) => boolean;
 };
 
-/** Fetches widget bytes alongside the isolated proxy, then joins their readiness. */
 export class WidgetSandboxHost {
   private active = true;
   private proxyReady = false;
@@ -36,11 +35,11 @@ export class WidgetSandboxHost {
   private documentLoaded = false;
   private renderId: string | null = null;
   private pendingDocument: string | null = null;
+  private rejectedUrl: string | null = null;
   private activeLoad: { controller: AbortController; timeout: number; notice: number } | null =
     null;
 
   constructor(private options: WidgetSandboxHostOptions) {
-    // Owners finish installing their bridge before an immediate load can report back.
     queueMicrotask(() => this.start());
   }
 
@@ -69,7 +68,6 @@ export class WidgetSandboxHost {
       this.reset();
     }
     if (sandboxChanged) {
-      // Bytes may arrive early, but only the new proxy can enforce the new CSP.
       this.proxyReady = false;
     }
     this.start();
@@ -96,6 +94,7 @@ export class WidgetSandboxHost {
     this.renderId = null;
     this.documentLoaded = false;
     this.pendingDocument = null;
+    this.rejectedUrl = null;
   }
 
   dispose(): void {
@@ -137,7 +136,10 @@ export class WidgetSandboxHost {
     ) {
       return;
     }
-    // Readiness is one-shot, so retain it even while a mounted widget is hidden.
+    if (this.loaded && this.options.onProxyReload) {
+      this.reset();
+      this.options.onProxyReload();
+    }
     this.proxyReady = true;
     this.clearRetry();
     this.clearReadyTimeout();
@@ -202,7 +204,6 @@ export class WidgetSandboxHost {
     this.reset();
     this.options.onReadyTimeout();
     this.scheduleRetry(() => {
-      // A new ticket cannot recover an outer frame that never reached its script.
       this.frame.src = this.options.sandboxUrl;
       this.start();
     });
@@ -230,7 +231,6 @@ export class WidgetSandboxHost {
 
   private cancelLoad(): void {
     const load = this.activeLoad;
-    // Retire ownership before aborting: a stale rejection must not spend retries.
     this.activeLoad = null;
     if (load) {
       window.clearTimeout(load.timeout);
@@ -240,8 +240,13 @@ export class WidgetSandboxHost {
   }
 
   private async loadDocument(): Promise<void> {
-    const { loadDocument } = this.options;
-    if (this.loaded || this.pendingDocument !== null || this.activeLoad !== null) {
+    const { loadDocument, documentUrl } = this.options;
+    if (
+      this.loaded ||
+      this.pendingDocument !== null ||
+      this.activeLoad !== null ||
+      (documentUrl !== undefined && this.rejectedUrl === documentUrl)
+    ) {
       return;
     }
     const controller = new AbortController();
@@ -276,6 +281,8 @@ export class WidgetSandboxHost {
         this.options.onError(failure);
         if (this.options.retryDocument?.(failure)) {
           this.scheduleRetry(() => this.start());
+        } else {
+          this.rejectedUrl = documentUrl ?? null;
         }
       }
     } finally {
@@ -301,6 +308,7 @@ export class WidgetSandboxHost {
         params: {
           html: document,
           renderId: this.renderId,
+          ...(this.options.fitToSlot ? { slotWidth: this.frame.clientWidth } : {}),
           ...(this.options.allowScripts === false ? { allowScripts: false } : {}),
         },
       },

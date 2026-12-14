@@ -409,7 +409,7 @@ fetch_pr_head() {
     echo "PR head changed before acquisition (expected $expected_sha, live $observed_sha). Re-run review-init." >&2
     return 1
   fi
-  before_identity=$(printf '%s\n' "$before" | jq -cS '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}') || return 1
+  before_identity=$(printf '%s\n' "$before" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   refspec="$expected_sha"
   [ -z "$destination" ] || refspec="+$expected_sha:$destination"
   local reused=false local_ref="" visibility_status=0
@@ -438,7 +438,7 @@ fetch_pr_head() {
     return 1
   fi
   after=$(read_pr_observation "$pr") || return 1
-  after_identity=$(printf '%s\n' "$after" | jq -cS '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}') || return 1
+  after_identity=$(printf '%s\n' "$after" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   if [ "$after_identity" != "$before_identity" ]; then
     echo "PR head changed during acquisition for #$pr. Re-run review-init." >&2
     return 1
@@ -572,8 +572,8 @@ verify_pr_metadata_identity() {
       all(.baseRefOid,.headRefOid; type == "string" and test("^[0-9a-f]{40}$")) and
       all(.baseRefName,.headRefName; type == "string" and length > 0)) |
     {number,url,baseRefOid,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner}'
-  before_identity=$(printf '%s\n' "$before" | jq -ceS --argjson pr "$pr" "$identity_filter") || return 1
-  if ! after_identity=$(printf '%s\n' "$after" | jq -ceS --argjson pr "$pr" "$identity_filter") ||
+  before_identity=$(printf '%s\n' "$before" | pr_identity_json "$identity_filter" -ceS --argjson pr "$pr") || return 1
+  if ! after_identity=$(printf '%s\n' "$after" | pr_identity_json "$identity_filter" -ceS --argjson pr "$pr") ||
     [ "$before_identity" != "$after_identity" ]; then
     echo "PR base/head or repository identity changed or became unavailable while collecting file metadata for #$pr. Retry review initialization." >&2
     return 1
@@ -867,7 +867,12 @@ gc_pr_worktrees() {
           removed=$((removed + 1))
           selected_status=0
         else
-          echo "skipping $dir (cleanup incomplete)"
+          if [ "$PR_WORKTREE_CLEANUP_REMOVED" = true ]; then
+            echo "removed $dir (PR #$pr state=$state); local branch cleanup incomplete"
+            removed=$((removed + 1))
+          else
+            echo "skipping $dir (cleanup incomplete)"
+          fi
         fi
         ;;
     esac

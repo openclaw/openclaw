@@ -52,7 +52,6 @@ it("moves owned-native artifact token SQL off the caller while retaining its sou
         }
         const bytes = fs.readFileSync(file);
         const hash = createHash("sha256");
-        // Native page sizing and backup can update SQLite's WAL read marks.
         if (suffix === "-shm") {
           hash.update(bytes.subarray(0, 100)).update(bytes.subarray(120));
         } else {
@@ -107,7 +106,6 @@ it("moves owned-native artifact token SQL off the caller while retaining its sou
       expect(after.filter((entry) => entry.suffix !== "-shm")).toEqual(
         before.filter((entry) => entry.suffix !== "-shm"),
       );
-      // Both native reads may update only SQLite's documented WAL read marks.
       expect(shmAfter.length).toBe(shmBefore.length);
       expect(shmAfter.subarray(0, 100)).toEqual(shmBefore.subarray(0, 100));
       expect(shmAfter.subarray(120)).toEqual(shmBefore.subarray(120));

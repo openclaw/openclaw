@@ -11,13 +11,11 @@ import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { extractProjectedText } from "../chat-display-projection.helpers.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import { readChatPendingInputs } from "./chat-pending-inputs.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
-/** Author custody survives membership removal; this never discloses session history or metadata. */
 export const chatPendingInputsOwnHandlers: GatewayRequestHandlers = {
   "chat.pendingInputs.own": defineValidatedGatewayHandler(
     "chat.pendingInputs.own",
@@ -49,7 +47,6 @@ export const chatPendingInputsOwnHandlers: GatewayRequestHandlers = {
         cfg,
         sessionKey: params.sessionKey,
         agentId: agent.agentId,
-        projection: getSessionRowProjection(context),
       });
       try {
         const { target } = prepared.readCurrent(context.getRuntimeConfig());

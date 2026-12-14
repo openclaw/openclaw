@@ -21,7 +21,6 @@ export async function measureUpdateStateFiles(
   return { bytes, largest, families };
 }
 
-/** Bound private update I/O without releasing accepted work before it settles. */
 export async function withUpdateCandidateIoBudget<T>(
   params: {
     directory: string;
@@ -52,7 +51,6 @@ export async function withUpdateCandidateIoBudget<T>(
     );
   const cancelDeadline = scheduleAbsoluteDeadline(deadlineAtMs, expire, () => performance.now());
   try {
-    // Cancellation asks the owner to stop; its admitted filesystem work still drains.
     const value = await run(signal);
     if (performance.now() >= deadlineAtMs) {
       expire();

@@ -1,4 +1,3 @@
-// Realtime Talk live producer exposes the canonical smoke through QA Lab evidence.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";

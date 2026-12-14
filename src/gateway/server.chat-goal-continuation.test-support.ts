@@ -48,6 +48,7 @@ export function registerGoalAutomaticContinuationCases(
       durationMs: 0,
       stopReason: aborted ? "aborted" : "end_turn",
       ...(aborted === undefined ? {} : { aborted }),
+      ...(aborted ? {} : { toolSummary: { calls: 1, tools: ["exec"] } }),
       agentMeta: { sessionId, provider: "test", model: "test", usage: { input: 1, output: 1 } },
     },
   });
@@ -163,8 +164,6 @@ export function registerGoalAutomaticContinuationCases(
     },
   );
 
-  // Admit the completion before ending the first turn. Goal successors outlive the
-  // event's signal and one-shot delivery but retain its explicit delivery restriction.
   const completeExecDuringFirstTurn = (
     onEventTurn: () => Promise<void>,
     event: { deliver?: false } = {},
@@ -214,7 +213,6 @@ export function registerGoalAutomaticContinuationCases(
     expect(prompts[1]).toContain("Background exec completed");
     expect(prompts[2]).toContain("Advance");
     expect(prompts[3]).toContain("Advance");
-    // Goal successors keep the completion's automatic-delivery restriction.
     expect(delivery).toEqual([
       undefined,
       testCase.successorDelivery,
@@ -227,8 +225,6 @@ export function registerGoalAutomaticContinuationCases(
     });
   });
 
-  // The real exec producer captures its requester's command-owner check in the
-  // completion target. Only "telegram:456" is a configured owner.
   const withOwnerPolicy = (revoke = false) => {
     const initial = getRuntimeConfig();
     const owners = revoke ? [] : ["456"];
@@ -248,7 +244,6 @@ export function registerGoalAutomaticContinuationCases(
     const requesterOrigin = { sessionKey, messageProvider: "telegram", senderId };
     const caller = { agentId, sessionKey, requesterOrigin };
     const resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-    // This Telegram exec is independent of the UI request executing the held model.
     await runOutsideOperatorToolGatewayAuthority(() =>
       withPluginRuntimeGatewayContextResolver(
         resolveGatewayContext,
@@ -301,21 +296,18 @@ export function registerGoalAutomaticContinuationCases(
       expect.stringContaining("Advance"),
       expect.stringContaining("Advance"),
     ]);
-    // Successors readmit the requester's owner authority and retain the delivery policy.
     const expected = { owner: testCase.owner, delivery: testCase.silent ? false : undefined };
     expect(seen.slice(1).map(({ owner, delivery }) => ({ owner, delivery }))).toEqual(
       Array.from({ length: 3 }, () => expected),
     );
   });
 
-  // The completion is still in admission preparation when the first turn ends, and stays there
-  // until the Goal either defers or starts its next turn. Its stored result keeps the Goal behind it.
   it("lets an exec result in admission preparation take the turn before the Goal advances", async () => {
     const restore = withOwnerPolicy();
     const released = createDeferred();
-    const enqueueGoal = goalContinuation.enqueueGoalContinuation;
+    const enqueueGoal = goalContinuation.enqueueTurnSuccessor;
     const goalCheck = vi
-      .spyOn(goalContinuation, "enqueueGoalContinuation")
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
       .mockImplementationOnce(async (params) => {
         const enqueued = await enqueueGoal(params);
         if (!enqueued) {
@@ -336,7 +328,6 @@ export function registerGoalAutomaticContinuationCases(
       if (prompts.length === 1) {
         await completeRequesterExec("456");
       } else {
-        // An Advance that overtook the held completion releases it behind itself.
         released.resolve();
       }
       if (prompts.length === 3) {
@@ -359,10 +350,9 @@ export function registerGoalAutomaticContinuationCases(
     ]);
   });
 
-  // The live wake fails before it becomes a turn. The stored result wakes the chat again, and
-  // that turn continues the Goal instead of leaving it to the next message.
   it("runs the Goal after an exec wake fails before it becomes a turn", async () => {
     const restore = withOwnerPolicy();
+    const completed = createDeferred();
     const refusedPreparation = vi
       .spyOn(sessionEventTarget, "prepareSessionEventTargetForHost")
       .mockRejectedValueOnce(new Error("destination refused"));
@@ -373,12 +363,14 @@ export function registerGoalAutomaticContinuationCases(
         await completeRequesterExec("456");
       } else if (prompts.length === 3) {
         await setGoalStatus("complete");
+        completed.resolve();
       }
       return result(params.sessionId);
     });
     let refusals = 0;
     try {
       await start("Finish after the refused transfer");
+      await completed.promise;
       await expectDrained();
       refusals = refusedPreparation.mock.calls.length;
     } finally {
@@ -393,14 +385,10 @@ export function registerGoalAutomaticContinuationCases(
     ]);
   });
 
-  // Two results wait behind a completion turn and share the next one, which is refused before
-  // it stages its input. Each result retries from its own stored row, so neither is lost.
   it("delivers every result of a refused shared exec turn", async () => {
     const restore = withOwnerPolicy();
     const enqueueEvent = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
     const prompts: string[] = [];
-    // Retries start from the batch lane's settle timer, after the active work drains, so wait for
-    // the results themselves.
     const bothDelivered = createDeferred();
     const delivered = () =>
       prompts.slice(2).flatMap((prompt) => prompt.match(/Exec completed/g) ?? []);
@@ -449,7 +437,6 @@ export function registerGoalAutomaticContinuationCases(
       if (owners.length === 1) {
         await completeRequesterExec("456");
       } else if (owners.length === 3) {
-        // The next successor re-admits as a nonowner instead of losing the Goal turn.
         restore();
         restore = withOwnerPolicy(true);
       } else if (owners.length === 4) {
@@ -485,7 +472,6 @@ export function registerGoalAutomaticContinuationCases(
           prompt: expect.stringContaining("Advance"),
         });
         const admission = expectDefined(params.preparedRunAdmission, "successor admission");
-        // The same assertion the runner hands its tools as `assertInvocationCurrent`.
         const assertTool = expectDefined(
           resolveAdmittedRunActiveAssertion(await admission.admit("embedded")),
           "admitted successor tool assertion",
@@ -552,7 +538,6 @@ export function registerGoalAutomaticContinuationCases(
           runtimeAbort.abort();
           released.resolve();
         };
-        // The model is mocked; preserve the runtime's real Stop registration boundary.
         const backend = {
           kind: "embedded" as const,
           runId: params.runId,
@@ -590,10 +575,8 @@ export function registerGoalAutomaticContinuationCases(
     await expectDrained();
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(testCase.stopCall);
     const stoppedEntry = loadSessionEntry(scope());
-    expect(stoppedEntry?.goal).toMatchObject({
-      status: "paused",
-      lastStatusNote: "Paused after an interruption. Resume to continue.",
-    });
+    expect(stoppedEntry?.goal).toMatchObject({ status: "active" });
+    expect(stoppedEntry?.goal?.lastStatusNote).toBeUndefined();
     expect(stoppedEntry?.abortedLastRun).toBe(true);
     const goal = stoppedEntry?.goal;
     const request = {
@@ -605,6 +588,7 @@ export function registerGoalAutomaticContinuationCases(
       issuedAtMs: Date.now(),
     };
     runEmbeddedAgent.mockImplementation(async (params) => {
+      await params.userTurnTranscriptRecorder?.persistApproved();
       await setGoalStatus("complete");
       return result(params.sessionId);
     });
@@ -622,8 +606,8 @@ export function registerGoalAutomaticContinuationCases(
       createdAt: goal?.createdAt,
       status: "complete",
     });
-    const replay = await rpc("sessions.goal.update", request);
-    expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, runId: request.operationId });
+    await rpc("sessions.goal.update", request);
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "complete" });
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(testCase.stopCall + 1);
     expect(userMessages()).toHaveLength(2);
     restore();

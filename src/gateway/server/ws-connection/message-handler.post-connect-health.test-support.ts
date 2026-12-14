@@ -6,6 +6,7 @@ import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/vers
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { isBrowserOperatorUiClient, isWebchatClient } from "../../../utils/message-channel.js";
 import { mintAgentRuntimeIdentityToken } from "../../agent-runtime-identity-token.js";
 import type { AuthRateLimiter } from "../../auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "../../auth.js";
@@ -98,12 +99,22 @@ export function connectTrustedProxyUser(
       },
     },
   }));
+  const client = {
+    id: "openclaw-control-ui",
+    version: "dev",
+    platform: "test",
+    mode: "ui",
+    ...clientOverrides,
+  };
   const harness = attachGatewayHarness({
     connId,
     handoffAuthenticatedReceive,
     connectNonce: `nonce-${connId}`,
     requestHost: "gateway.example.com:18789",
-    requestOrigin: "http://127.0.0.1:19001",
+    requestOrigin:
+      isBrowserOperatorUiClient(client) || isWebchatClient(client)
+        ? "http://127.0.0.1:19001"
+        : undefined,
     remoteAddr: "10.0.0.1",
     resolvedAuth: {
       mode: "trusted-proxy",
@@ -128,13 +139,7 @@ export function connectTrustedProxyUser(
   harness.sendConnect(`connect-${connId}`, {
     minProtocol: PROTOCOL_VERSION,
     maxProtocol: PROTOCOL_VERSION,
-    client: {
-      id: "openclaw-control-ui",
-      version: "dev",
-      platform: "test",
-      mode: "ui",
-      ...clientOverrides,
-    },
+    client,
     role: "operator",
     scopes,
     caps: [],
@@ -243,14 +248,12 @@ let harnessCleanupPromise: Promise<void> | undefined;
 
 export function createGatewayHarnessGate<T = void>() {
   const gate = createDeferred<T>();
-  // Cleanup can precede a mock's first call; cancel its gate without an unhandled rejection.
   void gate.promise.catch(() => {});
   fixtureGateReleases.push(() => gate.reject(new Error("Gateway test fixture closed")));
   return gate;
 }
 
 export function cleanupGatewayHarnesses() {
-  // A native timeout can overlap afterEach with the state callback's finally.
   return (harnessCleanupPromise ??= Promise.resolve().then(async () => {
     for (const release of fixtureGateReleases.splice(0)) {
       release();
@@ -278,7 +281,6 @@ export async function withGatewayTestState(
     try {
       await run();
     } finally {
-      // Test-finished hooks run after this state owner has already restored its environment.
       await cleanupGatewayHarnesses();
     }
   });

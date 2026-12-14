@@ -11,9 +11,7 @@ import {
   validateDecisionResult,
 } from "./validation.js";
 
-/** Malformed input throws; unsupported size or unrepresentable data returns undefined. */
 export function decisionBatchV1ToV2(batch: unknown): DecisionBatchV2 | undefined {
-  // Reject executable/proxy input before V1 shape checks or any property access.
   const shape = finiteJson(batch, { rejectProxies: true });
   if (shape === "invalid") {
     throw new DecisionContractError();
@@ -38,7 +36,6 @@ type V1RepresentableBatch = DecisionBatchV2 & {
   readonly questions: DecisionBatch["questions"];
 };
 
-/** Validate V2 input and narrow to the losslessly representable V1 subset without conversion. */
 export function isDecisionBatchV1Representable(batch: unknown): batch is V1RepresentableBatch {
   if (!validateDecisionBatchV2(batch)) {
     return false;
@@ -53,7 +50,6 @@ export function isDecisionBatchV1Representable(batch: unknown): batch is V1Repre
   ) {
     return false;
   }
-  // V2 validates the same unwrapped JSON/criteria budget. Only kinds and count differ here.
   const questions = Object.values(batch.questions);
   return (
     questions.length <= MAX_DECISION_V1_QUESTIONS &&
@@ -61,7 +57,6 @@ export function isDecisionBatchV1Representable(batch: unknown): batch is V1Repre
   );
 }
 
-/** Never sends native-only inputs to V1, or changes explicit JSON strings into text. */
 export function decisionBatchV2ToV1(batch: DecisionBatchV2): DecisionBatch | undefined {
   if (!isDecisionBatchV1Representable(batch)) {
     return undefined;
@@ -72,7 +67,6 @@ export function decisionBatchV2ToV1(batch: DecisionBatchV2): DecisionBatch | und
   };
 }
 
-/** Preserve provider estimates and labels verbatim; never threshold or take an argmax. */
 export function decisionResultV1ToV2(
   batch: DecisionBatch,
   result: DecisionBatchResult,
@@ -88,7 +82,6 @@ export function decisionResultV1ToV2(
   return validateAdmittedDecisionResultV2(v2Batch, result) ? result : undefined;
 }
 
-/** Narrow only losslessly: V1 cannot carry explicit decisions, errors, or extra usage/metadata. */
 export function decisionResultV2ToV1(
   batch: DecisionBatchV2,
   result: DecisionBatchResultV2,
@@ -129,6 +122,5 @@ export function decisionResultV2ToV1(
       return undefined;
     }
   }
-  // V1 requires a nonzero distribution. An all-zero V2 map is not repaired here.
   return validateDecisionResult(v1Batch, result) ? result : undefined;
 }

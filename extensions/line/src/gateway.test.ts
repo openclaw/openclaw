@@ -67,7 +67,6 @@ describe("lineGatewayAdapter.startAccount", () => {
     expect(monitorLineProviderMock).toHaveBeenCalledTimes(1);
   });
 
-  // Gateway logs must not expose an operator's opaque route.
   it("keeps an opaque configured route out of the startup warning", async () => {
     const warn = await startWithProbe(
       { ok: true, webhook: { status: "unset" } },

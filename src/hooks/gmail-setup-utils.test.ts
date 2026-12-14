@@ -43,7 +43,7 @@ async function writeExecutable(executable: string): Promise<string> {
   return executable;
 }
 
-const pythonProbe = (executable: string, version = "3.12") => ({
+const pythonProbe = (executable: string, version: string) => ({
   ...success,
   stdout: `${executable}\n${version}\n`,
 });

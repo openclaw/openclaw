@@ -1,17 +1,3 @@
-/**
- * Compare 12 unchanged five-second RPCs with one 12-window capture on an isolated
- * Node 24.22.1 dist Gateway, after transcript-broadcast-measure.ts warmup. Launch
- * that Gateway with --gateway-preload scripts/perf/diagnostic-cpu-profile-measure-preload.mjs.
- * node --import ./scripts/tsx.mjs scripts/perf/diagnostic-cpu-profile-measure.mts \
- *   --url ws://127.0.0.1:42358 --output .local/cpu-batch.jsonl --pairs 5 --aa-sets 2 \
- *   --artifact-root .local/cpu-profile-state
- * Use the Gateway's synthetic --state-dir as --artifact-root.
- * Large graph regression: --large-graph --mode refusal --pairs 1 on the old build;
- * use --mode batch --artifact-root <synthetic-state> on the fixed build, with
- * --windows 12 or 30. The workload imports real bundled provider code, then runs
- * bounded synthetic stacks; its CPU is reported separately from profiler work.
- * The Gateway must use synthetic state and loopback auth=none; never target a live Gateway.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFileSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -179,7 +165,6 @@ async function capture(batch: boolean, checkBusy: boolean) {
     assert.ok(typeof delta === "number" && Number.isFinite(delta));
     lastTimestamp += delta;
     assert.ok(lastTimestamp >= profile.startTime && lastTimestamp <= profile.endTime);
-    // Signed deltas can move backward; partition each timestamp independently.
     let window = 0;
     while (window < windowSamples.length - 1 && lastTimestamp >= boundaries[window + 1]) {
       window++;
@@ -220,7 +205,6 @@ async function measure(arm: "single" | "batch", pair: number, control = false) {
     for (let index = 0; index < (arm === "batch" ? 1 : windows); index++) {
       captures.push(await capture(arm === "batch", index === 0));
     }
-    // Let the heartbeat observe the final synchronous stop/serialization.
     await delay(20);
   } finally {
     after = await telemetry("stop");
@@ -239,7 +223,6 @@ async function measure(arm: "single" | "batch", pair: number, control = false) {
     assert.ok(response.ok);
     const bytes = Buffer.from(await response.arrayBuffer());
     const recorded: unknown = JSON.parse(bytes.toString("utf8"));
-    // Native V8 JSON needs the production parser; decode only after telemetry stops.
     const raw = typeof recorded === "string" ? parseNativeCpuProfile(recorded) : recorded;
     const rawBytes = typeof recorded === "string" ? Buffer.byteLength(recorded) : bytes.length;
     assert.ok(isRecord(raw) && Array.isArray(raw.nodes) && Array.isArray(raw.samples));

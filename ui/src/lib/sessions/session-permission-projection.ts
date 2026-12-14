@@ -29,8 +29,6 @@ function withPermissionMode(
   return next;
 }
 
-// Claims and confirmed fields share one conversation owner. A row event may
-// supersede its permission choice, but never owns an unrelated roster load.
 export function createSessionPermissionProjection(
   gateway: Pick<SessionGateway, "snapshot">,
   getRoster: () => PermissionProjectionRoster,
@@ -69,7 +67,6 @@ export function createSessionPermissionProjection(
     const sessionId = expectedId ?? published?.sessionId;
     const projection = createProjection(identity, sessionId);
     if (!projection.fact && published && published.sessionId === sessionId) {
-      // An unchanged read during the write must not look like a competing permission edit.
       projection.fact = {
         permissionMode: published.permissionMode,
         updatedAt: published.updatedAt,
@@ -94,8 +91,6 @@ export function createSessionPermissionProjection(
         }
         confirmed = true;
         confirmedFact = projection.fact;
-        // Equal clocks cannot order a conflicting event observed during this request.
-        // Keep its field until the mutation's existing canonical read resolves the tie.
         if (
           fact &&
           fact !== initialFact &&
@@ -124,6 +119,12 @@ export function createSessionPermissionProjection(
     agentId: string | null | undefined,
     observe: boolean,
   ): GatewaySessionRow => {
+    const omitted =
+      (row.rowMode === "sidebar" || row.rowMode === "dashboard") &&
+      !Object.hasOwn(row, "permissionMode");
+    if (omitted && !observe) {
+      return row;
+    }
     const identity = permissionIdentity(row.key, row.agentId ?? agentId);
     const projection = permissionProjections.get(identity);
     if (!projection) {
@@ -135,11 +136,7 @@ export function createSessionPermissionProjection(
       }
       return row;
     }
-    // These list projections omit permissions; absence cannot supersede a known choice.
-    if (
-      (row.rowMode === "sidebar" || row.rowMode === "dashboard") &&
-      !Object.hasOwn(row, "permissionMode")
-    ) {
+    if (omitted) {
       return row;
     }
     const revision = readRevision(row);
@@ -149,14 +146,12 @@ export function createSessionPermissionProjection(
     const newer =
       fact?.updatedAt != null && row.updatedAt != null && row.updatedAt > fact.updatedAt;
     if (!fact || newer || (!older && revision > fact.revision)) {
-      // Retain the watermark: another older managed/list request may still finish.
       if (observe) {
         if (
           fact &&
           fact.permissionMode === row.permissionMode &&
           fact.updatedAt === row.updatedAt
         ) {
-          // An identical read refreshes observations without superseding the confirmed mutation.
           fact.revision = revision;
         } else {
           projection.fact = {
@@ -200,7 +195,6 @@ export function createSessionPermissionProjection(
     const identity = permissionIdentity(row.key, ownerAgentId);
     let projection = permissionProjections.get(identity);
     if (!projection || projection.sessionId !== row.sessionId) {
-      // The accepted event owns this incarnation even before primary publication.
       projection = createProjection(identity, row.sessionId);
     }
     if (
@@ -208,11 +202,9 @@ export function createSessionPermissionProjection(
       row.updatedAt != null &&
       row.updatedAt < projection.fact.updatedAt
     ) {
-      // Another held list may have accepted a newer field than this roster has seen.
       return withPermissionMode(row, projection.fact.permissionMode);
     }
     if (row.sessionId) {
-      // Events supersede confirmed outcomes; a pending local choice still arbitrates its acknowledgment.
       projection.fact = {
         permissionMode: row.permissionMode,
         updatedAt: row.updatedAt,

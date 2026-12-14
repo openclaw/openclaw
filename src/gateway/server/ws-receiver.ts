@@ -21,7 +21,6 @@ export function gatewayReceiver(socket: WebSocket): GatewayReceiver | null {
   return hasWritablePayloadLimit(receiver) ? receiver : null;
 }
 
-/** Raises the authenticated frame limit after the connection is admitted. */
 export function raiseGatewayReceiverPayloadLimit(socket: WebSocket, maxPayload: number): boolean {
   const receiver = gatewayReceiver(socket);
   if (!receiver) {

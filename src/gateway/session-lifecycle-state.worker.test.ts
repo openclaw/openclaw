@@ -85,7 +85,16 @@ it("retains missed shutdown markers in terminal writes without marking resets or
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const f = createSessionCompoundWorkerFixture();
-    const retained = { sourceRunId: "previous" };
+    const savedSource = {
+      kind: "channel-owner",
+      sender: { channelId: "discord", accountId: "default", senderId: "111" },
+    } as const;
+    const retained = {
+      sourceRunId: "previous",
+      operatorSource: savedSource,
+      directChat: true,
+    } as const;
+    const sameRun = { ...retained, sourceRunId: "running" };
     const cases: Array<{
       name: string;
       key?: string;
@@ -103,6 +112,20 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         shutdown: true,
         entry: { resumeAfterRestart: retained },
         marker: { sourceRunId: "running" },
+      },
+      {
+        name: "same-execution",
+        shutdown: true,
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
+      },
+      {
+        name: "same-execution-cancellation",
+        shutdown: true,
+        unstarted: true,
+        unstartedRunId: "running",
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
       },
       { name: "reset" },
       { name: "stop", shutdown: true, stopReason: "aborted" },
@@ -141,7 +164,9 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         replaceSessionEntrySync(scope, initial);
         if (test.entry?.resumeAfterRestart) {
           replaceSessionEntrySync(scope, initial);
-          expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(retained);
+          expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(
+            test.entry.resumeAfterRestart,
+          );
         }
         routing.load.mockReturnValue({
           ...scope,

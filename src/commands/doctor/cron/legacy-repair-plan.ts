@@ -1,5 +1,3 @@
-// Read-only planning for the Doctor cron store repair; the repair writes from this plan.
-
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
@@ -8,6 +6,7 @@ import {
 import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { CronQuarantinedJob, QuarantinedCronConfigJob } from "../../../cron/store.js";
+import type { CronStoreFile } from "../../../cron/types.js";
 import { prepareProviderModelPolicySurfaces } from "../../../plugins/provider-model-routes.js";
 import type { LegacyCodexModelIdentity } from "../shared/codex-route-model-ref.js";
 import {
@@ -39,6 +38,7 @@ export type LegacyCronRepairState = {
   invalidConfigRows: QuarantinedCronConfigJob[];
   persistedQuarantine: CronQuarantinedJob[];
   projectedOwnersByJobId: ReadonlyMap<string, CronOwnerProjection>;
+  loadedJobs: CronStoreFile["jobs"];
   rawJobs: Array<Record<string, unknown>>;
   jobsFingerprint: string | undefined;
   ownerRows: Awaited<ReturnType<typeof inspectCronJobOwnersForDoctor>>;
@@ -58,17 +58,12 @@ export type LegacyCronStoreRepairParams = {
   recoverQuarantinedScheduleJobs?: boolean;
 };
 
-/**
- * Plans the repair against `state` (rewriting its in-memory jobs) without touching storage.
- * The repair writes only when `changed`; a read-only state makes this a pending check.
- */
 export async function planLegacyCronStoreRepair(params: LegacyCronStoreRepairParams) {
   await assertCronStateSchemaSupportedAsync();
   await prepareProviderModelPolicySurfaces();
   const { state } = params;
   const changes: string[] = [];
   const warnings: string[] = [];
-  // Earlier legacy migrations do not authorize retiring current model choices.
   const resolveRetired =
     params.repairRetiredModelRefs === true
       ? createRetiredModelRefRepairResolver({
@@ -200,7 +195,6 @@ export async function planLegacyCronStoreRepair(params: LegacyCronStoreRepairPar
   };
 }
 
-/** Whether `applyLegacyCronStoreRepair` would write, decided from a read-only state. */
 export async function hasLegacyCronStoreRepairWork(
   params: LegacyCronStoreRepairParams,
 ): Promise<boolean> {

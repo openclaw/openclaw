@@ -21,7 +21,6 @@ const entry = (to: string, updatedAt: number, threadId?: string): SessionEntry =
   delivery: normalizeSessionDeliveryState({ context: { channel: "matrix", to, threadId } }),
 });
 
-// Regressions: #75670 (Matrix room IDs), #82853 (Signal groups), #87366 (aliases).
 const ROOM_A = "!MixedRoomAbCdEf:example.org";
 const EVENT = "$EvMixedCaseAbCdEfGhIjKlMnOpQrStUvWxYz0";
 
@@ -62,6 +61,8 @@ it.each([
     `Agent:Main:Matrix:Channel:${ROOM_A}:Signal:Group: AbC :Thread:${EVENT}:Signal:Group: XyZ :End`,
     `agent:main:matrix:channel:${ROOM_A}:Signal:Group: AbC :thread:${EVENT}:Signal:Group: XyZ :End`,
   ],
+  ["Mattermost:Channel:Town:Thread:$AbC", "mattermost:channel:town:thread:$abc"],
+  ["Agent:QA:Slack:Work:Direct:U1:Thread:$AbC", "agent:qa:slack:work:direct:u1:thread:$abc"],
   [
     "Signal:Group: AbC123= :Signal:Group: XyZ987= :THREAD:Mixed",
     "signal:group:AbC123=:signal:group:XyZ987=:thread:mixed",
@@ -84,7 +85,7 @@ it.each([
 it("does NOT collapse a case-distinct sibling room (different real room, not an alias)", () => {
   const store: Record<string, SessionEntry> = {
     [ROOM_MIXED_KEY]: entry("room:!MixedRoomAbCdEf:example.org", 100),
-    [ROOM_LOWER_KEY]: entry("room:!mixedroomabcdef:example.org", 999), // distinct + fresher
+    [ROOM_LOWER_KEY]: entry("room:!mixedroomabcdef:example.org", 999),
   };
   const r = resolveSessionStoreEntryCore({ store, sessionKey: ROOM_MIXED_KEY });
   expect(r).toMatchObject({ normalizedKey: ROOM_MIXED_KEY, legacyKeys: [] });
@@ -111,6 +112,30 @@ it.each([
   const r = resolveEntry(key, value, sessionKey);
   expect(r.legacyKeys).toContain(key);
   expect(r.existing).toBe(value);
+});
+
+it.each([
+  "main",
+  "work",
+  "direct:@alice:example.org",
+  "matrix:direct:alice",
+  "matrix:work:direct:alice",
+])("keeps Matrix event IDs distinct in %s without putting the room in the parent key", (scope) => {
+  const base = `agent:qa:${scope}`;
+  const mixed = `${base}:thread:${EVENT}`;
+  const folded = mixed.toLowerCase();
+  expect(normalize(`${base.toUpperCase()}:THREAD:${EVENT}`)).toBe(mixed);
+  expect(
+    resolveEntry(folded, entry(ROOM_A, 1, EVENT.toLowerCase()), mixed).existing,
+  ).toBeUndefined();
+  expect(
+    resolveEntry(folded, { sessionId: "unproven", updatedAt: 3 }, mixed).existing,
+  ).toBeUndefined();
+  const proven = entry(ROOM_A, 2, EVENT);
+  expect(resolveEntry(folded, proven, mixed)).toMatchObject({
+    existing: proven,
+    legacyKeys: [folded],
+  });
 });
 
 it("keeps freshest legacy lowercase Signal group aliases", () => {

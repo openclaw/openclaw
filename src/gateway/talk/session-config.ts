@@ -14,6 +14,10 @@ import {
 import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcription/provider-types.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME } from "../../talk/agent-run-control-shared.js";
+import {
+  resolveRealtimeVoiceProviderBrain,
+  type InternalRealtimeVoiceProviderCapabilities,
+} from "../../talk/provider-internal.js";
 import { listRealtimeVoiceProviders } from "../../talk/provider-registry.js";
 import {
   getVoiceProviderConfig,
@@ -167,8 +171,6 @@ export async function buildTalkRealtimeConfig(
     provider,
     providers: providerConfigs,
     model,
-    // talk.realtime.voice is not a schema key (strictObject rejects it);
-    // provider-level `voice` compat is owned by each provider's normalizer.
     voice:
       normalizeOptionalString(talkRealtime?.speakerVoice) ??
       normalizeOptionalString(talkRealtime?.speakerVoiceId),
@@ -192,7 +194,18 @@ export async function buildTalkTranscriptionConfig(
   fileTranscription?: ReturnType<typeof resolveTalkFileTranscriptionConfig>,
 ) {
   const streamingConfig = getVoiceCallStreamingConfig(config);
-  const provider = normalizeOptionalString(requestedProvider) ?? streamingConfig.provider;
+  const requestProvider = normalizeOptionalString(requestedProvider);
+  const talkProvider = normalizeOptionalString(config.talk?.transcription?.provider);
+  if (!requestProvider && talkProvider === "media-understanding") {
+    return {
+      provider: undefined,
+      providers: {},
+      model: undefined,
+      file: await (fileTranscription ?? resolveTalkFileTranscriptionConfig(config, agentId)),
+      source: "media-understanding" as const,
+    };
+  }
+  const provider = requestProvider ?? talkProvider ?? streamingConfig.provider;
   const providerConfigs = streamingConfig.providers ?? {};
   const configuredProviderIds = [provider, ...Object.keys(providerConfigs)];
   const voiceModelDefault = await resolveConfiguredVoiceModelDefaultRef({
@@ -209,8 +222,6 @@ export async function buildTalkTranscriptionConfig(
     Object.keys(providerConfigs).length === 0
       ? await (fileTranscription ?? resolveTalkFileTranscriptionConfig(config, agentId))
       : undefined;
-  // A voice-note model nobody can run must not take Talk from a streaming
-  // provider that can; it keeps the path only to report what is missing.
   if (
     file &&
     !file.ready &&
@@ -226,16 +237,14 @@ export async function buildTalkTranscriptionConfig(
     providers: providerConfigs,
     model: voiceModelDefault?.model,
     file,
-    // The path chosen above, reported by talk.catalog so clients need not
-    // re-derive this precedence from config. `streaming-auto`: nothing names a
-    // provider, so the runtime picks the first realtime provider with a key,
-    // whether or not the Voice Call config holds options for some of them.
     source: file
       ? ("media-understanding" as const)
       : !provider && voiceModelDefault
         ? ("voice-model" as const)
         : provider
-          ? ("streaming" as const)
+          ? !requestProvider && talkProvider
+            ? ("talk" as const)
+            : ("streaming" as const)
           : ("streaming-auto" as const),
   };
 }
@@ -263,8 +272,6 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
         (provider) => provider !== undefined,
       )
     : listTalkTranscriptionProviders(params.config, Object.keys(params.providerConfigs));
-  // An explicit provider is authoritative; automatic selection is stable by
-  // provider order so the same config picks the same transcription backend.
   const orderedProviders = normalizedConfigured
     ? providers
     : providers.toSorted((a, b) => (a.autoSelectOrder ?? 1000) - (b.autoSelectOrder ?? 1000));
@@ -316,8 +323,6 @@ export function buildRealtimeInstructions(configuredInstructions?: string): stri
   if (!extra) {
     return DEFAULT_REALTIME_INSTRUCTIONS;
   }
-  // Keep the tool-use contract first, then append operator customization so
-  // provider sessions preserve the same control-tool behavior.
   return `${DEFAULT_REALTIME_INSTRUCTIONS}\n\nAdditional realtime instructions:\n${extra}`;
 }
 
@@ -336,8 +341,6 @@ export function buildRealtimeVoiceLaunchOptions(params: {
   requested: RealtimeVoiceLaunchOptionInput;
   defaults: RealtimeVoiceLaunchOptions;
 }): RealtimeVoiceLaunchOptions {
-  // Per-request browser controls override config defaults, but only when they
-  // are valid primitive values the realtime provider can consume.
   return {
     ...pickRealtimeVoiceLaunchOptions(params.defaults),
     ...pickRealtimeVoiceLaunchOptions(params.requested),
@@ -363,6 +366,20 @@ function pickRealtimeVoiceLaunchOptions(
   return options;
 }
 
+export function resolveTalkRealtimeControl(
+  capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+  surface: "browser-session" | "gateway-relay",
+) {
+  const brain = resolveRealtimeVoiceProviderBrain(capabilities, surface);
+  const controlSource =
+    brain === "none"
+      ? "none"
+      : capabilities?.handlesAgentConsult === true
+        ? "delegation"
+        : "transcript";
+  return { brain, controlSource } as const;
+}
+
 export function resolveTalkClientLaunchError({
   mode,
   brain,
@@ -384,10 +401,10 @@ export function resolveTalkClientLaunchError({
       message: `talk.client.create only supports mode="realtime"; use talk.catalog for ${mode} provider discovery`,
     };
   }
-  if (brain !== "agent-consult") {
+  if (brain !== "agent-consult" && brain !== "none") {
     return {
       code: ErrorCodes.INVALID_REQUEST,
-      message: `talk.client.create only supports brain="agent-consult"`,
+      message: 'talk.client.create requires brain="agent-consult" or "none"',
     };
   }
   if (wantsGatewayControl && wantsCameraFrames) {

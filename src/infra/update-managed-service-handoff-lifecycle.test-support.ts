@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { TriageUpdateFailure } from "../commands/triage-update.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { buildRestartSentinelRow } from "./restart-sentinel-codec.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { triageTestRuntimeEntrypoints } from "./triage-runtime.test-support.js";
 import { managedServiceStateUpdateScript } from "./update-managed-service-handoff-state.test-support.js";
@@ -76,7 +77,15 @@ export type ManagedServiceManagerBoundaryOptions = {
   updaterOutput?: "malformed" | "overflow" | "missing" | "split-utf8";
   updaterSignal?: boolean;
   updaterNotification?: "published" | "consumed" | "consumed-before-exit";
-  gatewayHealth?: "ready" | "unready" | "wrong-version" | "wrong-build" | "exited" | "throw";
+  gatewayHealth?:
+    | "ready"
+    | "http-only"
+    | "missing-read-scope"
+    | "unready"
+    | "wrong-version"
+    | "wrong-build"
+    | "exited"
+    | "throw";
   diagnosticReadFailure?: "before-recovery" | "after-recovery";
 };
 
@@ -142,7 +151,6 @@ export function registerManagedSystemdHandoffConvergenceTests(
     activeState: string,
     overrides: Omit<ManagedSystemdPostExitState, "activeState"> = {},
   ): ManagedSystemdPostExitState => ({ activeState, mainPid: "none", ...overrides });
-  // KillMode=mixed can leave the exact parked identity in ActiveState=failed.
   const parkedFailure = postExit("failed", { generation: "parked", invocation: "parked" });
   itUnix.each([
     ["deactivating stop job", [postExit("deactivating"), postExit("inactive")], 100],
@@ -418,20 +426,8 @@ export function createManagedServiceUpdaterFixtureScript(params: {
           },
         })
       : null;
-  // The child publishes this row; the Gateway decodes it from the typed columns.
   const notificationRow = notification
-    ? {
-        sentinel_key: "current",
-        version: 1,
-        kind: notification.kind,
-        status: notification.status,
-        ts: notification.ts,
-        message: notification.message ?? null,
-        doctor_hint: notification.doctorHint ?? null,
-        stats_json: notification.stats ? JSON.stringify(notification.stats) : null,
-        payload_json: JSON.stringify(notification),
-        updated_at_ms: notification.ts,
-      }
+    ? buildRestartSentinelRow(notification, notification.ts, "current")
     : null;
   const consume =
     options?.updaterNotification === "consumed-before-exit" ||
@@ -539,8 +535,6 @@ export async function prepareManagedServiceTriageClockPreload(
 ): Promise<NodeJS.ProcessEnv> {
   const preloadPath = path.join(params.root, "triage-clock-preload.cjs");
   const commandArgv = [...triageCommandArgv, "--update-result", triageInputPath];
-  // Only the generated helper advances its diagnostic timer. The installed
-  // command, its descendant, recovery, and lease clocks stay native.
   const source = `if (process.argv[1] === ${JSON.stringify(params.scriptPath)}) {
     const fs = require("node:fs");
     const children = require("node:child_process");
@@ -600,9 +594,6 @@ export function createManagedServiceLaunchdClockPreload(params: {
     "const actualSpawn = children.spawn;",
     "const actualSetTimeout = global.setTimeout;",
     "const startedAt = Date.now();",
-    // The recovery budget is elapsed (monotonic) time, so simulated command work
-    // must also advance performance.now(); a wall-clock-only step would leave the
-    // recovery budget unconsumed. Wall-clock steps stay separately injectable.
     "const performanceStartedAt = performance.now();",
     "let elapsed = 0;",
     "Date.now = () => startedAt + elapsed;",
@@ -623,10 +614,8 @@ export function createManagedServiceLaunchdClockPreload(params: {
     `    elapsed += Math.min(${params.clockEachCommandMs}, timeoutMs);`,
     `    timedOut = ${params.clockEachCommandMs} > timeoutMs;`,
     "  }",
-    // Expired simulated work must not execute the manager's completed side effect.
     '  const child = timedOut ? actualSpawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options) : actualSpawn(command, args, options);',
     '  if (timedOut) child.once("spawn", () => child.kill("SIGKILL"));',
-    // Advance only when the exact guarded restart closes, before the helper resumes.
     `  if (command === ${JSON.stringify(params.recoveryCommandArgv[0])} && (args.at(-1) === ${JSON.stringify(JSON.stringify(params.recoveryCommandArgv))} || JSON.stringify(args.slice(-${params.recoveryCommandArgv.length - 1})) === ${JSON.stringify(JSON.stringify(params.recoveryCommandArgv.slice(1)))})) {`,
     `    child.once("close", () => { elapsed += ${params.recoveryClockAdvanceMs ?? 0}; });`,
     "  }",

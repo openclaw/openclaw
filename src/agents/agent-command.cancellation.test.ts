@@ -98,7 +98,6 @@ it.each(["revoked while queued", "revoked after starting"] as const)(
         command = runInDetachedAsyncContext(() =>
           agentCommandFromGatewayIngress(opts, ...GATEWAY_INGRESS_ARGS),
         );
-        // Observe the real mailbox waiting before withdrawing source authority.
         void command.catch(() => {});
         await awaitGateBeforeSettlement(queued.promise, command, "Ingress did not queue");
         expect(state.runAgentAttemptMock).not.toHaveBeenCalled();
@@ -110,11 +109,9 @@ it.each(["revoked while queued", "revoked after starting"] as const)(
       if (scenario === "revoked while queued") {
         await expect(command).rejects.toBe(revoked);
         expect(state.runMemoryFlushIfNeededMock).not.toHaveBeenCalled();
-        expect(state.runSessionPreflightCompactionMock).not.toHaveBeenCalled();
         expect(state.runAgentAttemptMock).not.toHaveBeenCalled();
       } else {
         await expect(command).resolves.toBeDefined();
-        expect(state.runSessionPreflightCompactionMock).toHaveBeenCalledOnce();
         expect(state.runAgentAttemptMock).toHaveBeenCalledOnce();
       }
       expect(assertTurnAdmissionCurrent).toHaveBeenCalledOnce();

@@ -67,6 +67,7 @@ describe("buildStatusMessageParts presentation", () => {
       const parts = buildStatusMessageParts({
         modelRefs: statusModelRefs({ provider, model: "verbosity-model" }),
         agent: { model: `${provider}/verbosity-model` },
+        preparedTextVerbosity: provider === "openai" ? "low" : undefined,
         config: {
           agents: {
             defaults: {
@@ -126,6 +127,24 @@ describe("buildStatusMessageParts presentation", () => {
     expect(parts.text).toContain("Endpoint: https://api.openai.com/v1");
     expect(rows.get("🌐 Endpoint")).toBe("https://api.openai.com/v1");
     expect(JSON.stringify(parts)).not.toMatch(/secret|private|user:/);
+  });
+
+  it("adds the cache-key note without revealing an endpoint the privacy guard hides", () => {
+    const endpointRow = (selectedEndpoint: string) =>
+      statusRows(
+        buildStatusMessageParts({
+          modelRefs: statusModelRefs({ provider: "openai", model: "selected-model" }),
+          agent: { model: "openai/selected-model" },
+          selectedEndpoint,
+          selectedCacheKey: "not sent",
+        }),
+      ).get("🌐 Endpoint");
+    expect(endpointRow("https://relay.example/private/route?token=private")).toBe(
+      "https://relay.example/[path hidden] · cache key: not sent",
+    );
+    const hidden = endpointRow("file:///private/relay");
+    expect(hidden).toBe("unknown · cache key: not sent");
+    expect(hidden).not.toContain("private");
   });
 
   it("does not infer endpoints from a model or credential label without route facts", () => {
@@ -345,8 +364,6 @@ describe("buildStatusMessage context window", () => {
   });
 
   it("flags a pending live model switch on the model line", () => {
-    // A /model switch issued during an active run stays pending until a turn
-    // applies it; /status must not imply the new selection is already running.
     const text = buildStatusMessage({
       ...displayParams,
       modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.5" }),

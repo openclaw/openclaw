@@ -234,7 +234,6 @@ function renderAutocomplete<Value>(
   const barStyle = prompt.state === "error" ? "yellow" : "cyan";
   const guidePrefix = showGuide ? `${styleText(barStyle, S_BAR)}  ` : "";
   const searchText = prompt.isNavigating ? styleText("dim", userInput) : prompt.userInputWithCursor;
-  // Multiselect reserves an empty guide row and a search separator even without a guide/input.
   if (showGuide || prompt.multiple) {
     headings.push(showGuide ? styleText(barStyle, S_BAR) : "");
   }
@@ -313,7 +312,6 @@ function renderTextPrompt(
   const title = `${showGuide ? `${bar}\n` : ""}${clackSymbol(prompt.state)}  ${opts.message}\n`;
   if (prompt.state === "submit" || prompt.state === "cancel") {
     const cancelled = prompt.state === "cancel";
-    // Password prompts reserve value padding even when empty; text prompts do not.
     const padding = masked ? (showGuide ? "  " : "") : value ? "  " : "";
     const valueText = value ? styleText(cancelled ? ["strikethrough", "dim"] : "dim", value) : "";
     const trailingBar = cancelled && (masked ? value && showGuide : value.trim());

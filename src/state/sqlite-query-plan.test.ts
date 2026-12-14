@@ -1,5 +1,5 @@
-// SQLite query-plan tests pin hot OpenClaw state indexes used by perf proof.
 import type { SQLInputValue, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -114,7 +114,6 @@ describe("sqlite hot query plans", () => {
     "checks orphan-query plans and preserves live rows with %s statistics",
     (statistics) => {
       const { db } = agentDatabase();
-      // Multiple events per owner exercise the cost that a one-row fixture hides.
       db.exec(`PRAGMA foreign_keys = OFF;
         WITH RECURSIVE events(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM events WHERE n < 191)
         INSERT INTO transcript_events (session_id, seq, event_json, created_at)
@@ -178,7 +177,6 @@ describe("sqlite hot query plans", () => {
                 .filter((op) => op.opcode === "OpenRead" && roots.has(op.p2))
                 .map((op) => op.p1),
             );
-            // SCAN alone is ambiguous: SeekGT jumps over duplicate session keys.
             expect(program.some((op) => op.opcode === "SeekGT" && cursors.has(op.p1))).toBe(true);
           }
         }
@@ -227,27 +225,32 @@ describe("sqlite hot query plans", () => {
         FROM history;`)
       .run(unboundedColumns);
 
+    db.exec(`UPDATE delivery_queue_entries SET recovery_state = CASE id
+      WHEN 'a' THEN 'completed_permanent' WHEN 'b' THEN 'completed_bounded'
+      WHEN 'late' THEN 'settlement_pending' END WHERE queue_name = 'a'`);
     for (const analyzed of [false, true]) {
       if (analyzed) {
         db.exec("ANALYZE");
       }
-      let countSql = "";
-      const reads = trackSqliteStatementExecutions(sqlite, ["countFailed"], (sql) => {
-        countSql = sql;
-        return "countFailed";
-      });
-      try {
+      const reads: Array<{ sql: string; params: SQLInputValue[] }> = [];
+      {
+        using _ = observeQueries(/./, (sql, params) => reads.push({ sql, params }));
         expect(countFailedDeliveryQueueEntriesInDatabase(database)).toEqual([
-          { queueName: "a", count: 4, oldestFailedAt: 10 },
+          {
+            queueName: "a",
+            count: 4,
+            oldestFailedAt: 10,
+            retainedCount: 2,
+            oldestUnresolvedAt: 30,
+          },
           { queueName: "z", count: 1 },
         ]);
-        expect(reads.counts.countFailed).toBe(1);
-      } finally {
-        reads.restore();
       }
-      const countPlan = explainQueryPlan(db, countSql, ["failed"]);
+      expect(reads).toHaveLength(1);
+      const read = expectDefined(reads[0], "failed delivery count statement");
+      const countPlan = explainQueryPlan(db, read.sql, read.params);
       expect(countPlan).toContain(
-        "SEARCH delivery_queue_entries USING COVERING INDEX idx_delivery_queue_failed (status=?)",
+        "SEARCH delivery_queue_entries USING INDEX idx_delivery_queue_failed (status=?)",
       );
       expect(countPlan).not.toContain("SCAN");
       expect(countPlan).not.toContain("USE TEMP B-TREE");
@@ -308,7 +311,6 @@ describe("sqlite hot query plans", () => {
   });
 
   it("keeps the reply-target delivery lookup on the partial reply index", () => {
-    // A fresh store has no planner statistics, so the plan depends only on whether the partial index is usable.
     const database = agentDatabase();
     const captured: Array<{ params: SQLInputValue[]; sql: string }> = [];
     {

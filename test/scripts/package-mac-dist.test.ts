@@ -193,7 +193,11 @@ elif name == "hdiutil":
     elif args[:2] == ["detach", "-quiet"]:
         if (root / "detach-fails").exists(): sys.exit(1)
         attached.unlink()
-    else: shutil.rmtree(pathlib.Path(args[1]) / "OpenClaw.app")
+    else:
+        busy = root / "detach-busy"
+        if busy.exists() and ("-force" not in args or busy.read_text() == "persistent"):
+            sys.exit("hdiutil: couldn't eject disk5 - Resource busy")
+        shutil.rmtree(pathlib.Path(args[1]) / "OpenClaw.app")
 elif name == "audit-async-sleep-frames.py":
     if (root / "reject-audit").exists(): sys.exit("async frame allocation is undersized")
 elif name == "notarize-mac-artifact.sh":
@@ -318,7 +322,6 @@ it.each([false, true])("cleans failed audit mounts (detach fails: %s)", (detachF
   const dmg = path.join(f.checkpoint, "app.dmg");
   const alias = f.file("recovery alias");
   symlinkSync(f.checkpoint, alias, "dir");
-  // The fake reports another spelling of the image path; cleanup matches real paths.
   writeFileSync(f.file("attach-eagain"), path.join(alias, "app.dmg"));
   if (detachFails) {
     writeFileSync(f.file("detach-fails"), "");
@@ -352,12 +355,33 @@ it.each([false, true])("cleans failed audit mounts (detach fails: %s)", (detachF
   }
 });
 
+it.each(["recoverable", "persistent"])("handles a %s busy retained DMG audit mount", (busy) => {
+  const f = makeCheckpointFixture();
+  expectSuccess(f.run("--checkpoint-only"));
+  f.write("detach-busy", busy);
+
+  const resumed = f.run("--resume-notarization");
+  if (busy === "recoverable") {
+    expectSuccess(resumed);
+    expect(readdirSync(f.file("dist")).filter((name) => name.startsWith(".notary-dmg."))).toEqual(
+      [],
+    );
+    expect(f.read("dist/OpenClaw-2026.8.2.dmg")).toBe("dmgsignedstapled");
+  } else {
+    expectFailure(resumed, "Resource busy");
+    expect(f.events()).not.toContain("notarize-mac-artifact.sh");
+    f.expectFiles(false, "dist/OpenClaw-2026.8.2.dmg");
+  }
+  expect(f.json("dist/macos-notarization-recovery/manifest.json").completed).toBe(
+    busy === "recoverable",
+  );
+});
+
 function distributionSeed(arch: string) {
   const existing = distributionSeeds.get(arch);
   if (existing) {
     return existing;
   }
-  // Seeds outlive each borrower; publish only complete binary, bundle and UUID facts.
   const root = distributionSeedDirs.make("openclaw-dist-seed-");
   const source = path.join(root, "main.c");
   const binary = path.join(root, "OpenClaw");
@@ -584,7 +608,6 @@ it.runIf(process.platform === "darwin").each(["app", "dmg"] as const)(
       const setup = vi.spyOn(childProcess, "spawnSync");
       syncBuiltinESMExports();
       try {
-        // The first borrower leaves x86_64 cold; later borrowers own private copies.
         const first = makeDistributionFixture("native", "x86_64");
         expect(setup).toHaveBeenCalledTimes(3);
         expect(setup.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(["clang", "arm64"]));
@@ -605,7 +628,6 @@ it.runIf(process.platform === "darwin").each(["app", "dmg"] as const)(
         ];
         const expectedContents = snapshot(second);
         const expectedUUIDs = [...second.expectedUUIDs];
-        // Truncation preserves the inode, exposing hardlinks or a shared seed directory.
         writeFileSync(first.file(product), "damaged binary");
         writeFileSync(first.file(dwarf), "damaged DWARF");
         first.expectedUUIDs.push("borrower-local UUID");
@@ -659,8 +681,6 @@ fi
 `,
     );
     if (artifact === "dmg") {
-      // Exercise a real image mount on resume without asking the recovery test's
-      // build stub to author another image after the mount/detach cycle.
       const stage = f.file("dmg-source");
       mkdirSync(stage);
       f.tool("ditto", [app, path.join(stage, "OpenClaw.app")]);

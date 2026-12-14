@@ -1,7 +1,3 @@
-// openclaw-aab through a real Gateway: a linked claw whose key files are gone stays
-// off for remote access with keys_missing and creates no key, while the Gateway
-// itself starts and serves local clients. The endpoint key case runs the real tunnel
-// child and needs the iroh binding.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -21,7 +17,6 @@ try {
   hasBinding = false;
 }
 
-// Stores a linked claw in this Gateway's state; `withGatewayKey` restores its K_gw file.
 async function storeLinkedClaw(withGatewayKey: boolean) {
   const store = memoryStore();
   const claw = await linkedClaw(store);
@@ -40,7 +35,6 @@ async function storeLinkedClaw(withGatewayKey: boolean) {
 
 async function withOpenClawIdGateway(run: (status: () => Promise<unknown>) => Promise<void>) {
   const { writeConfigFile } = await import("../config/config.js");
-  // Nothing listens on port 9: a Gateway that tried to publish would only log failures.
   await writeConfigFile({
     gateway: {
       openclawId: {
@@ -55,7 +49,6 @@ async function withOpenClawIdGateway(run: (status: () => Promise<unknown>) => Pr
     try {
       await connectOk(ws, { client: TEST_OPERATOR_CLIENT });
       await run(async () => (await rpcReq(ws, "openclawId.status", {})).payload);
-      // The Gateway keeps serving local clients.
       expect((await rpcReq(ws, "health", {})).ok).toBe(true);
     } finally {
       ws.close();

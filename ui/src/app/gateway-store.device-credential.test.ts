@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { goalOperationScopePrefix } from "../lib/chat/goal-operation-storage.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import {
   loadDeviceAuthToken,
@@ -86,10 +85,6 @@ describe("createApplicationGateway stored device credential", () => {
       }
       persistSessionToken(gatewayUrl, "persisted-shared-token");
       expect(loadSettings().token).toBe("persisted-shared-token");
-      const recoveryKey = `${goalOperationScopePrefix(gatewayUrl, "principal")}session`;
-      const otherRecoveryKey = `${goalOperationScopePrefix(otherUrl, "principal")}session`;
-      sessionStorage.setItem(recoveryKey, JSON.stringify({ objective: "Private goal edit" }));
-      sessionStorage.setItem(otherRecoveryKey, JSON.stringify({ objective: "Other goal" }));
       expect(gateway.hasStoredDeviceToken?.()).toBe(true);
       const clientsBefore = clients.length;
 
@@ -98,8 +93,6 @@ describe("createApplicationGateway stored device credential", () => {
       expect(loadDeviceAuthToken(credential(gatewayUrl))).toBeNull();
       expect(loadDeviceAuthToken(credential(otherUrl))?.token).toBe("other-gateway-token");
       expect(localStorage.getItem(IDENTITY_KEY)).not.toBeNull();
-      expect(sessionStorage.getItem(recoveryKey)).toBeNull();
-      expect(sessionStorage.getItem(otherRecoveryKey)).toContain("Other goal");
       expect(loadSettings().token).toBe("");
       expect(gateway.hasStoredDeviceToken?.()).toBe(false);
       expect(clients.length).toBe(clientsBefore + Number(running));

@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Diagnostic data copy loads with its content; panel headings and labels stay eager.
 const enDebug = {
   debug: {
     snapshotsTitle: "Snapshots",
@@ -11,15 +10,6 @@ const enDebug = {
     status: "Status",
     health: "Health",
     lastHeartbeat: "Last heartbeat",
-    security: {
-      audit: "Security audit",
-      critical: "{count} critical",
-      warnings: "{count} warnings",
-      noCriticalIssues: "No critical issues",
-      info: "{count} info",
-      runPrefix: "Run",
-      runSuffix: "for details.",
-    },
     manualRpcTitle: "Manual RPC",
     manualRpcSubtitle: "Send a raw Gateway method with JSON params.",
     callFailed: "Call error. Review the details below before retrying.",
@@ -92,7 +82,6 @@ const enDebug = {
 export const registerDebugEnglish = Object.assign(
   () => {
     const { lanes, overlay, ...sections } = enDebug.debug;
-    // Preserve the eager namespaces and their existing readers.
     Object.assign(en.debug, sections);
     Object.assign(en.debug.lanes, lanes);
     Object.assign(en.debug.overlay, overlay);

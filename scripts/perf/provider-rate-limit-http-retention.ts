@@ -1,7 +1,3 @@
-// Real loopback HTTP corroboration for provider admission retention.
-// timeout 120s node --expose-gc --import ./scripts/tsx.mjs scripts/perf/provider-rate-limit-http-retention.ts --turns 100 --scenario abort
-// Repeat unchanged on both revisions for success, retry, and abort. Keep completed
-// streams reachable; measure callback payloads only, not provider continuation state.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";

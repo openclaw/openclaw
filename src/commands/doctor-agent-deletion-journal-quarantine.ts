@@ -41,9 +41,7 @@ import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 
 type JournalDatabase = Pick<OpenClawStateDatabase, "db" | "path">;
 
-/** The journal rows quarantine preserves; read-only, shared with Doctor's pending check. */
 export function readAgentDeletionJournalRecoverySource(database: JournalDatabase) {
-  // Recovery must inspect the damaged catalog instead of the runtime's admitted shape.
   const db = database.db;
   const postgres = isPostgresSqlConnection(db);
   if (!postgres) {
@@ -76,7 +74,6 @@ export function readAgentDeletionJournalRecoverySource(database: JournalDatabase
       if (isSqliteCorruptionError(error)) {
         throw error;
       }
-      // The raw row remains the recovery source; parsing cannot grant cleanup authority.
       return true;
     }
   });
@@ -86,7 +83,6 @@ export function readAgentDeletionJournalRecoverySource(database: JournalDatabase
   return { missing: false, rows, invalid, held };
 }
 
-/** Doctor preserves unusable journal rows before trading cleanup authority for repair holds. */
 export async function quarantineAgentDeletionJournal(params: {
   inventory: readonly HeldAgentDatabase[];
   configuredTargets: readonly HeldAgentDatabase[];
@@ -148,7 +144,6 @@ export async function quarantineAgentDeletionJournal(params: {
           }
         } catch {
           signal?.throwIfAborted();
-          // Unreadable or incompatible stores retain the same explicit recovery hold.
         }
       }
       remaining.push(target);
@@ -170,18 +165,14 @@ export async function quarantineAgentDeletionJournal(params: {
       for (const pathname of parseAgentDeletionDatabasePaths(row.database_paths_json)) {
         paths.add(pathname);
       }
-    } catch {
-      // One damaged JSON field must not erase independently readable paths.
-    }
+    } catch {}
     try {
       for (const cleanup of parseCleanupPaths(row.cleanup_paths_json)) {
         for (const pathname of cleanup.sourcePaths) {
           paths.add(pathname);
         }
       }
-    } catch {
-      // The exact malformed field is retained in the archive below.
-    }
+    } catch {}
     held.push(
       ...[...paths]
         .filter(
@@ -241,7 +232,6 @@ export async function quarantineAgentDeletionJournal(params: {
   }
   assertCurrent();
   if (warnings.length > 0) {
-    // Retained malformed rows still fence maintenance globally; preserve those stores too.
     held.push(...params.inventory);
   }
   const remaining = runOpenClawStateWriteTransaction(
@@ -282,7 +272,6 @@ export async function quarantineAgentDeletionJournal(params: {
                 ),
               ]),
               cleanup_paths_json: "[]",
-              // A maintenance hold alone cannot retain the runtime deletion fence.
               cleanup_completed: 1,
               delete_files: 0,
             })
