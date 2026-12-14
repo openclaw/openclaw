@@ -20,6 +20,7 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -28,6 +29,7 @@ import {
 import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
+  isReplyOperationCleanupExhausted,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
 import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
@@ -39,7 +41,6 @@ import {
   scheduleFollowupDrainAfterReplyOperationClear,
   type RunReplyAgentParams,
 } from "./agent-runner-core.js";
-import { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
 import type { MessageInjectionRuntimeReason } from "./message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
@@ -191,6 +192,13 @@ export async function runActiveReplySteer(
               ? { reason: "steering-unavailable" as const }
               : {}),
       };
+      const queuedBehind = owner ?? activeReplyOperation;
+      if (queuedBehind && isReplyOperationCleanupExhausted(queuedBehind)) {
+        replyOperationRunState.queuedBehindStuckRun = true;
+        if (followupRun.controllerInput) {
+          markSessionControllerInputQueuedBehindStuckRun(followupRun.controllerInput);
+        }
+      }
     }
     return queueCapRejected;
   };
@@ -325,9 +333,6 @@ export async function runActiveReplySteer(
                 run: followupRun.run,
                 sessionEntry: params.sessionEntry,
               }),
-              selectedRoute: { provider: followupRun.run.provider, model: followupRun.run.model },
-              fallbackAvailability: resolveModelFallbackOptions(followupRun.run)
-                .modelFallbackAvailability,
             }
           : undefined,
     });

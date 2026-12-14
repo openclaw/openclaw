@@ -1,7 +1,3 @@
-// Opt-in production-shaped differential workload; regressions live in the owner suites.
-// OPENCLAW_PR_HASH_MEASURE=/absolute/new-directory OPENCLAW_PR_HASH_BASE=<commit> \
-//   node scripts/run-vitest.mjs test/scripts/pr-baseline-hash-measure.test.ts --testTimeout 900000
-// Retains synthetic fixtures/results for cross-platform replay with measure.py.
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

@@ -9,7 +9,6 @@ import { SqliteTranscriptMutationConflictError } from "../../config/sessions/ses
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import type { ModelRequestHeaders } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
@@ -134,7 +133,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
-    options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: PromptCacheIdleCompaction },
+    options: {
+      timeoutMs: number;
+      hooksHandled?: boolean;
+      precomputed?: PromptCacheIdleCompaction;
+      onError?: (error: unknown) => void;
+    },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     return await this.completeAutoCompaction({ summary, ...options });
   }
@@ -375,18 +379,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const compactionThinkingLevel =
       this.resolveCompactionThinkingLevel?.(model) ?? this.thinkingLevel;
 
-    let auth: { apiKey?: string; headers?: ModelRequestHeaders };
-    try {
-      auth = await this.getCompactionRequestAuth(model);
-    } catch (error) {
-      if (isManual) {
-        throw error;
-      }
-      return {
-        status: "skipped",
-        reason: compactionErrorMessage(error, "Compaction authentication failed"),
-      };
-    }
+    const auth = await this.getCompactionRequestAuth(model);
 
     const pathEntries = this.sessionManager.getBranch();
     const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -714,6 +707,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     timeoutMs: number;
     hooksHandled?: boolean;
     precomputed?: PromptCacheIdleCompaction;
+    onError?: (error: unknown) => void;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};
@@ -768,6 +762,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ...hooksHandled,
         outcome: { status: "failed", reason: `Auto-compaction failed: ${errorMessage}` },
       });
+      warm.onError?.(error);
       return undefined;
     } finally {
       if (this.autoCompactionAbortController === abortController) {

@@ -13,6 +13,7 @@ import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
+import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
@@ -411,6 +412,10 @@ describe("keep-warm eligibility", () => {
         },
         stopReason: "stop",
         timestamp: earlierAt + turn * 2 + 1,
+        // The current model's first request after another model's answer was served a switch view.
+        ...(turn === 1 && params.firstAnswer
+          ? { __openclaw: { contextHandoff: { previousModel: "anthropic/gpt-5.6", omitted: 1 } } }
+          : {}),
       });
     }
     for (const [index, delegation] of delegations.entries()) {
@@ -1095,79 +1100,62 @@ describe("keep-warm eligibility", () => {
     );
   });
 
-  const anthropic = {
-    api: "anthropic-messages" as const,
-    provider: "anthropic",
-    baseUrl: "https://api.anthropic.com",
-  };
+  // A route that ignores the output cap would bill every ping as a full answer.
   it.each([
-    ["a transport without prewarm", { api: "openai-completions" as const }, undefined, 0],
-    [
-      "a transport without prewarm after cache writes",
-      { api: "bedrock-converse-stream" as const },
-      undefined,
-      10,
-    ],
-    ["disabled retention", {}, { cacheRetention: "none" }, 0],
-    ["disabled retention after cache writes", anthropic, { cacheRetention: "none" }, 10],
-    ["a lifetime longer than an hour", {}, { promptCacheTtl: "12h" }, 0],
-    ["anthropic-messages after cache writes", anthropic, { cacheRetention: "short" }, 10],
-  ])("decides the prewarm on %s", async (label, modelOverride, params, earlierCacheWrite5m) => {
-    await withSessionState("keep-warm-unrenewable", async ({ scope, state: fixtureState }) => {
+    [0, 1],
+    [16, 1],
+    [300, undefined],
+  ])("counts a ping with %i output tokens as pings=%s", async (output, pings) => {
+    await withSessionState("keep-warm-output-cap", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       const replyTs = 1_700_000_000_000;
-      keepWarmInfo.mockClear();
+      const target = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:output-${output}`,
+        storePath: scope.storePath,
+      };
       try {
         await seedKeepWarmCandidate({
           storePath: scope.storePath,
-          sessionKey: `agent:main:dashboard:${label.replaceAll(" ", "-")}`,
-          sessionId: `${label.replaceAll(" ", "-")}-sid`,
+          sessionKey: target.sessionKey,
+          sessionId: `output-${output}-sid`,
           promptTokens: 100_000,
           replyTimestamp: replyTs,
-          earlierCacheWrite5m,
         });
-        for (const candidate of promptCacheKeepWarmState.candidates.values()) {
-          candidate.dueAtMs = replyTs;
-        }
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
-          agents: {
-            defaults: {
-              model: { primary: "openai/gpt-5.6" },
-              ...(params ? { models: { "openai/gpt-5.6": { params } } } : {}),
-            },
-          },
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
         });
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        vi.spyOn(Date, "now").mockReturnValue(
-          replyTs + (earlierCacheWrite5m ? 4 : 28) * 60_000 + 1_000,
-        );
+        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
         const modelResolver = await import("./embedded-agent-runner/model.js");
-        const resolved = resolvedTestModel(400_000);
-        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
-          ...resolved,
-          model: { ...resolved.model, ...modelOverride },
-        });
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
         });
-        const forkSpy = vi
-          .spyOn(sessionForkRun, "runSessionFork")
-          .mockImplementation(async (_params, settle) =>
-            settle({ ok: false, error: new Error("not sent"), cancelled: true }),
-          );
-        const renews = label.startsWith("anthropic-messages");
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
+          settle({
+            ok: true,
+            result: {
+              meta: {
+                durationMs: 1,
+                agentMeta: {
+                  sessionId: "fork",
+                  provider: "openai",
+                  model: "gpt-5.6",
+                  usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output },
+                },
+              },
+            },
+          }),
+        );
 
         await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(forkSpy).toHaveBeenCalledTimes(renews ? 1 : 0);
-        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
-        expect(
-          keepWarmInfo.mock.calls
-            .filter(([message]) => message === "Prompt cache keep-warm skipped")
-            .map(([, meta]) => (meta as { reason: string }).reason),
-        ).toEqual(renews ? [] : ["no known warmable lifetime"]);
+        expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheKeepWarm?.pings).toBe(
+          pings,
+        );
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();
@@ -1176,6 +1164,155 @@ describe("keep-warm eligibility", () => {
       }
     });
   });
+
+  // A prewarm refused before sending contacted no provider, so it pauses nobody else.
+  it.each([
+    ["refused before sending", "Cache prewarm is not available with budget thinking.", false],
+    ["failed at the provider", "429 rate limited", true],
+  ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
+    await withSessionState("keep-warm-refusal", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      try {
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:refused",
+          sessionId: "refused-sid",
+          promptTokens: 100_000,
+          replyTimestamp: replyTs,
+        });
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
+          settle({ ok: false, error: new Error(message), cancelled: false }),
+        );
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  const anthropic = {
+    api: "anthropic-messages" as const,
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+  };
+  const completions = {
+    api: "openai-completions" as const,
+    provider: "moonshot",
+    baseUrl: "https://api.moonshot.ai/v1",
+  };
+  it.each([
+    ["a route without a known lifetime", completions, undefined, 0, undefined],
+    [
+      "a transport without prewarm after cache writes",
+      { api: "bedrock-converse-stream" as const },
+      undefined,
+      10,
+      undefined,
+    ],
+    ["disabled retention", {}, { cacheRetention: "none" }, 0, undefined],
+    ["disabled retention after cache writes", anthropic, { cacheRetention: "none" }, 10, undefined],
+    ["disabled retention on a declared lifetime", completions, { cacheRetention: "none" }, 0, 5],
+    ["a lifetime longer than an hour", {}, { promptCacheTtl: "12h" }, 0, undefined],
+    [
+      "anthropic-messages after cache writes",
+      anthropic,
+      { cacheRetention: "short" },
+      10,
+      undefined,
+    ],
+    ["a provider-declared lifetime", completions, undefined, 0, 5],
+    // The first wake after a settled turn comes too late to warm a shorter cache.
+    ["a provider-declared lifetime under five minutes", completions, undefined, 0, 2],
+  ])(
+    "decides the prewarm on %s",
+    async (label, modelOverride, params, earlierCacheWrite5m, declaredMinutes) => {
+      await withSessionState("keep-warm-unrenewable", async ({ scope, state: fixtureState }) => {
+        const recovered = promptCacheKeepWarmState.recovered;
+        promptCacheKeepWarmState.recovered = true;
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        const replyTs = 1_700_000_000_000;
+        keepWarmInfo.mockClear();
+        try {
+          await seedKeepWarmCandidate({
+            storePath: scope.storePath,
+            sessionKey: `agent:main:dashboard:${label.replaceAll(" ", "-")}`,
+            sessionId: `${label.replaceAll(" ", "-")}-sid`,
+            promptTokens: 100_000,
+            replyTimestamp: replyTs,
+            earlierCacheWrite5m,
+          });
+          for (const candidate of promptCacheKeepWarmState.candidates.values()) {
+            candidate.dueAtMs = replyTs;
+          }
+          vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+            agents: {
+              defaults: {
+                model: { primary: "openai/gpt-5.6" },
+                ...(params ? { models: { "openai/gpt-5.6": { params } } } : {}),
+              },
+            },
+          });
+          vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+          vi.spyOn(Date, "now").mockReturnValue(
+            replyTs + (earlierCacheWrite5m || declaredMinutes ? 4 : 28) * 60_000 + 1_000,
+          );
+          vi.spyOn(providerRuntime, "resolveProviderPromptCacheLifetimeMs").mockReturnValue(
+            declaredMinutes === undefined ? undefined : declaredMinutes * 60_000,
+          );
+          const modelResolver = await import("./embedded-agent-runner/model.js");
+          const resolved = resolvedTestModel(400_000);
+          vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
+            ...resolved,
+            model: { ...resolved.model, ...modelOverride },
+          });
+          vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+            workspaceDir: fixtureState.workspaceDir,
+          });
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (_params, settle) =>
+              settle({ ok: false, error: new Error("not sent"), cancelled: true }),
+            );
+          const renews =
+            label.startsWith("anthropic-messages") || label === "a provider-declared lifetime";
+
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy).toHaveBeenCalledTimes(renews ? 1 : 0);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+          expect(
+            keepWarmInfo.mock.calls
+              .filter(([message]) => message === "Prompt cache keep-warm skipped")
+              .map(([, meta]) => (meta as { reason: string }).reason),
+          ).toEqual(renews ? [] : ["no known warmable lifetime"]);
+        } finally {
+          promptCacheKeepWarmState.candidates.clear();
+          promptCacheKeepWarmState.providerBackoffUntil.clear();
+          promptCacheKeepWarmState.recovered = recovered;
+          vi.restoreAllMocks();
+        }
+      });
+    },
+  );
 
   it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
     await withSessionState("keep-warm-elig", async ({ scope, state: fixtureState }) => {
@@ -2132,7 +2269,8 @@ describe("keep-warm eligibility", () => {
                                 ? 0
                                 : row.promptTokens - 10,
                             cacheWrite: 0,
-                            output: 5,
+                            // A summary answers in full; only pings are held to the output cap.
+                            output: params.cachedReply ? 300 : 5,
                           },
                   },
                 },
