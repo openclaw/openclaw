@@ -395,8 +395,7 @@ export function resolveManagedCodexNativeCommand(
 }
 
 export function isPinnedCodexPackageNativeCommand(command: string): boolean {
-  const root = registeredCodexPlugin.root;
-  const launcher = root && resolveManagedCodexPackageEntrypoint(root);
+  const launcher = resolveManagedCodexPackageEntrypoint();
   return Boolean(launcher && command === resolvePackageNativeCommand(launcher, process.platform));
 }
 
@@ -513,7 +512,12 @@ function resolveManagedCodexAppServerCommandCandidates(
     : [...packageCommandPaths, ...desktopCommandPaths];
 }
 
-export function resolveManagedCodexPackageEntrypoint(pluginRoot: string): string | undefined {
+export function resolveManagedCodexPackageEntrypoint(
+  pluginRoot = registeredCodexPlugin.root,
+): string | undefined {
+  if (!pluginRoot) {
+    return undefined;
+  }
   try {
     return createRequire(path.join(pluginRoot, "package.json")).resolve(
       `${MANAGED_CODEX_APP_SERVER_PACKAGE}/bin/codex.js`,

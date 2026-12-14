@@ -116,6 +116,7 @@ type CodexBoundedRetrySelection = {
   provider: string;
   relay?: string;
   nativeHome?: string;
+  retained?: { client: CodexAppServerClient; assertCurrent: () => void };
   account?: CodexGetAccountResponse;
 };
 
@@ -372,37 +373,41 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     assertCurrent: params.assertCurrent,
     ...(params.signal ? { abandonSignal: params.signal } : {}),
   };
-  const client = await loadSharedClient().then(({ createIsolatedCodexAppServerClient }) =>
-    createIsolatedCodexAppServerClient({
-      ...clientOptions,
-      nativeSubscription,
-      onStartedClient: nativeSubscription
-        ? (started) => {
-            ready = undefined;
-            started.addNotificationHandler(({ method, params: update }) => {
-              if (
-                !ready &&
-                method === "account/updated" &&
-                isJsonObject(update) &&
-                update.reason === "workspaceRoutingReady" &&
-                update.authMode === "chatgpt" &&
-                typeof update.planType === "string" &&
-                update.planType.trim() &&
-                Object.keys(update).length === 3
-              ) {
-                ready = {
-                  client: started,
-                  revision: started.getModelCatalogRevision(),
-                  plan: update.planType,
-                };
-              }
-            });
-          }
-        : undefined,
-      forwardedChatgptIdentity,
-      authProfileStore: params.authProfileStore,
-    }),
-  );
+  const retained = timing?.retry?.retained;
+  retained?.assertCurrent();
+  const client = retained
+    ? retained.client
+    : await (
+        await loadSharedClient()
+      ).createIsolatedCodexAppServerClient({
+        ...clientOptions,
+        nativeSubscription,
+        onStartedClient: nativeSubscription
+          ? (started) => {
+              ready = undefined;
+              started.addNotificationHandler(({ method, params: update }) => {
+                if (
+                  !ready &&
+                  method === "account/updated" &&
+                  isJsonObject(update) &&
+                  update.reason === "workspaceRoutingReady" &&
+                  update.authMode === "chatgpt" &&
+                  typeof update.planType === "string" &&
+                  update.planType.trim() &&
+                  Object.keys(update).length === 3
+                ) {
+                  ready = {
+                    client: started,
+                    revision: started.getModelCatalogRevision(),
+                    plan: update.planType,
+                  };
+                }
+              });
+            }
+          : undefined,
+        forwardedChatgptIdentity,
+        authProfileStore: params.authProfileStore,
+      });
   const abortController = new AbortController();
   let releaseInferenceContext: (() => void) | undefined;
   let activeThreadId: string | undefined;
@@ -458,9 +463,11 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   let account: CodexGetAccountResponse | undefined;
   let assertRelayCurrent: (() => void) | undefined;
   let retry: CodexBoundedRetrySelection | undefined;
+  let retainedTurnFailedWithoutEffects = false;
   let relayExposed = false;
   const assertRouteCurrent = (allowPendingReadiness = false) => {
     abortController.signal.throwIfAborted();
+    retained?.assertCurrent();
     params.assertCurrent?.();
     if (params.inferenceRoute) {
       const closed = client.getCloseError();
@@ -669,15 +676,20 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       throw new Error("Codex account changed during the isolated retry.");
     }
     const routing = account?.workspaceRouting;
+    const sameClientWithoutWorkspace =
+      routing === null &&
+      subscription?.preparedNoLimits &&
+      (retained || (admitted && isDeepStrictEqual(account, admitted)));
     const nativeHome =
       checkNativeRetry &&
       account?.account?.type === "chatgpt" &&
       Object.is(account.requiresOpenaiAuth, true) &&
       typeof account.userId === "string" &&
       account.userId.trim() &&
-      routing?.backendOrigin === "https://chatgpt.com" &&
-      typeof routing.chatgptAccountId === "string" &&
-      routing.chatgptAccountId.trim()
+      (sameClientWithoutWorkspace ||
+        (routing?.backendOrigin === "https://chatgpt.com" &&
+          typeof routing.chatgptAccountId === "string" &&
+          routing.chatgptAccountId.trim()))
         ? resolveCodexAppServerVerifiedLocalHomeDir(
             appServer,
             agentDir,
@@ -808,6 +820,9 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         provider: thread.modelProvider,
         relay: inference?.route.configurationIdentity,
         nativeHome,
+        ...(sameClientWithoutWorkspace
+          ? { retained: { client, assertCurrent: assertRouteCurrent } }
+          : {}),
         account,
       };
     }
@@ -852,6 +867,12 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     params.assertCurrent?.();
     const collector = new CodexEphemeralTurn(client, thread.thread.id, {
       textMode: "all",
+      waitForTerminalOnError: retry?.retained
+        ? (notification) =>
+            isCodexOutputSchemaUnsupported(
+              new Error(readCodexErrorNotification(notification)?.error.message),
+            )
+        : undefined,
       onRequest: createCodexBoundedApprovalHandler(params.taskLabel),
     });
     try {
@@ -893,6 +914,10 @@ async function runBoundedCodexAppServerTurnInWorkspace(
           resolveCodexBoundedTurnAbortError(abortController.signal, params.taskLabel, timeoutError),
       });
       if (result.error || result.turn?.status === "failed") {
+        retainedTurnFailedWithoutEffects =
+          result.turn?.status === "failed" &&
+          !result.text &&
+          result.items.every((item) => item.type === "userMessage");
         const notification = result.error
           ? readCodexErrorNotification(result.error)?.error
           : undefined;
@@ -959,6 +984,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     if (
       !params.outputSchema ||
       (params.inferenceRoute && !retry) ||
+      (retry?.retained && activeTurnId && !retainedTurnFailedWithoutEffects) ||
       (params.inferenceRoute &&
         !activeTurnId &&
         !(error instanceof CodexAppServerRpcError && error.method === "turn/start")) ||
@@ -980,12 +1006,25 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         text_elements: [],
       },
     ];
+    if (retry?.retained) {
+      activeThreadId = undefined;
+      releaseInferenceContext?.();
+      releaseInferenceContext = undefined;
+      return await runBoundedCodexAppServerTurnInWorkspace(
+        { ...params, input: fallbackInput, outputSchema: undefined },
+        appServer,
+        workspace,
+        { deadline, timeoutMs: totalTimeoutMs, retry },
+      );
+    }
   } finally {
     releaseInferenceContext?.();
     clearTimeout(timeout);
     params.signal?.removeEventListener("abort", abortFromCaller);
     await interruptPromise;
-    await closeCodexStartupClientBestEffort(client);
+    if (!retained) {
+      await closeCodexStartupClientBestEffort(client);
+    }
   }
   return await runBoundedCodexAppServerTurnInWorkspace(
     {

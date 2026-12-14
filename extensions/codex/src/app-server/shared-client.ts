@@ -752,6 +752,24 @@ async function startInitializedCodexAppServerClientOnce(
       }
       throw new Error("Codex app-server runtime artifact does not match verified inference");
     }
+    const configuredNativeSubscription =
+      params.nativeSubscription &&
+      startOptions.commandSource === "config" &&
+      startOptions.transport === "stdio" &&
+      startOptions.homeScope === "user" &&
+      isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]);
+    const pinnedNative =
+      configuredNativeSubscription && isPinnedCodexPackageNativeCommand(startOptions.command);
+    const verifyLauncher =
+      configuredNativeSubscription && !pinnedNative
+        ? await waitForStartup(async () =>
+            (await codexStartup.loadRuntimeArtifact()).capturePinnedCodexLauncherForStartup({
+              startOptions,
+              spawnIdentity: resolveCodexAppServerSpawnIdentity(startOptions),
+              signal: abandonSignal,
+            }),
+          )
+        : undefined;
     assertStartupCurrent();
     let starting: Promise<CodexAppServerClient> | undefined;
     let client: CodexAppServerClient;
@@ -873,6 +891,10 @@ async function startInitializedCodexAppServerClientOnce(
         startOptions.transport === "stdio" &&
         nativeCommandAtStart &&
         !isCodexAppServerProxyLaunch(startOptions.args);
+      const pinnedLauncher =
+        verifyLauncher &&
+        client.getServerVersion() === CODEX_APP_SERVER_VERSION &&
+        (await waitForStartup(() => verifyLauncher(client.getRuntimeIdentity())));
       const authHandoff = await waitForStartup(() =>
         applyCodexAppServerAuthProfile({
           client,
@@ -885,11 +907,8 @@ async function startInitializedCodexAppServerClientOnce(
             params.nativeSubscription &&
             client.getServerVersion() === CODEX_APP_SERVER_VERSION &&
             (ownsInference ||
-              (startOptions.commandSource === "config" &&
-                startOptions.transport === "stdio" &&
-                startOptions.homeScope === "user" &&
-                isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]) &&
-                isPinnedCodexPackageNativeCommand(startOptions.command)))
+              (pinnedNative && isPinnedCodexPackageNativeCommand(startOptions.command)) ||
+              pinnedLauncher)
               ? params.nativeSubscription
               : undefined,
           startOptions,

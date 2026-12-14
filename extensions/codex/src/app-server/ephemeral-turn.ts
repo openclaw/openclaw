@@ -25,6 +25,7 @@ export class CodexEphemeralTurn {
     private readonly options: RouteHandlers & {
       textMode: "last" | "all";
       onAssistantMessageStart?: () => Promise<void> | void;
+      waitForTerminalOnError?: (notification: JsonObject) => boolean;
     },
   ) {
     this.route = getCodexAppServerTurnRouter(client).reserveThread({
@@ -65,7 +66,9 @@ export class CodexEphemeralTurn {
             this.usage.invalidateContext();
             if (params.willRetry !== true) {
               this.error = params;
-              this.completion.resolve();
+              if (!options.waitForTerminalOnError?.(params)) {
+                this.completion.resolve();
+              }
             }
           }
         }

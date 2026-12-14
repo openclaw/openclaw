@@ -10,7 +10,11 @@ import { resolveWindowsExecutablePath } from "openclaw/plugin-sdk/windows-spawn"
 import type { CodexAppServerClient, CodexAppServerRuntimeIdentity } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
-import { resolvePackagedCodexNativeCommand } from "./managed-binary.js";
+import {
+  isPinnedCodexPackageNativeCommand,
+  resolveManagedCodexPackageEntrypoint,
+  resolvePackagedCodexNativeCommand,
+} from "./managed-binary.js";
 import {
   captureCodexConfiguredConnection,
   finalizeCodexConfiguredConnection,
@@ -761,6 +765,55 @@ export async function captureCodexAppServerRuntimeArtifactBeforeStart(params: {
   const descriptor = await captureFilesystemDescriptor(params);
   const contentFingerprint = await hashSelectedArtifactFiles(descriptor, params.signal);
   return { kind: "local-executable", descriptor, contentFingerprint };
+}
+
+export async function capturePinnedCodexLauncherForStartup(
+  params: Parameters<typeof captureCodexAppServerRuntimeArtifactBeforeStart>[0],
+) {
+  const launcher = resolveManagedCodexPackageEntrypoint();
+  if (!launcher) {
+    return undefined;
+  }
+  try {
+    const descriptor = await captureFilesystemDescriptor(params);
+    if (
+      descriptor.commandRealPath !== (await fs.realpath(launcher)) ||
+      !isPinnedCodexPackageNativeCommand(descriptor.nativePath)
+    ) {
+      return undefined;
+    }
+    const interpreter = await fs.realpath(process.execPath);
+    const trusted = new Set([descriptor.commandRealPath, interpreter]);
+    if (process.platform !== "win32") {
+      trusted.add(await fs.realpath("/usr/bin/env"));
+    }
+    if (
+      !descriptor.invocationPaths.includes(interpreter) ||
+      !descriptor.invocationPaths.every((file) => trusted.has(file))
+    ) {
+      return undefined;
+    }
+    const before = {
+      kind: "local-executable" as const,
+      descriptor,
+      contentFingerprint: await hashSelectedArtifactFiles(descriptor, params.signal),
+    };
+    return async (runtimeIdentity: CodexAppServerRuntimeIdentity | undefined) => {
+      try {
+        await finalizeCodexAppServerRuntimeArtifact({ ...params, before, runtimeIdentity });
+        return (
+          resolveManagedCodexPackageEntrypoint() === launcher &&
+          isPinnedCodexPackageNativeCommand(descriptor.nativePath)
+        );
+      } catch {
+        throwIfAborted(params.signal);
+        return false;
+      }
+    };
+  } catch {
+    throwIfAborted(params.signal);
+    return undefined;
+  }
 }
 
 export async function finalizeCodexAppServerRuntimeArtifact(params: {

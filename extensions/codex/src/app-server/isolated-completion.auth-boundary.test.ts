@@ -102,7 +102,9 @@ function createNativeBoundary(
   scenario?: {
     reportedHome?: string;
     reportedMember?: (attempt: number, notified: boolean) => string | null | undefined;
+    onStarted?: () => Promise<void>;
     onSchemaRejection?: () => void;
+    schemaFailure?: "terminal" | "output" | "read error" | "wire model";
     sample?: (
       thread: Record<string, unknown> | undefined,
       turn: Record<string, unknown> | undefined,
@@ -122,6 +124,7 @@ function createNativeBoundary(
     retry?:
       | "stable"
       | "stable direct"
+      | "no workspace"
       | "unknown account"
       | "blank account id"
       | "unknown member"
@@ -141,6 +144,7 @@ function createNativeBoundary(
   let attempt = 0;
   let loginUpdatePending = false;
   let notified = false;
+  let schemaRejected = false;
   const notifyRouting = (send: (message: unknown) => void) => {
     if (notified || !scenario?.notification) {
       return;
@@ -204,18 +208,55 @@ function createNativeBoundary(
         account = "replacement-account";
         notifyAccountUpdate();
       }
-      if (scenario?.retry && request.method === "turn/start" && request.params?.outputSchema) {
-        scenario.onSchemaRejection?.();
+      if (
+        schemaRejected &&
+        scenario?.schemaFailure === "read error" &&
+        request.method === "account/read"
+      ) {
         send({
           id: request.id,
-          error: {
-            code: -32602,
-            message: JSON.stringify({
-              code: "invalid_json_schema",
-              param: "text.format.schema",
-            }),
-          },
+          error: { code: -32000, message: "workspace discovery unavailable" },
         });
+        return;
+      }
+      if (scenario?.retry && request.method === "turn/start" && request.params?.outputSchema) {
+        schemaRejected = true;
+        scenario.onSchemaRejection?.();
+        const message = JSON.stringify({
+          code: "invalid_json_schema",
+          param: "text.format.schema",
+        });
+        if (scenario.schemaFailure === "terminal" || scenario.schemaFailure === "output") {
+          const error = { message, codexErrorInfo: "other", additionalDetails: null };
+          respond(turnStartResult("turn-schema"));
+          send({
+            method: "error",
+            params: {
+              threadId: "thread-finalizer",
+              turnId: "turn-schema",
+              error,
+              willRetry: false,
+            },
+          });
+          setImmediate(() =>
+            send({
+              method: "turn/completed",
+              params: {
+                threadId: "thread-finalizer",
+                turn: {
+                  ...turnStartResult("turn-schema", "failed").turn,
+                  error,
+                  items:
+                    scenario.schemaFailure === "output"
+                      ? [{ id: "partial", type: "agentMessage", text: "partial answer" }]
+                      : [],
+                },
+              },
+            }),
+          );
+        } else {
+          send({ id: request.id, error: { code: -32602, message } });
+        }
         return;
       }
       if (request.method === "turn/start") {
@@ -243,7 +284,8 @@ function createNativeBoundary(
       }
       const cwd = (request.params?.cwds as string[] | undefined)?.[0];
       const wireModel =
-        attempt > 1 && scenario?.retry === "changed wire model"
+        (attempt > 1 && scenario?.retry === "changed wire model") ||
+        (schemaRejected && scenario?.schemaFailure === "wire model")
           ? "other-wire-model"
           : "native-model";
       const replies: Record<string, unknown> = {
@@ -264,26 +306,28 @@ function createNativeBoundary(
                 ? "native-member"
                 : null,
           requiresOpenaiAuth: true,
-          ...(scenario?.notification ||
-          startedOptions?.args?.includes("proxy") ||
-          change === "other origin" ||
-          scenario?.retry === "changed account" ||
-          (startedOptions?.homeScope === "user" &&
-            scenario?.retry &&
-            scenario.retry !== "unknown account")
-            ? {
-                workspaceRouting: {
-                  chatgptAccountId: scenario?.retry === "blank account id" ? " " : account,
-                  backendOrigin:
-                    change === "other origin" ||
-                    scenario?.retry === "unverified origin" ||
-                    (notified && scenario?.notification?.state === "origin")
-                      ? "https://other.invalid"
-                      : "https://chatgpt.com",
-                  accountRoutingOverride: "NO_CONSTRAINT",
-                },
-              }
-            : {}),
+          ...(scenario?.retry === "no workspace"
+            ? { workspaceRouting: null }
+            : scenario?.notification ||
+                startedOptions?.args?.includes("proxy") ||
+                change === "other origin" ||
+                scenario?.retry === "changed account" ||
+                (startedOptions?.homeScope === "user" &&
+                  scenario?.retry &&
+                  scenario.retry !== "unknown account")
+              ? {
+                  workspaceRouting: {
+                    chatgptAccountId: scenario?.retry === "blank account id" ? " " : account,
+                    backendOrigin:
+                      change === "other origin" ||
+                      scenario?.retry === "unverified origin" ||
+                      (notified && scenario?.notification?.state === "origin")
+                        ? "https://other.invalid"
+                        : "https://chatgpt.com",
+                    accountRoutingOverride: "NO_CONSTRAINT",
+                  },
+                }
+              : {}),
         },
         "model/list": { data: [codexModel(wireModel, "gpt-5.4")], nextCursor: null },
         get "config/read"() {
@@ -341,12 +385,19 @@ function createNativeBoundary(
       account = scenario?.retry === "changed account" ? "replacement-account" : nativeAccount;
     }
     startedOptions = options;
+    await scenario?.onStarted?.();
     return harness.client;
   });
   return {
     calls,
     inferenceAccounts,
     start,
+    notifyAccountChange() {
+      harness.send({
+        method: "account/updated",
+        params: { authMode: null, planType: null, reason: null },
+      });
+    },
     async notifyRelayReady() {
       if (notified) {
         return;
@@ -460,6 +511,14 @@ describe("isolated completion account and daemon ownership", () => {
     ["managed", "turn/start", "logout"],
     ["pinned no-limit", "model/list", "ready"],
     ["pinned preferred", "model/list", "ready"],
+    ["npm launcher", "model/list", "ready"],
+    ...(process.platform === "win32"
+      ? []
+      : ([
+          ["npm symlink", "model/list", "ready"],
+          ["npm other interpreter", "model/list", "ready"],
+          ["npm removed", "model/list", "ready"],
+        ] as const)),
     ["pinned preferred", "model/list", "workspace"],
     ["pinned no-limit", "model/list", "no member"],
     ["pinned no-limit", "model/list", "logout"],
@@ -469,8 +528,23 @@ describe("isolated completion account and daemon ownership", () => {
       selectManagedBinary(root);
       const home = path.join(root, "configured-home");
       const pinned = source === "pinned no-limit" || source === "pinned preferred";
+      const npm = source.startsWith("npm ");
       const pluginConfig = createPluginConfig(root, "user");
-      if (pinned) {
+      if (npm) {
+        const { launcher } = await createCodexNativeTestState(root);
+        if (source === "npm other interpreter") {
+          await fs.writeFile(path.join(root, "node"), "inert fixture", { mode: 0o755 });
+        } else if (process.platform !== "win32") {
+          await fs.symlink(process.execPath, path.join(root, "node"));
+        }
+        vi.stubEnv("NODE_OPTIONS", undefined);
+        pluginConfig.appServer.command = launcher;
+        if (source === "npm symlink" || source === "npm removed") {
+          const link = path.join(root, "codex");
+          await fs.symlink(launcher, link);
+          pluginConfig.appServer.command = "codex";
+        }
+      } else if (pinned) {
         pluginConfig.appServer.command = (await createCodexNativeTestState(root)).command;
       } else if (source === "unverified") {
         pluginConfig.appServer.command = path.join(
@@ -478,16 +552,23 @@ describe("isolated completion account and daemon ownership", () => {
           process.platform === "win32" ? "codex.exe" : "codex",
         );
       }
-      const boundary = createNativeBoundary("chatgpt", source !== "managed relay", undefined, {
-        reportedHome: home,
-        notification: { at, state },
-        reportedMember: (_attempt, notified) =>
-          state === "no member"
-            ? null
-            : notified && state === "member"
-              ? "other-member"
-              : "native-member",
-      });
+      const boundary = createNativeBoundary(
+        "chatgpt",
+        source !== "managed relay" && !npm,
+        undefined,
+        {
+          onStarted:
+            source === "npm removed" ? () => fs.unlink(path.join(root, "codex")) : undefined,
+          reportedHome: home,
+          notification: { at, state },
+          reportedMember: (_attempt, notified) =>
+            state === "no member"
+              ? null
+              : notified && state === "member"
+                ? "other-member"
+                : "native-member",
+        },
+      );
       const revision = boundary.client.getModelCatalogRevision();
       const params = createParams(root);
       if (source === "pinned preferred") {
@@ -496,9 +577,13 @@ describe("isolated completion account and daemon ownership", () => {
       }
       const pending = runCodexIsolatedCompletion(params, {
         pluginConfig:
-          pinned || source === "unverified" ? pluginConfig : { appServer: { homeScope: "user" } },
+          pinned || npm || source === "unverified"
+            ? pluginConfig
+            : { appServer: { homeScope: "user" } },
       });
-      const allowed = source !== "unverified" && state === "ready";
+      const allowed =
+        !["unverified", "npm other interpreter", "npm removed"].includes(source) &&
+        state === "ready";
       if (allowed) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
@@ -506,11 +591,16 @@ describe("isolated completion account and daemon ownership", () => {
       } else {
         await expect(pending).rejects.toThrow(/account or configuration changed/u);
       }
-      if (pinned || source === "unverified") {
+      if (pinned || npm || source === "unverified") {
         expect(readStart(boundary)).toMatchObject({
           ...pluginConfig.appServer,
           commandSource: "config",
         });
+      }
+      if (npm && allowed) {
+        const thread = boundary.calls.find(({ method }) => method === "thread/start");
+        expect(thread?.params?.config).not.toHaveProperty("openai_base_url");
+        expect(thread?.params?.config).not.toHaveProperty("model_providers.openai");
       }
       expect(boundary.client.getModelCatalogRevision()).toBe(revision + 1);
       expect(boundary.inferenceAccounts).toEqual(
@@ -1033,6 +1123,98 @@ describe("isolated completion account and daemon ownership", () => {
       }
     });
   });
+
+  it.each([
+    ["direct", null],
+    ["relay", null],
+    ["terminal", null],
+    ["output", /invalid_json_schema/u],
+    ["read error", /workspace discovery unavailable/u],
+    ["wire model", /model selection changed/u],
+    ["member", /account changed/u],
+    ["deadline", /timed out/u],
+    ["changed", /account or configuration changed/u],
+    ["revoked", /admission revoked/u],
+    ["cancelled", /turn aborted/u],
+  ] as const)(
+    "keeps the no-workspace schema retry on its original client: %s",
+    async (route, error) => {
+      await withTempDir("codex-schema-no-workspace-", async (root) => {
+        selectManagedBinary(root);
+        const home = path.join(root, "user-home");
+        vi.stubEnv("CODEX_HOME", home);
+        const controller = new AbortController();
+        let revoked = false;
+        let member = "native-member";
+        const now = performance.now.bind(performance);
+        const boundary = createNativeBoundary("chatgpt", route !== "relay", undefined, {
+          retry: "no workspace",
+          reportedHome: home,
+          schemaFailure:
+            route === "terminal" ||
+            route === "output" ||
+            route === "read error" ||
+            route === "wire model"
+              ? route
+              : undefined,
+          reportedMember: () => member,
+          onSchemaRejection: () => {
+            if (route === "member") {
+              member = "different-member";
+            } else if (route === "deadline") {
+              vi.spyOn(performance, "now").mockImplementation(() => now() + 60_000);
+            } else if (route === "changed") {
+              boundary.notifyAccountChange();
+            } else if (route === "cancelled") {
+              controller.abort(new Error("caller cancelled"));
+            } else if (route === "revoked") {
+              revoked = true;
+            }
+          },
+        });
+        const params = {
+          ...createParams(root),
+          abortSignal: controller.signal,
+          outputSchema: { type: "object" },
+          assertNativeInferenceAllowedWithoutRelay: () => {
+            if (revoked) {
+              throw new Error("admission revoked");
+            }
+          },
+        };
+        const pending = runCodexIsolatedCompletion(params, {
+          pluginConfig: { appServer: { homeScope: "user" } },
+        });
+        if (!error) {
+          await expect(pending).resolves.toMatchObject({
+            assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
+          });
+        } else {
+          await expect(pending).rejects.toThrow(error);
+        }
+        expect(boundary.start).toHaveBeenCalledTimes(1);
+        expect(boundary.calls.filter(({ method }) => method === "thread/start")).toHaveLength(
+          error ? 1 : 2,
+        );
+        const turns = boundary.calls.filter(({ method }) => method === "turn/start");
+        expect(turns).toHaveLength(error ? 1 : 2);
+        expect(turns[0]?.params?.outputSchema).toEqual(params.outputSchema);
+        if (!error) {
+          expect(boundary.calls.filter(({ method }) => method === "initialize")).toHaveLength(1);
+          expect(turns[1]?.params).not.toHaveProperty("outputSchema");
+          expect(turns[1]?.params?.input).toEqual([
+            { type: "text", text: params.prompt, text_elements: [] },
+            {
+              type: "text",
+              text: expect.stringContaining(JSON.stringify(params.outputSchema)),
+              text_elements: [],
+            },
+          ]);
+        }
+        expect(boundary.inferenceAccounts).toEqual(error ? [] : [nativeAccount]);
+      });
+    },
+  );
 
   it.each(["stable", "replaced", "withdrawn"] as const)(
     "rechecks the %s token-sharing profile on the owned schema retry",
