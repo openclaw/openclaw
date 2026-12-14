@@ -41,10 +41,6 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
     name: "DeepSeek Flash",
     ...MINIMAX_MULTIMODAL_PROFILE,
     maxTokens: 393_216,
-    compat: {
-      ...MINIMAX_MULTIMODAL_PROFILE.compat,
-      thinkingLevels: DEEPSEEK_FLASH_THINKING_LEVELS,
-    },
   },
   [MINIMAX_M31_PREVIEW_MODEL_ID]: {
     name: "MiniMax M3.1 Flash Preview",

@@ -3,7 +3,8 @@ import {
   type OpenAICompatibleModelDiscoveryOptions,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { isMinimaxLegacyThinkingModel } from "./thinking.js";
+import { DEEPSEEK_FLASH_THINKING_LEVELS } from "./provider-models.js";
+import { DEEPSEEK_FLASH_MODEL_ID, isMinimaxLegacyThinkingModel } from "./thinking.js";
 
 export function buildMinimaxModelDiscovery(
   { baseUrl, api }: Pick<ModelProviderConfig, "baseUrl" | "api">,
@@ -36,6 +37,12 @@ export function buildMinimaxModelDiscovery(
                 ...model.compat?.thinkingLevelLabels,
                 adaptive: "provider default",
               },
+            };
+          }
+          if (model.id === DEEPSEEK_FLASH_MODEL_ID) {
+            model.compat = {
+              ...model.compat,
+              thinkingLevels: [...DEEPSEEK_FLASH_THINKING_LEVELS],
             };
           }
         }

@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it } from "vitest";
 import minimaxPlugin from "./index.js";
+import { buildMinimaxModelDiscovery } from "./live-model-discovery.js";
 import { buildMinimaxApiModelDefinition } from "./model-definitions.js";
 import { buildMinimaxDiscoveryProvider, buildMinimaxProvider } from "./provider-catalog.js";
 import {
@@ -12,12 +13,30 @@ import {
 } from "./provider-models.js";
 
 describe("DeepSeek-Flash MiniMax catalog", () => {
-  it("uses 393216 max tokens, plan cost, and a row-owned thinking ladder", () => {
+  it("keeps route-independent metadata without a thinking ladder", () => {
     const model = buildMinimaxApiModelDefinition("DeepSeek-Flash");
     expect(model.maxTokens).toBe(393_216);
     expect(model.contextWindow).toBe(1_000_000);
     expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-    expect(model.compat?.thinkingLevels).toEqual([...DEEPSEEK_FLASH_THINKING_LEVELS]);
+    expect(model.compat?.thinkingLevels).toBeUndefined();
+  });
+
+  it("scopes the DeepSeek-Flash thinking ladder to Anthropic Messages discovery", () => {
+    const fallback = buildMinimaxDiscoveryProvider();
+    const rows = [{ id: "DeepSeek-Flash" }];
+    const anthropic = buildMinimaxModelDiscovery({
+      baseUrl: "https://api.minimax.cn/anthropic",
+      api: "anthropic-messages",
+    }).projectRows?.(rows, fallback);
+    const openai = buildMinimaxModelDiscovery({
+      baseUrl: "https://api.minimax.cn/v1",
+      api: "openai-completions",
+    }).projectRows?.(rows, fallback);
+
+    expect(anthropic?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels).toEqual(
+      [...DEEPSEEK_FLASH_THINKING_LEVELS],
+    );
+    expect(openai?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels).toBeUndefined();
   });
 
   it("keeps DeepSeek-Flash metadata for live discovery but out of stock static catalogs", async () => {
