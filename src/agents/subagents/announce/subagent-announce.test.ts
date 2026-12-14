@@ -359,6 +359,7 @@ describe("subagent announce seam flow", () => {
         endedAt: startedAt + 60_000,
         outcome: { status: "ok" },
       });
+      using _ = vi.spyOn(Date, "now").mockReturnValue(startedAt + 60_000);
 
       expect(
         await runAnnounceFlow({
