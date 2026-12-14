@@ -32,6 +32,7 @@ import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
@@ -130,6 +131,7 @@ async function resolveReplyFromConfig(
     });
   const source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
+  let directReply: Deferred | undefined;
   try {
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
     const resolverTiming = createReplyTimingTracker({
@@ -909,12 +911,17 @@ async function resolveReplyFromConfig(
       !hasStagedMediaFacts(ctx.media) &&
       hasInboundMedia(ctx)
     ) {
+      // Direct callers can derive a session key after source preparation.
+      if (!source.input) {
+        directReply = createDeferredCore();
+      }
       const stagingSessionEntry =
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
           run: resolvedOpts,
           sourceInput: source.input,
+          directReplySettled: directReply?.promise,
           ctx,
           sessionCtx,
           cfg,
@@ -1006,6 +1013,7 @@ async function resolveReplyFromConfig(
     }
     return replyResult;
   } finally {
+    directReply?.resolve();
     if (source.created) {
       retireUnadoptedReplySource(source.input);
     }

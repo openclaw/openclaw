@@ -560,14 +560,12 @@ describe("stageSandboxMedia SCP", () => {
       );
 
       expect(resolver).toHaveBeenCalledWith(alias);
-      const stagedFiles = (await listDirectoryTreeStrict(state.workspaceDir)).map(
+      const stagedFiles = (await listDirectoryTreeStrict(getMediaDir())).map(
         (walkEntry) => walkEntry.relativePath,
       );
       const copied = stagedFiles.find((file) => file.endsWith("input-alias-source.txt"));
       expect(copied).toBeDefined();
-      expect(await fs.readFile(path.join(state.workspaceDir, copied!), "utf8")).toBe(
-        "local attachment",
-      );
+      expect(await fs.readFile(path.join(getMediaDir(), copied!), "utf8")).toBe("local attachment");
       if (followingPath) {
         expect(stagedFiles.some((file) => file.endsWith("input-after-cancel.txt"))).toBe(false);
       }

@@ -366,6 +366,7 @@ it("honors a public SDK native target with unavailable source facts", async () =
 });
 
 it.each([
+  { agentId: "work", sessionKey: undefined, target: undefined },
   { agentId: "work", sessionKey: "global", target: undefined },
   { agentId: "main", sessionKey: "agent:main:source", target: "agent:work:target" },
 ])("stages a work attachment from $sessionKey/$target", async ({ agentId, sessionKey, target }) => {
@@ -375,6 +376,7 @@ it.each([
   await fs.writeFile(file, bytes);
   const ctx = finalizeInboundContext({
     AgentId: agentId,
+    From: "synthetic-user",
     SessionKey: sessionKey,
     CommandTargetSessionKey: target,
     CommandSource: target ? "native" : undefined,
@@ -399,7 +401,7 @@ it.each([
   expect(runEmbeddedAgent).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       agentId: "work",
-      sessionKey: target ?? sessionKey,
+      sessionKey: target ?? sessionKey ?? "global",
       workspaceDir: state.path("work-workspace"),
     }),
   );
