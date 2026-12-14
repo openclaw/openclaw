@@ -444,6 +444,12 @@ describe("agent harness runtime SDK facade", () => {
     expectTypeOf<Pick<EmbeddedAttemptV2, "thinkLevel">>().toEqualTypeOf<{
       thinkLevel: EmbeddedAttemptV2["thinkLevel"];
     }>();
+    expectTypeOf<Attempt>().not.toHaveProperty("beforePrompt");
+    expectTypeOf<AttemptV2>().not.toHaveProperty("beforePrompt");
+    expectTypeOf<AttemptV3>().not.toHaveProperty("beforePrompt");
+    expectTypeOf<EmbeddedAttempt>().not.toHaveProperty("beforePrompt");
+    expectTypeOf<EmbeddedAttemptV2>().not.toHaveProperty("beforePrompt");
+    expectTypeOf<EmbeddedAttemptV3>().not.toHaveProperty("beforePrompt");
     expectTypeOf<Omit<AttemptV2, "onSettledTurn">>().toMatchTypeOf<AttemptV2>();
     expectTypeOf<WithoutHost<Attempt>>().toMatchTypeOf<
       Parameters<NonNullable<AgentHarness["finalizeSettledTurn"]>>[0]["attempt"]
