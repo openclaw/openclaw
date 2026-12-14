@@ -25,7 +25,6 @@ import { checkCandidateNotesCoverage } from "./check-release-notes-range.mts";
 import {
   buildFullReleaseCandidateRequest,
   type FullReleaseCandidateRequest,
-  releaseFieldMismatch,
   retainedCandidateArtifactMismatch,
   validateFullReleaseCandidateBinding,
 } from "./full-release-candidate-contract.mjs";
@@ -67,10 +66,7 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { manifestContextFromEnvironment } from "./lib/full-release-manifest.mjs";
-import {
-  npmPreparationJobName,
-  publicationSelectionMismatch,
-} from "./lib/full-release-publication-inputs.mjs";
+import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
 import { resolveNpmJsonString } from "./lib/npm-json-output.mts";
 import { execPlainGh, plainGhAuthenticatedEnv } from "./lib/plain-gh.mjs";
 import {
@@ -1329,7 +1325,9 @@ async function findPublicationArtifactSource(
       source.runId !== runId ||
       source.repository !== REPOSITORY ||
       source.validationPurpose !== "publish" ||
-      source.candidateSha !== request.targetSha
+      source.candidateSha !== request.targetSha ||
+      source.targetContextRef !== targetContextRef ||
+      !isDeepStrictEqual(source.publicationSelection, publicationSelection)
     ) {
       continue;
     }
@@ -1350,14 +1348,10 @@ async function findPublicationArtifactSource(
       continue;
     }
     const candidate = validateFullReleaseCandidateBinding(plan.candidate);
-    const mismatch =
-      (source.targetContextRef !== targetContextRef
-        ? releaseFieldMismatch("targetContextRef", source.targetContextRef, targetContextRef)
-        : publicationSelectionMismatch(source.publicationSelection, publicationSelection)) ??
-      retainedCandidateArtifactMismatch(candidate.request, {
-        ...request,
-        toolingSha: candidate.request.toolingSha,
-      });
+    const mismatch = retainedCandidateArtifactMismatch(candidate.request, {
+      ...request,
+      toolingSha: candidate.request.toolingSha,
+    });
     if (mismatch) {
       console.warn(`Skipping publication artifact source ${runId}: ${mismatch}`);
       continue;

@@ -2206,9 +2206,7 @@ describe("explicit publication artifact selection", () => {
           },
           finalClient,
         ),
-      ).rejects.toThrow(
-        'upgradeBaseline differs: retained="openclaw@2026.7.35", requested="openclaw@2026.7.9"',
-      );
+      ).rejects.toThrow("ineligible reuse candidate: requires matching validation inputs");
     }
     expect(client.verifyRetainedPublicationArtifacts).toHaveBeenLastCalledWith(
       expect.anything(),

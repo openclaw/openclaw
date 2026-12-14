@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-import { releaseFieldMismatch } from "../full-release-candidate-contract.mjs";
 import { canonicalizeJsonValue, compareAscii } from "./canonical-json.mjs";
 import { validateQualificationBaselines } from "./release-upgrade-baseline.mjs";
 const purposes = ["publish", "main-qualification", "postpublish-confidence"];
@@ -151,19 +149,6 @@ export function normalizePublicationIntent(purpose, selectionJson = "") {
       ...windows,
     },
   };
-}
-
-export function publicationSelectionMismatch(retained, requested) {
-  const normalize = (value) =>
-    normalizePublicationIntent("publish", publicationSourceJson(value)).publicationSelection;
-  const original = normalize(retained);
-  const current = normalize(requested);
-  for (const field of new Set([...Object.keys(original), ...Object.keys(current)])) {
-    if (!isDeepStrictEqual(original[field], current[field])) {
-      return releaseFieldMismatch("publicationSelection." + field, original[field], current[field]);
-    }
-  }
-  return undefined;
 }
 
 export function publicationIntentInputs(intent) {

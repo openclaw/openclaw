@@ -340,7 +340,7 @@ function baselinePreparationRecipes(request) {
                   resolveUpgradeSurvivorConfigStepsForBaseline(
                     scenario,
                     baseline.slice("openclaw@".length),
-                    { toolSearchRecipe: "current", restartAuth: false },
+                    {},
                   ),
                 ),
               ),
@@ -374,7 +374,7 @@ export function retainedCandidateArtifactMismatch(recorded, requested) {
   return undefined;
 }
 
-export function releaseFieldMismatch(field, retained, requested) {
+function releaseFieldMismatch(field, retained, requested) {
   return (
     field +
     " differs: retained=" +

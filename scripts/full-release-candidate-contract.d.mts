@@ -117,7 +117,6 @@ export function retainedCandidateArtifactMismatch(
   recorded: unknown,
   requested: unknown,
 ): string | undefined;
-export function releaseFieldMismatch(field: string, retained: unknown, requested: unknown): string;
 export function candidateRequestSha256(value: unknown): string;
 export function fullReleaseCandidateArtifactName(requestSha256: string): string;
 export function validateFullReleaseCandidateRequest(value: unknown): FullReleaseCandidateRequest;

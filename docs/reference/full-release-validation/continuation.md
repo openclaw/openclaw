@@ -79,8 +79,8 @@ qualification remains available and an explicit pin is rejected before dispatch.
 The new admission,
 execution plan, and affected child checks use the new baselines; the original
 producer receipt is not rewritten or treated as evidence for those checks.
-Changes to packaging or publication identity still reject the source. The
-lookup reports the mismatching field and both effective values.
+Changes to packaging or publication identity still reject the source. Candidate
+request mismatches identify the field and both effective values.
 
 A stable final retry with a compatible final producer keeps those bytes
 instead of reusing beta product evidence and rebuilding final artifacts.

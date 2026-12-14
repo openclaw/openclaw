@@ -19,10 +19,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { verifyRetainedPublicationArtifacts } from "./full-release-artifacts.mjs";
-import {
-  releaseFieldMismatch,
-  validateFullReleaseCandidateBinding,
-} from "./full-release-candidate-contract.mjs";
+import { validateFullReleaseCandidateBinding } from "./full-release-candidate-contract.mjs";
 import {
   decodePublicationDispatchEnvelope,
   publicationAdmissionContract,
@@ -100,7 +97,6 @@ import {
   verifyReceiptRecoveryAuthority,
 } from "./lib/release-evidence-identity.mjs";
 import { resolveReleasePublishInputs } from "./lib/release-publish-inputs.mjs";
-import { validateQualificationBaselines } from "./lib/release-upgrade-baseline.mjs";
 import {
   evaluateReleaseChildPolicy,
   isWaived,
@@ -3215,25 +3211,6 @@ async function validateStrictChildRun({
   };
 }
 
-function validationBaselineMismatch(retained, requested) {
-  try {
-    const original = validateQualificationBaselines(
-      JSON.parse(retained?.qualificationBaselinesJson),
-    );
-    const current = validateQualificationBaselines(
-      JSON.parse(requested?.qualificationBaselinesJson),
-    );
-    for (const field of ["upgradeBaseline", "upgradeSurvivorBaselines"]) {
-      if (!isDeepStrictEqual(original[field], current[field])) {
-        return releaseFieldMismatch(field, original[field], current[field]);
-      }
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 function qualificationReuseIdentity(admission) {
   const { request } = admission;
   const envelope = JSON.parse(request.inputs.trusted_workflow_json);
@@ -3545,14 +3522,7 @@ async function validateReleaseEvidenceGraph(
           : reuseRequest.validationInputs,
       )
     ) {
-      const mismatch = validationBaselineMismatch(
-        manifest.validationInputs,
-        reuseRequest.validationInputs,
-      );
-      throw new Error(
-        "ineligible reuse candidate: requires matching validation inputs" +
-          (mismatch ? "; " + mismatch : ""),
-      );
+      throw new Error("ineligible reuse candidate: requires matching validation inputs");
     }
     requestedReuseDelta = delta;
   }
