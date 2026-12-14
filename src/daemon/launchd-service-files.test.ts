@@ -415,7 +415,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", launcher, "gateway"]);
     const run = (childEnv = process.env) =>
       spawnSync("openclaw", [], { cwd: env.HOME, env: childEnv, encoding: "utf8" }).stdout?.trim();
-    expect.soft(run(saved?.environment)).toBe("app");
+    expect.soft(run({ ...saved?.environment, OPENCLAW_LAUNCHER_IPC: "1" })).toBe("app");
 
     const operator = path.join(env.HOME, "operator ");
     const preferred = path.join(operator, "openclaw");

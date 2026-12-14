@@ -25,7 +25,7 @@ export function macosAppCliScripts(state: string, profile: string) {
   const terminal = `export OPENCLAW_SQLITE_LIBRARY=${library}
 exec ${quote(path.join(current, "bin/bun"))} ${quote(path.join(packageRoot, "openclaw.mjs"))} "$@"
 `;
-  const service = `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ -x ${quote(serviceBun)} ] && [ -f ${quote(releaseLauncher)} ]; then
+  const service = `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x ${quote(serviceBun)} ] && [ -f ${quote(releaseLauncher)} ]; then
   if [ -z "\${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
     export OPENCLAW_SQLITE_LIBRARY=${library}
   fi
@@ -48,22 +48,20 @@ fi
   };
 }
 
-export function directMacosAppCliEntry(root: string, launcher: string, env: NodeJS.ProcessEnv) {
+export function servingMacosAppCliEntry(root: string, launcher: string, env: NodeJS.ProcessEnv) {
   const state = resolveGatewayStateDir(env);
   if (launcher !== path.join(state, "bin/openclaw")) {
     return undefined;
   }
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
-  if (!fs.existsSync(cli.releaseLauncher)) {
+  try {
+    const file = readRegularFileSync({ filePath: launcher, maxBytes: 16_384 });
+    return file.buffer.toString("utf8") === cli.script
+      ? fs.realpathSync.native(path.join(root, "openclaw.mjs"))
+      : undefined;
+  } catch {
     return undefined;
   }
-  const entry = fs.realpathSync.native(path.join(root, "openclaw.mjs"));
-  const selected = fs.existsSync(cli.selected) ? cli.selected : cli.legacy;
-  if (!fs.existsSync(selected) || entry === fs.realpathSync.native(selected)) {
-    return undefined;
-  }
-  const file = readRegularFileSync({ filePath: launcher, maxBytes: 16_384 });
-  return file.buffer.toString("utf8") === cli.script ? entry : undefined;
 }
 
 export async function resolveMacosAppCliBinDir(params: {

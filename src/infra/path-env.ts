@@ -6,7 +6,7 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
-import { directMacosAppCliEntry } from "../daemon/macos-app-cli.js";
+import { servingMacosAppCliEntry } from "../daemon/macos-app-cli.js";
 import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
@@ -107,7 +107,7 @@ function isolateGatewayCli(
     if (!cli || path.dirname(cli) === path.dirname(process.execPath)) {
       return undefined;
     }
-    const entry = directMacosAppCliEntry(root, cli, process.env);
+    const entry = servingMacosAppCliEntry(root, cli, process.env);
     if (!entry && !siblingCli) {
       return undefined;
     }
