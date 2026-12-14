@@ -330,13 +330,19 @@ export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
 });
 
+export function readInternalTurnAdmission(
+  ctx: { TurnGrant?: TurnGrant; GatewayClientScopes?: readonly string[] } | undefined,
+): { grant: TurnGrant } {
+  return { grant: ctx?.TurnGrant ?? decideTurnGrant(ctx?.GatewayClientScopes ?? []) };
+}
+
 export function readCommandSenderAdmission(
   ctx: MsgContext,
   owners: readonly string[],
   senderIds: readonly string[],
 ) {
   const turn = isInternalMessageChannel(ctx.Provider)
-    ? (ctx.TurnGrant ?? decideTurnGrant(ctx.GatewayClientScopes ?? []))
+    ? readInternalTurnAdmission(ctx).grant
     : undefined;
   const owner =
     turn?.owner ||

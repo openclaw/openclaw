@@ -32,6 +32,7 @@ import {
   withChannelReadAuthority,
 } from "../../shared/channel-read-authority.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { readInternalTurnAdmission } from "../operator-admission.js";
 import { findCanonicalStoreMatch } from "../session-utils-store-selection.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { loadIncognitoGatewaySessionEntryReadOnly } from "../session-utils.js";
@@ -78,12 +79,7 @@ type WebchatReplyMediaScope = {
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
   const messageProvider = requester?.Surface ?? requester?.Provider;
-  // The admitted turn's grant is the authority its own tools run under; a narrowed
-  // continuation can differ from the connection's original scopes.
-  const admittedOwner =
-    requester?.TurnGrant !== undefined
-      ? requester.TurnGrant.owner
-      : requester?.GatewayClientScopes?.includes("operator.admin") === true;
+  const admission = readInternalTurnAdmission(requester);
   return {
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
@@ -92,13 +88,8 @@ function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterCon
     groupChannel: requester?.GroupChannel,
     groupSpace: requester?.GroupSpace,
     messageProvider,
-    // The Control UI opens agent:main:main by default, whose key carries no channel
-    // segment; keep the surface the client authenticated so the owner check does not
-    // depend on reconstructing it from the session key.
     requesterSurface: messageProvider,
-    // An admitted owner turn on the internal surface skips the toolsBySender overlay
-    // its own tools already skip. Every other requester keeps the sender policy.
-    senderIsOwner: isInternalMessageChannel(messageProvider) && admittedOwner === true,
+    senderIsOwner: isInternalMessageChannel(messageProvider) && admission.grant.owner,
   };
 }
 
