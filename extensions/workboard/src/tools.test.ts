@@ -595,7 +595,7 @@ describe("workboard tools", () => {
       const service = await startEmptySessionsBoardService(store, gateway);
       await store.upsertBoard({ id: "sessions", kind: "sessions" });
       const scope = { includeSessionKeys: [own.key, target.key], hiddenSessionKeys: [target.key] };
-      await store.updateSessionsBoard("sessions", { scope });
+      await store.updateSessionsBoard("sessions", { scope, agentSessionKey: target.key });
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
       openStore.mockReturnValue(store);
       const grant = (
@@ -658,7 +658,7 @@ describe("workboard tools", () => {
         const metadata = toolsByName(createWorkboardTools({ store, context, gateway }));
         const boards = (await runTool(metadata, "boards", {})).boards as Array<{
           id: string;
-          sessions?: { scope: unknown };
+          sessions?: { scope: unknown; agentSessionKey?: string };
         }>;
         expect(boards.find(({ id }) => id === "sessions")?.sessions?.scope).toEqual(expectedScope);
         const archived = await runTool(metadata, "board_archive", {
@@ -675,6 +675,17 @@ describe("workboard tools", () => {
         });
         expect((upserted.board as { sessions: { scope: unknown } }).sessions.scope).toEqual(
           expectedScope,
+        );
+        for (const result of [read, moved, updated, archived, upserted]) {
+          expect(
+            (result.board as { sessions: WorkboardSessionsBoardSpec }).sessions.agentSessionKey,
+          ).toBe(allowed ? target.key : undefined);
+        }
+        expect(boards.find(({ id }) => id === "sessions")?.sessions?.agentSessionKey).toBe(
+          allowed ? target.key : undefined,
+        );
+        expect((await store.getSessionsBoard("sessions")).sessions.agentSessionKey).toBe(
+          target.key,
         );
         expect((await store.getSessionsBoard("sessions")).sessions.scope).toEqual(scope);
         expect((await service.read("sessions")).board.sessions.scope).toEqual(

@@ -275,6 +275,36 @@ it("redacts unreadable references and removes only visible picks or confirmed de
   expect((await board.stored()).sessions.scope).toEqual({});
 });
 
+it("checks submitted board agent references while preserving omitted saved values", async () => {
+  const [visible, hidden] = [facts("visible"), facts("hidden")];
+  const board = await createFixture([visible, hidden], {
+    spec: { agentSessionKey: hidden.key },
+  });
+  const caller = {
+    ...authority(() => true),
+    canRead: async (row: WorkboardSessionFacts) => row.key === visible.key,
+  };
+  expect((await board.read(undefined, caller)).board.sessions).not.toHaveProperty(
+    "agentSessionKey",
+  );
+  const edited = await board.update({ scope: { maxAgeHours: 1 } }, caller);
+  expect(edited.sessions).not.toHaveProperty("agentSessionKey");
+  expect((await board.stored()).sessions.agentSessionKey).toBe(hidden.key);
+  await expect(board.update({ agentSessionKey: hidden.key }, caller)).rejects.toThrow(
+    "Session is not available in this board's scope.",
+  );
+  expect((await board.stored()).sessions.agentSessionKey).toBe(hidden.key);
+  expect(
+    (await board.update({ agentSessionKey: visible.key }, caller)).sessions.agentSessionKey,
+  ).toBe(visible.key);
+  expect((await board.stored()).sessions.agentSessionKey).toBe(visible.key);
+  const draftDock = "agent:main:dashboard:draft-dock";
+  expect((await board.update({ agentSessionKey: draftDock })).sessions.agentSessionKey).toBe(
+    draftDock,
+  );
+  expect((await board.read()).board.sessions.agentSessionKey).toBe(draftDock);
+});
+
 it("edits the picked list and clears a legacy exclusion the facts reader cannot route", async () => {
   const [kept, dropped] = [facts("kept"), facts("dropped")];
   const legacy = `agent:main:${"x".repeat(600)}`;

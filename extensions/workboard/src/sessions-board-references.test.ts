@@ -2,6 +2,7 @@ import { createDefaultWorkboardSessionsBoardSpec } from "@openclaw/workboard-con
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   presentWorkboardBoard,
+  presentWorkboardBoards,
   requireReadableSessionReferences,
   type SessionReferenceGateway,
 } from "./sessions-board-references.js";
@@ -57,4 +58,16 @@ it("keeps allowed references and omits unavailable references", async () => {
   });
   expect(canRead).not.toHaveBeenCalled();
   expect(warn).not.toHaveBeenCalled();
+});
+
+it("filters the board agent reference when no scope is saved", async () => {
+  const saved = {
+    sessions: { ...createDefaultWorkboardSessionsBoardSpec(), agentSessionKey: row.key },
+  };
+  expect(await presentWorkboardBoard(gateway(), saved, async () => true)).toEqual(saved);
+  expect(await presentWorkboardBoard(gateway([]), saved)).toEqual(saved);
+  const [shown] = await presentWorkboardBoards(gateway(), [saved], async () => false);
+  expect(shown?.sessions).not.toHaveProperty("agentSessionKey");
+  expect(shown?.sessions).not.toHaveProperty("scope");
+  expect(saved.sessions.agentSessionKey).toBe(row.key);
 });

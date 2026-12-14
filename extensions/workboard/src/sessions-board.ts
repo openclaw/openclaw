@@ -540,7 +540,8 @@ function createOwner(
       let referenceEdits: SessionReferenceEdits | undefined;
       if (
         isRecord(patch) &&
-        ("scope" in patch ||
+        ((caller?.canRead !== undefined && "agentSessionKey" in patch) ||
+          "scope" in patch ||
           (isRecord(patch.scopeChanges) &&
             ("includeSessionKeys" in patch.scopeChanges || "hideSessionKey" in patch.scopeChanges)))
       ) {
@@ -559,12 +560,18 @@ function createOwner(
           removed[field] = [...before].filter((key) => !after.has(key));
         }
         const additions = [...added];
-        // Normalize only the submitted scope, so saved unreadable references do not
-        // turn explicit resubmission into a membership oracle.
-        const submitted = patchWorkboardSessionsBoardSpec({ ...saved, scope: {} }, patch);
+        const submitted = patchWorkboardSessionsBoardSpec(
+          { columns: saved.columns, scope: {} },
+          patch,
+        );
         await requireReadableSessionReferences(
           params.gateway,
-          [...new Set([...additions, ...sessionReferenceKeys({ sessions: submitted })])],
+          [
+            ...new Set([
+              ...additions,
+              ...sessionReferenceKeys({ sessions: submitted }, caller?.canRead !== undefined),
+            ]),
+          ],
           caller?.canRead,
         );
 
@@ -691,11 +698,11 @@ export function createWorkboardSessionsBoardService(
     if (board === result.board) {
       return result;
     }
-    if (!revision || !sessionReferenceKeys(board).length) {
+    if (!revision) {
       return { ...result, board };
     }
     const scope = createHash("sha256")
-      .update(JSON.stringify([revision.scope, board.sessions.scope]))
+      .update(JSON.stringify([revision.scope, board.sessions]))
       .digest("base64url");
     return { ...result, board, revision: { ...revision, scope } };
   };

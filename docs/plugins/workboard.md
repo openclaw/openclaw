@@ -212,6 +212,8 @@ and pull-request rules. Reads follow the current caller's session visibility; bo
 pins follow the Gateway's trusted-operator model. Interactive edits are admitted
 under the caller's live authority immediately before the write. Explicitly submitted
 session references must be readable, including references already saved on a board.
+Agent tools receive the dock's `agentSessionKey` only when their session policy
+allows reading it.
 An edit that omits unreadable saved references preserves them. Sandboxed agents
 can recall eligible shared sessions created by the authenticated requester when
 the current conversation is private, subject to the same session and

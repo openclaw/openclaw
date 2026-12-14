@@ -37,8 +37,12 @@ export type SessionReferenceEdits = {
   removable: Partial<Record<(typeof SESSION_REFERENCE_FIELDS)[number], readonly string[]>>;
 };
 
-export function sessionReferenceKeys(board: Board): string[] {
-  return SESSION_REFERENCE_FIELDS.flatMap((field) => board.sessions?.scope?.[field] ?? []);
+export function sessionReferenceKeys(board: Board, includeAgentSessionKey = false): string[] {
+  const agentSessionKey = board.sessions?.agentSessionKey;
+  return [
+    ...SESSION_REFERENCE_FIELDS.flatMap((field) => board.sessions?.scope?.[field] ?? []),
+    ...(includeAgentSessionKey && agentSessionKey ? [agentSessionKey] : []),
+  ];
 }
 
 async function readableSessionReferences(
@@ -73,12 +77,13 @@ export async function presentWorkboardBoards<T extends Board>(
   boards: T[],
   canRead?: SessionReferenceReader,
 ): Promise<T[]> {
-  const keys = boards.flatMap(sessionReferenceKeys);
+  const filterAgentSessionKey = canRead !== undefined;
+  const keys = boards.flatMap((board) => sessionReferenceKeys(board, filterAgentSessionKey));
   if (!keys.length) {
     return boards;
   }
   const readable = await readableSessionReferences(gateway, keys, canRead);
-  return boards.map((board) => projectBoard(board, readable));
+  return boards.map((board) => projectBoard(board, readable, filterAgentSessionKey));
 }
 
 export async function requireReadableSessionReferences(
@@ -95,24 +100,36 @@ export async function requireReadableSessionReferences(
   }
 }
 
-function projectBoard<T extends Board>(board: T, readable: Set<string>): T {
+function projectBoard<T extends Board>(
+  board: T,
+  readable: Set<string>,
+  filterAgentSessionKey: boolean,
+): T {
   const sessions = board.sessions;
-  if (!sessions?.scope) {
+  if (!sessions) {
     return board;
   }
-  const { hiddenSessionKeys, includeSessionKeys, ...scope } = sessions.scope;
+  const { agentSessionKey, ...spec } = sessions;
+  const { hiddenSessionKeys, includeSessionKeys, ...scope } = sessions.scope ?? {};
   const hidden = hiddenSessionKeys?.filter((key) => readable.has(key));
   return {
     ...board,
     sessions: {
-      ...sessions,
-      scope: {
-        ...scope,
-        ...(hidden?.length ? { hiddenSessionKeys: hidden } : {}),
-        ...(includeSessionKeys
-          ? { includeSessionKeys: includeSessionKeys.filter((key) => readable.has(key)) }
-          : {}),
-      },
+      ...spec,
+      ...(agentSessionKey && (!filterAgentSessionKey || readable.has(agentSessionKey))
+        ? { agentSessionKey }
+        : {}),
+      ...(sessions.scope
+        ? {
+            scope: {
+              ...scope,
+              ...(hidden?.length ? { hiddenSessionKeys: hidden } : {}),
+              ...(includeSessionKeys
+                ? { includeSessionKeys: includeSessionKeys.filter((key) => readable.has(key)) }
+                : {}),
+            },
+          }
+        : {}),
     },
   };
 }
@@ -122,8 +139,13 @@ export async function presentWorkboardBoard<T extends Board>(
   board: T,
   canRead?: SessionReferenceReader,
 ): Promise<T> {
-  const keys = sessionReferenceKeys(board);
+  const filterAgentSessionKey = canRead !== undefined;
+  const keys = sessionReferenceKeys(board, filterAgentSessionKey);
   return keys.length
-    ? projectBoard(board, await readableSessionReferences(gateway, keys, canRead))
+    ? projectBoard(
+        board,
+        await readableSessionReferences(gateway, keys, canRead),
+        filterAgentSessionKey,
+      )
     : board;
 }
