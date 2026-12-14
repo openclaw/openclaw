@@ -424,6 +424,12 @@ extension OpenClawSnapshotUITests {
         app.buttons["Apply"].tap()
         let connect = app.buttons["Connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        let connectCount = app.buttons.matching(identifier: "Connect").count
+        if connectCount == 1 {
+            print("IOS_SETUP_CONNECT count=\(connectCount) enabled=\(connect.isEnabled) hittable=\(connect.isHittable)")
+        } else {
+            print("IOS_SETUP_CONNECT count=\(connectCount)")
+        }
         connect.tap()
         return app
     }
