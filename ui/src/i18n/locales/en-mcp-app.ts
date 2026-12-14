@@ -29,6 +29,8 @@ const enMcpApp = {
     imageContent: "Image",
     resourceContent: "Resource",
     openWith: "Open with app",
+    missingApp:
+      "This app isn’t available in this chat. If it needs an account, sign in on the plugin’s page in Settings. Then open the link in a new chat.",
     invalidLink: "OpenClaw couldn’t open an app from this link.",
     retry: "Try again",
     relaunch: "Relaunch",

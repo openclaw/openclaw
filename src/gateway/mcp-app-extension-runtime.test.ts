@@ -36,7 +36,15 @@ vi.mock("../agents/agent-bundle-mcp-materialize.js", () => ({
   buildBundleMcpToolsFromCatalog: mocks.project,
 }));
 vi.mock("../agents/agent-bundle-mcp-runtime-config.js", () => ({
-  loadSessionMcpConfig: () => ({ loaded: { mcpServers: {} } }),
+  loadSessionMcpConfig: () => ({
+    loaded: {
+      mcpServers: {
+        issues: { type: "http", url: "https://issues.example/mcp", auth: "oauth" },
+        docs: { type: "http", url: "https://docs.example/mcp" },
+      },
+      pluginIdsByServer: { issues: "tracker", docs: "library" },
+    },
+  }),
 }));
 vi.mock("../agents/agent-scope.js", () => ({
   resolveAgentDir: () => "/agent",
@@ -251,6 +259,21 @@ describe("cold App request admission", () => {
     expect(() => assertion?.()).toThrow("revoked");
     view.release();
     await active.dispose();
+  });
+  it("offers sign-in for missing plugin accounts on a retained App session", async () => {
+    mocks.native.mockResolvedValueOnce({
+      runtime: { getCatalog: mocks.catalog },
+      releaseLease: vi.fn(),
+    });
+    const active = await prepareMcpAppExtensionRuntime(options());
+    try {
+      expect(mocks.prepare).not.toHaveBeenCalled();
+      expect(await active.canSignInToPlugin("issues")).toBe(true);
+      expect(await active.canSignInToPlugin("docs")).toBe(false);
+      expect(await active.canSignInToPlugin("unknown")).toBe(false);
+    } finally {
+      await active.dispose();
+    }
   });
   it("selects the current harness before any historical model turn and admits its native setup", async () => {
     const active = await prepareMcpAppExtensionRuntime(options());

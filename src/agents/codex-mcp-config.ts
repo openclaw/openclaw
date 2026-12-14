@@ -301,7 +301,6 @@ export async function loadCodexBundleMcpThreadConfigCore(
       ),
     ),
   };
-  const appSignInRequired: string[] = [];
   let projectableConfig: BundleMcpConfig = bundleOnlyConfig;
   if (projection) {
     const oauthServers = Object.fromEntries(
@@ -309,15 +308,13 @@ export async function loadCodexBundleMcpThreadConfigCore(
         partitionMcpServersByConnectionScope(bundleOnlyConfig.mcpServers).staticServers,
       ).filter(([, server]) => requiresMcpBearerProjection(server)),
     );
-    const oauthNames = Object.keys(oauthServers);
-    if (params.preparationOnly && oauthNames.length > 0) {
+    if (params.preparationOnly && Object.keys(oauthServers).length > 0) {
       throw new Error(
         "Native fork preparation cannot resolve MCP bearer credentials. Fork an original imported message instead.",
       );
     }
     let resolvedServers: BundleMcpConfig["mcpServers"] = {};
-    if (projection.allowLiteralOAuthProjection && oauthNames.length > 0) {
-      const { McpOAuthDiagnosticError } = await import("./mcp-oauth-identity.js");
+    if (projection.allowLiteralOAuthProjection) {
       resolvedServers = (
         await resolveMcpBearerBundleConfig({
           config: { mcpServers: oauthServers },
@@ -325,17 +322,12 @@ export async function loadCodexBundleMcpThreadConfigCore(
           agentDir: projection.agentDir,
           tokenProjection: "literal",
           omitUnavailableOAuthServers: true,
-          onServerUnavailable: (name, error) => {
-            if (error instanceof McpOAuthDiagnosticError) {
-              appSignInRequired.push(name);
-            }
-            projection.onServerUnavailable?.(name, error);
-          },
+          onServerUnavailable: projection.onServerUnavailable,
           signal: projection.signal,
         })
       ).config.mcpServers;
     } else {
-      for (const name of oauthNames) {
+      for (const name of Object.keys(oauthServers)) {
         projection.onServerUnavailable?.(
           name,
           new Error(
@@ -361,7 +353,6 @@ export async function loadCodexBundleMcpThreadConfigCore(
   const mcpServers = buildCodexMcpServersConfig(preparedDataDirs.config);
   const hasServers = Object.keys(mcpServers).length > 0;
   return {
-    ...(appSignInRequired.length ? { appSignInRequired } : {}),
     ...(hasServers ? { configPatch: { mcp_servers: mcpServers } } : {}),
     diagnostics,
     evaluated: true,

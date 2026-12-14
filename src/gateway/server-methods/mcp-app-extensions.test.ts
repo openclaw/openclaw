@@ -106,6 +106,7 @@ beforeEach(() => {
     options,
     runtime: { callTool: mocks.call },
     catalog,
+    canSignInToPlugin: async (name: string) => name === "issues",
     agentId: "main",
     sessionKey: "agent:main:test",
     requesterId: "alice",
@@ -165,7 +166,6 @@ describe("registered MCP App extensions", () => {
     expect(mocks.call).not.toHaveBeenCalled();
   });
   it("shows sign-in recovery only when opening the disconnected App", async () => {
-    catalog.appSignInRequired = ["issues"];
     const launch = (serverName: string) =>
       invoke("mcp.app.launch", { serverName, toolName: "show", entrypointType: "global" });
     expect(await launch("issues")).toHaveBeenCalledWith(

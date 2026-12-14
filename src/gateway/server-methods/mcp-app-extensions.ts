@@ -184,10 +184,10 @@ function handler<T extends { sessionKey: string; serverName?: string }>(
         if (
           params.serverName &&
           !Object.hasOwn(active.catalog.servers, params.serverName) &&
-          active.catalog.appSignInRequired?.includes(params.serverName)
+          (await active.canSignInToPlugin(params.serverName))
         ) {
           throw new Error(
-            "This App needs a connection. In OpenClaw Settings, open the plugin and select Connect. Then start a new chat and open the App again.",
+            "This app isn’t available in this chat. If needed, select Sign in on the plugin’s page in Settings. Then start a new chat and open the app again.",
           );
         }
         const result = await operation(active, params);

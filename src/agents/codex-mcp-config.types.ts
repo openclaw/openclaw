@@ -11,7 +11,6 @@ export type CodexBundleMcpThreadConfig = {
   };
   diagnostics: BundleMcpDiagnostic[];
   evaluated: boolean;
-  appSignInRequired?: readonly string[];
   fingerprint?: string;
   staticServerNames: string[];
   userStaticServerNames: string[];
