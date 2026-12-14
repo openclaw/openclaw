@@ -87,6 +87,7 @@ export function isLegacyLabel(label: string): boolean {
 export async function scanSystemdDir(params: {
   dir: string;
   scope: "user" | "system";
+  userHome?: string;
   selectedName?: string;
   includeEntry?: (entry: string) => boolean;
   errors?: ServiceFileInspectionError[];
@@ -104,7 +105,9 @@ export async function scanSystemdDir(params: {
     const contents = bytes.toString("utf8");
     const environment = parseSystemdInlineEnvironment(contents);
     const serviceMarker = hasGatewayServiceMarker(environment);
-    const marker = serviceMarker ? "openclaw" : detectMarkerLineWithGateway(contents, environment);
+    const marker = serviceMarker
+      ? "openclaw"
+      : detectMarkerLineWithGateway(contents, environment, params.userHome);
     if (!marker) {
       continue;
     }

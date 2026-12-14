@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { safeRealpathSync } from "@openclaw/fs-safe/path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -25,6 +26,7 @@ import {
 import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceEntrypoint } from "./service-layout.js";
+import { expandSystemdSpecifier } from "./systemd-environment-files.js";
 import { parseSystemdExecStart, splitSystemdLogicalLines } from "./systemd-unit.js";
 
 export const EXTRA_MARKERS = ["openclaw", "clawdbot"] as const;
@@ -84,7 +86,8 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
   return typeof classifyGatewayCommand(programArguments) === "object";
 }
 
-function detectGatewayEntrypointMarker(entry: string, environment?: unknown): Marker | null {
+function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {
+  const entry = path.isAbsolute(script) ? (safeRealpathSync(script) ?? script) : script;
   const normalized = normalizeLowercaseStringOrEmpty(entry.replaceAll("\\", "/"));
   const launcher = path.posix.basename(normalized).replace(/\.(?:mjs|cmd|exe)$/u, "");
   if (launcher === "openclaw" || launcher === "clawdbot") {
@@ -137,7 +140,10 @@ function detectGatewayCommandMarker(
 export function detectMarkerLineWithGateway(
   contents: string,
   environment: Record<string, string>,
+  userHome?: string,
 ): Marker | null {
+  const expand = (value: string) =>
+    userHome ? expandSystemdSpecifier(value, { HOME: userHome }) : value;
   const lines = splitSystemdLogicalLines(contents);
   const cwd = lines
     .findLast((line) => /^\s*WorkingDirectory\s*=/u.test(line))
@@ -149,9 +155,9 @@ export function detectMarkerLineWithGateway(
       continue;
     }
     const marker = detectGatewayCommandMarker(
-      parseSystemdExecStart(match[1]!.trim()),
+      parseSystemdExecStart(match[1]!.trim()).map(expand),
       environment,
-      cwd,
+      cwd && expand(cwd),
     );
     if (marker) {
       return marker;

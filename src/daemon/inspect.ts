@@ -373,6 +373,7 @@ async function scanGatewayServices(
           ...(await scanSystemdDir({
             dir,
             scope: "user",
+            userHome: home,
             selectedName: resolveSystemdServiceName(env),
             errors,
           })),

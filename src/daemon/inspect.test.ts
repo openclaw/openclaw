@@ -317,9 +317,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
     "shell-node",
     `/bin/sh -c 'exec /usr/bin/openclaw node run --display-name "Home Gateway"'`,
   );
+  await write(path.join(home, "apps/openclaw/package.json"), '{"name":"clawdbot"}');
   await writeCommand(
     "env",
-    "/usr/bin/env NODE_ENV=production node /opt/clawdbot/dist/entry.js gateway run",
+    "/usr/bin/env NODE_ENV=production node ./openclaw/dist/entry.js gateway run\nWorkingDirectory=%h/apps",
   );
   await write("/lib/systemd/system", "unreadable service directory");
 
@@ -506,7 +507,14 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   for (const label of ["ai.openclaw.gateway", "ai.openclaw.gateway.dev"]) {
     await writePlist(label);
   }
-  await write(path.join(home, "apps/openclaw/package.json"), '{"name":"openclaw"}');
+  await write(path.join(home, "current/package.json"), '{"name":"openclaw"}');
+  await write(path.join(home, "current/dist/entry.js"), "");
+  await fs.mkdir(path.join(home, "apps/openclaw"), { recursive: true });
+  await fs.symlink(
+    path.join(home, "current/dist"),
+    path.join(home, "apps/openclaw/dist"),
+    "junction",
+  );
   await write(
     path.join(userDir, "org.example.rescue.plist"),
     plist(
