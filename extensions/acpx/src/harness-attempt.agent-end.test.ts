@@ -3294,6 +3294,53 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(tokens(sent(1)) + IMAGE_BLOCK_TOKENS).toBeLessThanOrEqual(room);
   });
 
+  it("keeps a recent turn whose rounded per-turn token cost alone exceeds the limit", async () => {
+    const messages = [
+      { role: "user", content: `OLDER ${"x".repeat(20_000)}`, timestamp: 10 },
+      { role: "user", content: "Use B", timestamp: 11 },
+      { role: "assistant", content: [{ type: "text", text: "OK" }], timestamp: 12 },
+    ];
+    await runAttempt(makeInput(), missed(messages.slice(2)));
+    const base = tokens(sent());
+    const turn = "\n\n[User]: Use B";
+    let checked = 0;
+    for (let room = base; room <= base + 24; room += 1) {
+      streamMock.consume.mockClear();
+      await runAttempt(makeInput({ contextTokenBudget: 16000 }), missed(messages, 16000 - room));
+      const text = sent();
+      if (text.includes("[Assistant]: OK") && tokens(`${text}${turn}`) <= room) {
+        checked += 1;
+        expect(text, `room ${room}`).toContain("[User]: Use B");
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  it("keeps newer fitting turns instead of shrinking them for an older screenshot", async () => {
+    const correction = `CORRECTION ${"c".repeat(800)}`;
+    const messages = [
+      { role: "user", content: "old screen", timestamp: 10 },
+      { role: "user", content: correction, timestamp: 11 },
+      { role: "assistant", content: [{ type: "text", text: "OK" }], timestamp: 12 },
+    ];
+    await runAttempt(makeInput({ contextTokenBudget: 16000 }), missed(messages, 0));
+    const room = tokens(sent()) + 1880;
+    streamMock.consume.mockClear();
+    const input = makeInput({ contextTokenBudget: 16000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async ({ message }) => ({
+        images:
+          message.timestamp === 10
+            ? [{ type: "image" as const, mimeType: "image/png", data: "x".repeat(8000) }]
+            : [],
+      }),
+    };
+    await runAttempt(input, missed(messages, 16000 - room));
+    expect(sent()).toContain(`[User]: ${correction}`);
+    expect(sent()).toContain("[Assistant]: OK");
+  });
+
   it("keeps the newest screenshot before expanding an older excerpt", async () => {
     const room = IMAGE_BLOCK_TOKENS + 100;
     const runtime = missed(

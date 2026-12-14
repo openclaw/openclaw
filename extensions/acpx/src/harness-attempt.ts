@@ -217,6 +217,8 @@ function boundReplayContext(
     bytes: Buffer.byteLength(turn.text),
     tokens: estimateTextTokens(turn.text),
   }));
+  const withSuffix = (prefix: string, first: number) =>
+    join(prefix, ...replay.turns.slice(first).map((turn) => turn.text));
   const suffixStart = (prefix: string) => {
     const base = newest ? join(prefix, newest.text) : "";
     if (!newest || !fits(base)) {
@@ -230,16 +232,20 @@ function boundReplayContext(
       const nextBytes = bytes + separatorBytes + (cost?.bytes ?? 0);
       const nextTokens = tokens + separatorTokens + (cost?.tokens ?? 0);
       if (nextBytes > maxBytes || nextTokens > maxTokens) {
-        break;
+        const exact = withSuffix(prefix, first - 1);
+        if (!fits(exact)) {
+          break;
+        }
+        bytes = Buffer.byteLength(exact);
+        tokens = estimateTextTokens(exact);
+      } else {
+        bytes = nextBytes;
+        tokens = nextTokens;
       }
-      bytes = nextBytes;
-      tokens = nextTokens;
       first -= 1;
     }
     return first;
   };
-  const withSuffix = (prefix: string, first: number) =>
-    join(prefix, ...replay.turns.slice(first).map((turn) => turn.text));
   if (replay.summary && newest && fits(join(replay.summary, newest.text))) {
     const plain = suffixStart(replay.summary);
     if (plain < suffixStart(join(replay.summary, HISTORY_OMITTED))) {
@@ -973,7 +979,12 @@ export async function runAcpHarnessAttempt(params: {
             Buffer.byteLength(replay) - Math.max(0, imageShortBytes),
             estimateTextTokens(replay) - Math.max(0, imageShortTokens),
           );
-          if (shrunk && shrunk.priority >= replayPriority) {
+          const newer = new Set(previous.slice(previous.indexOf(message) + 1));
+          const newerText = serializedReplay.turns
+            .filter((turn) => newer.has(turn.message))
+            .map((turn) => turn.text)
+            .join(PART_SEPARATOR);
+          if (shrunk && shrunk.priority >= replayPriority && shrunk.text.endsWith(newerText)) {
             const freedBytes = Buffer.byteLength(replay) - Buffer.byteLength(shrunk.text);
             const freedTokens = estimateTextTokens(replay) - estimateTextTokens(shrunk.text);
             promptParts.splice(historyIndex - 1, 1, `${CONTEXT_HEADER}${shrunk.text}`);
