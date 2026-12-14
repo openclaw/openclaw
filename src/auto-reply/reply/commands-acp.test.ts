@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import type { SessionBindingBindInput } from "../../infra/outbound/session-binding.types.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { expectObjectFields, mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
@@ -122,7 +123,9 @@ vi.mock("../../acp/turn-approvals.js", async (importOriginal) => {
   } satisfies typeof actual;
 });
 
-const toolLoopbackSelections = vi.hoisted(() => [] as Array<readonly string[] | undefined>);
+const toolLoopbackSelections = vi.hoisted(
+  () => [] as Array<ToolGrant<readonly string[]> | undefined>,
+);
 
 // mock-isolation: Records the tool selection limits; opening a loopback needs an operator Gateway.
 vi.mock("../../acp/turn-tool-loopback.js", async (importOriginal) => {
