@@ -126,7 +126,6 @@ describe("security review workflow trust boundaries", () => {
       mkdirSync(join(failedSource, ".git"), { recursive: true });
       writeFileSync(join(failedSource, ".git/index.lock"), "failed checkout lock");
       materializeJobSources(workspace, name, "checkout_retry");
-      // A timed-out checkout must not change the scripts selected by recovery.
       writeFileSync(
         join(failedSource, "scripts/github/guard-shared.mjs"),
         'throw new Error("late write from failed checkout");',
@@ -253,7 +252,6 @@ describe("security review workflow trust boundaries", () => {
             );
             continue;
           }
-          // Final enforcement is exercised with preparation outputs below.
           if (step.env?.OPENCLAW_SECURITY_REVIEW_MODE !== "enforce") {
             expect(step.run).toBe(
               `node scripts/github/security-review${name === "resolve" ? "-event" : ""}.mjs`,
@@ -683,8 +681,6 @@ describe("security review workflow trust boundaries", () => {
       const packages = Object.fromEntries(
         ["yaml", "minimatch", "semver"].map((name) => [name, realpathSync(`node_modules/${name}`)]),
       );
-      // The external installer is replaced; the composite's shell and Node's ESM
-      // resolution run unchanged against the repository's real installed packages.
       writeFileSync(
         join(bin, "npm"),
         `#!${process.execPath}
@@ -807,7 +803,6 @@ const ownerRules = readFileSync(".github/CODEOWNERS", "utf8")
   });
 
 function ownersFor(path: string) {
-  // CODEOWNERS uses gitignore-style patterns with last matching ownership winning.
   return ownerRules.findLast((rule) => rule.matches.ignores(path))?.owners ?? [];
 }
 

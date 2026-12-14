@@ -90,7 +90,6 @@ cat "$GIT_EXEC_PATH/version"`,
       expect(executable, `fixture command ${command}`).not.toBe("");
       symlinkSync(executable, path.join(bin, command));
     }
-    // Use real checksum validation with synthetic bytes, and never touch the runner /etc.
     writeFileSync(
       path.join(root, helper),
       readFileSync(helper, "utf8")

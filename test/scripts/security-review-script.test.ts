@@ -95,7 +95,6 @@ function evaluate(
   writeFileSync(outputPath, "");
   writeFileSync(environmentPath, "");
   writeFileSync(logPath, "");
-  // The resolver selects the PR for CI-completion events as well as PR/comments.
   writeFileSync(
     eventPath,
     JSON.stringify({ repository: { default_branch: "main" }, workflow_run: { id: 10 } }),
@@ -649,7 +648,6 @@ describe("combined security review entry point", () => {
     { transportError: "ECONNRESET" },
   ])("rereads authority after a failed success write instead of replaying it: %j", (failure) => {
     const result = evaluate({
-      // First POST records pending; the dependency guard then records failure and success.
       [statusPath]: {
         responses: [{}, {}, failure, {}],
       },
@@ -1235,7 +1233,6 @@ describe("combined security review entry point", () => {
     expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
   });
 
-  // The last job is the gate, so only complete enumeration of every range succeeds.
   const jobPage = (from: number, count: number, total: number) => ({
     total_count: total,
     jobs: Array.from({ length: count }, (_, index) => ({
@@ -1403,7 +1400,6 @@ describe("combined security review entry point", () => {
     },
   ])("lists the same CI job range at a smaller page size after 5xx on $name", ({ pages }) => {
     const result = evaluate({
-      // Any request outside the expected page ranges fails the review.
       [jobsPath]: { httpError: 404 },
       ...Object.fromEntries(
         Object.entries(pages).map(([query, response]) => [`${jobsPath}?${query}`, response]),
@@ -1597,7 +1593,6 @@ describe("combined security review entry point", () => {
           .every((entry) => entry.path.endsWith(head)),
       ).toBe(true);
     } else {
-      // Only fixed field names belong in the diagnostic, never the PR's values.
       expect(result.stderr.trim()).toBe(
         `The pull request changed during security review (changed fields: ${changedFields.join(", ")}); the next automatic event will evaluate it.`,
       );
