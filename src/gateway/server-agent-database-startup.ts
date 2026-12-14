@@ -72,6 +72,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
   params.admission?.activate({
     isCurrent: params.isCurrent,
     preparationReady: params.preparationReady,
+    waitForPostReadyWork: params.waitForPostReadyWork,
     verifyIntegrity: (input) =>
       runWithSpawnBroker(broker, async () => {
         const { verifyAgentDatabaseStartupIntegrity } =

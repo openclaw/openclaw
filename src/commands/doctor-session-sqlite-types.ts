@@ -9,6 +9,7 @@ import {
 import type { SessionSqliteMigrationTargetInput } from "../infra/session-sqlite-migration-manifest.js";
 import type { readOnlySqliteDbStats } from "../infra/session-sqlite-migration-readers.js";
 import type { moveSqliteFilesAside } from "../infra/sqlite-recovery-files.js";
+import type { LegacyStateMigrationInvocationPurpose } from "../infra/state-migrations.types.js";
 import type { LegacySessionRecord } from "./doctor-session-sqlite-discovery.js";
 
 export type LegacyArchiveTarget = {
@@ -96,6 +97,10 @@ export type DoctorSessionSqliteOptions = {
   cfg?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   mode: DoctorSessionSqliteMode;
+  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
+  selectStartupTargets?: (
+    targets: readonly SessionSqliteMigrationTargetInput[],
+  ) => readonly SessionSqliteMigrationTargetInput[];
   integrityCheck?: "quick" | "full";
   store?: string;
 };
