@@ -380,7 +380,7 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
     expect(outputs).toEqual(["same-header,e58,e59,e60", "same-header,e55,e56,e57,e58,e59,e60"]);
   }));
 
-it("skips compacted history for unbounded model context, messages, and admitted-key seed reads", () =>
+it("skips compacted history for messages and admitted-key seed reads while preserving unbounded model context", () =>
   withOpenClawTestState({ label: "compacted-unbounded-readers" }, async (state) => {
     const scope = {
       agentId: "main",
@@ -474,8 +474,8 @@ it("skips compacted history for unbounded model context, messages, and admitted-
       ),
     );
     expect(seed!.json).toBe(JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest)));
-    expect(unbounded!.navigationRows).toBeLessThan(20);
+    expect(unbounded!.navigationRows).toBeGreaterThan(150);
     expect(messages!.navigationRows).toBeLessThan(20);
     expect(seed!.navigationRows).toBeLessThan(20);
-    expect(seed!.rows).toBeLessThan(40);
+    expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));

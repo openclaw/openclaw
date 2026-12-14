@@ -286,14 +286,21 @@ export function readSessionTranscriptContextMessages<T>(
     version?: SessionTranscriptContextVersion,
   ) => T,
 ): T {
-  const result = withTranscriptContextSnapshot(scope, ({ header, readMessages, version }) => {
-    const messages = readMessages();
-    try {
-      return read(messages, header, version);
-    } finally {
-      messages.return(undefined);
-    }
-  });
+  const result = withTranscriptContextSnapshot(
+    scope,
+    ({ header, readMessages, version }) => {
+      const messages = readMessages();
+      try {
+        return read(messages, header, version);
+      } finally {
+        messages.return(undefined);
+      }
+    },
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
   return result.found ? result.value : read([], undefined);
 }
 
@@ -311,6 +318,7 @@ export function readSessionTranscriptContextSeed(
     undefined,
     undefined,
     seed,
+    true,
   );
   return result.found ? result.value : { ...readSessionContextSeed([], seed), header: undefined };
 }
@@ -321,6 +329,7 @@ function withTranscriptContextSnapshot<T>(
   through?: TranscriptEntryAnchor,
   limits?: SessionModelContextLimits,
   seed?: SessionContextSeedRequest,
+  allowCompacted = limits !== undefined,
 ): { found: true; value: T } | { found: false } {
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
@@ -422,7 +431,11 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
-              !through && !fence && !isMainThread && !isPostgresSqlConnection(database.db)
+              allowCompacted &&
+              !through &&
+              !fence &&
+              !isMainThread &&
+              !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       includeObservedSeqs: limits !== undefined,

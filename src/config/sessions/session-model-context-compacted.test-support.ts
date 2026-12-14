@@ -24,11 +24,13 @@ export type CompactedContextWorkerResult = Array<{
   json: string;
   navigationRows: number;
   temporaryActiveGroupSorts: number;
+  unboundedAdmittedKeyQueries: number;
   rows: number;
 }>;
 
 let navigationRows = 0;
 let temporaryActiveGroupSorts = 0;
+let unboundedAdmittedKeyQueries = 0;
 let rows = 0;
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply forwards each native database receiver.
 DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
@@ -41,9 +43,16 @@ DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
       /\bgroup by\b/i.test(query)
         ? Reflect.apply(prepare, database, [`EXPLAIN QUERY PLAN ${query}`])
         : undefined;
+    const isUnboundedAdmittedKeyQuery =
+      typeof query === "string" &&
+      query.includes("idempotencyKey") &&
+      !/\bseq\b\s+in\s*\(/i.test(query);
     const explain = groupPlan?.all.bind(groupPlan);
     const iterate = statement.iterate.bind(statement);
     statement.iterate = function* (...bindings): ReturnType<typeof iterate> {
+      if (isUnboundedAdmittedKeyQuery) {
+        unboundedAdmittedKeyQueries++;
+      }
       if (explain) {
         const plan: ReturnType<typeof explain> = Reflect.apply(explain, groupPlan, bindings);
         if (plan.some((row) => row.detail === "USE TEMP B-TREE FOR GROUP BY")) {
@@ -78,6 +87,7 @@ try {
       for (const request of input.requests) {
         navigationRows = 0;
         temporaryActiveGroupSorts = 0;
+        unboundedAdmittedKeyQueries = 0;
         rows = 0;
         const context = runWithSessionTranscriptReadFence(request.admission, () => {
           if (request.mode === "messages") {
@@ -97,7 +107,13 @@ try {
         });
         const continued = once(parentPort!, "message");
         parentPort!.postMessage(
-          { json: JSON.stringify(context), navigationRows, temporaryActiveGroupSorts, rows },
+          {
+            json: JSON.stringify(context),
+            navigationRows,
+            temporaryActiveGroupSorts,
+            unboundedAdmittedKeyQueries,
+            rows,
+          },
           [],
         );
         await continued;
