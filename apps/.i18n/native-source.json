@@ -6450,7 +6450,6 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.fbb87f40b8d28245","source":"Unpin model"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift","kind":"ui-call","surface":"apple","id":"native.apple.a17aa9cb88002566","source":"Attach…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift","kind":"ui-call","surface":"apple","id":"native.apple.6badae9b225b6794","source":"Model sign-in"},
-    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift","kind":"ui-call","surface":"apple","id":"native.apple.f53f33d5f46ead85","source":"New session options…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift","kind":"ui-call","surface":"apple","id":"native.apple.a44693e976a74ae8","source":"Pinned"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift","kind":"ui-call","surface":"apple","id":"native.apple.a064a7c825f7ca57","source":"Recent"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7c620068b0036d47","source":"Changing the model requires operator.write or operator.admin access."},
