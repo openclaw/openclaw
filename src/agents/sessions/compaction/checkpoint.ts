@@ -25,6 +25,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { extractObservedOverflowInputLimit } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -452,6 +453,7 @@ export function createColdCheckpointRequest(params: {
   tools?: Tool[];
   options: SimpleStreamOptions;
   promptTokens: number;
+  overflowBudget?: { fixedTokens: number; outputReserveTokens: number; safetyMargin: number };
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
@@ -462,6 +464,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  let promptTokens = params.promptTokens;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
@@ -470,7 +473,7 @@ export function createColdCheckpointRequest(params: {
     };
     const { messages, dropped } = fitColdHistory(
       history,
-      params.promptTokens - estimateMessageTokenPressure(request),
+      promptTokens - estimateMessageTokenPressure(request),
     );
     if (messages.length === 0 && history.length > 0) {
       throw new Error(
@@ -492,6 +495,20 @@ export function createColdCheckpointRequest(params: {
       onProgress,
     );
     params.onResponse?.(response);
+    const overflow =
+      response.stopReason === "error"
+        ? extractObservedOverflowInputLimit(response.errorMessage)
+        : undefined;
+    if (overflow && params.overflowBudget) {
+      const { fixedTokens, outputReserveTokens, safetyMargin } = params.overflowBudget;
+      const estimatedInput = messages.reduce(
+        (total, message) => total + estimateMessageTokenPressure(message),
+        fixedTokens + estimateMessageTokenPressure(request),
+      );
+      const inputRoom =
+        (overflow.inputLimit - outputReserveTokens) * (estimatedInput / overflow.inputTokens);
+      promptTokens = Math.min(promptTokens, Math.floor((inputRoom - fixedTokens) / safetyMargin));
+    }
     return dropped ? { ...response, historyDropped: true } : response;
   };
 }
