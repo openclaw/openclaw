@@ -274,7 +274,12 @@ export async function runMemoryEmbeddingRetryLoop<T>(params: {
         return false;
       }
       retryBudget = resolveMemoryEmbeddingRetryBudget(profile, err);
-      return retryBudget !== undefined && attempt < retryBudget.attempts;
+      // A provider's minimum must fit the remaining budget, not just one retry's cap.
+      return (
+        retryBudget !== undefined &&
+        attempt < retryBudget.attempts &&
+        (retryBudget.retryAfterMs === undefined || retryBudget.retryAfterMs <= remainingWaitMs)
+      );
     },
     delayMs: ({ attempt }) => {
       return retryBudget
