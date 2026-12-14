@@ -3417,6 +3417,7 @@ PROBE
       ln -s "$project/tsconfig.json" source/tsconfig.json
       ln -s "$project/packages" source/packages
       ln -s "$project/src/config" source/src/config
+      ln -s "$project/src/state" source/src/state
       ln -s "$project/src/cli" source/src/cli
       ln -s "$project/src/daemon/runtime-binary.ts" source/src/daemon/runtime-binary.ts
       ln -s "$project/src/daemon/service-env-merge.ts" source/src/daemon/service-env-merge.ts
@@ -3571,6 +3572,10 @@ CLI
       prepare_stopped_git_gateway node "$PWD/linked"
       test ! -e prepared || { echo "rebuilt matching aliased trial"; exit 1; }
       test ! -e linked/.openclaw-launcher
+      (cd "$project"; OPENCLAW_STATE_DIR="$HOME/service state" node --import tsx/esm --input-type=module -e '
+        import { readConfigMachineState } from "./src/state/config-machine-state.ts";
+        if (readConfigMachineState("update.gitCheckout")?.checkout !== process.argv[1]) process.exit(1);
+      ' "$HOME/linked")
       mv "$prefix/openclaw-launcher.mjs" removed-launcher
       git_gateway_release_seen=false
       protect_git_gateway_rollback "$PWD/linked"

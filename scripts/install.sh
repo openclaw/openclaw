@@ -4199,15 +4199,17 @@ prepare_stopped_git_gateway() {
             env.OPENCLAW_STATE_DIR = path.dirname(prefix);
             recovery = () => resolveServiceRecoveryContext({processEnv: env, serviceEnv: env, invocationCwd: cwd}).command;
             env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
-            function ownsCheckout() {
-                const binding = path.join(prefix, ".installer-checkout");
+            async function ownsCheckout() {
+                const state = file => import(pathToFileURL(path.join(owner, "src/state", file + ".ts")));
+                const key = "update.gitCheckout";
                 const git = (...args) => spawnSync("git", ["-C", checkout, ...args], {encoding:"utf8"});
                 const dir = git("rev-parse", "--absolute-git-dir");
                 if (dir.status !== 0) throw new Error("Could not identify this checkout.");
                 const id = fs.statSync(dir.stdout.trimEnd(), {bigint:true});
-                const identity = JSON.stringify({checkout, inode:String(id.ino), created:String(id.birthtimeNs)});
-                const record = fs.lstatSync(binding, {throwIfNoEntry:false});
-                if (record) return record.isFile() && fs.readFileSync(binding, "utf8") === identity;
+                const identity = {checkout, inode:String(id.ino), created:String(id.birthtimeNs)};
+                const { readConfigMachineState } = await state("config-machine-state");
+                const record = readConfigMachineState(key, {env}, {artifactPreservingReadOnly:true});
+                if (record !== undefined) return isDeepStrictEqual(record, identity);
                 const trial = read(path.join(prefix, "releases/.trial"));
                 const source = trial?.phase === "committed" && trial.previous && trial.target &&
                     path.resolve(prefix, trial.target) === owner && path.resolve(prefix, trial.previous);
@@ -4234,11 +4236,16 @@ prepare_stopped_git_gateway() {
                     }
                     if (found !== checkout) return false;
                 }
-                fs.writeFileSync(binding, identity, {flag:"wx", mode:0o600});
-                return true;
+                const { importConfigMachineState } = await state("config-machine-state-write");
+                const { closeOpenClawStateDatabase } = await state("openclaw-state-db");
+                try {
+                    return importConfigMachineState([[key, identity]], {env}).imported.includes(key);
+                } finally {
+                    closeOpenClawStateDatabase();
+                }
             }
             checkSelection();
-            const owned = ownsCheckout();
+            const owned = await ownsCheckout();
             if (!owned || changes === "dirty") {
                 console.log(owned ? "dirty" : "unbound");
                 process.exit(0);
