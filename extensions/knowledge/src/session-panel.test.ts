@@ -3,7 +3,12 @@ import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-
 import { expect, it, onTestFinished, vi } from "vitest";
 import { registerSessionPanel } from "./session-panel.js";
 
-function mountPanel(cold = false, pending?: Promise<void>, sessionKey = "agent:main:review") {
+function mountPanel(
+  cold = false,
+  pending?: Promise<void>,
+  sessionKey = "agent:main:review",
+  agentId: string | null = "main",
+) {
   const detail = Promise.withResolvers<unknown>();
   const events = [3, 2, 1].map((sequence) => ({
     sequence,
@@ -68,7 +73,7 @@ function mountPanel(cold = false, pending?: Promise<void>, sessionKey = "agent:m
   registerSessionPanel(host);
   const context = {
     host,
-    props: { sessionKey, agentId: "main" },
+    props: { sessionKey, agentId: agentId ?? undefined },
     signal: controller.signal,
     presented: true,
     mountDefault: () => () => {},
@@ -121,7 +126,7 @@ it("follows same-key resets and deletion without a navigation roster", async () 
   const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
   request.mockClear();
   changed({ sessionKey: "agent:main:other", reason: "reset", sessionId: "other" });
-  changed({ sessionKey: row.key, reason: "patch", sessionId: row.sessionId });
+  changed({ sessionKey: row.key, reason: "patch", sessionId: row.sessionId, session: { ...row } });
   expect(request).not.toHaveBeenCalled();
 
   row.sessionId = "replacement";
@@ -146,6 +151,27 @@ it("follows same-key resets and deletion without a navigation roster", async () 
   expect(request).toHaveBeenCalledOnce();
 });
 
+it("refreshes a cached description when a change has no current session snapshot", async () => {
+  const { onEvent, request, row } = mountPanel(true);
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
+  request.mockClear();
+  row.sessionId = "current";
+  changed({ sessionKey: row.key, reason: "send", sessionId: "unconfirmed" });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      "plugins.sessionAction",
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          operation: "session_activity",
+          input: expect.objectContaining({ sessionId: "current" }),
+        }),
+      }),
+    ),
+  );
+  expect(request.mock.calls.filter(([method]) => method === "sessions.describe")).toHaveLength(1);
+});
+
 it("keeps the preview open when another agent resets its global session", async () => {
   const { onEvent, request } = mountPanel(true, undefined, "global");
   await vi.waitFor(() => expect(cards()).toHaveLength(3));
@@ -158,30 +184,63 @@ it("keeps the preview open when another agent resets its global session", async 
   expect(request).not.toHaveBeenCalled();
 });
 
+it("resolves the global session owner before using a snapshot from another agent", async () => {
+  const pending = Promise.withResolvers<void>();
+  const { onEvent, request, row } = mountPanel(true, pending.promise, "global", null);
+  const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
+  changed({
+    sessionKey: row.key,
+    agentId: "work",
+    reason: "send",
+    session: { key: row.key, agentId: "work", sessionId: "other" },
+  });
+  pending.resolve();
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  expect(
+    request.mock.calls.filter(([, params]) => params.payload?.operation === "session_activity"),
+  ).toHaveLength(1);
+  expect(request).toHaveBeenLastCalledWith(
+    "plugins.sessionAction",
+    expect.objectContaining({
+      payload: expect.objectContaining({
+        operation: "session_activity",
+        input: expect.objectContaining({ sessionId: row.sessionId }),
+      }),
+    }),
+  );
+});
+
 it.each(["session", "replacement"])(
-  "checks the pending lookup against a snapshot for %s",
+  "uses the current %s snapshot without waiting for a stale description",
   async (id) => {
     const pending = Promise.withResolvers<void>();
     const { onEvent, request, row } = mountPanel(true, pending.promise);
+    const initialRead = request.mock.results[0]!.value;
     const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
     row.sessionId = id;
-    changed({ sessionKey: row.key, sessionId: id, reason: "patch" });
-    changed({ sessionKey: row.key, sessionId: id, reason: "send" });
-    expect(request).toHaveBeenCalledOnce();
-    pending.resolve();
+    const snapshot = {
+      sessionKey: row.key,
+      agentId: row.agentId,
+      sessionId: id,
+      session: { ...row },
+    };
+    changed({ ...snapshot, reason: "patch" });
+    changed({ ...snapshot, reason: "send" });
     await vi.waitFor(() => expect(cards()).toHaveLength(3));
-    expect(request.mock.calls.filter(([method]) => method === "sessions.describe")).toHaveLength(
-      id === "session" ? 1 : 2,
-    );
-    expect(request).toHaveBeenLastCalledWith(
-      "plugins.sessionAction",
-      expect.objectContaining({
-        payload: expect.objectContaining({
-          operation: "session_activity",
-          input: expect.objectContaining({ sessionId: id }),
+    pending.resolve();
+    await initialRead;
+    await Promise.resolve();
+    expect(request.mock.calls.filter(([method]) => method === "sessions.describe")).toHaveLength(1);
+    expect(
+      request.mock.calls.filter(([, params]) => params.payload?.operation === "session_activity"),
+    ).toEqual([
+      [
+        "plugins.sessionAction",
+        expect.objectContaining({
+          payload: expect.objectContaining({ input: expect.objectContaining({ sessionId: id }) }),
         }),
-      }),
-    );
+      ],
+    ]);
   },
 );
 

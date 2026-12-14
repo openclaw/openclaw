@@ -163,13 +163,10 @@ export function registerSessionPanel(host: ControlUiHost) {
         }),
       );
       const valid = (g: number) => !disposed && !context.signal.aborted && g === generation;
-      let lookup: { expectedId?: string } | undefined;
-      let observed: ControlUiSession | null | undefined;
-      function releaseLookup() {
-        lookup = undefined;
-        observed = undefined;
-      }
-      function sync() {
+      type ActivitySession = Pick<ControlUiSession, "sessionId" | "agentId">;
+      type Lookup = { row?: ActivitySession | null };
+      let lookup: Lookup | undefined;
+      function sync(refresh = false) {
         const key = host.sessions.normalizeKey(context.props.sessionKey);
         const matches = (row: ControlUiSession) =>
           host.sessions.normalizeKey(row.key) === key &&
@@ -181,9 +178,9 @@ export function registerSessionPanel(host: ControlUiHost) {
           !host.connection.connected ||
           !host.connection.canRead
         ) {
-          releaseLookup();
-        } else if (!lookup) {
-          const read: { expectedId?: string } = {};
+          lookup = undefined;
+        } else if (!lookup || refresh) {
+          const read: Lookup = { row: lookup?.row ?? undefined };
           lookup = read;
           void host
             .request<{ session: ControlUiSession | null }>("sessions.describe", {
@@ -195,27 +192,23 @@ export function registerSessionPanel(host: ControlUiHost) {
                 if (lookup !== read) {
                   return;
                 }
-                if (read.expectedId && session?.sessionId !== read.expectedId) {
-                  releaseLookup();
-                  sync();
-                  return;
-                }
-                observed = session?.sessionId && matches(session) ? session : null;
-                if (setTarget(key, observed)) {
+                read.row = session?.sessionId && matches(session) ? session : null;
+                if (setTarget(key, read.row)) {
                   void load();
                 }
               },
               () => {
                 if (lookup === read) {
-                  observed = null;
+                  read.row = null;
+                  setTarget(key);
                   status.textContent = t("knowledge.sessionPanel.refreshFailed");
                 }
               },
             );
         }
-        return setTarget(key, row?.sessionId ? row : observed);
+        return setTarget(key, row?.sessionId ? row : lookup?.row);
       }
-      function setTarget(key: string, row?: ControlUiSession | null) {
+      function setTarget(key: string, row?: ActivitySession | null) {
         const current = {
           key,
           id: row?.sessionId ?? "",
@@ -457,24 +450,39 @@ export function registerSessionPanel(host: ControlUiHost) {
         }
         const reason = "reason" in event ? event.reason : undefined;
         if (reason !== "delete" && reason !== "reset" && reason !== "new") {
-          const id = "sessionId" in event ? event.sessionId : undefined;
-          if (typeof id !== "string" || !id || id === sessionId) {
+          const snapshot = "session" in event ? event.session : undefined;
+          if (
+            !agent ||
+            !snapshot ||
+            typeof snapshot !== "object" ||
+            !("key" in snapshot) ||
+            typeof snapshot.key !== "string" ||
+            host.sessions.normalizeKey(snapshot.key) !== sessionKey ||
+            ("agentId" in snapshot && snapshot.agentId && snapshot.agentId !== agent) ||
+            !("sessionId" in snapshot) ||
+            typeof snapshot.sessionId !== "string" ||
+            !snapshot.sessionId
+          ) {
+            if (sync(true)) {
+              void load();
+            }
             return;
           }
-          if (observed === undefined) {
-            lookup.expectedId = id;
-            return;
+          lookup = { row: { sessionId: snapshot.sessionId, agentId: agent } };
+          if (setTarget(sessionKey, lookup.row)) {
+            void load();
           }
+          return;
         }
-        releaseLookup();
+        lookup = undefined;
         if (sync()) {
           void load();
         }
       });
       const poll = setInterval(() => {
         if (changes.active() && rows.length <= 40 && !selected) {
-          if (observed === null) {
-            releaseLookup();
+          if (lookup?.row === null) {
+            lookup = undefined;
             sync();
           }
           void load();
@@ -487,7 +495,7 @@ export function registerSessionPanel(host: ControlUiHost) {
           const opened = !context.presented && nextContext.presented;
           context = nextContext;
           if (!context.presented && lookup) {
-            releaseLookup();
+            lookup = undefined;
             setTarget(sessionKey);
           }
           if (opened) {
@@ -501,7 +509,7 @@ export function registerSessionPanel(host: ControlUiHost) {
           disposed = true;
           ++generation;
           ++previewGeneration;
-          releaseLookup();
+          lookup = undefined;
           clearInterval(poll);
           changes.dispose();
           unsubscribe();

@@ -51,7 +51,7 @@ export function WorkboardCardView(input: {
     return getWorkboardLifecycle(
       input.card,
       input.workboard.sessions,
-      resolution?.status === "resolved" ? resolution : undefined,
+      resolution?.status === "unknown" ? undefined : resolution,
     );
   });
   const now = createMemo(() => {

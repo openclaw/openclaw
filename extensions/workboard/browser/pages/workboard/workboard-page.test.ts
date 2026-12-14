@@ -614,7 +614,7 @@ it.each([
       totalCount,
     });
     Object.assign(page.fixture.host.sessions, {
-      rows: [createGatewaySession({ key: "agent:main:unrelated" })],
+      rows: [createGatewaySession({ key: localKey, displayName: "Held session" })],
     });
     const card = createWorkboardCard({ sessionKey: localKey });
     page.cards([card]);
@@ -630,6 +630,20 @@ it.each([
           ?.textContent?.trim(),
       ).toBe(label);
     });
+    expect(page.container.querySelector(".workboard-card__session-name")?.textContent).toBe(
+      label === "Unknown" ? "Held session" : "Linked session",
+    );
+    const marker = page.container.querySelector(".workboard-card__session-marker");
+    if (label === "Unknown") {
+      expect(marker?.getAttribute("aria-label")).toBe("Running");
+    } else {
+      expect(marker).toBeNull();
+      expect(
+        page.container
+          .querySelector(".workboard-card .workboard-session-badge")
+          ?.textContent?.trim(),
+      ).toBe(label);
+    }
     expect(page.fixture.host.components.mountSessionSummary).not.toHaveBeenCalled();
 
     page.container.querySelector<HTMLButtonElement>('button[aria-label="Edit card"]')!.click();
