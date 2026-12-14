@@ -155,7 +155,6 @@ export function loadSkillRootRecords(
     rejectHardlinks?: boolean;
     mode?: "audit";
     terminal?: true;
-    stagedGroup?: Parameters<typeof discoverSkillCandidates>[0]["stagedGroup"];
     acceptDirectChild?: Parameters<typeof discoverSkillCandidates>[0]["acceptDirectChild"];
     onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
   },
@@ -197,15 +196,11 @@ export function loadSkillRootRecords(
     limits,
     allowedSymlinkTargetRealPaths,
     terminal: params.terminal,
-    stagedGroup: params.stagedGroup,
     acceptDirectChild: params.acceptDirectChild,
     onDiagnostic: params.onDiagnostic,
   });
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
   const loadCandidate = (candidate: CandidateSkillDir, accept?: NameFilter) => {
-    if (params.stagedGroup && !isPathInside(params.stagedGroup.dir, candidate.skillDir)) {
-      return null;
-    }
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
       rootRealPath: candidate.skillDirRealPath,

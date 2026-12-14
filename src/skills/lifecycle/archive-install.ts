@@ -23,8 +23,11 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import type { InstallPolicyOrigin, InstallPolicySource } from "../../security/install-policy.js";
-import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
-import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
+import { loadSingleSkillDirectory } from "../loading/local-loader.js";
+import {
+  discoverSkillCandidates,
+  resolveSkillDiscoveryLimits,
+} from "../loading/skill-root-discovery.js";
 import { resolveWorkspaceSkillInstallDir } from "./install-paths.js";
 import {
   dispatchCommittedSkillChangeBestEffort,
@@ -88,17 +91,38 @@ async function normalizeClawHubInstructions(
     return;
   }
   const canonical = path.join(stageDir, "SKILL.md");
-  if (
-    entries.some((entry) => entry.isDirectory()) &&
-    !(await pathExists(canonical)) &&
-    loadSkillRootRecords({
+  if (entries.some((entry) => entry.isDirectory()) && !(await pathExists(canonical))) {
+    const source = "openclaw-workspace";
+    const discovery = resolveSkillDiscoveryLimits({ skills: { limits } });
+    const { candidates, stagedGroupExcluded } = discoverSkillCandidates({
       dir: path.dirname(stageDir),
+      source,
       stagedGroup: { name: groupName, dir: stageDir },
-      source: "openclaw-workspace",
-      config: { skills: { limits } },
-    }).length > 0
-  ) {
-    return;
+      limits: discovery,
+      allowedSymlinkTargetRealPaths: [],
+    });
+    if (stagedGroupExcluded) {
+      return;
+    }
+    for (const { skillDir, skillDirRealPath, skillFileStat } of candidates) {
+      if (!isPathInside(stageDir, skillDir)) {
+        continue;
+      }
+      if (skillFileStat?.isFile() && skillFileStat.size > discovery.maxSkillFileBytes) {
+        return;
+      }
+      if (
+        loadSingleSkillDirectory({
+          skillDir,
+          rootRealPath: skillDirRealPath,
+          source,
+          maxBytes: discovery.maxSkillFileBytes,
+          rejectHardlinks: true,
+        })
+      ) {
+        return;
+      }
+    }
   }
   const singular = entries.find((entry) => entry.name.toLowerCase() === "skill.md");
   if (singular?.isDirectory()) {

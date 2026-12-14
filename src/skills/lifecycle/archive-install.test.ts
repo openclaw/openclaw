@@ -300,18 +300,22 @@ describe("skill archive install", () => {
     }
   });
 
-  it("keeps a grouped child when another skill fills the source limit", async () => {
-    const { workspaceDir, extractedRoot } = await fixture("Parent");
+  it.each([
+    { maxCandidatesPerRoot: 1 },
+    { maxSkillsLoadedPerSource: 1 },
+    { maxSkillFileBytes: 1024 },
+  ])("keeps the grouped layout under a temporary limit of %j", async (discoveryLimits) => {
+    const { workspaceDir, extractedRoot } = await fixture(skillFileContent("Parent"));
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
     await writeSkill(path.join(workspaceDir, "skills/aardvark"), skillFileContent("First"));
-    await writeSkill(path.join(extractedRoot, "child"), skillFileContent("Child"));
+    await writeSkill(path.join(extractedRoot, "child"), skillFileContent("Child").padEnd(2048));
     const result = await applyExtractedSkillRoot({
       workspaceDir,
       extractedRoot,
       slug: "alpha",
       mode: "install",
       rootMarkers: clawHubMarkers,
-      discoveryLimits: { maxSkillsLoadedPerSource: 1 },
+      discoveryLimits,
     });
     expect(result.ok).toBe(true);
     expect(await fs.readdir(path.join(workspaceDir, "skills/alpha"))).not.toContain("SKILL.md");

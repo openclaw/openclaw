@@ -389,7 +389,12 @@ export function discoverSkillCandidates(params: {
   stagedGroup?: StagedSkillGroup;
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
-}) {
+}): {
+  candidates: CandidateSkillDir[];
+  rootIsSkill: boolean;
+  configuredRootCandidate?: CandidateSkillDir;
+  stagedGroupExcluded?: boolean;
+} {
   const { acceptDirectChild } = params;
   const rootDir = path.resolve(params.dir);
   let rootRealPath: string;
@@ -530,6 +535,9 @@ export function discoverSkillCandidates(params: {
   }
 
   reportTruncatedScan(childDirScan);
+  if (stagedGroup && !limitedChildren.includes(stagedGroup.name)) {
+    return { candidates: [], rootIsSkill: false, stagedGroupExcluded: true };
+  }
 
   const skillCandidates: CandidateSkillDir[] = [];
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
