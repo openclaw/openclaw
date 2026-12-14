@@ -242,42 +242,59 @@ export async function deliverOutboundPayloadsCore(
         const covered = failed.map((result) =>
           [...resultPlatformIds(result)].some((id) => aggregateIdSet.has(id)),
         );
-        const firstCoveredIndex = covered.indexOf(true);
-        const base = firstCoveredIndex >= 0 ? failed[firstCoveredIndex] : undefined;
-        const receipt = partial.receipt?.parts.length
-          ? {
-              ...partial.receipt,
-              platformMessageIds: aggregateIds,
-              parts: partial.receipt.parts
-                .filter((part) => aggregateIdSet.has(part.platformMessageId.trim()))
-                .map((part, index) => Object.assign({}, part, { index })),
-            }
-          : createMessageReceiptFromOutboundResults({
-              results: aggregateIds.map((messageId) => ({ messageId })),
-              threadId: partial.threadId,
-            });
-        const primaryMessageId = normalizePlatformIds([
-          partial.receipt?.primaryPlatformMessageId,
-        ])[0];
-        const aggregate: OutboundDeliveryResult = {
-          channel: base?.channel ?? channel,
-          messageId: primaryMessageId ?? aggregateIds[0]!,
-          ...(base?.target ? { target: base.target } : {}),
-          ...(base?.timestamp !== undefined ? { timestamp: base.timestamp } : {}),
-          ...(base?.toJid ? { toJid: base.toJid } : {}),
-          receipt: {
-            ...receipt,
-            ...(primaryMessageId ? { primaryPlatformMessageId: primaryMessageId } : {}),
-          },
-        };
-        const uncovered = failed.filter((_result, index) => !covered[index]);
-        const insertAt =
-          firstCoveredIndex >= 0
-            ? covered.slice(0, firstCoveredIndex).filter((isCovered) => !isCovered).length
-            : uncovered.length;
-        failed = [...uncovered.slice(0, insertAt), aggregate, ...uncovered.slice(insertAt)];
-        if (aggregateIds.some((id) => !reportedIds.has(id))) {
-          unreportedAggregate = aggregate;
+        const coveredResults = failed.filter((_result, index) => covered[index]);
+        const addsIds = aggregateIds.some((id) => !reportedIds.has(id));
+        if (addsIds || coveredResults.length !== 1) {
+          const firstCoveredIndex = covered.indexOf(true);
+          const base = firstCoveredIndex >= 0 ? failed[firstCoveredIndex] : undefined;
+          const receipt = partial.receipt?.parts.length
+            ? {
+                ...partial.receipt,
+                platformMessageIds: aggregateIds,
+                parts: partial.receipt.parts
+                  .filter((part) => aggregateIdSet.has(part.platformMessageId.trim()))
+                  .map((part, index) => Object.assign({}, part, { index })),
+              }
+            : createMessageReceiptFromOutboundResults({
+                results: aggregateIds.map((messageId) => ({ messageId })),
+                threadId: partial.threadId,
+              });
+          const primaryMessageId = normalizePlatformIds([
+            partial.receipt?.primaryPlatformMessageId,
+          ])[0];
+          const coveredIdSet = new Set(
+            coveredResults.flatMap((result) => [...resultPlatformIds(result)]),
+          );
+          const coveredIds = aggregateIds.filter((id) => coveredIdSet.has(id));
+          const reportedMessageId = normalizePlatformIds([coveredResults.at(-1)?.messageId]).find(
+            (id) => aggregateIdSet.has(id),
+          );
+          const aggregateMessageId =
+            reportedMessageId && coveredIds.length > 1 && reportedMessageId === coveredIds.at(-1)
+              ? aggregateIds.at(-1)!
+              : reportedMessageId && coveredIds.length > 1 && reportedMessageId === coveredIds[0]
+                ? aggregateIds[0]!
+                : (reportedMessageId ?? primaryMessageId ?? aggregateIds[0]!);
+          const aggregate: OutboundDeliveryResult = {
+            channel: base?.channel ?? channel,
+            messageId: aggregateMessageId,
+            ...(base?.target ? { target: base.target } : {}),
+            ...(base?.timestamp !== undefined ? { timestamp: base.timestamp } : {}),
+            ...(base?.toJid ? { toJid: base.toJid } : {}),
+            receipt: {
+              ...receipt,
+              ...(primaryMessageId ? { primaryPlatformMessageId: primaryMessageId } : {}),
+            },
+          };
+          const uncovered = failed.filter((_result, index) => !covered[index]);
+          const insertAt =
+            firstCoveredIndex >= 0
+              ? covered.slice(0, firstCoveredIndex).filter((isCovered) => !isCovered).length
+              : uncovered.length;
+          failed = [...uncovered.slice(0, insertAt), aggregate, ...uncovered.slice(insertAt)];
+          if (addsIds) {
+            unreportedAggregate = aggregate;
+          }
         }
       }
     }
