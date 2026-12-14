@@ -45,7 +45,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Close case databases before restoring its environment or removing its files.
   await cleanupSessionStateForTest({ stateDir: tmpDir, rootPath: tmpDir });
   vi.unstubAllEnvs();
   vi.restoreAllMocks();

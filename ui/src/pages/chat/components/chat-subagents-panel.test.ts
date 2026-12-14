@@ -387,7 +387,6 @@ it.each([undefined, false, true])(
     const working = child("working");
     const finished = Array.from({ length: 21 }, (_, index): GatewaySessionRow => ({
       ...child(`finished-${index}`),
-      // The continuation stays reachable even before the desktop Done group exists.
       status: index < 10 ? "failed" : "done",
       hasActiveRun: false,
       activeRunIds: [],
@@ -731,6 +730,7 @@ it.each([undefined, true])(
     if (mobile) {
       const confirm = () =>
         document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
+      await vi.dynamicImportSettled();
       await waitForSolid(() => expect(confirm()).not.toBeNull());
       confirm()!.click();
     }
@@ -741,7 +741,6 @@ it.each([undefined, true])(
       ),
     );
     if (mobile) {
-      // Touch navigation need not focus its row button.
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
@@ -807,6 +806,7 @@ it("does not redirect a mobile confirmation to a replacement run", async () => {
   await f.waitForCount(".chat-subagents-mobile__stop", 1);
   f.find(".chat-subagents-mobile__stop")!.click();
   const confirm = () => document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(confirm()).not.toBeNull());
   row = { ...row, activeRunIds: ["replacement-run"], updatedAt: 2 };
   await f.sessions.refreshList({

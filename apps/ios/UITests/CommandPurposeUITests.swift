@@ -28,6 +28,7 @@ final class CommandPurposeUITests: XCTestCase {
         let work = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Worked")).firstMatch
         XCTAssertTrue(work.waitForExistence(timeout: 5))
         work.tap()
+        app.buttons["Ran 3 commands"].tap()
         let row = app.descendants(matching: .any).matching(NSPredicate(
             format: "value CONTAINS %@", "printf ready")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))

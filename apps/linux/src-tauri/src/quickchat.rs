@@ -1,6 +1,6 @@
 use crate::gateway_ws::{
-    routing_target, AgentsListResult, ChatHistoryPage, ChatRoutingTarget, ChatSendResult,
-    ConfirmedTerminalReply, GatewayClient, GatewayGeneration,
+    routing_target, side_reply, AgentsListResult, ChatHistoryPage, ChatRoutingTarget,
+    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
@@ -339,6 +339,42 @@ impl QuickChatState {
         if let Some(message) = result.side_reply() {
             return Ok(vec![message]);
         }
+        let stopped_reply = || {
+            vec![serde_json::json!({
+                "role": "assistant",
+                "content": [],
+                "openclawAbort": {"aborted": true, "runId": run_id},
+            })]
+        };
+        let command_separator = |c: char| c == ':' || c.is_whitespace();
+        let side_question = retry
+            .and_then(|draft| draft.message.split_once(command_separator))
+            .is_some_and(|(command, _)| {
+                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
+            });
+        if side_question
+            && gateway
+                .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation)
+                .await?
+                == Some(ConfirmedTerminalReply::Stopped)
+        {
+            return Ok(stopped_reply());
+        }
+        if !result.completed_run() {
+            if let Ok(receipt) = tokio::time::timeout_at(
+                deadline.into(),
+                gateway.chat_run_result(run_id.to_owned(), result.gateway_generation, 0),
+            )
+            .await
+            .map_err(|_| "Reply recovery timed out.")?
+            {
+                if receipt["status"] == "ok" {
+                    if let Some(message) = side_reply(&receipt["payloads"]) {
+                        return Ok(vec![message]);
+                    }
+                }
+            }
+        }
         let mut offset = None;
         let mut messages = Vec::new();
         let mut accepted_bytes = 0;
@@ -408,14 +444,7 @@ impl QuickChatState {
                     .map_err(|_| "Reply recovery timed out.")??
                     {
                         Some(ConfirmedTerminalReply::Silent) => return Ok(Vec::new()),
-                        Some(ConfirmedTerminalReply::Stopped) => {
-                            // An empty stop has no transcript row; project its confirmed outcome.
-                            return Ok(vec![serde_json::json!({
-                                "role": "assistant",
-                                "content": [],
-                                "openclawAbort": {"aborted": true, "runId": run_id},
-                            })]);
-                        }
+                        Some(ConfirmedTerminalReply::Stopped) => return Ok(stopped_reply()),
                         None => break,
                     }
                 }
@@ -1798,6 +1827,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acknowledged_reconnect_recovers_retained_side_answers_without_resending() {
+        for (status, is_error) in [("ok", false), ("ok", true), ("timeout", false)] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let send = start_send(&state, &fixture, "/btw What is 17 times 19?");
+            answer_catalog(&mut fixture).await;
+            let (request, reply) = fixture.request("chat.send").await;
+            let run = request["params"]["idempotencyKey"].as_str().unwrap();
+            reply
+                .send(Ok(json!({"runId": run, "status": "started"})))
+                .unwrap();
+            send.await.unwrap().unwrap();
+            let ack = state.acknowledged_reply.lock().unwrap().clone().unwrap();
+            fixture.reconnect().await;
+            let gateway = fixture.client.clone();
+            let mut recovery = Box::pin(state.recover_reply(
+                &gateway,
+                &ack,
+                None,
+                Instant::now() + RECOVERY_TIMEOUT,
+            ));
+            let recovered = loop {
+                tokio::select! {
+                    result = &mut recovery => break result,
+                    (request, reply) = fixture.next_request() => {
+                        let response = match request["method"].as_str().unwrap() {
+                            "agent.wait" => {
+                                assert_eq!(request["params"]["runId"], run);
+                                if status == "ok" {
+                                    json!({"runId": run, "status": status, "payloads": [{
+                                        "text": "323", "btw": {"question": "What is 17 times 19?"},
+                                        "isError": is_error,
+                                    }]})
+                                } else {
+                                    json!({"runId": run, "status": status})
+                                }
+                            }
+                            "chat.history" => history_page(json!([]), "physical", false, None),
+                            method => panic!("Recovery must not send another message: {method}"),
+                        };
+                        reply.send(Ok(response)).unwrap();
+                    }
+                }
+            };
+            if status == "ok" {
+                let expected = if is_error {
+                    json!({"role": "assistant", "content": [], "openclawRunError": {"summary": "323"}})
+                } else {
+                    json!({"role": "assistant", "content": [{"type": "text", "text": "323"}]})
+                };
+                assert_eq!(recovered.unwrap(), vec![expected]);
+            } else {
+                assert!(recovered.is_err());
+            }
+            fixture.no_request().await;
+            assert_eq!(fixture.chat_frames().len(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn retry_after_reconnect_recovers_side_answers_without_history() {
         for (command, is_error) in [("/btw question", false), ("/side question", true)] {
             let mut fixture = RpcFixture::new().await;
@@ -1839,9 +1928,15 @@ mod tests {
 
     #[tokio::test]
     async fn retry_after_reconnect_recovers_a_stopped_send_without_resending() {
+        assert_stopped_retry("same draft", true).await;
+        assert_stopped_retry("/btw question", false).await;
+        assert_stopped_retry("/SIDE: question", false).await;
+    }
+
+    async fn assert_stopped_retry(draft: &str, expect_history: bool) {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
-        let first = start_send(&state, &fixture, "same draft");
+        let first = start_send(&state, &fixture, draft);
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         let original = request["params"].clone();
@@ -1850,7 +1945,7 @@ mod tests {
         assert!(first.await.unwrap().is_err());
         fixture.reconnect().await;
 
-        let retry = start_send(&state, &fixture, "same draft");
+        let retry = start_send(&state, &fixture, draft);
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"], original);
@@ -1859,17 +1954,15 @@ mod tests {
                 "runId": run, "status": "timeout", "summary": "aborted",
             })))
             .unwrap();
-        fixture
-            .request("chat.history")
-            .await
-            .1
-            .send(Ok(history_page(
-                json!([history_anchor(run, 1)]),
-                "physical",
-                false,
-                None,
-            )))
-            .unwrap();
+        if expect_history {
+            let page = history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+            fixture
+                .request("chat.history")
+                .await
+                .1
+                .send(Ok(page))
+                .unwrap();
+        }
         let (request, reply) = fixture.request("agent.wait").await;
         assert_eq!(request["params"]["runId"], run);
         reply
@@ -1882,6 +1975,7 @@ mod tests {
             recovered[0]["openclawAbort"],
             json!({"aborted": true, "runId": run})
         );
+        assert!(state.retry_identity.lock().unwrap().is_none());
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 2);
     }
@@ -2078,6 +2172,12 @@ mod tests {
                 receipt["runId"] = json!(run);
             }
             let serve = async {
+                fixture
+                    .request("agent.wait")
+                    .await
+                    .1
+                    .send(Ok(json!({"runId": run, "status": "timeout"})))
+                    .unwrap();
                 let mut page =
                     history_page(json!([history_anchor(run, 1)]), "physical", false, None);
                 page["sessionInfo"] =

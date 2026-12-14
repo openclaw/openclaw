@@ -400,12 +400,10 @@ describe("Systems workspace", () => {
 
   it("sorts and filters the machine inventory without replacing the selected machine", async () => {
     const warnings = vi.spyOn(console, "warn");
-    // Open menus need frame boundaries instead of the sidebar fixture's recursive microtasks.
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     const environments: EnvironmentSummary[] = [
       host,
       { ...offline, id: "node:delta", label: "Delta laptop" },
-      // Auxiliary node data says disconnected; the environment inventory owns availability.
       { ...offline, label: "Zulu laptop", status: "available" },
       { ...offline, id: "node:alpha", label: "Álpha" },
       { ...offline, id: "node:beta", label: "Be\u0301ta", status: "available" },
@@ -701,7 +699,6 @@ describe("Systems workspace", () => {
     expect(sidebar.textContent).toContain("Cloud worker");
     const reads = () => calls(request, "environments.list").length;
     const initialReads = reads();
-    // The session need not be in the loaded session list; events alone carry placement.
     const place = (placement: SessionPlacement | null, reason = "placement") =>
       gateway.publishEvent("sessions.changed", {
         sessionKey: "agent:main:cloud",
@@ -732,7 +729,6 @@ describe("Systems workspace", () => {
     place({ ...reclaimed, state: "reclaimed" }, "reclaim");
     await waitForSolid(() => expect(sidebar.textContent).toContain("Stopping"));
     expect(reads()).toBe(initialReads + 2);
-    // Teardown completes without another session event; the page tick re-reads it.
     expect(controller.needsInventoryRefresh()).toBe(true);
     environments = [host, cloud("destroyed")];
     await controller.refresh();
@@ -811,7 +807,6 @@ describe("Systems workspace", () => {
     expect(controller.state.inventory).toBeNull();
     setPresented(true);
     await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
-    // Simulate a new revision from the Gateway owner; consumers only read this property.
     Object.defineProperty(gateway.gateway, "connectionRevision", { value: 1 });
     gateway.publish({});
     expect(controller.state.rows).toEqual([]);

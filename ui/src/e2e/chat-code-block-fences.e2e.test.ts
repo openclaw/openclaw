@@ -110,7 +110,6 @@ suite.define(() => {
           );
         };
 
-        // Wrapped is the resting state; the toggle shows only where it changes the layout.
         await bubble.getByRole("button", { name: "Disable word wrap", exact: true }).waitFor();
         await polledAttribute(toggle, "aria-pressed").toBe("true");
         expect(await overflow()).toBeLessThanOrEqual(1);
@@ -123,7 +122,6 @@ suite.define(() => {
         expect(
           await page.locator('[data-entry-id="user-short"] .code-block-wrap').isVisible(),
         ).toBe(false);
-        // No toolbar row, and no wrapped text under the control.
         const layout = await bubble.locator(".code-block-wrapper").evaluate((block) => {
           const control = block.querySelector(".code-block-wrap")!.getBoundingClientRect();
           const range = document.createRange();
@@ -157,7 +155,6 @@ suite.define(() => {
         ).toBeLessThanOrEqual(1);
         await capture("unwrapped");
 
-        // A scrollable box is not enough: its last character must clear the faded control gutter.
         await viewport.hover();
         await page.mouse.wheel(10_000, 0);
         await expect
@@ -197,7 +194,6 @@ suite.define(() => {
         expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
           message: prompt,
         });
-        // The pending preview shares Chat's wrapped layout and stays passive until handoff.
         const pending = page.locator(".new-session-page__starting .code-block-wrapper");
         expect(await pending.locator("pre code").textContent()).toBe(source + "\n");
         expect(await pending.locator(".code-block-wrap").isVisible()).toBe(false);
@@ -244,12 +240,10 @@ suite.define(() => {
           await copy.focus();
           let before = 0;
           if (overflow) {
-            // The overflowing reading surface is a native tab stop before disclosure.
             await page.keyboard.press("Tab");
             expect(await viewport.evaluate((element) => element === document.activeElement)).toBe(
               true,
             );
-            // A locator resolves asynchronously; arm the listener before sending the key.
             const scrolled = await viewport.evaluateHandle((element) => ({
               finished: new Promise<void>((resolve) => {
                 element.addEventListener("scrollend", () => resolve(), { once: true });
@@ -315,7 +309,6 @@ suite.define(() => {
           lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
           scrollHeight: element.scrollHeight,
         }));
-        // Fractional line boxes are rounded by layout; a whole extra row is not.
         expect(geometry.height).toBeCloseTo(7 * geometry.lineHeight, 0);
         expect(geometry.scrollHeight).toBeGreaterThan(geometry.height);
       }
@@ -362,16 +355,12 @@ suite.define(() => {
         const wideBubble = page.locator('[data-entry-id="assistant-fence-wide"]');
         await wideBubble.waitFor({ state: "visible" });
 
-        // JSON starts in Tree; Raw retains the shared fence preview and wrap contract.
         await shortBubble.getByRole("button", { name: "Raw", exact: true }).click();
 
-        // A fence at or under the preview budget stays whole and offers no reveal.
         expect(await shortBubble.locator(".code-block-wrapper.is-collapsible").count()).toBe(0);
         expect(await shortBubble.locator(".code-block-expand").count()).toBe(0);
         expect(await shortBubble.locator("pre code").isVisible()).toBe(true);
 
-        // The wrap control only appears once a line measurably overflows, and it
-        // reverses; the transcript itself must never grow a horizontal scrollbar.
         const wideWrapper = wideBubble.locator(".code-block-wrapper");
         await polledAttribute(wideWrapper, "class").toContain("has-horizontal-overflow");
         const wrapButton = wideWrapper.locator(".code-block-wrap");
@@ -391,7 +380,6 @@ suite.define(() => {
           ),
         ).toBe(true);
 
-        // Resize must update existing code controls without another chat message.
         const shortWrapper = shortBubble.locator(".code-block-wrapper");
         const shortWrap = shortWrapper.locator(".code-block-wrap");
         await shortBubble.scrollIntoViewIfNeeded();
@@ -403,9 +391,7 @@ suite.define(() => {
         await shortBubble.scrollIntoViewIfNeeded();
         await expect.poll(() => shortWrap.isVisible()).toBe(false);
 
-        // Virtualization must restore working controls in an otherwise quiet transcript.
         const thread = page.locator(".chat-thread");
-        // Focused rows stay mounted offscreen; move focus out of the wrap control first.
         await page.locator(".agent-chat__composer-combobox textarea").click();
         await thread.hover();
         await page.mouse.wheel(0, -100_000);

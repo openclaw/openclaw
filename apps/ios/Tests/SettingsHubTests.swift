@@ -13,6 +13,14 @@ import XCTest
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubTests {
+    @Test func `Pairing can upgrade device access but cannot change a role`() {
+        let limited = GatewaySessionPhase.connected(GatewaySessionInfo(roleAllowsAdmin: false))
+        #expect(limited.applying(.addressResolved("localhost")).connectedInfo?.offersPairingUpgrade == false)
+        #expect(GatewaySessionInfo(roleAllowsAdmin: true).offersPairingUpgrade)
+        #expect(GatewaySessionInfo().offersPairingUpgrade)
+        #expect(!GatewaySessionInfo(hasAdminScope: true).offersPairingUpgrade)
+    }
+
     @Test func `Dashboard settings require an active admin session outside demo and screenshots`() {
         let cases: [(connected: Bool, admin: Bool, demo: Bool, screenshot: Bool, dashboard: Bool)] = [
             (true, true, false, false, true),
@@ -673,6 +681,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
         let gateway = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
         defer { gateway.stop() }
         gateway.acceptedOperatorScopes = ["operator.read", "operator.admin"]
+        gateway.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
         let bodyMarker = "Clawsweeper ingress settings fixture"
         let html = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>

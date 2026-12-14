@@ -45,7 +45,7 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
         )}
         connection={() => (
           <div class="desktop-stage">
-            {/* noVNC owns this island; controls remain Solid-owned siblings. */}
+            {}
             <DesktopSurface bind={props.surfaceRef} />
             {props.state === "connecting" && (
               <PanelLoadingSkeleton variant="desktop" label={t("desktop.connecting")} overlay />

@@ -279,7 +279,6 @@ describe("AppSidebar group mutation collapsed state", () => {
     "leaves group deletion retryable after cancellation or reconnect (%s)",
     async (reconnected) => {
       const { sidebar, provider, harness, gatewayHarness } = await mountCollapsedGroup({});
-      // Like the app shell, the provider gives the toast a home after the modal closes.
       const toast = reconnected
         ? provider.appendChild(document.createElement("openclaw-toast-host"))
         : null;

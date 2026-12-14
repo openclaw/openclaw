@@ -43,7 +43,7 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
+  loadMoreSidebarSessions(): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -107,6 +107,7 @@ export interface SessionListHost {
     | "startSidebarSectionDrag"
     | "archiveSessionWithUndo"
     | "patchSession"
+    | "restorePromotionFocus"
     | "isPersonalSessionPin"
     | "setPersonalSessionPin"
     | "sectionHeaders"
@@ -212,7 +213,6 @@ type BridgeAttributes<Props> = SolidJSX.HTMLAttributes<SolidBridgeElement<Props>
   [Key in keyof Props as `prop:${Key & string}`]?: Props[Key];
 };
 
-// These contracts are UI-local; public SDK declarations must not import renderer modules.
 declare module "@solidjs/web" {
   namespace JSX {
     interface IntrinsicElements {

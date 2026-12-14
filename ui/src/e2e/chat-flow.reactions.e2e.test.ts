@@ -144,7 +144,6 @@ suite.define(() => {
       });
       await page.reload();
       await message.waitFor();
-      // Both authoritative reads are held: the message and its tab must share the saved paint.
       expect(await reactions.getByRole("button", { name: "👍 Peer", exact: true }).count()).toBe(1);
       await gateway.waitForRequest("session.reactions.list");
       await gateway.resolveDeferred("session.reactions.list", { sessionId, reactions: {} });
@@ -263,11 +262,8 @@ suite.define(() => {
         .toEqual(["msg:id:own-note-0:0"]);
       await page.setViewportSize(desktopViewport);
       await message.locator(".chat-bubble").filter({ hasText: prompt }).hover();
-      // The hover row keeps its picker; once reacted, the bubble's tab opens one too.
       const footerPicker = ownedActions.locator(".chat-reaction-action");
       const tabPicker = reactions.locator("openclaw-message-reaction-picker");
-      // Each picker owns its popover; an unscoped lookup can match a sibling
-      // popover that is still animating closed.
       const pick = async (picker: Locator, name: string) => {
         await picker.locator(".trigger").click();
         await exactButton(picker.locator(".chat-reaction-picker"), name).click();
@@ -293,7 +289,6 @@ suite.define(() => {
       await pick(footerPicker, "🎉");
       await expectSet(1, { emoji: "🎉" });
       await expect.poll(summary).toBe("🎉 You");
-      // A lone reaction shows no number, and the tab hangs off the message's own bubble.
       expect(await tab.textContent()).toBe("🎉");
       expect(await reactions.evaluate((element) => element.parentElement?.dataset.messageId)).toBe(
         `msg:id:${messageId}:0`,
@@ -301,12 +296,10 @@ suite.define(() => {
       expect(await footerPicker.count()).toBe(1);
 
       await pick(tabPicker, "More…");
-      // A complete emoji applies on input, so the OS picker needs no extra keystroke.
       await tabPicker.getByRole("searchbox", { name: "Search emoji…", exact: true }).fill("🦞");
       await expectSet(2, { emoji: "🦞" });
       await expect.poll(summary).toBe("🎉 You; 🦞 You");
       expect(await tab.textContent()).toBe("🎉🦞");
-      // The opened tab lists the existing reactions; pressing one's own removes it.
       await expect
         .poll(() => tabPicker.locator(".chat-reaction-picker").getAttribute("data-phase"))
         .toBe("hidden");
@@ -343,9 +336,7 @@ suite.define(() => {
         ],
       });
       await expect.poll(summary).toBe("👀 You, Riley; 👍 Assistant; 🎉 You");
-      // Avery counts once across both emoji, and the assistant doesn't count as a person.
       expect(await tab.textContent()).toBe("👀👍🎉2");
-      // Hovering the tab names who reacted.
       const who = reactions.locator(".chat-reaction-who");
       expect(await who.isVisible()).toBe(false);
       await tab.hover();
@@ -359,7 +350,6 @@ suite.define(() => {
       const replyBounds = await finalReply.boundingBox();
       await finalReply.hover();
       expect(await finalReply.boundingBox()).toEqual(replyBounds);
-      // An open picker keeps its row revealed, so moving into it cannot carry it sideways.
       const ownPicker = ownGroup.locator(":scope > .chat-group-footer .chat-reaction-action");
       await ownPicker.locator(".trigger").click();
       const palette = ownPicker.locator('.chat-reaction-picker[data-phase="open"]');

@@ -31,8 +31,6 @@ const doctorMetadata = {
 export async function readRollbackFixtureSchemaVersions(
   input: Pick<SchemaInput, "stateDir" | "config" | "env">,
 ) {
-  // Config and ledger setup can retain SQLite handles. Drain them before the
-  // fixture reader closes source descriptors; candidate checks stay isolated.
   await closeOpenClawStateDatabaseAsync();
   return readUpdateStateSchemaVersionsInProcess({ ...input, env: input.env ?? process.env });
 }

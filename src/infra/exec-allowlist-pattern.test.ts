@@ -1,4 +1,3 @@
-// Verifies exec approval allowlist pattern parsing and matching.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { withEnv } from "../test-utils/env.js";

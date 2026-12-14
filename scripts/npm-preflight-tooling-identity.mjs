@@ -78,8 +78,6 @@ export function validateNpmPreflightProducer({
   if (QUALIFIED_WORKFLOWS.has(workflowPath) && ![3, 4].includes(manifest?.version)) {
     throw new Error("FRV npm preflight requires qualified version 3 producer evidence.");
   }
-  // Published v1 preflights did not record the original ref qualifier. Keep
-  // their existing recovery contract without inferring historical provenance.
   if (manifest?.version === 1 && !Object.hasOwn(manifest, "producer")) {
     return { originalWorkflowRef: null, provenance: "legacy-unrecorded" };
   }
@@ -268,8 +266,6 @@ export function validateFullReleaseNpmPreflight({
   return qualified;
 }
 
-// The FRV run authorizes publication; its descriptor identifies the independent
-// producer whose immutable archive survives a rerun of that authorization.
 /** @param {FullReleaseNpmPreflightOptions & {repository: string, fastTrackRequest?: unknown, runGh?: typeof runReleaseToolingGh}} options */
 export function resolveFullReleaseNpmPreflight({
   runGh = runReleaseToolingGh,
@@ -278,8 +274,6 @@ export function resolveFullReleaseNpmPreflight({
 }) {
   const descriptor = validateFullReleaseNpmPreflight(options);
   const producer = descriptor.producer;
-  // This resolves transport and the exact successful seal only. Publication consumers
-  // must authenticate the packet through the full evidence owner before publishing.
   const inlineException = Boolean(fastTrackRequest) && producer.runId === String(options.runId);
   const { run } = verifyNpmBundleProducer({
     producer,
@@ -374,8 +368,6 @@ export async function downloadFullReleaseNpmPreflight({
   return resolved;
 }
 
-// Actions exposes a short head branch for tags too; a matching branch makes
-// producer provenance ambiguous even if both refs currently point at one SHA.
 export function validateReleasePreflightTagIdentity({ branches, ...identity }) {
   if (
     !Array.isArray(branches) ||
@@ -395,7 +387,6 @@ export function validateReleasePreflightTagIdentity({ branches, ...identity }) {
   return validated;
 }
 
-// Structural binding only; the caller must authenticate the full qualification.
 export function validateNpmPreflightQualification({
   manifest,
   repository,
@@ -466,7 +457,6 @@ export async function verifyNpmPreflightPublicationLineage({
   if (publicationAuthority) {
     verifyReleaseToolingIdentity(publicationAuthority);
   }
-  // Refresh live admission after artifact/child acquisition and publisher checks.
   authenticated.revalidateAuthority();
   return qualified;
 }
@@ -502,8 +492,6 @@ export function verifyReleasePreflightToolingIdentity({
     "npm preflight producer branches",
   );
   const validated = validateReleasePreflightTagIdentity({ ...identity, tagRef, branches });
-  // Producer evidence and current publication authority are distinct. Require
-  // the producer on both trusted main and the current publisher's ancestry.
   for (const target of ["main", targetSha]) {
     const comparison = parseJson(
       runGh([
@@ -656,6 +644,5 @@ async function main() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  // Let this module finish evaluating before a lazy import cycles back to it.
   void main();
 }

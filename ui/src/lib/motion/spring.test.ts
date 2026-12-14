@@ -40,8 +40,6 @@ describe("spring", () => {
       const curve = sampledSpring(spring, velocity);
       expect(curve.stops[0]).toEqual({ value: 0, at: 0 });
       expect(curve.stops.at(-1)).toEqual({ value: 1, at: 1 });
-      // Independently integrate the unit-mass equation using documented coefficients,
-      // rather than comparing the emitted curve against the solver that generated it.
       let displacement = -1;
       let speed = velocity;
       for (let ms = 1; ms <= curve.durationMs; ms += 1) {

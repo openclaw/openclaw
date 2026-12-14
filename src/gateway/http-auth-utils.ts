@@ -4,6 +4,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/sc
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isPersonDeviceAuthToken } from "../infra/device-pairing-token-utils.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import {
   AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
@@ -12,6 +13,7 @@ import {
 } from "./auth-rate-limit.js";
 import {
   authorizeControlUiReadHttpGatewayConnect,
+  authorizeHttpBrowserOrigin,
   authorizeHttpGatewayConnect,
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
@@ -81,7 +83,6 @@ export type AuthorizedGatewayHttpRequest = AuthenticatedHttpUserProfile & {
   user?: string;
   trustDeclaredOperatorScopes: boolean;
   deviceOperatorScopes?: string[];
-  /** Accepted paired-device token identity when `authMethod` is `device-token`. */
   operatorDeviceTokenIdentity?: HttpOperatorDeviceToken["identity"];
   hasCurrentClientAuthority?: () => boolean;
   controlUiPluginGrants?: ControlUiPluginTabAuthGrant[];
@@ -114,7 +115,6 @@ export type AuthorizedControlUiReadRequest = AuthenticatedHttpUserProfile & {
 type ControlUiReadAuthParams = Omit<GatewayHttpRequestAuthParams, "auth"> & {
   auth?: ResolvedGatewayAuth;
   allowQueryToken?: boolean;
-  /** A public app shell can omit protected bootstrap data without rejecting navigation. */
   replyOnFailure?: boolean;
   requiredOperatorMethod?: string;
   onPluginFrameGrants?: (grants: readonly ControlUiPluginFrameGrantAck[]) => void;
@@ -140,10 +140,11 @@ function readControlUiQueryToken(req: IncomingMessage): string | undefined {
 
 function resolveControlUiReadOperatorScopes(
   req: IncomingMessage,
-  authMethod: NonNullable<GatewayAuthResult["method"]>,
+  authResult: GatewayAuthResult,
   deviceScopes: string[] | undefined,
   authenticatedRequest?: Pick<AuthorizedGatewayHttpRequest, "operatorRolePolicy">,
 ): string[] {
+  const authMethod = authResult.method ?? "none";
   if (authMethod === "remote-ingress") {
     return getRemoteControlUiIngressContext(req)?.resolvePrincipal().scopes ?? [];
   }
@@ -151,10 +152,13 @@ function resolveControlUiReadOperatorScopes(
     return applyHttpOperatorRoleScopeCeiling(deviceScopes ?? [], authenticatedRequest);
   }
   if (authMethod === "trusted-proxy" || authMethod === "tailscale") {
-    return resolveTrustedHttpOperatorScopes(req, {
+    const scopes = resolveTrustedHttpOperatorScopes(req, {
       trustDeclaredOperatorScopes: true,
       ...authenticatedRequest,
     });
+    return authResult.openclawId || authResult.delegation
+      ? scopes
+      : intersectOperatorScopes(["operator.sessions.read"], scopes);
   }
   return authMethod === "bootstrap-token" ? [] : [...CLI_DEFAULT_OPERATOR_SCOPES];
 }
@@ -199,9 +203,10 @@ async function checkHttpOperatorCredentials(
   }
   const browserOriginPolicy = resolveHttpBrowserOriginPolicy(params.req, params.cfg);
   const clientIp = ingressAttribution.rateLimit.subject.key;
+  const personalCredential = isPersonDeviceAuthToken(token);
   const canUseDeviceTokenFallback =
     Boolean(token) &&
-    auth.mode !== "trusted-proxy" &&
+    (auth.mode !== "trusted-proxy" || personalCredential) &&
     auth.mode !== "none" &&
     ingressAttribution.kind !== "openclaw-id-tunnel";
   const queryKey =
@@ -215,8 +220,6 @@ async function checkHttpOperatorCredentials(
       : undefined;
   const limiter = params.rateLimiter;
   const recordCredentialFailure = async (scope: string) => {
-    // URL attempts have a hard lockout. Keep IP history without imposing a
-    // different response delay on a correct and an incorrect URL credential.
     if (queryKey) {
       limiter?.recordFailure(clientIp, scope);
     } else {
@@ -239,13 +242,32 @@ async function checkHttpOperatorCredentials(
     const authGeneration = resolveSharedGatewaySessionGeneration(auth, params.trustedProxies);
     let resolvedAuthResult = authResult;
     let deviceToken: HttpOperatorDeviceToken | undefined;
+    const personalProxyCredential =
+      personalCredential &&
+      authResult.ok &&
+      authResult.method === "trusted-proxy" &&
+      !authResult.openclawId &&
+      !authResult.delegation;
     if (
-      !authResult.ok &&
+      (!authResult.ok || personalProxyCredential) &&
+      (auth.mode !== "trusted-proxy" || personalProxyCredential) &&
       authResult.reason !== PROXY_ATTRIBUTION_REQUIRED_REASON &&
+      authResult.reason !== "origin_not_allowed" &&
       !delegationClaim &&
       canUseDeviceTokenFallback &&
       token
     ) {
+      const originFailure = personalCredential
+        ? authorizeHttpBrowserOrigin({
+            authSurface: "http",
+            browserOriginPolicy,
+            isLocalClient: ingressAttribution.kind === "direct-local",
+            reason: "origin_not_allowed",
+          })
+        : null;
+      if (originFailure) {
+        return { authResult: originFailure, authGeneration };
+      }
       const recordSharedSecretFailure = async () => {
         if (authResult.reason === "token_mismatch" || authResult.reason === "password_mismatch") {
           await recordCredentialFailure(AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);
@@ -261,16 +283,43 @@ async function checkHttpOperatorCredentials(
           retryAfterMs: deviceRateCheck.retryAfterMs,
         };
       } else {
+        const tailscaleIdentity =
+          personalCredential && ingressAttribution.kind === "tailscale-serve"
+            ? await ingressAttribution.verifyIdentity()
+            : undefined;
         const verified = await verifyHttpOperatorDeviceToken(
           token,
           authGeneration,
           params.requiredDeviceScopes,
+          personalProxyCredential
+            ? (authResult.user ?? "")
+            : tailscaleIdentity === null
+              ? ""
+              : tailscaleIdentity?.login,
         );
         if (verified) {
+          if (verified.person && getHeader(params.req, "x-openclaw-scopes") !== undefined) {
+            verified.scopes = intersectOperatorScopes(
+              verified.scopes,
+              resolveTrustedHttpOperatorScopes(params.req, { trustDeclaredOperatorScopes: true }),
+            );
+          }
           deviceToken = verified;
           limiter?.reset(clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
-          resolvedAuthResult = { ok: true, method: "device-token" };
+          resolvedAuthResult = {
+            ok: true,
+            method: "device-token",
+            ...(verified.person
+              ? {
+                  user: verified.person.authPolicy.verifiedIdentity,
+                  deviceTokenPerson: verified.person,
+                }
+              : {}),
+          };
         } else {
+          if (personalProxyCredential) {
+            resolvedAuthResult = { ok: false, reason: "device_token_mismatch" };
+          }
           await recordSharedSecretFailure();
           await recordCredentialFailure(AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
         }
@@ -315,8 +364,6 @@ async function checkHttpOperatorCredentials(
         result.authResult.reason === "password_mismatch"
       ) {
         queryLimiter.recordFailure(queryKey, scope);
-        // Trusted-proxy local password authentication has no device fallback
-        // to finish the deferred shared-secret accounting.
         if (!canUseDeviceTokenFallback) {
           queryLimiter.recordFailure(clientIp, AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);
         }
@@ -339,7 +386,6 @@ function acknowledgeGatewayHttpAuthorization(
   }
 }
 
-/** Authorize a read-only same-origin Control UI request, including paired devices. */
 export async function authorizeControlUiReadRequestOrReply(
   params: ControlUiReadAuthParams,
 ): Promise<AuthorizedControlUiReadRequest | null> {
@@ -406,7 +452,7 @@ export async function authorizeControlUiReadRequestOrReply(
   const authMethod = authResult.method ?? "none";
   const operatorScopes = resolveControlUiReadOperatorScopes(
     params.req,
-    authMethod,
+    authResult,
     deviceToken?.scopes,
     authenticatedProfile,
   );
@@ -421,7 +467,14 @@ export async function authorizeControlUiReadRequestOrReply(
     return null;
   }
   acknowledgeGatewayHttpAuthorization(params.res, selected.dedicated, authMethod);
-  const requestAuth = { authMethod, operatorScopes, ...authenticatedProfile };
+  const requestAuth = {
+    authMethod,
+    operatorScopes,
+    ...authenticatedProfile,
+    ...(deviceToken?.pairedDeviceAccess
+      ? { pairedDeviceAccess: deviceToken.pairedDeviceAccess }
+      : {}),
+  };
   params.onPluginFrameGrants?.(
     setControlUiPluginAuthCookieForRequest(
       params.req,
@@ -430,12 +483,12 @@ export async function authorizeControlUiReadRequestOrReply(
       cfg,
       operatorScopes,
       authenticatedProfile.authenticatedUserProfile?.profileId,
+      deviceToken?.pairedDeviceAccess,
     ),
   );
   return requestAuth;
 }
 
-/** Decides whether a session-byte route may serve bytes for one resolved session entry. */
 type ControlUiSessionReadFilter = (
   sessionKey: string | undefined,
   entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
@@ -445,14 +498,6 @@ type AuthorizedControlUiSessionOwnerReadRequest = AuthorizedControlUiReadRequest
   canReadSession: ControlUiSessionReadFilter;
 };
 
-/**
- * Session byte routes serve one session's bytes after the route resolves its
- * entry, so they apply the same per-profile visibility rule as session reads:
- * the creating profile sees its own sessions and other profiles see shared ones
- * within their role's session cap. Admin scope and locally approved ingress
- * owner grants keep the unfiltered view. A request without an authenticated
- * profile has no visibility to evaluate and stays refused.
- */
 export async function authorizeControlUiSessionOwnerReadRequestOrReply(
   params: Omit<ControlUiReadAuthParams, "allowQueryToken" | "requiredOperatorMethod">,
 ): Promise<AuthorizedControlUiSessionOwnerReadRequest | null> {
@@ -478,7 +523,6 @@ export async function authorizeControlUiSessionOwnerReadRequestOrReply(
     });
     return null;
   }
-  // Aliases were prepared with the profile; the filter never reads resident state later.
   const canReadSession = createProfileSessionEntryFilter(
     { profileId: profile.profileId, sessionCap: requestAuth.operatorRolePolicy?.sessions.others },
     prepareSessionCreatorProfile(profile.profileId, profile.aliases),
@@ -510,9 +554,9 @@ export function setControlUiPluginAuthCookieForRequest(
   cfg: OpenClawConfig,
   authenticatedScopes: readonly string[],
   authenticatedProfileId?: string,
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess,
 ): ControlUiPluginTabAuthGrant[] {
   if (hasGatewayDelegationClaim(req, cfg.gateway?.auth?.trustedProxy?.userHeader)) {
-    // OCE must authorize every request; do not export an ambient native grant.
     return [];
   }
   const grants = listControlUiPluginTabAuthGrants(authenticatedScopes);
@@ -522,6 +566,7 @@ export function setControlUiPluginAuthCookieForRequest(
       basePath: cfg.gateway?.controlUi?.basePath,
       request: req,
       ...(authenticatedProfileId ? { profileId: authenticatedProfileId } : {}),
+      ...(pairedDeviceAccess ? { pairedDeviceAccess } : {}),
     });
   }
   return [];
@@ -539,9 +584,11 @@ export async function authorizePluginGatewayHttpRequestOrReply(
   requestAuth: AuthorizedGatewayHttpRequest;
   operatorScopes: string[];
 } | null> {
-  const authGeneration = resolveSharedGatewaySessionGeneration(params.auth, params.trustedProxies);
+  const auth = params.getResolvedAuth?.() ?? params.auth;
+  const authGeneration = resolveSharedGatewaySessionGeneration(auth, params.trustedProxies);
   const cookieAuth = await prepareControlUiPluginCookieRequest(params.req, {
     requestPath: params.requestPath,
+    auth,
     authGeneration,
     res: params.res,
   });
@@ -581,6 +628,17 @@ export async function checkGatewayHttpRequestAuth(
             browserOriginPolicy: resolveHttpBrowserOriginPolicy(params.req, cfg),
           }),
         };
+  if (
+    !allowDeviceToken &&
+    isPersonDeviceAuthToken(token) &&
+    (!authResult.ok || !usesSharedSecretGatewayMethod(authResult.method))
+  ) {
+    return {
+      ok: false,
+      authResult: { ok: false, reason: "device_token_not_allowed" },
+      ...(selected.dedicated ? { dedicatedAuthorizationRejected: true } : {}),
+    };
+  }
   if (!authResult.ok) {
     return {
       ok: false,
@@ -608,10 +666,6 @@ export async function checkGatewayHttpRequestAuth(
         hasCurrentGatewayOperatorAccess(authenticatedProfile.operatorAccessAuthority),
       authMethod: authResult.method,
       ...(authResult.user ? { user: authResult.user } : {}),
-      // Shared-secret bearer auth proves possession of the gateway secret, but it
-      // does not prove a narrower per-request operator identity. HTTP endpoints
-      // must opt in explicitly if they want to treat that shared-secret path as a
-      // full trusted-operator surface.
       trustDeclaredOperatorScopes:
         authResult.method !== "device-token" && !usesSharedSecretGatewayMethod(authResult.method),
       ...(deviceToken
@@ -621,9 +675,11 @@ export async function checkGatewayHttpRequestAuth(
               authenticatedProfile,
             ),
             operatorDeviceTokenIdentity: deviceToken.identity,
+            ...(deviceToken.pairedDeviceAccess
+              ? { pairedDeviceAccess: deviceToken.pairedDeviceAccess }
+              : {}),
           }
         : {}),
-      // Shared-secret authority belongs to authentication, independently of profile attribution.
       ...(usesSharedSecretGatewayMethod(authResult.method)
         ? { operatorRoleActor: { kind: "system" as const } }
         : {}),
@@ -684,13 +740,10 @@ export function resolveTrustedHttpOperatorScopes(
         );
   }
   if (!requestAuth.trustDeclaredOperatorScopes) {
-    // Gateway bearer auth only proves possession of the shared secret. Do not
-    // let HTTP clients self-assert operator scopes through request headers.
     return [];
   }
 
   const headerValue = getHeader(req, "x-openclaw-scopes");
-  // Missing headers preserve trusted-client defaults; present empty headers grant nothing.
   const scopes =
     headerValue === undefined
       ? [...CLI_DEFAULT_OPERATOR_SCOPES]
@@ -706,10 +759,6 @@ export function resolveSharedSecretHttpOperatorScopes(
   requestAuth: AuthorizedGatewayHttpRequest,
 ): string[] {
   if (usesSharedSecretGatewayMethod(requestAuth.authMethod)) {
-    // Shared-secret HTTP bearer auth is a documented trusted-operator surface
-    // for direct HTTP surfaces that opt into it. This is designed-as-is:
-    // token/password auth proves possession of the gateway operator secret, not
-    // a narrower per-request scope identity, so restore the normal defaults.
     return [...CLI_DEFAULT_OPERATOR_SCOPES];
   }
   return resolveTrustedHttpOperatorScopes(req, requestAuth);

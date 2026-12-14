@@ -20,8 +20,6 @@ export function beginRunAttempt(budget: RunRetryBudget): void {
 }
 
 export function recordRunModelProgress(budget: RunRetryBudget): void {
-  // Retain the current attempt's failed tail, not failures before a completed response.
-  // Partial output and tool-only continuations do not replenish this guard.
   budget.attemptsCounted = 1;
 }
 

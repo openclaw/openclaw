@@ -47,7 +47,6 @@ it.each(["unchanged", "published", "unknown", "missing", "receipt", "unknown-fac
       notify({ kind: "pending", identity, operation: second });
       notify({ kind: "settled", identity, operation: first, outcome: "unchanged" });
       expect(() => prepared.inspect()).toThrow("ownership changed");
-      // An unrelated settlement cannot clear the second operation's ownership fence.
       notify({ kind: "settled", identity, operation: {}, outcome: "unchanged" });
       expect(() => prepared.inspect()).toThrow("ownership changed");
       if (outcome === "receipt") {

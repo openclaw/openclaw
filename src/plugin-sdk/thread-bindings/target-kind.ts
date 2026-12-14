@@ -3,7 +3,6 @@ import type { BindingTargetKind } from "../../infra/outbound/session-binding.typ
 import { isPluginOwnedBindingMetadata } from "../../plugins/conversation-binding-metadata.js";
 import { isAcpSessionKey } from "../../routing/session-key.js";
 
-/** Resolves the stored target kind without mistaking main/global aliases for ordinary sessions. */
 export async function resolveThreadBindingTargetKind(params: {
   cfg: OpenClawConfig;
   targetSessionKey: string;
@@ -20,11 +19,9 @@ export async function resolveThreadBindingTargetKind(params: {
   if (isAcpSessionKey(params.targetSessionKey)) {
     return "acp";
   }
-  // Plugin-owned opaque keys have no OpenClaw session-store or agent owner.
   if (isPluginOwnedBindingMetadata(params.metadata)) {
     return "session";
   }
-  // Session storage stays lazy, including for explicit subagents and ACP keys.
   const { readAcpSessionEntryAsync } = await import("../../acp/runtime/session-meta-read.js");
   const session = await readAcpSessionEntryAsync({
     cfg: params.cfg,

@@ -103,7 +103,6 @@ describe("Matrix inbound restart recovery", () => {
     await first.store.flush();
     first.unbind();
     await first.stop();
-    // Shared retention prunes completed identities after 30 days; the sync cache keeps the event.
     expect(await createQueue().prune({ completedTtlMs: 1, now: Date.now() + 60_000 })).toBe(1);
     await closeDatabase();
     const restarted = await openMonitor(2_000, dispatch);
@@ -142,7 +141,6 @@ describe("Matrix inbound restart recovery", () => {
         expect(await createQueue().listClaims()).toHaveLength(1);
         await first.stop();
       } else {
-        // Leave a committed claim with a dead process owner, as a hard kill does.
         await createQueue().claim(event.event_id, { ownerId: "2147483647:0:dead-worker" });
       }
       first.unbind();
@@ -153,7 +151,6 @@ describe("Matrix inbound restart recovery", () => {
       try {
         restarted.start();
         await adopted.promise;
-        // A server replay must not create another delivery after adoption.
         await restarted.store.setSyncData(response);
         expect(dispatch).toHaveBeenCalledExactlyOnceWith(
           roomId,

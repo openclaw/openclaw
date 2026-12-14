@@ -1,8 +1,6 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { type MSTeamsRequestDeadline, withMSTeamsRequestDeadline } from "./request-timeout.js";
 
-// Team AAD group IDs are stable metadata; a bounded process cache avoids a
-// regional Bot Connector lookup on every turn and refreshes on restart.
 const teamGroupIdCache = new Map<string, string>();
 const TEAM_GROUP_ID_CACHE_MAX_ENTRIES = 500;
 
@@ -11,7 +9,6 @@ function cacheTeamGroupId(conversationTeamId: string, groupId: string): void {
   pruneMapToMaxSize(teamGroupIdCache, TEAM_GROUP_ID_CACHE_MAX_ENTRIES);
 }
 
-/** Resolve the Graph team GUID without ever treating a Bot Framework team ID as equivalent. */
 export async function resolveTeamGroupId(params: {
   conversationTeamId: string;
   aadGroupId?: string;

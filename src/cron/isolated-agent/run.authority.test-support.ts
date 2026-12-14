@@ -46,7 +46,6 @@ export async function prepareAuthorityConfig(overrides: Partial<OpenClawConfig> 
     ...overrides,
   };
   setRuntimeConfigSnapshot(config);
-  // Capture and execution must address the same canonical credential owner.
   vi.mocked(resolveAgentDir).mockReturnValue(agentDir);
   harness.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: "gpt-4.1" });
   await persistAuthProfileBatch({
@@ -130,7 +129,6 @@ export function createAuthorityCronService(
           "explicit Cron session target",
         ),
       }),
-    // Admits like the Gateway, so parent reads, pauses and child bindings are real.
     admitScheduledOccurrence: ({ job }) =>
       admitScheduledOccurrence({
         cfg: config,

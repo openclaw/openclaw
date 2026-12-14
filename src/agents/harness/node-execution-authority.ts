@@ -31,7 +31,6 @@ type SessionNodeAuthorities = {
   release?: () => void;
 };
 
-/** Full is admitted host authority, narrowed to one placement claim, never a request flag. */
 export async function createSessionNodeAuthorities(
   attempt: HostAttempt,
   pluginId: string,
@@ -45,7 +44,6 @@ export async function createSessionNodeAuthorities(
   const target = attempt.sessionTarget;
   const gatewayRegistry = getActivePluginRegistry();
   const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? gatewayRegistry;
-  // Prepared runs can own a separate registry; both it and the Gateway policy owner must stay live.
   const pluginOwners = [gatewayRegistry, registry].map((owner) => {
     const record = owner?.plugins.find((candidate) => candidate.id === pluginId);
     return owner && record
@@ -112,7 +110,6 @@ export async function createSessionNodeAuthorities(
   }
   const assertRequestCurrent = (request: SessionNodeRequest) => {
     assertActive();
-    // Full is the attempt's admitted mode; only the session occurrence is re-read here.
     const entry = source
       ? readCapturedSessionActorEntry(source, session.sessionKey)
       : projected

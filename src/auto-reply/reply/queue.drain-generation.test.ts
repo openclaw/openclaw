@@ -119,7 +119,6 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
           expect(enqueueFollowupRun(key, queued, { mode, debounceMs: 0, cap: 50 })).toBe(true);
           scheduleFollowupDrain(key, async (run) => {
             attempts += 1;
-            // Bound the broken implementation instead of letting its retry loop starve the test.
             if (attempts > (generic ? 20 : 1) && !settled) {
               return;
             }

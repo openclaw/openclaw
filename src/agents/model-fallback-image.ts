@@ -1,4 +1,3 @@
-/** Runs image model candidates through the shared fallback attempt machinery. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
@@ -23,13 +22,11 @@ type ImageFallbackSelectionParams = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
-/** Resolve one canonical candidate set for preparation and image/PDF execution. */
 export function resolveAllowedImageFallbackCandidates(params: ImageFallbackSelectionParams) {
   const authority = params.operatorAuthority;
   if (authority) {
     assertAdmittedRunOperatorAuthority(authority);
   }
-  // Only the requested override comes from the request; the configured image chain is config.
   const candidates = resolveImageFallbackCandidates(params).map((candidate) =>
     Object.assign(candidate, { configuredDefault: candidate.routeOrigin !== "requested" }),
   );
@@ -50,7 +47,6 @@ export function resolveAllowedImageFallbackCandidates(params: ImageFallbackSelec
 
 export async function runWithImageModelFallback<T>(
   params: ImageFallbackSelectionParams & {
-    /** `configuredDefault` marks a candidate from config; pass it to the model policy check. */
     run: (provider: string, model: string, configuredDefault: boolean) => Promise<T>;
     onError?: ModelFallbackErrorHandler;
     abortSignal?: AbortSignal;

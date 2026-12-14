@@ -1,4 +1,3 @@
-// Client private identities belong to the local credential owner, independently of shared state.
 import { runClientCredentialOperation } from "./client-credential-store.js";
 import {
   identityFromCredentialResult,
@@ -19,7 +18,6 @@ export {
   type StoredDeviceIdentity,
 } from "./device-identity-material.js";
 
-/** Synchronous access is reserved for offline Doctor/CLI one-shots. Runtime callers use the worker. */
 export function readStoredDeviceIdentity(
   options: DeviceIdentityStoreOptions = {},
 ): StoredDeviceIdentity | null {
@@ -32,11 +30,6 @@ export function readStoredDeviceIdentity(
   );
 }
 
-/**
- * Inspection cannot settle import claims or initialize local credential state, and reads
- * under a shared lock, so an open credential write transaction neither blocks it nor is
- * blocked by it.
- */
 export function readStoredDeviceIdentityReadOnly(
   options: DeviceIdentityStoreOptions = {},
 ): StoredDeviceIdentity | null {

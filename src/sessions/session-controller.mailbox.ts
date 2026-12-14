@@ -1,4 +1,3 @@
-/** Mailbox identity, source reservations and native producer admission. */
 import { randomUUID } from "node:crypto";
 import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
 import {
@@ -76,7 +75,6 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
-    // A retiring turn can wake the mailbox; its writer belongs to neither the queue nor its successor.
     wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
@@ -196,14 +194,12 @@ export function detachSessionControllerSources(sources: readonly FollowupRun[]):
   }
 }
 
-/** Native producer admission enters the same sequence, not a parallel runnable list. */
 export function submitSessionControllerTask(
   key: string,
   params: {
     signal?: AbortSignal;
     target?: SessionTarget;
     projectSessionActive?: false;
-    /** The connection that asked for this work; Stop authorizes other devices against it. */
     requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
@@ -221,7 +217,6 @@ export function submitSessionControllerTask(
       onSettled: params.onSettled,
     },
   });
-  // A task submitted by a mutation body for its own session is that mutation's turn.
   input.mutation = [...(ownerContext.getStore()?.mutations ?? [])].find(
     (mutation) => mutation.phase === "active" && mutation.entries.includes(input.mailbox.owner),
   );
@@ -235,7 +230,6 @@ type SessionControllerSourceReservation = {
   protocolRunId?: string;
   sourceSessionId?: string;
   reservationId?: string;
-  /** Restart recovery may retire an unclaimed reservation bound to an older target. */
   replaceInactiveTarget?: boolean;
   continuationCaller?: SessionControllerInput["continuationCaller"];
   policy: QueueSettings;
@@ -243,7 +237,6 @@ type SessionControllerSourceReservation = {
   target?: SessionTarget;
 };
 
-/** Reserves identity/custody before attachment or prompt preparation, without owning a turn. */
 export function reserveSessionControllerSource(
   key: string,
   params: SessionControllerSourceReservation,
@@ -251,7 +244,6 @@ export function reserveSessionControllerSource(
   return reserveOrJoinSessionControllerSource(key, params).input;
 }
 
-/** Reserves an input or joins the live one with the same reservationId; only the creator may retire it. */
 function reserveOrJoinSessionControllerSource(
   key: string,
   params: SessionControllerSourceReservation,
@@ -353,7 +345,6 @@ function reserveOrJoinSessionControllerSource(
   return { input, created: true };
 }
 
-/** Transfers one unclaimed in-process reservation into its Gateway turn owner. */
 export function adoptSessionControllerSource(
   input: SessionControllerInput,
   params: {
@@ -384,8 +375,6 @@ export function adoptSessionControllerSource(
   input.protocolRunId = params.protocolRunId;
   input.sourceAdapter = params.adapter;
   input.custody.rpcAdopted = true;
-  // Adoption keeps the original input signal stable for existing observers.
-  // Forward the new source lifetime into that same cancellation owner.
   const signals = [params.adapter.signal, params.adapter.authority?.signal].filter(
     (signal): signal is AbortSignal => Boolean(signal),
   );
@@ -423,7 +412,6 @@ function resolveSourceTarget(key: string, source: FollowupRun, storePath?: strin
   });
 }
 
-/** Read source-scoped history without creating a mailbox for a rejected redelivery. */
 export function findSessionControllerSourceMailbox(
   key: string,
   source: FollowupRun,
@@ -435,7 +423,6 @@ export function findSessionControllerSourceMailbox(
   );
 }
 
-/** Capture source identity synchronously, before configuration reads or custody callbacks. */
 export function submitSessionControllerInput(
   key: string,
   source: FollowupRun,
@@ -461,8 +448,6 @@ export function submitSessionControllerInput(
   return input;
 }
 
-/** A native command may resolve its execution target after out-of-band handling.
- * Move its still-unbound source, not its identity/custody or a second reservation. */
 export function retargetSessionControllerSource(
   input: SessionControllerInput,
   target: SessionTarget,

@@ -23,7 +23,6 @@ export function retainOutboundDialHelperPeers(
   result: HelperActionResult,
 ): void {
   for (const entry of readHelperResults(result)) {
-    // An absence-only observer never becomes an owner required for later closure.
     if (
       entry.found === false &&
       entry.retained_outbound_dial !== true &&
@@ -88,7 +87,6 @@ export async function reconcilePendingFaceTimeCarrier(params: {
     if (!params.isCurrent()) {
       return;
     }
-    // Native events can enrich this same pending object while its query is in flight.
     const { ownerEpoch, delivery, callUUID, proxyIdentifier } = pending;
     const aliases = new Set(pending.callUUIDAliases);
     const isSnapshotCurrent = () =>

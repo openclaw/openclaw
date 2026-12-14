@@ -62,7 +62,6 @@ it("retains output time through finalization after 2,000 other processes complet
   try {
     adapter.emitStdout("Name? ");
     now.mockReturnValue(21_000);
-    // Sanitized-away terminal output still belongs to the real output producer.
     adapter.emitStderr("\u001b[31m");
     adapter.settle(0);
     await finalizing.promise;
@@ -70,13 +69,13 @@ it("retains output time through finalization after 2,000 other processes complet
     expect(run.session.exited).toBe(false);
     expect(adapter.disposeMock).not.toHaveBeenCalled();
 
-    // The old diagnostic history evicted this finalizing exec on the 2,000th unrelated exit.
     for (let index = 0; index < 2_000; index += 1) {
       const other = await supervisor.spawn({ mode: "child", argv: ["fixture"] });
       await other.wait();
     }
     const log = await processTool.execute("log", { action: "log", sessionId: run.session.id });
-    expect(log.details).toMatchObject({ lastOutputAt: 21_000, idleMs: 5_000 });
+    expect(log.details).toMatchObject({ status: "running", waitingForInput: false });
+    expect(run.session.processActivity?.lastOutputAtMs).toBe(21_000);
     expect(run.session.finalizing).toBe(true);
   } finally {
     extinction.resolve();

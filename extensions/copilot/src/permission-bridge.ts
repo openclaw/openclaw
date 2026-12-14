@@ -10,7 +10,6 @@ interface CopilotPermissionContext {
   request: SdkPermissionRequest;
 }
 
-/** Undefined decisions fail closed, as do policy errors. */
 export type CopilotPermissionPolicy = (
   ctx: CopilotPermissionContext,
 ) => SdkPermissionRequestResult | undefined | Promise<SdkPermissionRequestResult | undefined>;

@@ -19,7 +19,6 @@ import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
-/** Preference key the Gateway reads for chat app notification settings. */
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
 export const CHAT_APP_CATEGORIES = [
@@ -37,7 +36,6 @@ export type ChatAppAccount = {
   accountId: string;
   senderId: string;
   channelLabel: string;
-  /** Why the Gateway cannot deliver notifications to this account, when it knows. */
   unreachable?: string;
 };
 
@@ -53,15 +51,14 @@ type StoredSettings = {
   linkPromptDismissed?: boolean;
 };
 type ChatAppActionError = { kind: "rejected"; message: string } | { kind: "unconfirmed" };
+type EnabledPreview = { key: string; enabled: boolean };
 
-/** Must match the Gateway's per-account key. */
 export function chatAppAccountKey(
   account: Pick<ChatAppAccount, "channelId" | "accountId" | "senderId">,
 ) {
   return JSON.stringify([account.channelId, account.accountId, account.senderId]);
 }
 
-/** First concrete DM allowlist entry, offered to an admin who has no linked accounts. */
 function firstAllowlistEntry(status: ChannelsStatusResult): ChatAppAccount | null {
   for (const channelId of status.channelOrder) {
     for (const account of status.channelAccounts[channelId] ?? []) {
@@ -97,6 +94,7 @@ export class ChatAppNotificationsState {
   private connectionId: string | null = null;
   private admin = false;
   private hasPersonalPreferences = true;
+  private enabledPreview: EnabledPreview | undefined;
   private generation = 0;
   constructor(
     readonly publish: () => void,
@@ -115,8 +113,6 @@ export class ChatAppNotificationsState {
     const profileId = snapshot.selfUser?.id ?? null;
     const connectionId = snapshot.hello?.server?.connId ?? null;
     const auth = snapshot.hello?.auth ?? null;
-    // The shared owner profile cannot own channel links; people sign in with their own profile.
-    // Listing linked accounts starts with channels.status, which needs operator.read.
     const available =
       snapshot.phase === "connected" &&
       Boolean(profileId) &&
@@ -138,6 +134,7 @@ export class ChatAppNotificationsState {
     this.admin = hasOperatorAdminAccess(auth);
     this.accounts = [];
     this.settings = {};
+    this.enabledPreview = undefined;
     this.prompt = null;
     this.readError = null;
     this.hasPersonalPreferences = true;
@@ -153,11 +150,18 @@ export class ChatAppNotificationsState {
     this.generation++;
     this.client = null;
     this.available = false;
+    this.enabledPreview = undefined;
   }
 
   settingsFor(account: ChatAppAccount): ChatAppAccountSettings {
-    const accounts = this.settings.accounts;
     const key = chatAppAccountKey(account);
+    const stored = this.storedSettingsFor(key);
+    const preview = this.enabledPreview;
+    return preview?.key === key ? { ...stored, enabled: preview.enabled } : stored;
+  }
+
+  private storedSettingsFor(key: string): ChatAppAccountSettings {
+    const accounts = this.settings.accounts;
     return accounts && Object.hasOwn(accounts, key) ? (accounts[key] ?? {}) : {};
   }
 
@@ -171,6 +175,9 @@ export class ChatAppNotificationsState {
     this.publish();
     try {
       const status = await client.request<ChannelsStatusResult>("channels.status", {});
+      if (generation !== this.generation) {
+        return false;
+      }
       const linked = await Promise.all(
         status.channelOrder.map(async (channelId) => {
           const result = await client.request<UsersChannelIdentityResult>("users.channelIdentity", {
@@ -193,6 +200,9 @@ export class ChatAppNotificationsState {
           );
         }),
       );
+      if (generation !== this.generation) {
+        return false;
+      }
       const prefs = await client.request<UsersPrefsGetResult>("users.prefs.get", {
         keys: [CHAT_APP_NOTIFICATIONS_KEY],
       });
@@ -226,11 +236,11 @@ export class ChatAppNotificationsState {
     }
   }
 
-  /** Runs one mutation; `apply` publishes its result only while the same connection is current. */
   private async run<Result>(
     work: (client: GatewayBrowserClient) => Promise<Result>,
     apply: (result: Result) => void | Promise<void>,
     confirmed: () => boolean,
+    enabledPreview?: EnabledPreview,
   ) {
     const client = this.client;
     const generation = this.generation;
@@ -238,6 +248,7 @@ export class ChatAppNotificationsState {
       return;
     }
     this.busy = true;
+    this.enabledPreview = enabledPreview;
     this.publish();
     try {
       const result = await work(client);
@@ -246,7 +257,6 @@ export class ChatAppNotificationsState {
       }
     } catch (error) {
       if (generation === this.generation) {
-        // A lost reply is not a rejection. Let the same profile's read-back settle the action.
         const rejected = isGatewayProtocolResponseError(error);
         const readBack = !rejected && (await this.load());
         if (generation === this.generation && (!readBack || !confirmed())) {
@@ -259,13 +269,14 @@ export class ChatAppNotificationsState {
       }
     } finally {
       if (generation === this.generation) {
+        this.enabledPreview = undefined;
         this.busy = false;
         this.publish();
       }
     }
   }
 
-  private save(next: StoredSettings, confirmed: () => boolean) {
+  private save(next: StoredSettings, confirmed: () => boolean, enabledPreview?: EnabledPreview) {
     return this.run(
       (client) =>
         client.request<UsersPrefsSetResult>(
@@ -287,28 +298,37 @@ export class ChatAppNotificationsState {
         }
       },
       confirmed,
+      enabledPreview,
     );
   }
 
   update(account: ChatAppAccount, patch: ChatAppAccountSettings) {
+    const key = chatAppAccountKey(account);
+    const enabled = patch.enabled;
+    if (
+      enabled !== undefined &&
+      !this.accounts.some((linked) => chatAppAccountKey(linked) === key)
+    ) {
+      return Promise.resolve();
+    }
     return this.save(
       {
         ...this.settings,
         accounts: {
           ...this.settings.accounts,
-          [chatAppAccountKey(account)]: { ...this.settingsFor(account), ...patch },
+          [key]: { ...this.storedSettingsFor(key), ...patch },
         },
       },
       () => {
-        const saved = this.settingsFor(account);
+        const saved = this.storedSettingsFor(key);
         return Object.entries(patch).every(
           ([field, value]) => stableStringify(Reflect.get(saved, field)) === stableStringify(value),
         );
       },
+      enabled === undefined ? undefined : { key, enabled },
     );
   }
 
-  /** Links the suggested allowlist entry to the signed-in person after they confirm. */
   linkPrompt() {
     const prompt = this.prompt;
     const profileId = this.profileId;

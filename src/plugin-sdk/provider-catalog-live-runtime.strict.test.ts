@@ -191,7 +191,6 @@ describe("strict catalog acquisition", () => {
         if (mode === "shared") {
           pending.push(acquire(controllers[1]!.signal));
         }
-        // Observe caller cancellation before releasing the held response body.
         const settled = Promise.allSettled(pending);
         await Promise.race([
           firstChunkRead.promise,

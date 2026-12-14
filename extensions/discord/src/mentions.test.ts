@@ -16,7 +16,6 @@ function expectRewrite(
   expect(rewriteDiscordKnownMentions(text, { accountId: "default", ...options })).toBe(expected);
 }
 
-// Only the fixture marker is rewritten; literal mentions must survive unchanged.
 function expectMarkedRewrite(template: string) {
   const text = template.replaceAll("{mention}", "@alice");
   const expected = template.replaceAll("{mention}", "<@123>");

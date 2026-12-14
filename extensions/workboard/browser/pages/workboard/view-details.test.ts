@@ -379,7 +379,6 @@ describe("WorkboardView", () => {
       panel.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
       expect(trigger.getAttribute("aria-expanded")).toBe("true");
 
-      // A nonfocusable outside target must dismiss even if the trigger retains focus.
       container.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
       expect(document.activeElement).toBe(trigger);
       expect(trigger.getAttribute("aria-expanded")).toBe("false");

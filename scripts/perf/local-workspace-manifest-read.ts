@@ -1,41 +1,3 @@
-/**
- * Saved workspace manifest read + worker handoff, using synthetic directory packs.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-read.ts \
- *   [files=80000] [iterations=10] [timing|allocation] [database=:memory:]
- * Optional database must be a new task-owned file; :memory: excludes filesystem IO.
- * Append --target-bytes=11780000000 to seed distinct saved trees sequentially until
- * the database reaches that size. No padding, copied databases or schema changes.
- * Append --reuse to open an existing fixture read-only for subsequent A/B runs;
- * all arms must use the same files argument and schema-compatible source revisions.
- * OPENCLAW_BENCH_BASELINE_DIR selects a sparse original-source overlay before imports.
- * Run five alternating baseline/candidate pairs with identical arguments. Fixture,
- * warmup and forced GC are excluded. Timing is untraced; allocation is a separate
- * 32 KiB sampled pass including collected objects. Both report CPU/work, read and
- * total latency, GC by kind, RSS/heap endpoints, host load and checked output digest.
- * Accept identical materialized output and less CPU/allocation without adverse
- * controlled timing. This measures the real snapshot/codec/materialization owners
- * in one process, not worker scheduling or whole-Gateway latency. It creates 10k
- * projection rows and one large manifest, or enough distinct manifests for the
- * requested disk size. Only the fixed first manifest is measured in either case.
- * --sweep measures the production GC handler across every saved tree instead.
- * Sweep acceptance: identical candidates, checkpoint read holds reduced by >=90%,
- * and no >20% regression in paired wall/CPU/allocation medians. Run two parent A/A
- * controls and five interleaved pairs. This does not claim lower total disk IO.
- * --sweep-epoch=4 selects its epoch (default 3). Nonempty candidate sets are
- * reported as sorted digests; compare these between source revisions too.
- * For historical fixtures, use stored epochs >=2: SQLite encodes 0 and 1 without
- * payload bytes, which understates the cost of reading an epoch after a large pack.
- * --pager-extension=<path> loads the synthetic CACHE_MISS probe for a separate
- * sweep pager pass; logical pager bytes are not physical disk bytes.
- * --sweep-step emits a ready line after warmup, then awaits one stdin line per
- * sample and emits that sample as JSON. Alternate two retained processes for
- * paired warm measurements without repeating process startup and warmup.
- * --sweep-demand measures six maintenance requests per simulated hour after two
- * settling passes, using begin/finish admission and the real candidate reader.
- * This mode WRITES sweep metadata: --reuse must name a task-owned synthetic copy.
- * Compare idle scans/hour, logical pager bytes/hour, CPU and allocation; preserve
- * candidate digests. Timing is owner work, not elapsed virtual time or Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
@@ -172,7 +134,6 @@ function prepare(treeIndex: number) {
     });
   }
   for (const batch of prepareLocalWorkspaceTreePacks(records)) {
-    // The production owner emits these serialized preparation batches.
     const preparation = deserialize(inflateRawSync(batch)) as LocalWorkspacePreparation;
     runSqliteImmediateTransactionSync(db, () => {
       prepareLocalWorkspaceContentInDatabase(db, preparation);
@@ -298,7 +259,6 @@ if (options.includes("--sweep")) {
         0,
         "demand fixture must contain only live content",
       );
-      // The baseline predates demand settlement; its unmodified owner always scans.
       runSqliteImmediateTransactionSync(db, () => finishLocalWorkspaceSweepInDatabase?.(db, epoch));
     }
     return candidates;
@@ -398,7 +358,6 @@ async function run() {
   const snapshot = readLocalWorkspaceManifestRows(db, { id, revision: 0, action });
   const readMs = performance.now() - started;
   const wire = zstdCompressSync(serialize([snapshot, action]));
-  // Mirror the production codec at the trusted worker-to-worker boundary.
   const args = deserialize(zstdDecompressSync(wire)) as Parameters<
     typeof executeLocalWorkspaceManifestRead
   >;

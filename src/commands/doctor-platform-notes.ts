@@ -59,7 +59,6 @@ export async function offerToStartDisabledMacGateway(prompter: DoctorPrompter) {
   if (!canPrompt || shouldRepair || updateInProgress) {
     return;
   }
-  // Repairs have finished. Offer to start only the Gateway that is still intentionally off.
   if (
     (await hasOperatorDisabledGateway(process.env)) &&
     (await isDisabledMacGateway(process.env)) &&
@@ -74,7 +73,6 @@ export async function offerToStartDisabledMacGateway(prompter: DoctorPrompter) {
   }
 }
 
-/** Diagnose persistent disablement without starting the service during maintenance. */
 export async function noteMacDisabledGatewayLaunchAgent(env: NodeJS.ProcessEnv = process.env) {
   if (!(await isDisabledMacGateway(env))) {
     return;
@@ -251,8 +249,6 @@ export async function collectGatewayPlatformWarnings(
     }
     const { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } =
       await import("../daemon/service-audit.js");
-    // Unit-only audit keeps effective settings and file fallback at their owner;
-    // no executable or Gateway credentials need to be resolved for this check.
     const audit = await auditGatewayServiceConfig({ env: process.env, command: null });
     return audit.issues
       .filter(
@@ -266,8 +262,6 @@ export async function collectGatewayPlatformWarnings(
           ? `${issue.message} (${issue.detail})`
           : [
               issue.detail ? `${issue.message} (${issue.detail})` : issue.message,
-              // Structured Doctor keeps this second line in fixHint, so triage
-              // message truncation cannot discard the supported repair command.
               `Run ${formatCliCommand("openclaw gateway install --force")} only after verification; inspect drop-ins separately.`,
             ].join("\n"),
       );
