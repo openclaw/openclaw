@@ -58,6 +58,7 @@ export async function readNestedGitSlot(prefix: string): Promise<string | undefi
   ) {
     return slot;
   }
+  return undefined;
 }
 
 export async function captureServingRelease(params: {
