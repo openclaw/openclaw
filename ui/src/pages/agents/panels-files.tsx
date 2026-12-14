@@ -148,13 +148,13 @@ type ScriptReview = { content: string; enabled: boolean; reviewToken?: string };
 function TemplateScript(props: { agentId: string; path: string }) {
   const app = useApplication();
   const [review, setReview] = createSignal<ScriptReview>();
-  const [error, setError] = createSignal<string>();
+  const [errorKey, setErrorKey] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const request = async (reviewToken?: string) => {
     const client = app.gateway.snapshot.client;
     const target = { agentId: props.agentId, path: props.path };
     setBusy(true);
-    setError(undefined);
+    setErrorKey(undefined);
     try {
       if (!client) {
         throw new Error();
@@ -170,10 +170,8 @@ function TemplateScript(props: { agentId: string; path: string }) {
       }
       if ("conflict" in result || "unavailable" in result) {
         setReview(undefined);
-        setError(
-          t(
-            "conflict" in result ? "agents.files.scriptConflict" : "agents.files.scriptUnavailable",
-          ),
+        setErrorKey(
+          "conflict" in result ? "agents.files.scriptConflict" : "agents.files.scriptUnavailable",
         );
       } else if ("content" in result) {
         setReview(result);
@@ -182,7 +180,7 @@ function TemplateScript(props: { agentId: string; path: string }) {
       }
     } catch {
       setReview(undefined);
-      setError(t(reviewToken ? "agents.files.scriptEnableFailed" : "agents.files.scriptFailed"));
+      setErrorKey(reviewToken ? "agents.files.scriptEnableFailed" : "agents.files.scriptFailed");
     } finally {
       setBusy(false);
     }
@@ -191,7 +189,7 @@ function TemplateScript(props: { agentId: string; path: string }) {
     <div class="agents-panel-body">
       <div class="row" style={{ "flex-wrap": "wrap", "justify-content": "space-between" }}>
         <code style={{ "overflow-wrap": "anywhere" }}>{props.path}</code>
-        <Show when={!review()}>
+        <Show when={!review() && errorKey() !== "agents.files.scriptUnavailable"}>
           <button
             type="button"
             class="btn btn--sm"
@@ -250,10 +248,10 @@ function TemplateScript(props: { agentId: string; path: string }) {
           </>
         )}
       </Show>
-      <Show when={error()}>
-        {(message) => (
+      <Show when={errorKey()}>
+        {(key) => (
           <InlineAlert tone="danger" role="alert">
-            {message()}
+            {t(key())}
           </InlineAlert>
         )}
       </Show>

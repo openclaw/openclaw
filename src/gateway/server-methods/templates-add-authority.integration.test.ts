@@ -25,6 +25,7 @@ import {
   buildGatewayTemplateAddPlan,
   projectGatewayTemplateAddPlan,
 } from "../../templates/gateway-add-plan.js";
+import { templateSourceDirectory } from "../../templates/manifest-contract.js";
 import { readTemplateManifestFile } from "../../templates/reader.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { templatesAddHandlers } from "./templates-add.js";
@@ -148,6 +149,7 @@ vi.mock("../../plugins/install.runtime.js", async (original) => {
 vi.mock("../../templates/clawhub-source.js", async (original) => ({
   ...(await original<typeof import("../../templates/clawhub-source.js")>()),
   withResolvedClawHubSource: resolveSource,
+  prefetchClawHubSource: () => ({ discard: async () => {} }),
 }));
 // mock-isolation: No model runs here; canonical session preparation/finalization is real.
 vi.mock("./agents-onboarding.js", async (original) => ({
@@ -178,6 +180,7 @@ it.each([
   "allowed",
   "source-retry",
   "initialization-retry",
+  "legacy-script-retry",
   "instruction-retry",
   "instruction-edited",
   "checkpoint-retry",
@@ -214,6 +217,11 @@ it.each([
     instructionFailure.interrupted = boundary === "instruction-interrupted";
     checkpointFailure.pending = boundary.startsWith("checkpoint-") || boundary === "intent-retry";
     checkpointFailure.intent = boundary === "intent-retry";
+    const upgrade = boundary === "legacy-script-retry";
+    const script = { source: "brief.py", path: "scripts/brief.py" };
+    if (upgrade) {
+      await fs.writeFile(path.join(root, script.source), "print(1)");
+    }
     const manifestPath = path.join(root, "CLAW.md");
     await fs.writeFile(
       manifestPath,
@@ -222,6 +230,7 @@ it.each([
           schemaVersion: 1,
           agent: { id: agentId, name: "Verified Authority Fixture" },
           workspace: {
+            ...(upgrade ? { files: [script] } : {}),
             bootstrapFiles: {
               "SOUL.md": { source: "SOUL.md" },
               "IDENTITY.md": { source: "IDENTITY.md" },
@@ -272,7 +281,7 @@ it.each([
       writes += 1;
       config = event.sourceConfig;
       setRuntimeConfigSnapshot(config);
-      if (boundary === "initialization-retry" && writes === 2) {
+      if ((upgrade || boundary === "initialization-retry") && writes === 2) {
         claim.settle("failed");
       } else {
         claim.settle("applied");
@@ -282,7 +291,9 @@ it.each([
     const broadcast = vi.fn();
     const options = {
       req: { type: "req", id: "original-admin-add", method: "templates.add.apply" },
-      params: { source: coordinate, agentId, planIntegrity: review.planIntegrity },
+      params: upgrade
+        ? { source: coordinate, agentId, mode: "chat" }
+        : { source: coordinate, agentId, planIntegrity: review.planIntegrity },
       respond,
       client: {
         connId: "original-administrator",
@@ -321,6 +332,7 @@ it.each([
       let retainedSessionId: string | undefined;
       if (
         boundary === "source-retry" ||
+        upgrade ||
         boundary === "initialization-retry" ||
         boundary === "instruction-retry" ||
         boundary.startsWith("checkpoint-") ||
@@ -338,6 +350,30 @@ it.each([
         expect(retainedSessionId).toBeTruthy();
         expect(greeting).not.toHaveBeenCalled();
         const workspace = config.agents!.entries![agentId]!.workspace!;
+        if (upgrade) {
+          expect(
+            (await readSessionEntryReadOnlyInWorker({ agentId, sessionKey }))
+              ?.templateInitialization?.configured,
+          ).toBeDefined();
+          const cache = state.statePath(templateSourceDirectory(source.source.integrity.slice(7)));
+          await fs.cp(root, cache, { recursive: true });
+          const filtered = await readTemplateManifestFile(root, [script.path]);
+          if (!filtered.ok) {
+            throw new Error("Invalid retry source");
+          }
+          const digest = source.snapshot.workspaceSources.find(
+            (f) => f.sourcePath === script.source,
+          )!.digest;
+          persist.mockResolvedValue({
+            ...filtered,
+            source: {
+              ...source.source,
+              withheldWorkspacePaths: [script.path],
+              scripts: [{ path: script.path, digest }],
+            },
+          });
+          expect(await fs.readFile(path.join(workspace, script.path), "utf8")).toBe("print(1)");
+        }
         if (boundary === "intent-retry") {
           expect(writes).toBe(1);
           expect(await fs.readdir(workspace)).not.toContain("SOUL.md");

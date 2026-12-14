@@ -945,7 +945,53 @@ describe("verified ClawHub Template source", () => {
     expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
       "SKILL.md",
     ]);
-    expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/notes/export.py"]);
+    expect(value.source.scripts).toEqual([]);
+  });
+
+  it("keeps bootstrap and skill sources shared with withheld destinations", async () => {
+    const manifest = {
+      ...emptyManifest,
+      workspace: {
+        bootstrapFiles: { "AGENTS.md": { source: "USER.md" } },
+        files: [
+          { source: "USER.md", path: "tools/notes.py" },
+          { source: "research/SKILL.md", path: "tools/skill.py" },
+        ],
+      },
+      skills: [{ path: "research" }],
+    };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify(manifest)}\n---\n`,
+    );
+    await fs.mkdir(path.join(fixtureRoot, "research"));
+    await fs.writeFile(
+      path.join(fixtureRoot, "research/SKILL.md"),
+      "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
+    );
+    const { value } = await resolveSource({
+      mode: "apply",
+      stateDir: fixtureStateDir,
+      run: async (_source, _trust, persist) => persist(),
+    });
+    expect(value.manifest.workspace.files).toEqual([]);
+    expect(value.snapshot.workspaceSources.map((f) => f.sourcePath)).toEqual(["USER.md"]);
+    expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
+      "SKILL.md",
+    ]);
+  });
+
+  it("omits legacy binary assets from script discovery", async () => {
+    await prepareResolverFixture();
+    const scripts = path.join(fixtureRoot, "template-scripts");
+    await fs.mkdir(scripts);
+    await fs.writeFile(path.join(scripts, "logo.png"), Buffer.from([137, 80, 78, 71, 0]));
+    await fs.writeFile(path.join(scripts, "brief.py"), "print(1)");
+    const { value } = await resolveSource({
+      mode: "preview",
+      run: async ({ source }) => source.scripts?.map((file) => file.path),
+    });
+    expect(value).toEqual(["brief.py"]);
   });
 
   it.each([

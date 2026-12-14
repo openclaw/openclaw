@@ -82,7 +82,15 @@ function withFilePage(
 
 async function prepareFilePage(page: Page, content: string, options: FileOptions) {
   const gateway = await installMockGateway(page, {
-    featureMethods: ["agents.files.get", "agents.files.list", "agents.files.set", "agents.list"],
+    featureMethods: [
+      "agents.files.get",
+      "agents.files.list",
+      "agents.files.set",
+      "agents.list",
+      ...Object.keys(options.methodResponses ?? {}).filter((method) =>
+        method.startsWith("templates.scripts."),
+      ),
+    ],
     operatorScopes: options.operatorScopes ?? ["operator.admin", "operator.read", "operator.write"],
     deferredMethods: options.deferredMethods,
     methodResponses: {
@@ -123,6 +131,35 @@ async function prepareFilePage(page: Page, content: string, options: FileOptions
 }
 
 suite.define(() => {
+  it("allows another review after a file conflict but not for unreadable scripts", async () => {
+    await withFilePage(
+      "# Research brief",
+      async ({ page, gateway }) => {
+        const review = page.getByRole("button", { name: "Review script", exact: true });
+        await review.click();
+        await page.getByText(/A different file already has this name/).waitFor();
+        await gateway.setMethodResponse("templates.scripts.review", {
+          content: "print(1)",
+          enabled: false,
+          reviewToken: "sha256:" + "a".repeat(64),
+        });
+        await review.click();
+        await page.getByRole("button", { name: "Turn on script" }).waitFor();
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await gateway.setMethodResponse("templates.scripts.review", { unavailable: true });
+        await review.click();
+        await page.getByText("This script can’t be displayed, so it stays off.").waitFor();
+        expect(await review.count()).toBe(0);
+      },
+      {
+        methodResponses: {
+          "templates.scripts.list": { paths: ["scripts/brief.py"] },
+          "templates.scripts.review": { conflict: true },
+        },
+      },
+    );
+  });
+
   it("wraps long file paths and keeps the actions at the trailing edge", async () => {
     const workspace = "/worktrees/" + "0123456789abcdef".repeat(4) + "/review";
     const content = "# Example file";

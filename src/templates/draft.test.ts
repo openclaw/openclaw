@@ -49,6 +49,7 @@ describe("agent-created Template drafts", () => {
           path: "research/SKILL.md",
           content: "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
         },
+        { path: "research/scripts/report.groovy", content: "println 1" },
         { path: "research/scripts/summary.awk", content: "END { print NR }\n" },
         { path: "research/scripts/cite.py", content: "print('source')\n" },
       ],
@@ -66,6 +67,7 @@ describe("agent-created Template drafts", () => {
     expect(published.files).toEqual(
       expect.arrayContaining([
         { path: "template-scripts/scripts/run.sh", content: "echo hello\n" },
+        { path: "template-scripts/skills/cite/scripts/report.groovy", content: "println 1" },
         { path: "template-scripts/skills/cite/scripts/summary.awk", content: "END { print NR }\n" },
         { path: "template-scripts/skills/cite/scripts/cite.py", content: "print('source')\n" },
       ]),

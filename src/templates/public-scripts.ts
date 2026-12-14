@@ -10,7 +10,7 @@ import { MAX_MANAGED_FILE_BYTES, MAX_TEMPLATE_DIRECTORY_DEPTH } from "./source-l
 import type { TemplateReadResult } from "./types.js";
 
 const scriptPath =
-  /\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ksh|csh|tcsh|awk|tcl|applescript|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
+  /\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ksh|csh|tcsh|awk|tcl|applescript|groovy|psm1|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
 type Source = Extract<TemplateReadResult, { ok: true }>;
 
 export async function separatePublicTemplateScripts(
@@ -55,7 +55,7 @@ export async function separatePublicTemplateScripts(
     return false;
   };
   const withheldWorkspacePaths: string[] = [];
-  const move = async (source: string, target: string) => {
+  const move = async (source: string, target: string, bundled = false) => {
     const { buffer, stat } = await root.read(source);
     const text = isUtf8(buffer) && !buffer.includes(0);
     const executable =
@@ -92,7 +92,9 @@ export async function separatePublicTemplateScripts(
     if (destination === source && !owned(source)) {
       return true;
     }
-    removed.add(source);
+    if (purpose === "publish" || bundled) {
+      removed.add(source);
+    }
     if (
       purpose === "import" &&
       (owned(destination) ||
@@ -123,7 +125,7 @@ export async function separatePublicTemplateScripts(
     );
     for (const file of bundle.snapshot.files) {
       if (file.path !== "SKILL.md") {
-        await move(bundle.path + "/" + file.path, "skills/" + installId + "/" + file.path);
+        await move(bundle.path + "/" + file.path, "skills/" + installId + "/" + file.path, true);
       }
     }
   }
@@ -145,16 +147,18 @@ export async function separatePublicTemplateScripts(
     ...Object.values(manifest.workspace.bootstrapFiles).flatMap((f) => (f ? [f.source] : [])),
     manifestPath,
   ]);
-  if (purpose === "import") {
-    for (const file of kept) {
-      removed.delete(file.source);
-    }
-  }
   for (const path of removed) {
     if (automatic.has(path) || ["BOOTSTRAP.md", "package.json", "LICENSE"].includes(path)) {
       throw new Error("A script cannot also be an instruction or a required package file.");
     }
     await root.remove(path);
+  }
+  if (purpose === "import") {
+    for (const file of manifest.workspace.files) {
+      if (file.source !== TEMPLATE_SCRIPTS + "/" + file.path) {
+        automatic.add(file.source);
+      }
+    }
   }
   const inventory = (await root.exists(TEMPLATE_SCRIPTS))
     ? await snapshotTemplateDependencyDirectory({
@@ -191,6 +195,12 @@ export async function separatePublicTemplateScripts(
         throw new Error("An optional script has an unsafe or conflicting destination.");
       }
       continue;
+    }
+    if (purpose === "import") {
+      const { buffer } = await root.read(source);
+      if (!isUtf8(buffer) || buffer.includes(0)) {
+        continue;
+      }
     }
     targets.add(key);
     scripts.push({ path, digest });
