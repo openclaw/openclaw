@@ -39,6 +39,7 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
+    public var openNewChat: (@MainActor () -> Void)?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?
@@ -487,6 +488,9 @@ public final class OpenClawChatViewModel {
     nonisolated(unsafe) var pendingRunOwnerTasks: [String: Task<Void, Never>] = [:]
     var nextPendingRunOwnerArmID: UInt64 = 0
     var pendingRunOwnerArmIDs: [String: UInt64] = [:]
+    /// This client's runs that a lifecycle failure settled before their chat error arrived, newest last.
+    /// The chat error still carries the cause the status strip names.
+    var lifecycleFailedLocalRunIDs: [String] = []
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000

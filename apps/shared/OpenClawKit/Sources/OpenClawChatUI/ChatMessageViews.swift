@@ -55,7 +55,7 @@ struct ChatSystemNoticeRow: View {
 /// chevron, 44 pt target) that never moves, with content easing in below it. A default
 /// DisclosureGroup there turns into an outline row that the label tap does not toggle.
 struct ChatInlineDisclosureStyle: DisclosureGroupStyle {
-    enum Header { case plain, toolGroup, systemNotice }
+    enum Header { case plain, toolGroup, activity, systemNotice }
 
     var header: Header = .plain
 
@@ -88,6 +88,7 @@ private struct ChatInlineDisclosure: View {
             } label: {
                 let label = ChatToolRowLabel(
                     asset: self.header == .toolGroup ? "wrench" : nil,
+                    symbol: self.header == .activity ? "rectangle.stack" : nil,
                     disclosure: .degrees(self.configuration.isExpanded ? 90 : 0))
                 {
                     self.configuration.label
@@ -151,7 +152,7 @@ struct ChatHistoryDividerRow: View {
     }
 }
 
-private enum ChatUIConstants {
+enum ChatUIConstants {
     #if os(iOS)
     static let bubbleCorner: CGFloat = 16
     /// The gap below a user bubble when it has a delivery status.
@@ -196,7 +197,8 @@ extension ChatColumnLayout {
 /// What the transcript attaches to a user bubble: its long-press menu, its reactions pill, and
 /// where it is on its way to the Gateway.
 struct ChatUserBubbleAccessories {
-    let menu: () -> AnyView
+    let confirmRewind: @MainActor () -> Void
+    let menu: (Binding<Bool>) -> AnyView
     let reactions: () -> AnyView?
     var send: ChatUserSendPresentation?
 }
@@ -254,7 +256,7 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     drop: drop,
                     pill: isReady ? self.pill : .zero,
                     mirrored: self.peer != nil))
-            .chatActionContextMenu { self.accessories.menu() }
+            .modifier(ChatUserBubbleMenu(accessories: self.accessories))
             .padding(edge, -reach)
             .padding(.bottom, -drop)
             .onChange(of: reactions != nil) { _, hasReactions in
@@ -262,6 +264,26 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
                     self.bubbleWidth = 0
                     self.pill = .zero
                 }
+            }
+    }
+}
+
+private struct ChatUserBubbleMenu: ViewModifier {
+    let accessories: ChatUserBubbleAccessories
+    @State private var isConfirmingRewind = false
+
+    func body(content: Content) -> some View {
+        content
+            .chatActionContextMenu { self.accessories.menu(self.$isConfirmingRewind) }
+            .confirmationDialog(
+                "Rewind to before this message?",
+                isPresented: self.$isConfirmingRewind,
+                titleVisibility: .visible)
+            {
+                Button("Rewind", role: .destructive, action: self.accessories.confirmRewind)
+            } message: {
+                Text("It returns to the composer. Later messages leave this chat.")
+                    .font(OpenClawChatTypography.body)
             }
     }
 }
@@ -482,6 +504,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     /// Compared by send phase only: SwiftUI diffs this Equatable view with `==` even without the
     /// render gate, so a phase left out of it would keep a confirmed message dimmed.
     var userBubbleAccessories: ChatUserBubbleAccessories?
+    @Environment(\.openClawChatPluginTile) private var pluginTile
     @Environment(\.chatInlineVideos) private var inlineVideos
     @Environment(\.openClawReadingPosition) private var readingPosition
     @Environment(\.locale) private var locale
@@ -755,7 +778,7 @@ extension ChatMessageBubble {
                 }
             } else {
                 #if os(iOS)
-                if self.message.content.contains(where: \.isInlineAttachment) {
+                if self.message.content.contains(where: { $0.isInlineAttachment || $0.pluginRecommendation != nil }) {
                     self.assistantMediaContent(text: text, color: textColor)
                 } else {
                     self.assistantText(text, color: textColor)
@@ -832,6 +855,8 @@ extension ChatMessageBubble {
             switch parts[index] {
             case let .text(prose):
                 self.assistantText(prose, color: color)
+            case let .plugin(id, name):
+                self.pluginTile?(id, name)
             case let .attachments(range):
                 if let album = ChatMessagePhotoAlbum(Array(self.message.content[range]), sentPhotos: false),
                    album.pages.count == range.count
@@ -921,7 +946,8 @@ extension ChatMessageBubble {
         guard !self.message.isToolResult else { return false }
         return !self.primaryText.isEmpty ||
             !self.inlineAttachments.isEmpty ||
-            !self.inlineWidgets.isEmpty
+            !self.inlineWidgets.isEmpty ||
+            self.message.hasRecommendation
     }
 
     private var toolActivityItems: [ChatToolActivityItem] {
@@ -1030,7 +1056,7 @@ extension ChatMessageBubble {
             if hasBubble {
                 group
                     .contentShape(.contextMenuPreview, shape)
-                    .chatActionContextMenu { accessories.menu() }
+                    .modifier(ChatUserBubbleMenu(accessories: accessories))
             } else {
                 ChatUserBubbleDecorations(bubble: group, shape: shape, accessories: accessories)
             }
@@ -1475,7 +1501,7 @@ struct ChatOutboxStatusLabel: View {
     private var modeTitle: LocalizedStringResource? {
         switch self.queueMode {
         case .steer: "Steer"
-        case .followup: "Queue next"
+        case .followup: LocalizedStringResource("Queue next")
         case nil: nil
         }
     }
@@ -1763,7 +1789,7 @@ struct ChatStreamingAssistantTextBody: View {
                     let count = self.entries[index].parser.reusedPrefixCount
                     return (blocks, Array(self.entries[index].renderedPrefix.prefix(count)))
                 })
-            self.entries[index].renderedPrefix = Array(snapshot.blocks.prefix(
+            self.entries[index].renderedPrefix = snapshot.placedImages ? [] : Array(snapshot.blocks.prefix(
                 snapshot.lastProseIndex ?? snapshot.blocks.count))
             return snapshot
         }

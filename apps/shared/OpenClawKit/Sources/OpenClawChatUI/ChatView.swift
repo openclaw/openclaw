@@ -943,6 +943,13 @@ extension OpenClawChatView {
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
         #if os(iOS)
+        case let .delegatedActivity(activity):
+            ChatDelegatedActivityRow(activity: activity, viewModel: self.viewModel)
+        #else
+        case .delegatedActivity:
+            EmptyView()
+        #endif
+        #if os(iOS)
         case let .completedWork(work) where work.isActivityRun:
             let live = Set(work.messages.compactMap(\.workRunID)).flatMap { inputs.liveToolCalls[$0] ?? [] }
             ChatToolGroupRow(work: work, liveTools: live) { self.selectedWork = .work(work) }
@@ -963,7 +970,8 @@ extension OpenClawChatView {
         // The transcript decides whether the bubble shows (from live-content shape), in the same
         // pass that adds the durable row replacing it. Deciding inside the bubble's own observation
         // scope removed it a layout pass early and collapsed the transcript for a frame.
-        if self.hasVisibleStreamingAssistantText {
+        let streaming = self.visibleStreamingAssistantContent
+        if streaming != .empty {
             ChatLiveAssistantText(viewModel: self.viewModel) { text in
                 let preparedText = ChatStreamingAssistantText(
                     sourceText: text,
@@ -993,6 +1001,7 @@ extension OpenClawChatView {
                 ChatTypingIndicatorBubble(
                     showsAssistantAvatar: self.showsAssistantAvatars,
                     status: self.viewModel.runWorkingLabel,
+                    isAnswering: streaming == .response && self.viewModel.streamingAssistantRunID == run,
                     toolLabel: pending?.stepTitle(chatName: name),
                     openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
                     .id(self.viewModel.workingIndicatorIdentity)
@@ -1273,8 +1282,19 @@ extension OpenClawChatView {
         let msg = bubble.message
         guard msg.role.lowercased() == "user" else { return bubble }
         var bubble = bubble
+        let session = self.viewModel.currentSessionSnapshot()
         bubble.userBubbleAccessories = ChatUserBubbleAccessories(
-            menu: { AnyView(ChatDeferredContent { self.messageMenuActions(for: actionMessage) }) },
+            confirmRewind: {
+                Task {
+                    guard self.viewModel.isCurrentSession(session) else { return }
+                    await self.viewModel.rewindToMessage(actionMessage)
+                }
+            },
+            menu: { confirmation in
+                AnyView(ChatDeferredContent { self.messageMenuActions(
+                    for: actionMessage,
+                    rewindConfirmation: confirmation) })
+            },
             reactions: {
                 guard msg.presentationOwnsFooter else { return nil }
                 let pill = ChatReactionPill(viewModel: self.viewModel, message: msg) {
@@ -1299,7 +1319,10 @@ extension OpenClawChatView {
     }
 
     @ViewBuilder
-    private func messageMenuActions(for message: OpenClawChatMessage) -> some View {
+    private func messageMenuActions(
+        for message: OpenClawChatMessage,
+        rewindConfirmation: Binding<Bool>? = nil) -> some View
+    {
         ChatMessageReactionAction(viewModel: self.viewModel, message: message) {
             self.reactionPickerMessage = message
         }
@@ -1310,7 +1333,7 @@ extension OpenClawChatView {
         #endif
         self.replyMessageButton(for: message, content: content)
         self.openFullMessageButton(for: message)
-        self.messageSessionActions(for: message)
+        self.messageSessionActions(for: message, rewindConfirmation: rewindConfirmation)
         self.listenMessageButton(for: content)
         if let outboxState = self.viewModel.outboxState(for: message.id) {
             ChatOutboxMessageActions(viewModel: self.viewModel, messageID: message.id, state: outboxState) {
@@ -1474,9 +1497,13 @@ extension OpenClawChatView {
     }
 
     private var hasVisibleStreamingAssistantText: Bool {
-        self.viewModel.liveAssistantTextShape.map {
-            AssistantTextParser.hasVisibleContent(in: $0, includeThinking: self.displayOptions.contains(.reasoning))
-        } ?? false
+        self.visibleStreamingAssistantContent != .empty
+    }
+
+    private var visibleStreamingAssistantContent: AssistantTextParser.Visibility {
+        guard let text = self.viewModel.liveAssistantTextShape else { return .empty }
+        let visibility = AssistantTextParser.visibility(in: text)
+        return visibility == .thinking && !self.displayOptions.contains(.reasoning) ? .empty : visibility
     }
 
     private var showsWorkingIndicator: Bool {
@@ -1742,13 +1769,20 @@ extension OpenClawChatView {
     }
 
     @ViewBuilder
-    private func messageSessionActions(for message: OpenClawChatMessage) -> some View {
+    private func messageSessionActions(
+        for message: OpenClawChatMessage,
+        rewindConfirmation: Binding<Bool>?) -> some View
+    {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if self.showsComposer, role == "user",
            message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         {
             Button {
+                #if os(iOS)
+                rewindConfirmation?.wrappedValue = true
+                #else
                 Task { await self.viewModel.rewindToMessage(message) }
+                #endif
             } label: {
                 chatActionLabel(Text("Rewind to Here"), systemImage: "arrow.uturn.backward")
             }

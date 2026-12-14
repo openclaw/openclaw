@@ -12,6 +12,8 @@ struct ChatInfoPage: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
+    @State private var showsContext = false
+    @State private var showsChanges = false
     @State private var transcriptShareItem: TranscriptShareItem?
     @State private var transcriptExportTask: Task<Void, Never>?
 
@@ -31,6 +33,11 @@ struct ChatInfoPage: View {
 
     private var session: OpenClawChatSessionEntry? {
         self.isCurrent ? self.visit.model.activeSessionEntry() ?? self.visit.session : self.visit.session
+    }
+
+    private var latestRun: (input: Int, output: Int)? {
+        guard let input = self.session?.inputTokens, let output = self.session?.outputTokens else { return nil }
+        return (input, output)
     }
 
     private var title: String {
@@ -116,7 +123,22 @@ struct ChatInfoPage: View {
             }
             if let environment = self.visit.environment {
                 ChatInfoSection("Environment") {
-                    ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                    if self.visit.reviewsChanges {
+                        Button { self.showsChanges = true } label: {
+                            ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(Text("Shows the changed files"))
+                        .accessibilityIdentifier("chat-info-changes-open")
+                        .sheet(isPresented: self.$showsChanges) {
+                            ChatChangesSheet(read: ChatChangesRead(
+                                target: self.visit.catalogTarget,
+                                gatewayID: self.visit.catalogGatewayID))
+                        }
+                    } else {
+                        ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                    }
                 }
             }
             if let pullRequests = self.visit.pullRequests {
@@ -129,7 +151,24 @@ struct ChatInfoPage: View {
                     ChatInfoContext(
                         usage: usage,
                         canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
-                        compact: { self.visit.model.requestSessionCompact() })
+                        compact: { self.visit.model.requestSessionCompact() },
+                        open: { self.showsContext = true })
+                }
+                .sheet(isPresented: self.$showsContext) {
+                    ChatContextSheet(
+                        read: ChatContextWeightRead(
+                            target: self.visit.catalogTarget,
+                            gatewayID: self.visit.catalogGatewayID,
+                            sessionID: self.session?.sessionId,
+                            model: self.session.flatMap { $0.activeModel ?? $0.model },
+                            provider: self.session.flatMap { $0.activeModelProvider ?? $0.modelProvider }),
+                        usage: usage,
+                        latestRun: self.latestRun,
+                        canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
+                        compact: {
+                            self.visit.model.requestSessionCompact()
+                            self.showsContext = false
+                        })
                 }
             }
         }
