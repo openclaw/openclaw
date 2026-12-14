@@ -157,6 +157,7 @@ export async function processCompletionsStream(
     applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
+    cacheWriteTtl?: "5m" | "1h";
   } & (
     | {
         mode: "direct";
@@ -457,6 +458,7 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
+        cacheWriteTtl: options?.cacheWriteTtl,
       });
       if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
         options?.applyServiceTierPricing?.(output.usage, serviceTier, model);

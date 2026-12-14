@@ -13,9 +13,11 @@ unset PR_REPOSITORY_URL PR_REPOSITORY_SELECTOR PR_REPOSITORY_HOST
 repo_root() {
   # The entrypoint freezes this identity before a linked wrapper can delete
   # its source directory. Post-removal checks must use the same owner.
+  # Bash 5.1/5.2 reuse the pre-trap status for bare return inside EXIT traps.
+  # Preserve the actual lookup/output status so lock teardown can finish.
   if [ -n "${canonical_repo_root:-}" ]; then
     printf '%s\n' "$canonical_repo_root"
-    return
+    return "$?"
   fi
   # Resolve canonical repository root from git common-dir so wrappers work
   # the same from main checkout or any linked worktree.
@@ -25,7 +27,7 @@ repo_root() {
 
   if common_git_dir=$(pr_git -C "$base_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
     (cd "$(dirname "$common_git_dir")" && pwd)
-    return
+    return "$?"
   fi
 
   # Fallback for environments where git common-dir is unavailable.
@@ -321,6 +323,28 @@ review_transition_recover() {
     "$PR_WORKFLOW_SOURCE_REVISION" "$PR_WORKFLOW_BINDING_OID"
 }
 
+recover_missing_worktree() {
+  local mode="$1" pr="$2" plan="$3" seal="$4" root state
+  # Containment-only entry must not replay a transition, fetch, or replace refs.
+  enter_worktree "$pr" false true || return 1
+  root=$(repo_root) || return 1
+  state=$(pr_worktree_state "$PWD" "" entry) || return 1
+  merge_outcome_load_local "$pr" || return 1
+  # Native cleanup runs after the completion comment, before phase complete.
+  [ -n "$MERGE_OUTCOME_OID" ] && printf '%s\n' "$MERGE_OUTCOME_RECORD" |
+    jq -e '.version == 1 and (.phase == "merged" or .phase == "commented" or .phase == "complete") and .accepted == true' >/dev/null || {
+      echo "Worktree recovery requires a validated accepted merge outcome." >&2
+      return 1
+    }
+  mark_pr_operation_side_effects_started || return 1
+  # Do not retain a shell cwd in the damaged checkout during holder admission.
+  cd "$root" || return 1
+  node "$(dirname "${BASH_SOURCE[0]}")/worktree-recovery.mjs" \
+    "$mode" "$pr" "$plan" "$seal" "$root" "$PR_OPERATION_LOCK_REF" \
+    "$PR_OPERATION_LOCK_OWNER_OID" "$PR_WORKFLOW_SOURCE_REVISION" \
+    "$PR_WORKFLOW_BINDING_OID" "$MERGE_OUTCOME_OID" "$state"
+}
+
 checkout_pr_worktree_target() {
   local pr="$1"
   local target_ref="$2"
@@ -409,7 +433,7 @@ fetch_pr_head() {
     echo "PR head changed before acquisition (expected $expected_sha, live $observed_sha). Re-run review-init." >&2
     return 1
   fi
-  before_identity=$(printf '%s\n' "$before" | jq -cS '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}') || return 1
+  before_identity=$(printf '%s\n' "$before" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   refspec="$expected_sha"
   [ -z "$destination" ] || refspec="+$expected_sha:$destination"
   local reused=false local_ref="" visibility_status=0
@@ -438,7 +462,7 @@ fetch_pr_head() {
     return 1
   fi
   after=$(read_pr_observation "$pr") || return 1
-  after_identity=$(printf '%s\n' "$after" | jq -cS '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}') || return 1
+  after_identity=$(printf '%s\n' "$after" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   if [ "$after_identity" != "$before_identity" ]; then
     echo "PR head changed during acquisition for #$pr. Re-run review-init." >&2
     return 1
@@ -572,8 +596,8 @@ verify_pr_metadata_identity() {
       all(.baseRefOid,.headRefOid; type == "string" and test("^[0-9a-f]{40}$")) and
       all(.baseRefName,.headRefName; type == "string" and length > 0)) |
     {number,url,baseRefOid,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner}'
-  before_identity=$(printf '%s\n' "$before" | jq -ceS --argjson pr "$pr" "$identity_filter") || return 1
-  if ! after_identity=$(printf '%s\n' "$after" | jq -ceS --argjson pr "$pr" "$identity_filter") ||
+  before_identity=$(printf '%s\n' "$before" | pr_identity_json "$identity_filter" -ceS --argjson pr "$pr") || return 1
+  if ! after_identity=$(printf '%s\n' "$after" | pr_identity_json "$identity_filter" -ceS --argjson pr "$pr") ||
     [ "$before_identity" != "$after_identity" ]; then
     echo "PR base/head or repository identity changed or became unavailable while collecting file metadata for #$pr. Retry review initialization." >&2
     return 1

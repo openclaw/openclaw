@@ -561,8 +561,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
 
         self.activityPill("progress", in: app).tap()
-        XCTAssertTrue(app.otherElements["chat-activity-progress-summary"].waitForExistence(timeout: 5)
-            || app.staticTexts["2 of 5 completed"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["2 of 5 completed"].waitForExistence(timeout: 5))
         app.buttons["Sheet Grabber"].swipeUp()
         XCTAssertTrue(app.staticTexts["Outline each day"].waitForExistence(timeout: 5))
         attachScreenshot(named: "activity-sheet-progress")
@@ -574,7 +573,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 5))
         let tabFrame = tabs.frame
         tabs.buttons["Finished 1"].tap()
-        XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-packing"].exists)
+        let packing = app.buttons["chat-activity-child-agent:main:subagent:activity-packing"]
+        XCTAssertTrue(packing.exists)
+        // A finished row says how it ended and how long it ran.
+        XCTAssertTrue(packing.label.contains("Done"))
+        XCTAssertTrue(packing.label.contains("2m 30s"))
         XCTAssertEqual(tabs.frame, tabFrame)
         tabs.buttons["Running 2"].tap()
         attachScreenshot(named: "activity-sheet-subagents")
@@ -625,13 +628,13 @@ extension OpenClawSnapshotUITests {
             app.navigationBars.staticTexts["Task progress"].firstMatch.tap()
         }
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        // The checklist counts the steps; the summary bar carries no count of its own.
-        XCTAssertFalse(app.staticTexts["2 of 5 completed"].exists)
-        // An idle plan shows no spinner; a refresh in progress does.
-        let working = app.descendants(matching: .any)["chat-activity-progress-working"]
-        XCTAssertFalse(working.exists)
+        // The count sits under the title.
+        XCTAssertTrue(app.staticTexts["2 of 5 completed"].exists)
+        // A refresh in progress holds the Refresh button until the plan settles.
+        XCTAssertTrue(refresh.isEnabled)
         refresh.tap()
-        XCTAssertTrue(working.waitForExistence(timeout: 5))
+        let busy = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: refresh)
+        XCTAssertEqual(XCTWaiter.wait(for: [busy], timeout: 5), .completed)
         dismiss.tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
     }

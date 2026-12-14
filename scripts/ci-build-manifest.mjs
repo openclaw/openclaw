@@ -137,7 +137,9 @@ const parseCiEnvFlag = (value, fallback = false) => {
   }
   return fallback;
 };
-const fullUiPullRequest = ordinaryPullRequest && parseCiEnvFlag(process.env.OPENCLAW_CI_FULL);
+const prUiCoverage = eventName === "pull_request";
+const fullUiPullRequest = prUiCoverage && parseCiEnvFlag(process.env.OPENCLAW_CI_FULL);
+const admitUiRealGateway = !prUiCoverage || fullUiPullRequest;
 
 const pluginContractPlan = await importTargetPlan(
   existsSync("./scripts/lib/plugin-contract-test-plan.mts")
@@ -410,7 +412,22 @@ const runMacos =
   !docsOnly &&
   isCanonicalRepository &&
   !releaseFastLane;
+const hasMacosNodePartitions = [1, 2].every((part) => hasPackageScript(`test:macos:ci:${part}`));
+const runMacosCleanup =
+  ordinaryPullRequest &&
+  !nativeGeneratedOnly &&
+  !docsOnly &&
+  isCanonicalRepository &&
+  !releaseFastLane &&
+  hasMacosNodePartitions &&
+  hasPackageScript("test:macos:ci:3") &&
+  changedPaths?.some((file) =>
+    /^src\/commands\/(?:cleanup-(?:path-dependencies|live-state|(?:workspace-)?plan|utils)|uninstall|reset)(?:\.test)?\.ts$/u.test(
+      file,
+    ),
+  );
 const runMacosNode =
+  runMacosCleanup ||
   runMacos ||
   (!ordinaryPullRequest &&
     !nativeGeneratedOnly &&
@@ -685,8 +702,7 @@ const selectUiE2eFamily = (family) =>
       : runUiTests));
 let runControlUiE2e = selectUiE2eFamily("control-ui");
 let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
-let runUiRealGateway =
-  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
+let runUiRealGateway = admitUiRealGateway && selectUiE2eFamily("real-gateway");
 let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const fullIosSimulatorPr = parseCiEnvFlag(process.env.OPENCLAW_CI_IOS_SIMULATOR_FULL);
 const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
@@ -759,7 +775,7 @@ if (selectedTestTargets) {
     fromTarget("./test/vitest/vitest.ui-paths.mjs")
   );
   const realGatewayTargets = new Set(uiE2eRealGatewayTestFiles);
-  if (ordinaryPullRequest) {
+  if (prUiCoverage) {
     selectedTestTargets = selectedTestTargets.filter((file) => !realGatewayTargets.has(file));
   }
   const selected = new Set(selectedTestTargets);
@@ -786,8 +802,7 @@ if (selectedTestTargets) {
         controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)),
       (file) =>
         realGatewayTargets.has(file)
-          ? (fullUiPullRequest || !ordinaryPullRequest) &&
-            (uiOwnerScope.realGateway || selected.has(file))
+          ? admitUiRealGateway && (uiOwnerScope.realGateway || selected.has(file))
           : uiE2eSelection
             ? selectedControlUiFiles.has(file)
             : uiOwnerScope.mocked || selected.has(file),
@@ -1425,17 +1440,16 @@ const plannedUiRealGatewayShards =
     : selectedTestTargets
       ? []
       : [{ shard: 1, shard_count: 1, run_desktop: true, groups: uiTestGroups?.e2e }];
-const uiRealGatewayShards =
-  ordinaryPullRequest && !fullUiPullRequest
-    ? []
-    : selectedTestTargets
-      ? plannedUiRealGatewayShards
-          .map((shard) => ({
-            ...shard,
-            groups: shard.groups?.filter((group) => group.includePatterns?.length > 0),
-          }))
-          .filter((shard) => shard.run_desktop || shard.groups?.length > 0)
-      : plannedUiRealGatewayShards;
+const uiRealGatewayShards = !admitUiRealGateway
+  ? []
+  : selectedTestTargets
+    ? plannedUiRealGatewayShards
+        .map((shard) => ({
+          ...shard,
+          groups: shard.groups?.filter((group) => group.includePatterns?.length > 0),
+        }))
+        .filter((shard) => shard.run_desktop || shard.groups?.length > 0)
+    : plannedUiRealGatewayShards;
 const projectNodeTestGroup = ({
   configs,
   env,
@@ -2105,12 +2119,14 @@ const manifest = {
   run_macos_node: runMacosNode,
   macos_node_matrix: createMatrix(
     runMacosNode
-      ? [1, 2].every((part) => hasPackageScript(`test:macos:ci:${part}`))
-        ? (hasPackageScript("test:macos:ci:3") ? [1, 2, 3] : [1, 2]).map((part) => ({
-            check_name: `macos-node-${part}`,
-            runtime: "node",
-            task: `test-${part}`,
-          }))
+      ? hasMacosNodePartitions
+        ? (runMacosCleanup ? [3] : hasPackageScript("test:macos:ci:3") ? [1, 2, 3] : [1, 2]).map(
+            (part) => ({
+              check_name: `macos-node-${part}`,
+              runtime: "node",
+              task: `test-${part}`,
+            }),
+          )
         : [{ check_name: "macos-node", runtime: "node", task: "test" }]
       : [],
   ),
