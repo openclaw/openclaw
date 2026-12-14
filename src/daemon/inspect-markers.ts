@@ -233,15 +233,16 @@ export async function detectSelectedSystemdGatewayServiceMarker(
     ...inheritedEnvironment,
     ...parseSystemdInlineEnvironment(contents),
   };
-  const { commands: rawCommands, hasEnvironmentFiles, hasUnsetEnvironment, workingDirectory } =
-    readSystemdExecutionDefinition(contents);
+  const {
+    commands: rawCommands,
+    hasEnvironmentFiles,
+    hasUnsetEnvironment,
+    workingDirectory,
+  } = readSystemdExecutionDefinition(contents);
   const commands = rawCommands.map((command) =>
     command.map((argument) => expandSystemdSpecifier(argument, inheritedEnvironment)),
   );
-  if (
-    !options.allowUnresolvedEnvironment &&
-    (hasEnvironmentFiles || hasUnsetEnvironment)
-  ) {
+  if (!options.allowUnresolvedEnvironment && (hasEnvironmentFiles || hasUnsetEnvironment)) {
     return null;
   }
   const markers = await Promise.all(

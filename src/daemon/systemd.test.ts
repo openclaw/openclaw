@@ -2057,7 +2057,9 @@ describe("uninstallLegacySystemdUnits", () => {
       ).rejects.toThrow("retry uninstall before deleting Gateway data");
       await expectFiles({ [unitPath]: definition, [unitPath + ".bak"]: definition });
       expect(
-        execFileMock.mock.calls.some(([, args]) => args.includes("disable") || args.includes("stop")),
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
       ).toBe(false);
     },
   );
@@ -2134,7 +2136,9 @@ describe("uninstallLegacySystemdUnits", () => {
       ).rejects.toThrow("retry uninstall before deleting Gateway data");
       await expectFiles({ [unitPath]: definition, [unitPath + ".bak"]: definition });
       expect(
-        execFileMock.mock.calls.some(([, args]) => args.includes("disable") || args.includes("stop")),
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
       ).toBe(false);
     },
   );
@@ -2746,7 +2750,9 @@ describe("uninstallLegacySystemdUnits", () => {
         [unitPath + ".bak"]: kind === "recognized-legacy" ? null : definition,
       });
       expect(
-        execFileMock.mock.calls.some(([, args]) => args.includes("disable") || args.includes("stop")),
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
       ).toBe(kind === "recognized-legacy");
     },
   );
