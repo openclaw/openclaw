@@ -25,7 +25,6 @@ function commitDraftWithCaret(host: InlineSlashHost, next: string, caret: number
   });
 }
 
-/** Replaces only the completed slash token; surrounding draft text stays in place. */
 export function replaceSlashToken(
   replacement: string,
   completion: InlineSlashCompletion,

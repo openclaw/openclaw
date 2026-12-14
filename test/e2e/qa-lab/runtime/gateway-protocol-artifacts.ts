@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { x as extractTar } from "tar";
+import { x as extractTar } from "tar/raw";
 import {
   QA_EVIDENCE_FILENAME,
   type QaEvidenceSummaryJson,
@@ -472,8 +472,6 @@ async function runGatewayProtocolArtifactsProducer(
         "scripts/protocol-gen-swift.ts",
         "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayProtocolGeneratedModelsTests.swift",
       ],
-      // The testing reference is an index over docs/reference/test/*; point at
-      // the page that owns the commands this proof runs, not the index.
       docsRefs: ["docs/gateway/protocol.md", "docs/reference/test/local.md"],
       id: "gateway-protocol-artifacts",
       sourcePath: SOURCE_PATH,

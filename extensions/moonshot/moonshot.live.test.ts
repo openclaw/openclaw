@@ -1,6 +1,5 @@
 import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-// Moonshot tests cover moonshot plugin behavior.
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   streamSimple,
@@ -120,7 +119,6 @@ function resolveMoonshotModels(
   modelId: string,
 ): [Model<"openai-completions">, Model<"openai-completions">] {
   const provider = buildMoonshotProvider();
-  // K2.6 still has a documented replay contract outside the recommended model catalog.
   const model =
     modelId === "kimi-k2.6"
       ? {
@@ -273,7 +271,6 @@ describeModelLive("moonshot typed union branches live", () => {
       ],
     };
 
-    // The SDK facade installs the production host before the managed transport reuses it.
     for (const route of ["plugin", "managed"] as const) {
       const wrappedStream = provider.wrapStreamFn?.({
         provider: "moonshot",

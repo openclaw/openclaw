@@ -2,10 +2,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { linkedClaw, nowSeconds } from "./openclaw-id.test-support.js";
 import { createTunnelPrincipalPublisher } from "./service-tunnel-principals.js";
+import { openClawIdRecoveryPrincipalSchema } from "./tunnel-principal-schema.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   isSameOpenClawIdTunnelPrincipal,
-  openClawIdRecoveryPrincipalSchema,
   openclawIdTunnelRolePolicy,
   openclawIdTunnelUser,
   recordOpenClawIdTunnelActivity,
@@ -46,6 +46,7 @@ it("resolves a node separately, refreshes authenticated activity, and invalidate
     authority: async () => authority,
     current: () => authority,
     enabled: () => true,
+    status: () => ({ state: "off" }),
     warn: () => {},
   });
   publisher.publish();

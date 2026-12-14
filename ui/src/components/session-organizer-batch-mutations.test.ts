@@ -129,6 +129,22 @@ describe("patchSessionRows", () => {
     },
   );
 
+  it("unpins selected sessions already in the group or confirmed moved, but not rejected rows", async () => {
+    const placed = makeRow(0, { category: "Planning" });
+    const moved = sessionRow(1);
+    const rejected = sessionRow(2);
+    const h = createHarness({ failedKeys: [rejected.key] });
+    await h.action(
+      { kind: "move-to-group", category: "Planning" },
+      [placed, moved, rejected],
+      false,
+    );
+    expect(h.pruneSidebarSessionEntry.mock.calls).toEqual([[placed.key], [moved.key]]);
+    expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
+      { targets: [sessionTarget(moved), sessionTarget(rejected)], patch: { category: "Planning" } },
+    ]);
+  });
+
   it("rejects a hidden worker as a tree root before reading or changing descendants", async () => {
     const h = createHarness();
     const root = {
@@ -169,7 +185,6 @@ describe("patchSessionRows", () => {
       await h.action({ kind: "toggle-unread" }, [parent], true);
       await h.action({ kind: "toggle-unread" }, [parent], false);
 
-      // Selected rows keep their explicit batch read; folded runs keep manual markers.
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(parent)], patch: { unread: false } },
         { targets: [sessionTarget(parent)], patch: { unread: true } },
@@ -275,7 +290,7 @@ describe("patchSessionRows", () => {
     expect(h.pruneSidebarSessionEntry).toHaveBeenCalledExactlyOnceWith(rows[1]!.key);
     expectError(
       h,
-      `${rows[0]!.key}: failed ${rows[0]!.key}; ${rows[2]!.key}: failed ${rows[2]!.key}`,
+      `${rows[0]!.label}: failed ${rows[0]!.key}; ${rows[2]!.label}: failed ${rows[2]!.key}`,
     );
     expect(h.reconcileMutation).toHaveBeenCalledOnce();
   });
@@ -311,7 +326,7 @@ describe("patchSessionRows", () => {
       "operator.write missing",
       { scopes: ["operator.read"] },
       { archived: true },
-      "This action requires operator.write access.",
+      "You don’t have permission to do this.",
     ],
   ])("sends no mutation when %s", async (_name, options, patch, error) => {
     const h = createHarness(options);
@@ -517,7 +532,7 @@ describe("session organizer destructive confirmations", () => {
     await pending;
     expect(showToast).toHaveBeenCalledWith({
       severity: undefined,
-      message: "Managed worktrees:\nfeature — live run or cleanup active",
+      message: "Managed worktrees:\nfeature — workspace is busy",
     });
   });
 
@@ -525,7 +540,7 @@ describe("session organizer destructive confirmations", () => {
     {
       name: "regular session",
       rows: [sessionRow(0)],
-      text: "keeps an archived copy of its transcript",
+      text: "keeps an archived copy of its chat history",
     },
     {
       name: "incognito flag",
@@ -540,12 +555,12 @@ describe("session organizer destructive confirmations", () => {
     {
       name: "incognito selection",
       rows: [sessionRow(0, { incognito: true }), sessionRow(1, { incognito: true })],
-      text: "their transcripts without an archive",
+      text: "their chat history without an archive",
     },
     {
       name: "mixed selection",
       rows: [sessionRow(0), sessionRow(1, { incognito: true })],
-      text: "Regular transcripts are archived; incognito transcripts are deleted without an archive",
+      text: "Regular chat history is archived; incognito chat history is deleted without an archive",
     },
   ])("explains transcript retention for $name before deletion", async ({ rows, text }) => {
     const h = createHarness(destructiveHarness);
@@ -580,7 +595,7 @@ describe("session organizer destructive confirmations", () => {
     const pending = deleteSessionsBatch(h.host, rows, h.scope);
     const actions = await waitForConfirmDialogActions();
     expect(document.body.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "Delete 2 sessions?This deletes the session entries but keeps archived copies of their transcripts.",
+      "Delete 2 sessions?This deletes the session entries but keeps archived copies of their chat history.",
     );
     answerConfirmDialog(actions, "confirm");
     await pending;
@@ -594,9 +609,7 @@ describe("session organizer destructive confirmations", () => {
       })),
     );
     expectError(h, retryError);
-    expect(alertSpy).toHaveBeenCalledWith(
-      "Managed worktrees:\nopenclaw/busy — live run or cleanup active",
-    );
+    expect(alertSpy).toHaveBeenCalledWith("Managed worktrees:\nopenclaw/busy — workspace is busy");
     alertSpy.mockRestore();
   });
 
@@ -623,7 +636,6 @@ describe("session organizer destructive confirmations", () => {
     expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(showToast).toHaveBeenCalledWith({ severity: "error", message: operation.staleMessage });
 
-    // Reconnecting must release the old dialog's lock before the operator retries.
     h.renewScope();
     const reopened = operation.run(h);
     await answer();
@@ -649,7 +661,7 @@ describe("session organizer destructive confirmations", () => {
     });
   });
 
-  it.each(["snapshot failure", "request rejection"] as const)(
+  it.each(["snapshot failure", "preserved refusal", "request rejection"] as const)(
     "surfaces one forced worktree removal %s after confirmed session deletion",
     async (failure) => {
       const h = worktreeHarness("snapshot-failed");
@@ -659,6 +671,16 @@ describe("session organizer destructive confirmations", () => {
           removed: true,
           snapshotError: "nested gitlink",
         } as never);
+      } else if (failure === "preserved refusal") {
+        h.request.mockResolvedValueOnce({
+          removed: false,
+          preserved: {
+            state: "preserved",
+            reason: "nested gitlink",
+            attempts: 1,
+            nextAttemptAt: null,
+          },
+        } as never);
       } else {
         h.request.mockRejectedValueOnce(rejection);
       }
@@ -667,14 +689,18 @@ describe("session organizer destructive confirmations", () => {
       await answer();
       const worktreeActions = await waitForConfirmDialogActions();
       expect(document.body.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-        "OpenClaw could not create a safety snapshot",
+        "Session needs attention: couldn’t save a recovery snapshot of the workspace.",
       );
       answerConfirmDialog(worktreeActions, "confirm");
       await pending;
 
-      expect(h.request).toHaveBeenCalledWith("worktrees.remove", { id: "wt-1", force: true });
+      expect(h.request).toHaveBeenCalledWith("worktrees.remove", {
+        id: "wt-1",
+        force: true,
+        retryPreserved: true,
+      });
       expect(h.publishSessionMutationError).toHaveBeenCalledOnce();
-      expectError(h, failure === "snapshot failure" ? "nested gitlink" : rejection);
+      expectError(h, failure === "request rejection" ? rejection : "nested gitlink");
     },
   );
 
@@ -736,7 +762,8 @@ describe("session organizer destructive confirmations", () => {
             : "Automations linked to 2 of these conversations may keep running after deletion.",
         );
       expect.soft(document.body.textContent).toContain("Disable or remove them separately.");
-      expect(document.body.textContent).toContain("Nightly digest (job-1)");
+      expect(document.body.textContent).toContain("Nightly digest");
+      expect(document.body.textContent).not.toContain("job-1");
       expect(document.body.querySelector(".exec-approval-skip")).toBeNull();
       expect(actions.textContent).toContain("Delete anyway");
       answerConfirmDialog(actions, "cancel");
@@ -783,7 +810,6 @@ describe("session organizer destructive confirmations", () => {
     answerConfirmDialog(actions, "confirm");
     await pending;
 
-    // A mounted Settings -> Appearance only rereads settings on this signal.
     expect(h.refreshTheme).toHaveBeenCalledOnce();
     expect(loadSettings().sessionDeleteConfirm).toBe(false);
   });

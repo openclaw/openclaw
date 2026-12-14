@@ -39,7 +39,7 @@ if [[ "$actual" != "$ARCHIVE_SHA" ]]; then
   fi
   mv -f "$WORK/$ARCHIVE" "$CACHE_DIR/$ARCHIVE"
 fi
-# Extract only the compiler input, without trusting archive paths as destinations.
+
 unzip -p "$CACHE_DIR/$ARCHIVE" "$SOURCE_DIR/sqlite3.c" > "$WORK/sqlite3.c"
 
 ARCH_FLAGS=(-arch "$ARCH")
@@ -48,8 +48,8 @@ if [[ "$ARCH" == universal ]]; then
   ARCHS=(arm64 x86_64)
   ARCH_FLAGS=(-arch arm64 -arch x86_64)
 fi
-# Match Homebrew's library features, including its session and URI support.
-# JSON is built in on this SQLite line; OMIT_LOAD_EXTENSION must remain unset.
+
+
 xcrun clang -O2 -dynamiclib -fPIC "-mmacosx-version-min=$DEPLOYMENT_TARGET" \
   "${ARCH_FLAGS[@]}" -install_name @loader_path/libsqlite3.dylib \
   -DSQLITE_THREADSAFE=1 \

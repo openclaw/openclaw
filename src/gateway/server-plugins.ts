@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { allowsProcessHomeSessionScan } from "../config/paths.js";
@@ -16,6 +17,7 @@ import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
 import { loadPluginLookUpTable, type PluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginModuleLoaderStats } from "../plugins/plugin-module-loader-cache.js";
+import type { ProviderAuthContext } from "../plugins/provider-authentication.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistryParams } from "../plugins/registry-types.js";
@@ -37,6 +39,7 @@ import type {
   PluginRuntime,
   RuntimeGatewayRequestOptions,
 } from "../plugins/runtime/types.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { captureEnvironmentKey } from "../shared/environment-key.js";
 import { bindInProcessSessionDeliveryGeneration } from "./in-process-session-delivery.js";
@@ -44,7 +47,10 @@ import { authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
 import { APPROVALS_SCOPE, normalizeOperatorScopeList } from "./operator-scopes.js";
 import type { GatewayNodeInvokeStream } from "./server-methods/shared-types.js";
 import type { GatewayContextResolver, GatewayRequestHandler } from "./server-methods/types.js";
-import { appendTrustedPluginAgentMessage } from "./server-plugin-agent-message.js";
+import {
+  appendTrustedPluginAgentMessage,
+  notifyPluginPage,
+} from "./server-plugin-agent-message.js";
 import { resolveTrustedPluginGitHubAccount } from "./server-plugin-github-account.js";
 import {
   dispatchGatewayMethodInProcess,
@@ -81,6 +87,7 @@ export { runWithOperatorToolGatewayCleanupContext } from "./server-plugin-in-pro
 export { hasInProcessGatewayContext } from "./server-plugins-node-runtime.js";
 export {
   appendTrustedPluginAgentMessage,
+  notifyPluginPage,
   readTrustedPluginSessionFacts,
   withTrustedPluginSessionFacts,
   withTrustedPluginUserProfileIdentity,
@@ -96,12 +103,20 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
 ): Promise<T> {
   const scope = getPluginRuntimeGatewayRequestScope();
   const pluginId = scope?.pluginId?.trim();
-  if (!canTrustedOfficialPluginRequestScopes(scope ?? {})) {
+  if (!scope || !pluginId || !canTrustedOfficialPluginRequestScopes(scope)) {
     throw new Error(
       `Gateway requests are only available to bundled or trusted official plugins. ${
         pluginId ? `Plugin "${pluginId}" is neither.` : "This call carries no plugin identity."
       } See https://docs.openclaw.ai/plugins/sdk-runtime#api-runtime-gateway`,
     );
+  }
+  if (
+    options?.completionOwner !== undefined &&
+    (options.completionOwner !== "caller" ||
+      method !== "tools.invoke" ||
+      params.name !== "sessions_send")
+  ) {
+    throw new Error('completionOwner must be "caller" on a tools.invoke sessions_send request');
   }
   const syntheticScopes = normalizeOperatorScopeList(options?.scopes);
   let requestParams = params;
@@ -138,13 +153,11 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
         ) {
           throw new Error("Requester session changed during delivery");
         }
-        return {
+        return chatRef({
           agentId: record.agentId,
           storePath: record.storeTarget.storePath,
           sessionKey: record.key,
-          sessionId: record.entry.sessionId,
-          lifecycleRevision: record.entry.lifecycleRevision ?? null,
-        };
+        });
       },
     );
     requestParams = bindInProcessSessionDeliveryGeneration(params, generation);
@@ -152,6 +165,14 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
   return await dispatchGatewayMethodInProcess<T>(method, requestParams, {
     forceSyntheticClient: true,
     pluginRuntimeOwnerId: pluginId,
+    sessionSendCompletionOwner:
+      options?.completionOwner === "caller"
+        ? {
+            pluginId,
+            requesterSessionKey: params.sessionKey,
+            childSessionKey: asOptionalRecord(params.args)?.sessionKey,
+          }
+        : undefined,
     ...(method === "plugin.approval.request" && syntheticScopes?.includes(APPROVALS_SCOPE)
       ? { allowHostPluginApprovalRequest: true }
       : {}),
@@ -171,7 +192,6 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
   });
 }
 
-/** Narrow requester-only presentation capability; unlike arbitrary RPC it grants no plugin scopes. */
 export async function openPluginPanelForRequester(
   params: Parameters<PluginRuntime["gateway"]["openPluginPanel"]>[0],
   resolveGatewayContext?: GatewayContextResolver,
@@ -226,7 +246,6 @@ export function createGatewayNodesRuntime(
     const scope = getPluginRuntimeGatewayRequestScope();
     const pluginId = scope?.pluginId?.trim() || undefined;
     const normalizedScopes = normalizeOperatorScopeList(params.scopes);
-    // Requested scopes may replace caller scopes, so only trusted plugins qualify.
     const requestedScopes = canTrustedOfficialPluginRequestScopes({ ...scope, pluginId })
       ? normalizedScopes
       : undefined;
@@ -243,7 +262,6 @@ export function createGatewayNodesRuntime(
     ) {
       throw new Error("Requested node scopes exceed the authenticated Gateway caller's authority.");
     }
-    // Forced synthetic stream clients must retain their authenticated caller's exact scopes.
     const syntheticScopes = requestedScopes ?? callerScopes;
     return dispatchGatewayMethodInProcess<unknown>(
       "node.invoke",
@@ -291,6 +309,18 @@ export function createGatewayNodesRuntime(
     invoke: invokeNode,
     openDuplex: (params) =>
       openGatewayNodeDuplex({ params, invokeNode, resolveGatewayContext, runtimeLifetime }),
+  };
+}
+
+export function createProviderAuthNodes(): ProviderAuthContext["nodes"] {
+  if (!hasInProcessGatewayContext()) {
+    return undefined;
+  }
+  const nodes = createGatewayNodesRuntime();
+  return {
+    list: nodes.list,
+    invoke: ({ nodeId, command, params, timeoutMs, idempotencyKey, signal }) =>
+      nodes.invoke({ nodeId, command, params, timeoutMs, idempotencyKey, signal }),
   };
 }
 
@@ -342,6 +372,7 @@ function createGatewayPluginRuntimeBindings(
           readTrustedPluginSessionFacts(params, resolveBoundGatewayContext),
         withSessionFacts: (select, run) =>
           withTrustedPluginSessionFacts(select, run, resolveBoundGatewayContext),
+        notifyPage: (params) => notifyPluginPage(params, resolveBoundGatewayContext),
         appendAgentMessage: (params) =>
           appendTrustedPluginAgentMessage(params, resolveBoundGatewayContext),
         subscribeSessionChanges: subscribeRuntimeSessionChanges,
@@ -394,13 +425,11 @@ export async function loadGatewayPlugins(params: {
   loadIntent: "startup" | "replacement";
   previousRegistry?: import("../plugins/registry-types.js").PluginRegistry;
   replacePluginIds?: ReadonlySet<string>;
-  /** Explicit lifecycle request: source-digest checks and opted-in bundled recapture. */
   pluginLifecycle?: {
     reason: string;
     pluginIds: readonly string[];
     expectedSourceDigests?: Readonly<Record<string, string>>;
   };
-  /** Metadata-only replacement preflight; never executes plugin registration. */
   loadModules?: boolean;
   moduleRecoveries?: ReadonlyMap<string, PluginRuntimeRecovery>;
   prepareRegistrationFailureCleanup?: PluginLoadOptions["prepareRegistrationFailureCleanup"];
@@ -475,7 +504,6 @@ export async function loadGatewayPlugins(params: {
           loadModules: params.loadModules,
           moduleRecoveries: params.moduleRecoveries,
           prepareRegistrationFailureCleanup: params.prepareRegistrationFailureCleanup,
-          // Startup registration stays scoped; later capability loads use the complete bound generation.
           manifestRegistry:
             params.pluginLookUpTable?.manifestRegistry ?? loadContext.manifestRegistry,
           allowProcessHomeSessionCatalogs,

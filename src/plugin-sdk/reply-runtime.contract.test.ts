@@ -7,12 +7,15 @@ import {
   createReplyDispatcher,
   dispatchInboundMessage,
   isSilentReplyText,
+  type FinalizedMsgContext,
   type GetReplyOptions as Options,
+  type MsgContext,
   type PreparedAgentRunStart,
 } from "./reply-runtime.js";
 
 type AsyncVisibility = (() => Promise<boolean>) | undefined;
 type PublicReplyKey =
+  | "replyExpectation"
   | "assertChannelAuthority"
   | "internalEventExecution"
   | "onReplyOperationAdmitted"
@@ -77,7 +80,6 @@ it("retains released synchronous visibility contracts beside awaited companions"
   >().toExtend<Event>();
 });
 it("still accepts the deprecated suppressToolErrorWarnings option as a no-op", () => {
-  // Removal window: first stable release after 2026.10 (see GetReplyOptions).
   expectTypeOf<Options["suppressToolErrorWarnings"]>().toEqualTypeOf<boolean | undefined>();
 });
 
@@ -94,7 +96,15 @@ it("exports the snapshotted commentary delivery gate", () => {
     Present<Options["shouldDeliverCommentaryPayloads"]>
   >().returns.toEqualTypeOf<boolean>();
 });
+it("exports the channel-dropped queued count for a Stop command", () => {
+  expectTypeOf<MsgContext["CommandCancelledQueuedCount"]>().toEqualTypeOf<number | undefined>();
+  expectTypeOf<FinalizedMsgContext["CommandCancelledQueuedCount"]>().toEqualTypeOf<
+    number | undefined
+  >();
+});
 it("keeps internal event authority out of the public reply option types", () => {
+  expectTypeOf<MsgContext>().not.toHaveProperty("RecordedInputProvenance");
+  expectTypeOf<FinalizedMsgContext>().not.toHaveProperty("RecordedInputProvenance");
   type DispatchOptions = NonNullable<Parameters<typeof dispatchInboundMessage>[0]["replyOptions"]>;
   type RuntimeOptions = NonNullable<
     Parameters<PluginRuntimeChannel["reply"]["dispatchReplyFromConfig"]>[0]["replyOptions"]
@@ -112,6 +122,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
   const callback = vi.fn();
   const options = {
     disableTools: true,
+    replyExpectation: "optional" as const,
     onReplyStart: callback,
     internalEventExecution: { assertCurrent: callback, onStarted: callback },
     onReplyOperationAdmitted: callback,
@@ -130,6 +141,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
     dispatcher,
     replyOptions: options,
     dispatchReplyFromConfig: async ({ replyOptions }) => {
+      expect(replyOptions).not.toHaveProperty("replyExpectation");
       expect(replyOptions).not.toHaveProperty("internalEventExecution");
       expect(replyOptions).not.toHaveProperty("onReplyOperationAdmitted");
       expect(replyOptions).not.toHaveProperty("onReplyOperationOwned");

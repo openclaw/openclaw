@@ -59,13 +59,11 @@ describe("filterRecordsToActive", () => {
   });
 
   it("retains a disabled trusted-source-linked official npm install (mirroring syncOfficialPluginInstalls policy)", () => {
-    // Trusted official installs stay authoritative even when disabled.
     const records = {
       codex: {
         source: "npm" as const,
         spec: "@openclaw/codex",
         installPath: "/p/codex",
-        trustedSourceLinkedOfficial: true,
       },
     };
     const filtered = filter(
@@ -74,5 +72,6 @@ describe("filterRecordsToActive", () => {
       { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
     );
     expect(filtered).toEqual(records);
+    expect(filtered.codex).toBe(records.codex);
   });
 });

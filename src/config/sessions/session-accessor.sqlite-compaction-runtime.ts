@@ -1,4 +1,3 @@
-import type { CommittedCompactionBoundary } from "../../agents/sessions/session-compaction-persistence.js";
 import {
   captureSessionManagerIncognitoBinding,
   withSessionManagerMemoryActor,
@@ -20,6 +19,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import type { CommittedCompactionBoundary } from "./session-compaction-persistence.types.js";
 import type { SessionManagerIncognitoDatabase } from "./session-manager-write-contract.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
@@ -34,7 +34,6 @@ import {
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
-/** Commit transcript and accounting together through the existing SessionManager writer. */
 export async function persistCompactionBoundaryWithSessionEntryAsync(
   scope: Parameters<typeof persistCompactionBoundaryWithSessionEntryInWorker>[0],
   params: Omit<
@@ -91,7 +90,6 @@ export async function persistCompactionBoundaryWithSessionEntryAsync(
       async (worker) => {
         const { env: _env, ...target } = captured;
         const { env: _preparedEnv, ...preparedTarget } = prepared.scope;
-        // The worker receives canonical admission locations, not the host's alias map.
         const admittedPath =
           "withMetadata" in database ? database.path : database.fileIdentity?.nativeLocation;
         const preparedStorePath = memory

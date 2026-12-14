@@ -17,6 +17,7 @@ it.each([
   ["Before\n```markdown\n# literal heading\n```\nAfter", "markdown"],
   ["Before\n`````text\n- literal\n`````\nAfter", "markdown"],
   ["", ""],
+  ["\n", ""],
 ])("extractMessageText preserves %j as one Markdown code block (%s)", (code, lang) => {
   const text = extractMessageText([{ block: { code: { code, lang } } }]);
   const tokens = marked.lexer(text).filter((token) => token.type !== "space");

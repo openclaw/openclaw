@@ -8,6 +8,7 @@ import {
   resolveToolProfilePolicy,
 } from "../agents/tool-policy-shared.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
+import { RecommendedPromptsSchema } from "../config/zod-schema.recommended-prompts.js";
 import { computeNextRunAtMs } from "../cron/schedule.js";
 import { isDangerousHostEnvVarName } from "../infra/host-env-security.js";
 import { isRenderableAvatarImageDataUrl } from "../shared/avatar-limits.js";
@@ -108,12 +109,21 @@ const agentIdentitySchema = z
     id: agentId,
     name: optionalString,
     description: optionalString,
+    recommendedPrompts: RecommendedPromptsSchema.optional(),
     identity: identitySchema.optional(),
   })
   .strict();
 
+const preferredModel = nonEmptyString
+  .max(200)
+  .regex(
+    /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:/-]*$/u,
+    "Model must be an exact provider/model reference, such as anthropic/claude-sonnet-4-5.",
+  );
+
 const agentSettingsSchema = z
   .object({
+    model: preferredModel.optional(),
     groupChat: z
       .object({ mentionPatterns: z.array(nonEmptyString).min(1).optional() })
       .strict()
@@ -576,6 +586,18 @@ const manifestSchema = z
       }
       cronIds.add(job.id);
     });
+  })
+  .transform((manifest) => {
+    const avatar = manifest.agent.identity?.avatar;
+    const declared =
+      avatar &&
+      manifest.workspace.files.find(
+        (file) => portableTemplatePathKey(file.path) === portableTemplatePathKey(avatar),
+      )?.path;
+    if (declared && manifest.agent.identity) {
+      manifest.agent.identity.avatar = declared;
+    }
+    return manifest;
   });
 
 type TemplateDependencyReference = z.output<typeof dependencyReferenceSchema>;
@@ -583,7 +605,6 @@ export type TemplateBundledDependency = {
   kind: "skill" | "plugin";
   source: "bundled";
   path: string;
-  /** Derived from the validated source entrypoint; never authored in CLAW.md. */
   name?: string;
 };
 export type TemplateDependency = TemplatePackage | TemplateBundledDependency;
@@ -611,7 +632,6 @@ function diagnosticsFromZodError(error: z.ZodError): TemplateDiagnostic[] {
     let closest: z.core.$ZodIssue[] | undefined;
     let tied = false;
     if (issue.code === "invalid_union") {
-      // Only expose an existing branch's reasons when it is the uniquely closest shape.
       for (const branch of issue.errors) {
         if (!closest || branch.length < closest.length) {
           closest = branch;

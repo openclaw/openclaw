@@ -19,6 +19,7 @@ const PHASES = [
   "effects",
   "response",
   "dispatch",
+  "run",
 ] as const;
 type ChatSendPhase = (typeof PHASES)[number] | `detail.${string}`;
 type PostAckStage = "startup" | "steer" | "queued";
@@ -29,7 +30,6 @@ export type ChatSendDiagnostics = ReturnType<typeof startChatSendDiagnostics>;
 
 const requestDiagnostics = new WeakMap<object, ChatSendDiagnostics>();
 
-/** Internal request attachment; handler spans do not expand the public plugin options. */
 export function bindChatSendDiagnostics(
   request: object,
   diagnostics: ChatSendDiagnostics | undefined,
@@ -43,11 +43,11 @@ export function readChatSendDiagnostics(request: object): ChatSendDiagnostics | 
   return requestDiagnostics.get(request);
 }
 
-/** Request-owned totals; nested and parallel phases can overlap. */
 export function startChatSendDiagnostics(log: { info(message: string): void }) {
   const emit = createQueuedDiagnosticPhaseEmitter();
   const timing = createPhaseTimings<ChatSendPhase>();
   const { totals } = timing;
+  let dispatchScope: ReturnType<typeof timing.scope> | undefined;
   let stage: "request" | PostAckStage = "request";
   let startedAt = performance.now();
   let acknowledgedMs: number | undefined;
@@ -109,9 +109,7 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
         }
         log.info(message);
       }
-    } catch {
-      // Diagnostic failures must not change acknowledgement or dispatch outcomes.
-    }
+    } catch {}
     totals.clear();
     dependencyRetireVerifyAttempts = 0;
     admissionState = undefined;
@@ -136,7 +134,13 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
       timing.close();
     }
   };
-  const scope = (phase: ChatSendPhase) => (finished ? undefined : timing.scope(phase));
+  const scope = (phase: ChatSendPhase) => {
+    const current = finished ? undefined : timing.scope(phase);
+    if (phase === "dispatch") {
+      dispatchScope = current;
+    }
+    return current;
+  };
   return {
     setRunIdentity(sessionId: string, runId: string) {
       identity = { sessionId, runId };
@@ -182,6 +186,14 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
       }
       if (spanName === DEPENDENCY_RETIRE_VERIFY) {
         dependencyRetireVerifyAttempts++;
+      }
+      if (spanName === "reply.run_prepared_reply") {
+        dispatchScope?.mark("run");
+        const detail = scope(phase);
+        return () => {
+          detail?.finish();
+          dispatchScope?.mark("dispatch");
+        };
       }
       return scope(phase)?.finish;
     },

@@ -1,21 +1,23 @@
-/** Final persistence, telemetry, and delivery for an isolated cron run. */
 import { asPositiveFiniteNumber as resolvePositiveContextTokens } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
-import { listRunningSessions } from "../../agents/bash-process-registry.js";
+import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
-  CODE_MODE_MCP_CATALOG_MISS_MESSAGE,
+  formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
+import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
 import {
   resolveProjectedSessionContextTokens,
   resolveTrustedSessionContextTokens,
 } from "../../config/sessions/context-token-provenance.js";
+import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
 import {
@@ -49,17 +51,26 @@ import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
 
 const cronContextRuntimeLoader = createLazyImportLoader(() => import("./run-context.runtime.js"));
 
-/**
- * Resolves the semantic stall cause worth projecting into cron history and alerts.
- * A stop during provider rate-limit backoff keeps the rate-limit recovery text that
- * `describeStop()` produced, so the mechanical watchdog reason must not replace it.
- */
 export function resolveCronRecoveryClassification(
-  operation?: Pick<ReplyOperation, "staleExpiryReason" | "recoveryClassification">,
+  operation?: Pick<ReplyOperation, "staleExpiryReason" | "recoveryClassification" | "abortSignal">,
+  options?: { includePendingTools: boolean },
 ): string | undefined {
-  return operation?.staleExpiryReason === "rate_limited"
-    ? undefined
-    : operation?.recoveryClassification;
+  if (operation?.staleExpiryReason === "rate_limited") {
+    return undefined;
+  }
+  const classification = operation?.recoveryClassification;
+  const failure = options?.includePendingTools
+    ? readSessionWatchdogFailure(operation?.abortSignal.reason)
+    : undefined;
+  return classification && failure?.pendingTools.length
+    ? `${classification} staleReason=${failure.staleReason} pendingTools=${JSON.stringify(failure.pendingTools)}`
+    : classification;
+}
+
+export function resolveCronRecoveryFailureDetail(
+  classification?: string,
+): CronFailureNotificationDetail | undefined {
+  return classification?.trim() ? { kind: "agent-stall", classification } : undefined;
 }
 
 export async function finalizeCronRun(params: {
@@ -72,14 +83,10 @@ export async function finalizeCronRun(params: {
   settleUsage: (contextTokens: number) => Promise<CronRunTelemetry["usage"]>;
   markCronRunSessionCleanupHandled: () => void;
   beforeSessionDelete: () => void;
-  /**
-   * Semantic cause a stuck-session recovery acted on (e.g. `blocked_tool_call`),
-   * recorded on the operation. Surfaced in the run history when the embedded run
-   * was aborted without a descriptive error message. Optional.
-   */
   recoveryClassification?: string;
+  recoveryError?: string;
 }): Promise<RunCronAgentTurnResult> {
-  const { prepared, execution, recoveryClassification } = params;
+  const { prepared, execution, recoveryClassification, recoveryError } = params;
   const finalRunResult = execution.runResult;
   const replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
   const pendingContinuation = hasPendingAutomationContinuation(finalRunResult.meta);
@@ -100,13 +107,10 @@ export async function finalizeCronRun(params: {
     params.markCronRunSessionCleanupHandled();
   };
 
-  // Late aborted results may still contain billable usage. Recheck before each
-  // metadata mutation because lazy runtime loads below can yield to the timeout.
   if (!params.isAborted()) {
     if (finalRunResult.meta?.systemPromptReport) {
       prepared.cronSession.sessionEntry.systemPromptReport = finalRunResult.meta.systemPromptReport;
     }
-    // CLI session ids belong to native continuity, never the local transcript owner.
     if (finalRunResult.meta?.executionTrace?.runner !== "cli") {
       adoptCronRunSessionMetadata({
         entry: prepared.cronSession.sessionEntry,
@@ -147,8 +151,6 @@ export async function finalizeCronRun(params: {
     authoredContextTokens,
   });
   const contextTokens = runtimeContextTokens ?? projectedContextTokens ?? DEFAULT_CONTEXT_TOKENS;
-  // Preserve persisted provenance only when the projector selected that owner;
-  // a current/authored clamp stays resolved so removed caps cannot stick.
   const projectedUsesPersistedContext =
     retainedRuntimeContextTokens !== undefined &&
     (prepared.cronSession.sessionEntry.modelSelectionLocked === true ||
@@ -162,6 +164,21 @@ export async function finalizeCronRun(params: {
         : "resolved";
 
   if (!params.isAborted()) {
+    const repair =
+      prepared.input.job.cyberAccessProgram === undefined
+        ? prepareSessionAccessProgramRepair({
+            config: prepared.cfgWithAgentDefaults,
+            agentId: prepared.agentId,
+            entry: prepared.cronSession.sessionEntry,
+            meta: finalRunResult.meta?.agentMeta,
+          })
+        : undefined;
+    if (repair) {
+      Object.assign(
+        prepared.cronSession.sessionEntry,
+        reduceSessionBookkeeping(prepared.cronSession.sessionEntry, repair),
+      );
+    }
     setCronSessionRuntimeModel({
       entry: prepared.cronSession.sessionEntry,
       provider: providerUsed,
@@ -229,28 +246,16 @@ export async function finalizeCronRun(params: {
   });
   if (finalRunResult.meta?.aborted === true && !cronPayloadOutcome.hasFatalErrorPayload) {
     const metaErrorMessage = normalizeOptionalString(finalRunResult.meta.error?.message);
-    // Prefer a descriptive cause: the embedded run's error message, else the
-    // semantic recovery classification (e.g. blocked_tool_call) recorded when the
-    // run was killed for a stuck session, else a cause-free literal.
     const error =
       metaErrorMessage ||
       (recoveryClassification && recoveryClassification.trim().length > 0
-        ? recoveryClassification
+        ? (recoveryError ?? recoveryClassification)
         : "cron isolated agent run aborted");
     await cleanupRunSession("cron-delete-after-run-aborted");
     return prepared.withRunSession({
       status: "error",
       error,
-      // Project the closed recovery fact into the operator-facing notification
-      // contract so the chat alert shows the cause instead of a generic line.
-      ...(recoveryClassification && recoveryClassification.trim().length > 0
-        ? {
-            failureNotificationDetail: {
-              kind: "agent-stall",
-              classification: recoveryClassification,
-            } satisfies CronFailureNotificationDetail,
-          }
-        : {}),
+      failureNotificationDetail: resolveCronRecoveryFailureDetail(recoveryClassification),
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
@@ -279,15 +284,16 @@ export async function finalizeCronRun(params: {
   const terminalToolFailure = finalRunResult.meta?.terminalToolFailure;
   const hasTerminalToolFailure = isEmbeddedRunTerminalToolFailure(terminalToolFailure);
   if (hasFatalErrorPayload && hasTerminalToolFailure) {
-    summary = CODE_MODE_MCP_CATALOG_MISS_MESSAGE;
+    summary = embeddedRunError = formatMcpCatalogMissMessage(terminalToolFailure);
   }
   const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",
   });
-  // Subagents are awaited: their output is this run's output. Background commands are neither
-  // awaited nor stopped, since they may be services; name the ones still running.
-  const runningCommandIds = listRunningSessions()
-    .filter((session) => session.originRunId === params.runId && session.backgrounded)
+  const runningCommandIds = listChatRunningSessions({
+    agentId: prepared.agentId,
+    sessionKey: prepared.runSessionKey,
+  })
+    .filter((session) => session.backgrounded)
     .map((session) => session.id);
   const runDiagnostics = mergeCronRunDiagnostics(
     prepared.preflightDiagnostics,
@@ -308,7 +314,6 @@ export async function finalizeCronRun(params: {
       disposition?.kind === "error" && disposition.errorKind !== "delivery-target"
         ? disposition
         : undefined;
-    // Delivery-target failures cannot replace the agent's execution outcome.
     const useRunFailure = hasFatalErrorPayload && !failure;
     const runError = embeddedRunError ?? "cron isolated run returned an error payload";
     const deliveryError = disposition && useRunFailure ? undefined : result?.deliveryError;
@@ -378,7 +383,6 @@ export async function finalizeCronRun(params: {
       ...telemetry,
     });
   };
-  // Only a child that owes this run a completion or awaits collection makes it a handoff.
   const acceptedSessionSpawn = hasOwedSessionSpawn(finalRunResult.acceptedSessionSpawns);
   const quietResponse = !hasFatalErrorPayload && deliveryDisposition.kind !== "visible";
   const spawnOnlyHandoff =
@@ -386,8 +390,6 @@ export async function finalizeCronRun(params: {
     (quietResponse ||
       (deliveryPayloads.length === 0 && normalizeOptionalString(synthesizedText) === undefined));
   if (spawnOnlyHandoff && quietResponse) {
-    // Parent control replies cannot fulfill child delivery; one-shot
-    // cleanup must wait for actual descendant output before retiring the job.
     deliveryPayloads = [];
     synthesizedText = undefined;
     summary = undefined;
@@ -408,8 +410,6 @@ export async function finalizeCronRun(params: {
   });
   const hasIntentionalSilentReply = replyDisposition === "silent";
   if (hasFatalStructuredErrorPayload && prepared.deliveryRequested) {
-    // Structured run error payloads belong in cron state and failure alerts,
-    // not the normal completion announce path where provider JSON can leak.
     await cleanupRunSession("cron-delete-after-run-fatal-error");
     const deliveryTrace = buildCronDeliveryTrace({
       deliveryPlan: prepared.deliveryPlan,
@@ -424,7 +424,6 @@ export async function finalizeCronRun(params: {
       delivery: deliveryTrace,
     });
   }
-  // Dispatch owns transcript cleanup from here; a thrown delivery error must retain it too.
   params.markCronRunSessionCleanupHandled();
   const { dispatchCronDelivery } = await loadCronDeliveryRuntime();
   const deliveryResult = await dispatchCronDelivery({
@@ -447,6 +446,10 @@ export async function finalizeCronRun(params: {
     deliveryPlan: prepared.deliveryPlan,
     deliveryRequested: prepared.deliveryRequested,
     undeliveredRunStatus: hasFatalErrorPayload || pendingPresentationWarningError ? "error" : "ok",
+    executionReplyAlreadyVisible:
+      prepared.inputProvenance === undefined &&
+      prepared.agentSessionKey === prepared.runSessionKey &&
+      replyDisposition === "visible",
     skipDelivery:
       policySuppression ??
       (noChange

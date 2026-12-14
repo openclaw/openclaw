@@ -13,6 +13,7 @@ import {
 } from "./resolution-facts.js";
 import { captureRuntimeConfigWithSource } from "./runtime-config-capture-state.js";
 import {
+  clearRuntimeConfigSnapshot,
   createRuntimeConfigReader as createReader,
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot as setSnapshot,
@@ -100,7 +101,6 @@ it.each([false, true])("bounds full config copies across publications (aliased: 
     return clone.mock.calls.filter(([value]) => value === config || value === source).length;
   };
   try {
-    // Changed publications own detached value facts and captures, not a cache per workspace.
     const changedCopies = aliased ? 2 : 4;
     expect(publish(a, aSource)).toBe(changedCopies);
     const pinned = capture(a);
@@ -145,6 +145,39 @@ it("reuses a frozen source capture while preserving edits before freezing and pr
   expect(repaired).not.toBe(rebound);
   expect(getConfigResolutionFacts(repaired)).toBe(facts);
   expect(capture(source)).toBe(repaired);
+});
+
+it("retains live ownership across publication without changing captured payloads", () => {
+  const initial: OpenClawConfig = { gateway: { port: 19001 } };
+  setSnapshot(initial);
+  const captured = capture(initial);
+  const replacement: OpenClawConfig = { gateway: { port: 19002 } };
+  setSnapshot(replacement);
+  const read = createReader(captured);
+  expect(read()).toBe(replacement);
+  clearRuntimeConfigSnapshot();
+  expect(read()).toBe(captured);
+  const reloaded: OpenClawConfig = { gateway: { port: 19003 } };
+  setSnapshot(reloaded);
+  expect(read()).toBe(reloaded);
+  expect(captured).toEqual(initial);
+});
+
+it("keeps authored projection pinned while a late runtime reader follows publication", () => {
+  const source: OpenClawConfig = { gateway: { port: 19001 } };
+  const runtime: OpenClawConfig = { gateway: { port: 19001, mode: "local" } };
+  setSnapshot(runtime, source);
+  const captured = capture(runtime);
+  const authored = projectSource(captured);
+  const replacement: OpenClawConfig = { gateway: { port: 19002, mode: "local" } };
+  setSnapshot(replacement, { gateway: { port: 19002 } });
+  expect(createReader(captured)()).toBe(replacement);
+  expect(createReader(authored)()).toBe(authored);
+  expect(projectSource(captured)).toBe(authored);
+  expect(captured).toEqual({ gateway: { port: 19001, mode: "local" } });
+  expect(authored).toEqual({ gateway: { port: 19001 } });
+  expect(Object.isFrozen(captured.gateway)).toBe(true);
+  expect(Object.isFrozen(authored.gateway)).toBe(true);
 });
 
 function expectIsolatedCopy(copy: OpenClawConfig, original: OpenClawConfig) {
@@ -248,13 +281,11 @@ const pluginSource = (config: OpenClawConfig) =>
 it("keeps an older runtime generation on its own published source", () => {
   const held = pluginConfig("resolved-key");
   setSnapshot(held, pluginConfig(pluginRef("PLUGIN_KEY")));
-  // A later config write adds top-level metadata the held generation never had.
   setSnapshot(
     pluginConfig("resolved-key", { lastTouchedVersion: "x" }),
     pluginConfig(pluginRef("PLUGIN_KEY"), { lastTouchedVersion: "x" }),
   );
   expect(pluginSource(held)).toEqual({ apiKey: pluginRef("PLUGIN_KEY") });
-  // A rebuild still captures an isolated, frozen pair from the held generation.
   const captured = capture(held);
   expect(captured).not.toBe(held);
   expect(Object.isFrozen(captured)).toBe(true);
@@ -268,7 +299,6 @@ it("follows a newer source republished for the same runtime object", () => {
   expect(pluginSource(runtime)).toEqual({ apiKey: pluginRef("PLUGIN_KEY_B") });
   setSnapshot(pluginConfig("resolved-key", { lastTouchedVersion: "x" }));
   expect(pluginSource(runtime)).toEqual({ apiKey: pluginRef("PLUGIN_KEY_B") });
-  // Republishing without a source makes the runtime object its own source again.
   setSnapshot(runtime);
   expect(pluginSource(runtime)).toEqual({ apiKey: "resolved-key" });
   expect(pluginSource(capture(runtime))).toEqual({ apiKey: "resolved-key" });

@@ -12,6 +12,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import type { PreservedOrphanTaskDelivery } from "../state/openclaw-state-db-task-delivery-recovery-preservation.js";
 import { readCustodiedDrainedSqliteSource } from "../state/openclaw-state-maintenance-context.js";
+import { withSelectedSqliteLibraryEnv } from "./bun-sqlite-library.js";
 import {
   assertChildRuntimeAvailable,
   classifyChildRuntimeFailure,
@@ -64,8 +65,6 @@ export function resolveSqliteInspectionBudget(
   pathname: string,
   sizeBytes: number | bigint | undefined,
 ): { timeoutMs: number; size: string } {
-  // Copy reads source and writes private files; comparison reads both again.
-  // Leave tenfold headroom below the cloud-storage rate for old, slow disks.
   const timeoutMs = resolveTimerTimeoutMs(
     SQLITE_INSPECTION_TIMEOUT_MS +
       Math.ceil(
@@ -89,7 +88,6 @@ export function resolveSqliteInspectionBudget(
   return { timeoutMs, size };
 }
 
-/** Sum serial SQLite inspection budgets without overflowing Node timers. */
 export function resolveAggregateSqliteInspectionTimeoutMs(
   operation: string,
   databases: readonly { path: string; sizeBytes: bigint | undefined }[],
@@ -126,13 +124,10 @@ export function readSqliteInspectionBudget(
         }
       }
     }
-  } catch {
-    // Let the child report the source error with its normal diagnostics.
-  }
+  } catch {}
   return resolveSqliteInspectionBudget(operation, pathname, sizeBytes);
 }
 
-/** Runtime preparation reads file sizes without blocking the Gateway thread. */
 export async function readSqliteInspectionBudgetAsync(
   operation: string,
   pathname: string,
@@ -150,9 +145,7 @@ export async function readSqliteInspectionBudgetAsync(
         }
       }
     }
-  } catch {
-    // Let the child report the source error with its normal diagnostics.
-  }
+  } catch {}
   return resolveSqliteInspectionBudget(operation, pathname, sizeBytes);
 }
 
@@ -182,21 +175,10 @@ export async function withSqliteReadOnlyWorkerScope<T>(
   }
 }
 
-/** A retained startup inspection is cancelled by its Gateway, not by its foreground wait. */
 export function isSqliteInspectionDeadlineOwnedByCaller(): boolean {
   return readOnlyWorkerScope.getStore()?.deadlineOwnedByCaller === true;
 }
 
-export function resolveSqliteInspectionSignal(signal?: AbortSignal): AbortSignal | undefined {
-  const scope = readOnlyWorkerScope.getStore();
-  return scope
-    ? signal
-      ? AbortSignal.any([signal, scope.controller.signal])
-      : scope.controller.signal
-    : signal;
-}
-
-/** Bind a one-shot inspection to the active scope's cancellation and close join. */
 export function runScopedSqliteInspection<T>(
   signal: AbortSignal | undefined,
   inspect: (signal: AbortSignal | undefined) => Promise<T>,
@@ -239,20 +221,17 @@ function sqliteReadOnlyWorkerArgv(args: string[]) {
   };
 }
 
-/** Capture launch facts before awaiting another session's retirement. */
 export function captureSqliteReadOnlyWorkerLaunch(
   env?: NodeJS.ProcessEnv,
   source?: SqliteAuthProfileReadOptions["source"],
 ): SqliteReadOnlyWorkerLaunch {
-  // Read requests use the Gateway broker; staging sessions retain native close custody.
   const broker = source === undefined ? undefined : getSpawnBroker();
   return {
     runtimeGeneration: captureRuntimeWorkerSource(
       resolveRuntimeProcessEntrypointUrl("sqliteReadOnly"),
     ).runtimeGeneration,
     env: {
-      ...resolveNodeCompileCacheEnv(env),
-      // Auth readers pin this default explicitly; equivalent roots share one child.
+      ...withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv(env)),
       OPENCLAW_STATE_DIR: resolveStateDir(env),
     },
     cwd: tryProcessCwd() ?? tmpdir(),
@@ -268,7 +247,6 @@ export function createScopedSqliteReadOnlyWorker(
   },
 ): ReturnType<typeof createSqliteReadOnlyWorkerSession> {
   const workerUrl = resolveRuntimeProcessEntrypointUrl("sqliteReadOnly");
-  // Launch facts are captured before any asynchronous process admission.
   return runInDetachedAsyncContext(() =>
     createSqliteReadOnlyWorkerSession({
       ...launch,
@@ -281,8 +259,7 @@ export function createScopedSqliteReadOnlyWorker(
         "session",
       ],
       requestArgs: sqliteReadOnlyWorkerRequestArgs,
-      readBudget: (pathname) => readSqliteInspectionBudget("read-only snapshot", pathname),
-      // Detached staging ownership retains its own budget inside caller-owned inspection scopes.
+      readBudget: (pathname) => readSqliteInspectionBudgetAsync("read-only snapshot", pathname),
       deadlineOwnedByCaller:
         launch.retainLifetime === false ? () => false : isSqliteInspectionDeadlineOwnedByCaller,
       timeoutError: (pathname, timeoutMs, size) =>
@@ -365,9 +342,6 @@ export function runSqliteReadOnlyWorker(
       return runSqliteReadOnlyWorkerOnce(pathname, options);
     }
     const scopedOptions = { ...options, signal };
-    // Native backups can stall with persistent IPC on Node 26. Only artifact-
-    // preserving raw sync reads reuse a child; backups and concurrent readers
-    // stay one-shot, preserving POSIX source-lock isolation.
     const useScopedWorker = options.mode === "sync" && !scope.busy;
     if (useScopedWorker) {
       scope.busy = true;
@@ -401,7 +375,6 @@ export function closeSqliteReadOnlyWorkersForBroker(broker: SpawnBrokerHost): Pr
   return sqliteReadOnlyWorkerPool.closeBroker(broker);
 }
 
-/** Installation maintenance has no database path or database-size budget. */
 export async function reclaimAbandonedSqliteSnapshots(
   signal: AbortSignal,
 ): Promise<SqliteSnapshotReclamation> {
@@ -434,7 +407,6 @@ export function runSqliteReadOnlyWorkerOnce(
   },
 ): Promise<SqliteReadOnlyWorkerValue> {
   if (options.mode === "auth-profile-rows" || options.mode === "operation") {
-    // Requests without a lexical scope share the same bounded process owner.
     return sqliteReadOnlyWorkerPool.run(
       pathname,
       options,
@@ -477,88 +449,100 @@ export function runOneShotSqliteInspection<T>(
 ): Promise<T> {
   assertChildRuntimeAvailable();
   const pathname = params.mode === "staging-sweep" ? "snapshot staging" : params.pathname;
-  const { timeoutMs, size } =
-    params.mode === "staging-sweep"
-      ? resolveSqliteInspectionBudget(params.operation, pathname, undefined)
-      : readSqliteInspectionBudget(params.operation, pathname);
-  return new Promise<T>((resolve, reject) => {
-    let output: Extract<SqliteReadOnlyWorkerOutput, { kind: "launched" }> = {
-      kind: "launched",
-      stderr: "",
-      stdout: "",
-      status: null,
-    };
-    let stopped = false;
-    let nativeClosed = false;
-    const child = childProcess.execFile(
-      process.execPath,
-      params.argv,
-      {
-        encoding: "utf8",
-        windowsHide: true,
-        env: params.env ?? resolveNodeCompileCacheEnv(),
-        cwd: params.cwd,
-        maxBuffer: SQLITE_READONLY_WORKER_MAX_BUFFER,
-        timeout: params.deadlineOwnedByCaller ? undefined : timeoutMs,
-        killSignal: "SIGKILL",
-      },
-      (error, stdout, stderr) => {
-        const timedOut = error?.killed && error.signal === "SIGKILL" && error.code == null;
-        output = {
-          kind: "launched",
-          status: child.exitCode,
-          failure: error
-            ? stopped
-              ? params.stoppedFailure
-              : timedOut
-                ? sqliteInspectionTimeoutError(params.operation, pathname, timeoutMs, size).message
-                : `exited unsuccessfully: ${error.message}`
-            : undefined,
-          stderr,
-          stdout,
-          cause: error ?? undefined,
-        };
-      },
-    );
-    const runtimeFailure = observeChildRuntime(child);
-    const abort = () => {
-      if (!stopped && !nativeClosed) {
-        stopped = true;
-        child.kill("SIGKILL");
-      }
-    };
-    const closed = retainSnapshotWork(
-      new Promise<void>((resolveClosed) => {
-        // Retain snapshot and generation custody through diagnosis and result publication.
-        const finishClose = async () => {
-          nativeClosed = true;
-          try {
-            const failure = await runtimeFailure();
-            if (failure) {
-              throw failure;
-            }
-            resolve(params.read(output));
-          } catch (workerError) {
-            reject(workerError instanceof Error ? workerError : new Error(String(workerError)));
-          } finally {
-            params.signal?.removeEventListener("abort", abort);
-            resolveClosed();
-          }
-        };
-        child.once("close", () => {
-          void finishClose();
-        });
-      }),
-      abort,
-    );
-    params.runtimeGeneration?.retain(child, async () => {
-      await closed;
-    });
-    params.signal?.addEventListener("abort", abort, { once: true });
-    if (params.signal?.aborted) {
-      abort();
+  const env = withSelectedSqliteLibraryEnv(params.env ?? resolveNodeCompileCacheEnv());
+  const executable = process.execPath;
+  const cwd = params.cwd ?? tryProcessCwd();
+  let stopped = false;
+  let stop = () => {
+    stopped = true;
+  };
+  const operation = (async () => {
+    const { timeoutMs, size } =
+      params.mode === "staging-sweep"
+        ? resolveSqliteInspectionBudget(params.operation, pathname, undefined)
+        : await readSqliteInspectionBudgetAsync(params.operation, pathname);
+    params.signal?.throwIfAborted();
+    if (stopped) {
+      throw new Error(params.stoppedFailure);
     }
-  });
+    return new Promise<T>((resolve, reject) => {
+      let output: Extract<SqliteReadOnlyWorkerOutput, { kind: "launched" }> = {
+        kind: "launched",
+        stderr: "",
+        stdout: "",
+        status: null,
+      };
+      let nativeClosed = false;
+      const child = childProcess.execFile(
+        executable,
+        params.argv,
+        {
+          encoding: "utf8",
+          windowsHide: true,
+          env,
+          ...(cwd === tryProcessCwd() ? {} : { cwd }),
+          maxBuffer: SQLITE_READONLY_WORKER_MAX_BUFFER,
+          timeout: params.deadlineOwnedByCaller ? undefined : timeoutMs,
+          killSignal: "SIGKILL",
+        },
+        (error, stdout, stderr) => {
+          const timedOut = error?.killed && error.signal === "SIGKILL" && error.code == null;
+          output = {
+            kind: "launched",
+            status: child.exitCode,
+            failure: error
+              ? stopped
+                ? params.stoppedFailure
+                : timedOut
+                  ? sqliteInspectionTimeoutError(params.operation, pathname, timeoutMs, size)
+                      .message
+                  : `exited unsuccessfully: ${error.message}`
+              : undefined,
+            stderr,
+            stdout,
+            cause: error ?? undefined,
+          };
+        },
+      );
+      const runtimeFailure = observeChildRuntime(child);
+      const abort = () => {
+        if (!stopped && !nativeClosed) {
+          stopped = true;
+          child.kill("SIGKILL");
+        }
+      };
+      stop = abort;
+      const finishClose = async () => {
+        nativeClosed = true;
+        try {
+          const failure = await runtimeFailure();
+          if (failure) {
+            throw failure;
+          }
+          resolve(params.read(output));
+        } catch (workerError) {
+          reject(workerError instanceof Error ? workerError : new Error(String(workerError)));
+        } finally {
+          params.signal?.removeEventListener("abort", abort);
+        }
+      };
+      child.once("close", () => {
+        void finishClose();
+      });
+      params.signal?.addEventListener("abort", abort, { once: true });
+      if (params.signal?.aborted) {
+        abort();
+      }
+    });
+  })();
+  if (params.runtimeGeneration) {
+    const settled = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    params.runtimeGeneration.retain(settled, () => settled);
+  }
+  return retainSnapshotWork(operation, () => stop());
 }
 
 export function runSqliteReadOnlyWorkerSync(
@@ -601,7 +585,7 @@ export function runSqliteReadOnlyWorkerSync(
       encoding: "utf8",
       windowsHide: true,
       stdio: "pipe",
-      env: resolveNodeCompileCacheEnv(),
+      env: withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv()),
       maxBuffer: SQLITE_READONLY_WORKER_MAX_BUFFER,
       timeout: timeoutMs,
       killSignal: "SIGKILL",
@@ -616,7 +600,6 @@ export function runSqliteReadOnlyWorkerSync(
   if (runtimeFailure) {
     throw runtimeFailure;
   }
-  // A spawnSync error does not carry a readable result; Node may not have created its pipes.
   const output: SqliteReadOnlyWorkerOutput = result.error
     ? {
         kind: "launch-failed",

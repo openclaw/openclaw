@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { GATEWAY_RESTART_RESUME_TEXT } from "openclaw/plugin-sdk/qa-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "openclaw/plugin-sdk/test-env";
 import type { Page } from "playwright";
@@ -100,7 +101,6 @@ function startGateway(
       executablePath: process.execPath,
       argsPrefix: [path.join(repoRoot, "openclaw.mjs")],
       cwd: repoRoot,
-      // Repository fixtures stage auth directly; packaged bootstrap has dedicated coverage.
       usePackagedPlugins: false,
     },
     providerMode: "mock-openai",
@@ -114,7 +114,6 @@ function startGateway(
     controlUiAllowedOrigins: [new URL(suite.server.baseUrl).origin],
     mutateConfig: (cfg) => {
       if (transport) {
-        // Admission includes a non-owner; automation authority still belongs to configured owners.
         cfg.commands = { ...cfg.commands, ownerAllowFrom: ["telegram:100001", "telegram:100002"] };
         cfg.session = { ...cfg.session, dmScope: "per-channel-peer" };
       }
@@ -124,7 +123,6 @@ function startGateway(
         ...toolPolicy,
         codeMode: false,
         toolSearch: false,
-        // Ordinary full-access turns can create disabled automations.
         ...(!transport ? { exec: { mode: "full" as const } } : {}),
       };
       const entries = ((cfg.agents ??= {}).entries ??= {});
@@ -294,8 +292,7 @@ suite.define(() => {
         });
         expect(originalMessages[0]?.provenance).toMatchObject({ kind: "external_user" });
         const userInputs = userMessages.map(userMessageText);
-        const resumeText =
-          "The Gateway restarted while you were working. Resume your work: check the current state of anything that was in progress (files, processes, subagents, external actions) before repeating it, then continue.";
+        const resumeText = GATEWAY_RESTART_RESUME_TEXT;
         expect(userInputs.filter((text) => text.includes(resumeText))).toHaveLength(0);
         const { events } = await readQaSessionTranscriptEvents({ gateway }, sessionKey);
         const restartInputs = events
@@ -338,25 +335,36 @@ suite.define(() => {
           senderId,
           text: `${text} [automation-proof:${marker}]`,
         });
-      provider.requests.set(
-        "create",
+      provider.requests.set("create", [
+        { action: "plan", names: [automationName] },
         disabledJob(automationName, "Complete this synthetic reminder."),
-      );
+      ]);
       await send("100001", "create", "Create a disabled hourly reminder.");
       await transport.waitForOutbound({ textIncludes: "create:", timeoutMs: 60_000 });
       const created = readResult(provider.results.get("create") ?? "null");
       expect(created).toMatchObject({
         id: expect.any(String),
         name: automationName,
+        enabled: false,
         owner: { sessionKey: expect.stringContaining(":telegram:") },
         scheduledToolPolicy: { mode: "account" },
         payload: { kind: "agentTurn", toolsAllow: ["*"] },
       });
-      if (!isRecord(created.payload)) {
-        throw new Error("Created automation has no payload");
+      if (
+        !isRecord(created.payload) ||
+        !isRecord(created.owner) ||
+        typeof created.owner.sessionKey !== "string"
+      ) {
+        throw new Error("Created automation has no payload or owner session");
       }
       const creatorPayload = created.payload;
       const jobId = String(created.id);
+      expect(
+        await gateway.call("cron.list", {
+          sessionKey: created.owner.sessionKey,
+          includeDisabled: true,
+        }),
+      ).toMatchObject({ jobs: [expect.objectContaining({ id: jobId, enabled: false })] });
       const updatedJob = {
         id: jobId,
         name: "Reminder updated from Control UI",
@@ -385,9 +393,8 @@ suite.define(() => {
         textIncludes: `${nonOwnerMarker}:`,
         timeoutMs: 60_000,
       });
-      // The definition stays visible for prompt caching; execution requires owner authority.
       const nonOwnerRefusal =
-        "automations needs the owner's authority, and this turn was not started by the owner. Do not retry automations.";
+        "I did not run automations. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry automations.";
       expect(provider.toolAvailability.get(nonOwnerMarker)).toBe(true);
       expect(provider.results.get(nonOwnerMarker)).toBe(nonOwnerRefusal);
       expect(nonOwnerReply.text).toContain(nonOwnerRefusal);
@@ -444,14 +451,12 @@ suite.define(() => {
             }).toBe(true);
           }
           await waitForReply(page, marker);
-          // Persisted replies can precede the browser's terminal event.
           await page.getByRole("button", { name: "Stop", exact: true }).waitFor({
             state: "hidden",
           });
           await screenshot(page, `${marker}-result`);
         }
       });
-      // Both configured-owner reads and removal's revision lookup are audited.
       expect(managementAuditEvents()).toHaveLength(actions.length + 3);
     }),
   );

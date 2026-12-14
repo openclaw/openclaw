@@ -66,7 +66,6 @@ function runSessionLifecyclePlanningInWorker<Key extends keyof SessionLifecycleP
   );
 }
 
-/** Keep builders outside SQL while retaining the caller's physical FIFO and exact source. */
 export async function projectSessionEntryLifecycleMutationInWorker(
   params: SessionLifecyclePlanningOwner & {
     execution: OpenClawAgentDatabaseExecution;
@@ -107,7 +106,6 @@ export async function projectSessionEntryLifecycleMutationInWorker(
     })),
   });
   if (prepared.reuseEntry) {
-    // The worker accepted this exact frozen preimage's receipt; builders still own their copies.
     prepared.store[sessionKey!] = retained!.entry!;
   }
   const upsertedEntries = await buildProjectedLifecycleUpserts(
@@ -124,7 +122,6 @@ export async function projectSessionEntryLifecycleMutationInWorker(
       archiveRecovery: prepared.archiveRecovery,
     };
   }
-  // The former finish round trip detached caller-owned metadata at this boundary.
   for (const preparedUpsert of upsertedEntries) {
     if (preparedUpsert.routeContext) {
       preparedUpsert.routeContext = structuredClone(preparedUpsert.routeContext);
@@ -191,6 +188,9 @@ export function commitSessionLifecycleProjectionInWorker(params: {
           published.current,
           published.prepared,
         );
+      }
+      for (const sessionKey of candidate.result.publicShareRevokedKeys ?? []) {
+        emitSessionLifecycleEvent({ agentId: params.input.agentId, sessionKey, reason: "sharing" });
       }
       await params.afterCommitted?.(context);
       return candidate.result;

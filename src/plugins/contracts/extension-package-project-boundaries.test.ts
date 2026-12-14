@@ -57,7 +57,6 @@ const MEMORY_CORE_BRIDGES = [
   ..."agent auth config io kysely memory network paths session sqlite workspace"
     .split(" ")
     .map((name) => `openclaw-runtime-${name}`),
-  // Per-call deadlines and standalone transcript readers use narrow core owners.
   ...(
     "search-deadline-control session-entry-render session-memory-authority " +
     "session-reset-recall-read.worker session-transcript-corpus.worker session-transcript-stats-read"
@@ -170,6 +169,22 @@ describe("opt-in extension package boundaries", () => {
       "${configDir}/src/**/*test-harness.ts",
       "${configDir}/src/**/*test-support.ts",
     ]);
+  });
+
+  it("maps every public @openclaw/ai subpath to its declaration in the package boundary", () => {
+    const rootPaths = readJsonFile<TsConfigJson>("tsconfig.json").compilerOptions?.paths ?? {};
+    const boundaryPaths = readJsonFile<TsConfigJson>(PATHS_CONFIG).compilerOptions?.paths ?? {};
+    const publicAiAliases = Object.entries(rootPaths).filter(
+      ([specifier]) =>
+        (specifier === "@openclaw/ai" || specifier.startsWith("@openclaw/ai/")) &&
+        !specifier.startsWith("@openclaw/ai/internal/"),
+    );
+    expect(publicAiAliases.length).toBeGreaterThan(0);
+    for (const [specifier, [source]] of publicAiAliases) {
+      expect(boundaryPaths[specifier], specifier).toEqual([
+        `../packages/plugin-sdk/dist/${source!.replace(/^\.\//u, "").replace(/\.ts$/u, ".d.ts")}`,
+      ]);
+    }
   });
 
   it("rejects package aliases that escape their declared declaration root", () => {
@@ -302,8 +317,6 @@ describe("opt-in extension package boundaries", () => {
       (match) => match[1] ?? "",
     );
 
-    // This facade is used by embedding metadata. Every dependency must remain a
-    // config value/shape owner; config loading belongs to the session runtime.
     expect([...new Set(sources)].toSorted()).toEqual(
       (
         "cli/parse-duration config/byte-size config/paths config/sessions/paths " +

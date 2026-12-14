@@ -1,13 +1,3 @@
-// Real catalog-page owner over 10k synthetic session rows and 16 user/tool transcripts.
-// node --import ./scripts/tsx.mjs scripts/perf/session-transcript-catalog-measure.ts \
-//   --output .local/catalog-candidate --mode timing --iterations 2000
-// Add --owner-file .local/catalog-base.ts to substitute the exact baseline owner.
-// Run timing/allocation separately and counterbalance base/candidate order. Setup is excluded.
-// Acceptance: identical items/cursor positions, fewer worker requests, lower allocation/CPU
-// without material adverse timing or GC. Inspector allocation covers the MAIN ISOLATE only;
-// process CPU includes workers. This owner probe does not measure whole-Gateway stress.
-// Output identity hashes omit cursor scope/source, which bind each fixture's unique DB path.
-// Each run still verifies exact cursor bytes against its own unchanged fixture.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -21,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionTranscriptCatalogPage } from "../../src/gateway/session-transcript-catalog.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
@@ -202,12 +193,7 @@ try {
   observer.observe({ entryTypes: ["gc"] });
   tasks.subscribe(recordTask);
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const loadBefore = os.loadavg();
   const memoryBefore = process.memoryUsage();

@@ -53,12 +53,13 @@ async function privateMigrate(
   if (!source) {
     refuse(ctx, "missing recorded original image", "manifest-bound SQLite capture");
   }
-  // Copy pinned bytes without reopening the durable capture through SQLite.
   await copyPortArtifact(ctx, source, localPath);
   if (recorded) {
     return;
   }
-  await runDatabasePortTask({ operation: "migrate", sourcePath: localPath, config }, ctx);
+  if (current.direction.from !== "postgres") {
+    await runDatabasePortTask({ operation: "migrate", sourcePath: localPath, config }, ctx);
+  }
   await runDatabasePortTask({ operation: "checkpoint", sourcePath: localPath }, ctx);
   syncDatabasePortPath(localPath);
   const qualified = await captureDatabaseArtifact(localPath);
@@ -68,7 +69,6 @@ async function privateMigrate(
   revise(ctx);
 }
 
-/** Preserve the durable journal while SQL consumes a rebuildable private image. */
 export async function withDatabasePortWorkingCopy<T>(
   ctx: Context,
   index: number,
@@ -81,8 +81,6 @@ export async function withDatabasePortWorkingCopy<T>(
   }
   const scratch = await createPrivateSqliteTempDirectory(root, "database-port-working-");
   const working = path.join(scratch, "database.sqlite");
-  // Failed workers may retain native custody: keep scratch on failure, cleaning
-  // only after migration, checkpoint and the consuming stage have all joined.
   await privateMigrate(ctx, index, config, working);
   const result = await run(working);
   return withStateInspectionCleanup(scratch, async () => result);

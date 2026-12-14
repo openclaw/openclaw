@@ -12,7 +12,6 @@ type ExecutorOperation<T> = {
   children: ReturnType<typeof createChildOwner>;
 };
 
-/** Preparation may itself launch native work; join it before retiring the same fence. */
 export async function prepareUpdateCommandExecutorTerminal<T>(
   fence: UpdateRecoveryFence,
   outcome: { result: T } | { error: unknown },
@@ -42,7 +41,6 @@ export async function prepareUpdateCommandExecutorTerminal<T>(
   }
 }
 
-/** Join admitted descendants before the command scope settles, retaining each owner's errors. */
 export function withUpdateCommandExecutorOperation<T>(
   params: ExecutorOperation<T>,
   owner: "direct" | "delegated",

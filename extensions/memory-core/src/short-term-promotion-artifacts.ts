@@ -268,7 +268,6 @@ export async function removeGroundedShortTermCandidates(params: {
       try {
         await Promise.all(writes);
       } finally {
-        // A failed write cannot release the workspace while its sibling still mutates it.
         await Promise.allSettled(writes);
       }
     }

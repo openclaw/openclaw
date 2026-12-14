@@ -8,6 +8,8 @@ import {
 } from "../../infra/agent-database-readers.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import {
   captureSqliteReadOnlyWorkerScope,
   readOnlyWorkerScope,
@@ -22,6 +24,7 @@ import {
 import { getSpawnBroker, runWithSpawnBroker } from "../../process/spawn-broker/context.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateDirForDatabasePath } from "../../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-maintenance-context.js";
 import type { AuthProfileStoreOwner } from "./types.js";
 
@@ -38,10 +41,14 @@ type DirectoryState = {
   publishChange: (change: FileChange) => Promise<void>;
   refresh?: Promise<void>;
   dirty: boolean;
+  sourcePreparations: Set<LegacySourcePreparation>;
 };
+type LegacySourcePreparation = (
+  sources: ReadonlyMap<string, boolean>,
+  isCurrent: () => boolean,
+) => Promise<void>;
 
 const directories = new Map<string, DirectoryState>();
-// Directories discovered after startup share the current Gateway's host binding.
 let gatewayFileChangePublisher: DirectoryState["publishChange"] | undefined;
 export const authProfileFileChanges: {
   onChange?: (change: FileChange) => void | Promise<void>;
@@ -57,7 +64,23 @@ function retireDirectory(directory: string, state: DirectoryState): void {
   directories.delete(directory);
 }
 
-registerOpenClawStateDatabaseAsyncResource({ close: async () => closeAuthProfileFileState() });
+registerOpenClawStateDatabaseAsyncResource({
+  async close(identity) {
+    const root = identity && resolveOpenClawStateDirForDatabasePath(identity.canonicalPath);
+    if (!root) {
+      gatewayFileChangePublisher = undefined;
+    }
+    for (const [directory, state] of directories) {
+      if (root && !isPathInside(root, directory)) {
+        const physicalDirectory = await resolveIdentityPathViaExistingAncestor(directory);
+        if (!isPathInside(root, physicalDirectory) || directories.get(directory) !== state) {
+          continue;
+        }
+      }
+      retireDirectory(directory, state);
+    }
+  },
+});
 registerAgentDatabaseReaderCloser((candidates, retainedPaths) => {
   for (const [directory, state] of directories) {
     for (const databasePath of state.identities.keys()) {
@@ -91,7 +114,7 @@ function refreshDirectory(directory: string, state: DirectoryState): Promise<voi
         state.dirty = false;
         let identityChanged = false;
         const createdPaths: string[] = [];
-        let sourcesChanged = false;
+        const sourceChanges = new Map<string, boolean>();
         for (const [databasePath, previous] of state.identities) {
           const file = await stat(databasePath, { bigint: true }).catch(missingFile);
           const current =
@@ -127,7 +150,20 @@ function refreshDirectory(directory: string, state: DirectoryState): Promise<voi
             return;
           }
           if (current !== previous) {
-            sourcesChanged = true;
+            sourceChanges.set(sourcePath, current);
+          }
+        }
+        const sourcesChanged = sourceChanges.size > 0;
+        if (sourcesChanged) {
+          await Promise.all(
+            [...state.sourcePreparations].map((prepare) =>
+              prepare(sourceChanges, () => directories.get(directory) === state),
+            ),
+          );
+          if (directories.get(directory) !== state) {
+            return;
+          }
+          for (const [sourcePath, current] of sourceChanges) {
             state.presence.set(sourcePath, current);
           }
         }
@@ -151,8 +187,6 @@ function captureFileChangePublisher(): DirectoryState["publishChange"] {
   const broker = getSpawnBroker();
   const runWithReaders = captureSqliteReadOnlyWorkerScope();
   const signal = readOnlyWorkerScope.getStore()?.controller.signal;
-  // Restore only host readers at publication, after physical file facts settle.
-  // A scan spanning a restart uses the current publisher, never old request authority.
   return async (change) => {
     if (signal?.aborted) {
       return;
@@ -163,7 +197,6 @@ function captureFileChangePublisher(): DirectoryState["publishChange"] {
   };
 }
 
-/** Retained observers must use the current Gateway's host bindings after a restart. */
 export function bindAuthProfileFileObservationReaders(): void {
   const publishChange = captureFileChangePublisher();
   gatewayFileChangePublisher = publishChange;
@@ -182,6 +215,7 @@ function directoryState(directory: string): DirectoryState {
     identities,
     presence: new Map(),
     dirty: false,
+    sourcePreparations: new Set(),
     publishChange: gatewayFileChangePublisher ?? captureFileChangePublisher(),
     observation: observeOwnedDirectory(directory, (filename, event) => {
       if (event === "change" && filename !== undefined) {
@@ -203,7 +237,6 @@ function directoryState(directory: string): DirectoryState {
   return state;
 }
 
-/** File facts belong to the auth owner; observation re-admits changed paths off-thread. */
 export function readAuthProfileDatabaseIdentity(
   databasePath: string,
 ): DatabasePathIdentity | undefined {
@@ -215,7 +248,6 @@ export function readAuthProfileDatabaseIdentity(
   return state.identities.get(databasePath);
 }
 
-/** Cold runtime preparation joins the existing file-fact owner without blocking the host. */
 export async function readAuthProfileDatabaseIdentityAsync(databasePath: string) {
   const directory = path.dirname(databasePath);
   const state = directoryState(directory);
@@ -231,9 +263,10 @@ export async function readAuthProfileDatabaseIdentityAsync(databasePath: string)
   return state.identities.get(databasePath);
 }
 
-export function captureAuthProfileFileIdentity(databasePath: string) {
-  const identity = readAuthProfileDatabaseIdentity(databasePath);
+export async function captureAuthProfileFileIdentityAsync(databasePath: string) {
   const state = directoryState(path.dirname(databasePath));
+  await readAuthProfileDatabaseIdentityAsync(databasePath);
+  const identity = state.identities.get(databasePath);
   return {
     identity,
     assertCurrent() {
@@ -248,7 +281,6 @@ export function captureAuthProfileFileIdentity(databasePath: string) {
   };
 }
 
-/** A first owner write makes an admitted absence available to subsequent readers immediately. */
 export function noteAuthProfileFileWrite(
   databasePath: string,
   published?: AuthProfileStoreOwner["databaseIdentity"],
@@ -298,23 +330,54 @@ export function authProfileSourceExists(sourcePath: string): boolean {
   return state.presence.get(sourcePath)!;
 }
 
-/** Cold credential admission revalidates migration inputs before publishing a new owner. */
+export async function prepareAuthProfileLegacySources(
+  sourcePaths: Iterable<string>,
+): Promise<void> {
+  for (const sourcePath of sourcePaths) {
+    const directory = path.dirname(sourcePath);
+    const state = directoryState(directory);
+    if (!state.presence.has(sourcePath)) {
+      const present = await stat(sourcePath).then(
+        () => true,
+        () => false,
+      );
+      if (directories.get(directory) !== state) {
+        throw new Error("Auth profile file owner retired during admission");
+      }
+      if (!state.presence.has(sourcePath)) {
+        state.presence.set(sourcePath, present);
+      }
+    }
+  }
+}
+
+export function observeAuthProfileLegacySources(
+  sourcePaths: Iterable<string>,
+  prepare: LegacySourcePreparation,
+): () => void {
+  const states = new Set([...sourcePaths].map((source) => directoryState(path.dirname(source))));
+  let active = true;
+  const observed: LegacySourcePreparation = (sources, isCurrent) =>
+    prepare(sources, () => active && isCurrent());
+  for (const state of states) {
+    state.sourcePreparations.add(observed);
+  }
+  return () => {
+    active = false;
+    for (const state of states) {
+      state.sourcePreparations.delete(observed);
+    }
+  };
+}
+
 export function admitAuthProfileLegacySources(sourcePaths: Iterable<string>): void {
   for (const sourcePath of new Set(sourcePaths)) {
     directoryState(path.dirname(sourcePath)).presence.set(sourcePath, fs.existsSync(sourcePath));
   }
 }
 
-/** Explicit refresh joins observation without retiring unchanged file authority. */
 export async function refreshAuthProfileFileState(): Promise<void> {
   await Promise.all(
     [...directories].map(([directory, state]) => refreshDirectory(directory, state)),
   );
-}
-
-function closeAuthProfileFileState(): void {
-  gatewayFileChangePublisher = undefined;
-  for (const [directory, state] of directories) {
-    retireDirectory(directory, state);
-  }
 }

@@ -1,7 +1,6 @@
 import { onCleanup, onSettled, runWithOwner } from "solid-js";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 
-/** Observe native and Solid-owned property writes before their batched DOM commit. */
 export function observeSolidBridgeProperties<P extends object>(
   host: SolidBridgeElement<P>,
   keys: (keyof P)[],
@@ -15,7 +14,6 @@ export function observeSolidBridgeProperties<P extends object>(
       return;
     }
     queued = true;
-    // Leave the caller's render lane before settling: a retired lane drops its callbacks.
     queueMicrotask(() => {
       runWithOwner(null, () => {
         onSettled(() => {

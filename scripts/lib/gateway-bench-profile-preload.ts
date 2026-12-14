@@ -52,7 +52,6 @@ function sampleResources(): GatewayResourceSnapshot {
     memory: process.memoryUsage(),
     heapSpaces: getHeapSpaceStatistics(),
     sessionRowSelections: getSessionRowSelectionMetrics(),
-    // These resource types keep the event loop alive; they are not ownership IDs.
     activeResources: Object.fromEntries(
       [...counts].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
     ),
@@ -60,8 +59,6 @@ function sampleResources(): GatewayResourceSnapshot {
   };
 }
 
-// Only the benchmark child gets this preload and IPC descriptor. No inspector
-// listener or profiler control is exposed through the Gateway protocol.
 if (isMainThread) {
   if (!process.send) {
     throw new Error("Gateway profiling requires the benchmark IPC channel");
@@ -122,9 +119,10 @@ if (isMainThread) {
     }
     const owner = new URL("../../src/gateway/server-broadcast.ts", import.meta.url).href;
     const workerOwners = new Map(
-      ["worker-message-metrics.ts", "sqlite-worker-operation-admission.ts", "worker-cpu.ts"].map(
-        (file) => [new URL(`../../src/infra/${file}`, import.meta.url).href, file],
-      ),
+      ["worker-message-metrics.ts", "worker-cpu.ts"].map((file) => [
+        new URL(`../../src/infra/${file}`, import.meta.url).href,
+        file,
+      ]),
     );
     workerOwners.set(
       new URL("../../packages/worker-runtime/src/worker-task-pool-core.ts", import.meta.url).href,
@@ -162,8 +160,6 @@ if (isMainThread) {
           if (source.split(anchor).length !== 2) {
             throw new Error("Tool context retention anchor changed; update the benchmark observer");
           }
-          // Model a long-lived socket/timer inheriting a tool's async context, without retaining
-          // its producer, result, or session directly. Attribution remains available after settlement.
           return {
             ...loaded,
             format: "module-typescript",
@@ -190,7 +186,6 @@ ${source.replace(
           );
           workerAttributionSourceHooks.add(workerOwner);
           if (workerOwner === "worker-task-pool-core.ts" && transformWorkerSource) {
-            // The package core uses parameter properties; Node's strip-only mode cannot load it.
             return {
               ...loaded,
               format: "module",
@@ -212,12 +207,13 @@ ${source.replace(
         const projectionSource = projectionSources.get(url);
         if (sessionProjectionCounts && url === projectionOwner) {
           let source = projectionSource ?? readFileSync(new URL(url), "utf8");
-          // Source-overlay comparisons also load the pre-sharing baseline owner.
           const sharedDelivery = source.includes("      return projected;");
           const returnAnchor = sharedDelivery
             ? "      return projected;"
             : "      return {\n        payload: wirePayload,";
-          const payload = sharedDelivery ? "projected.payload" : "wirePayload";
+          const payload = sharedDelivery
+            ? "projected.payload ?? projected.serializePayload"
+            : "wirePayload";
           const replacements = [
             [
               "    const audiences = new Map<",
@@ -261,14 +257,12 @@ ${source}`;
           return { ...loaded, format: "module-typescript", source };
         }
         if (projectionSource !== undefined && url !== owner) {
-          // Preserve canonical imports and original TypeScript lines in sampled stacks.
           return { ...loaded, format: "module-typescript", source: projectionSource };
         }
         if (url !== owner) {
           return loaded;
         }
         let source = projectionSource ?? readFileSync(new URL(url), "utf8");
-        // Native source preserves the broadcaster's name in allocation profiles without a timer.
         if (!broadcastTiming) {
           return { ...loaded, format: "module-typescript", source };
         }
@@ -277,7 +271,6 @@ ${source}`;
         if (source.split(opening).length !== 2 || source.split(closing).length !== 2) {
           throw new Error("Broadcast timing source anchors changed; update the benchmark observer");
         }
-        // Keep the original body and early returns; only numeric timing crosses this private channel.
         source = source
           .replace(
             opening,
@@ -306,7 +299,6 @@ ${source}`;
       },
     });
   }
-  // Import after installing source observers; an eager import bypasses the load hook.
   const { getWorkerMessageMetrics } = await import("../../src/infra/worker-message-metrics.ts");
   if (process.env.OPENCLAW_BENCH_FIRST_TEXT === "1") {
     const { onAgentEvent } = await import("../../src/infra/agent-events.js");
@@ -321,13 +313,10 @@ ${source}`;
       }
     });
   }
-  // This begins after preload imports, before the Gateway entry. It is not
-  // process birth and does not include the profiler's own module import cost.
   const initialResources = sampleResources();
   const inspector = new Session();
   let workerMemoryModule: typeof import("../../src/infra/worker-cpu.ts") | undefined;
   const workers = new GatewayBenchWorkerProfiler(inspector, (threadId) => {
-    // Retain registry identity before a short-lived worker disappears between resource samples.
     const memory = workerMemoryModule?.sampleTrackedWorkerMemory();
     if (!memory) {
       return undefined;
@@ -342,7 +331,6 @@ ${source}`;
   const traceGc =
     process.env.OPENCLAW_BENCH_TRACE_GC === "1" || process.execArgv.includes("--trace-gc-nvp");
   if (traceGc) {
-    // Enable tracing here: Worker rejects this flag when inherited through execArgv.
     v8.setFlagsFromString("--trace-gc-nvp");
   }
   const markGc = (phase: string, profilePath?: string) => {
@@ -353,8 +341,6 @@ ${source}`;
   if (traceGc) {
     inspector.connect();
     inspectorConnected = true;
-    // The preload runs before Gateway entry and its workers. Identify V8's
-    // main-isolate address with a forced GC outside every measured capture.
     markGc("identify-start");
     await inspector.post("HeapProfiler.collectGarbage");
     markGc("identify-stop");
@@ -436,7 +422,6 @@ ${source}`;
           await inspector.post("HeapProfiler.collectGarbage");
         }
         if (message.sessionCensus) {
-          // Match the source runtime's module identities; count-only queries never retain instances.
           const [{ SessionManager }, { AgentSession }, { Agent }] = await Promise.all([
             import("../../src/agents/sessions/session-manager.js"),
             import("../../src/agents/sessions/agent-session.js"),
@@ -449,9 +434,7 @@ ${source}`;
             Agent: queryObjects(Agent, { format: "count" }),
           };
         }
-        // Native benchmark children do not load the Gateway's source registry or loader.
         if (message.includeWorkers) {
-          // Scope source aliases to instrumentation; built Gateway imports stay native.
           workerMemoryModule ??= await tsImport("../../src/infra/worker-cpu.ts", {
             parentURL: import.meta.url,
             tsconfig: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),
@@ -591,7 +574,6 @@ ${source}`;
           });
           await inspector.post("Profiler.start");
         } else {
-          // Churn includes dead allocations; retention captures only survivors.
           const options = {
             samplingInterval: message.samplingIntervalBytes ?? GATEWAY_HEAP_SAMPLE_INTERVAL,
             includeObjectsCollectedByMajorGC: message.includeCollectedObjects ?? true,
@@ -627,7 +609,6 @@ ${source}`;
           syncBuiltinESMExports();
         }
         if (message.kind === "heap") {
-          // Exclude diagnostics aggregation and profile materialization from promotion.
           markGc("heap-stop", message.profilePath);
         }
         const diagnostics = diagnosticCaptures.get(message.kind)?.();
@@ -649,7 +630,6 @@ ${source}`;
           })
           .filter((counter) => counter.messages > 0);
         try {
-          // Stop worker sampling before materializing the main profile and its sidecars.
           const [{ profile }] = await Promise.all([
             message.kind === "cpu"
               ? inspector.post("Profiler.stop")

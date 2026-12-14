@@ -1,6 +1,7 @@
 import { serialize } from "node:v8";
 import { deflateRawSync } from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import {
   localWorkspaceDigestBytes,
   prepareLocalWorkspaceSourcePathSet,
@@ -12,7 +13,6 @@ import type {
   LocalWorkspacePreparedUpdate,
 } from "./local-workspace-store.types.js";
 
-/** Publish source observations and retained target slots with the same accepted tree. */
 export function localWorkspaceFingerprintPatch(
   fingerprints: LocalWorkspaceManifestMutation["fingerprints"],
 ) {
@@ -62,7 +62,7 @@ export function prepareLocalWorkspaceUpdate(
     revision: mutation.revision,
     patch,
     rejectedResult: mutation.rejectedResult,
-    mutation: deflateRawSync(serialize({ ...mutation, patch: wirePatch })),
+    mutation: resolveZstdCodec().compress(serialize({ ...mutation, patch: wirePatch }), 1),
     preparations,
   };
 }
@@ -70,13 +70,11 @@ export function prepareLocalWorkspaceUpdate(
 function freezeProjection(row: LocalWorkspaceProjection): LocalWorkspaceProjection {
   const pack = row.journal_pack;
   if (Buffer.isBuffer(pack)) {
-    // Worker/database rows expose plain byte views, without Node Buffer's JSON behavior.
     row.journal_pack = new Uint8Array(pack.buffer, pack.byteOffset, pack.byteLength);
   }
   return Object.freeze(row);
 }
 
-/** Reconstruct only the admitted mutation; caller-provided prior rows carry no authority. */
 export function readLocalWorkspaceCommit(
   value: unknown,
   id: string,
@@ -116,7 +114,6 @@ export function readLocalWorkspaceCommit(
               ...(mutation.manifest.treeRoot
                 ? { tree_root_digest: localWorkspaceDigestBytes(mutation.manifest.treeRoot) }
                 : {}),
-              ...localWorkspaceFingerprintPatch(mutation.manifest.fingerprints),
             }
           : {}),
         worktree_id: id,

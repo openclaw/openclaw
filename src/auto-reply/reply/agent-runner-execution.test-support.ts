@@ -1,4 +1,3 @@
-// Shared mocks and fixtures for agent-runner execution tests.
 import path from "node:path";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
@@ -186,7 +185,6 @@ vi.mock("../../config/sessions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions.js")>()),
   resolveGroupSessionKey: vi.fn(() => null),
   resolveSessionStorePathCore: vi.fn(() => "/tmp/mock-sessions.json"),
-  resolveSessionTranscriptPath: vi.fn(),
   updateSessionStore: state.updateSessionStoreMock,
 }));
 
@@ -248,8 +246,6 @@ vi.mock("./agent-runner-utils.js", async (importOriginal) => ({
   buildEmbeddedRunExecutionParams: (
     params: Parameters<typeof buildEmbeddedRunExecutionParams>[0],
   ) =>
-    // Most execution tests isolate fallback policy from config/channel discovery. Ownership
-    // regressions opt into the production builder so queue metadata must cross the real boundary.
     productionBuilder.current
       ? productionBuilder.current(params)
       : {
@@ -409,7 +405,6 @@ export function createMockTypingSignaler(): TypingSignaler {
 
 export function createFollowupRun(overrides: Partial<FollowupRun["run"]> = {}): FollowupRun {
   const followup = createTestFollowupRun({
-    // Missing fixture modalities trigger real provider catalog discovery during execution.
     thinkingCatalog: [
       { provider: "anthropic", id: "claude", input: ["text"] },
       { provider: "anthropic", id: "claude-opus-4-7", input: ["text", "image"] },
@@ -423,7 +418,6 @@ export function createFollowupRun(overrides: Partial<FollowupRun["run"]> = {}): 
       { provider: "codex-cli", id: "gpt-5.5", input: ["text", "image"] },
     ],
   });
-  // Execution fixtures exercise runtime hints and select thinking themselves.
   delete followup.run.thinkLevel;
   delete followup.run.skipProviderRuntimeHints;
   Object.assign(followup.run, overrides);
@@ -501,7 +495,6 @@ export function expectBlockReplyCall(
   expectMockCallArgFields(onBlockReply, index, "block reply payload", fields);
 }
 
-// Production derives an agent SQLite file from this directory; never share /tmp across suites.
 export function makeTestSessionStorePath(): string {
   return path.join(
     useAutoCleanupTempDirTracker(onTestFinished).make("openclaw-agent-execution-store-"),
@@ -571,8 +564,6 @@ export function createNonDirectFailureSessionCtx(
 }
 
 export async function setupAgentRunnerExecutionTestState() {
-  // Each suite awaits collection readiness after its imported mock harnesses register.
-  // Hook timeouts cannot cancel imports; cleanup must not overtake module readiness.
   await getExecuteAgentTurnForTest();
 
   beforeEach(() => {
@@ -603,7 +594,6 @@ export async function setupAgentRunnerExecutionTestState() {
   });
 
   afterEach(() => {
-    // Fake-timer tests must not leak into --isolate=false peers.
     vi.useRealTimers();
     cliBackendsTesting.resetDepsForTest();
     clearRuntimeConfigSnapshot();

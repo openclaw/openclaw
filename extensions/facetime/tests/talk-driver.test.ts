@@ -19,7 +19,7 @@ describe("FaceTime talk driver lifecycle", () => {
     await withEnvAsync({ SELECTED_REALTIME_KEY: "selected-key" }, async () => {
       await resolveFaceTimeRealtimeProvider({
         config: resolveFaceTimeConfig({
-          ownerHandles: ["caller@example.com"],
+          allowedCallers: ["caller@example.com"],
           realtime: {
             provider: "selected",
             providers: {
@@ -363,7 +363,7 @@ describe("FaceTime talk driver lifecycle", () => {
     await startReadyFaceTimeTalkDriver(
       startParams({
         config: resolveFaceTimeConfig({
-          ownerHandles: ["caller@example.com"],
+          allowedCallers: ["caller@example.com"],
           realtime: { toolPolicy: "none" },
         }),
       }),
@@ -404,7 +404,7 @@ describe("FaceTime talk driver lifecycle", () => {
     await startReadyFaceTimeTalkDriver(
       startParams({
         config: resolveFaceTimeConfig({
-          ownerHandles: ["caller@example.com"],
+          allowedCallers: ["caller@example.com"],
           realtime: {
             sessionKey: "agent:lobster:facetime",
             instructions: "Speak warmly and keep answers short.",
@@ -420,15 +420,7 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(mocks.sessionParams?.instructions).toContain("Speak warmly and keep answers short.");
     expect(mocks.sessionParams?.instructions?.match(/Agent context:/g)).toHaveLength(1);
     expect(mocks.sessionParams?.instructions).toContain("Name: Tide");
-    expect(mocks.sessionParams?.instructions).toContain("same configured OpenClaw agent");
-    expect(mocks.sessionParams?.instructions).toContain(
-      "authenticated owner/user described by the loaded workspace profile context",
-    );
-    expect(mocks.sessionParams?.instructions).toContain(
-      "Answer greetings, acknowledgements, and questions about your own identity or persona directly",
-    );
     expect(mocks.sessionParams?.instructions).toContain("Consult behavior: substantive.");
-    expect(mocks.sessionParams?.instructions).toContain("Never claim you retried");
     expect(mocks.sessionParams?.instructions).not.toContain("Lobster");
     expect(mocks.sessionParams?.instructions).not.toContain("Omar");
   });

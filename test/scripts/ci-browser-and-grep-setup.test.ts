@@ -13,7 +13,7 @@ it.each([
   ["ci", "security-fast", "Check main push ratchets and protocol additions", ".ci-harness"],
   [
     "openclaw-npm-preflight",
-    "check_openclaw_npm",
+    "check_openclaw_npm_stage",
     "Check source, test types, and architecture",
     ".release-harness",
   ],
@@ -41,7 +41,6 @@ describe.skipIf(process.platform === "win32")("CI browser and grep setup", () =>
     mkdirSync(bin);
     const githubPath = path.join(root, "github-path");
     writeFileSync(githubPath, "");
-    // Isolate PATH so a developer's rg cannot hide the cold path.
     for (const command of ["mktemp", "tar"]) {
       const location = spawnSync("/bin/bash", ["-c", `command -v ${command}`], {
         encoding: "utf8",
@@ -49,7 +48,6 @@ describe.skipIf(process.platform === "win32")("CI browser and grep setup", () =>
       symlinkSync(location, path.join(bin, command));
     }
     if (process.platform === "darwin") {
-      // macOS's sha256sum is absent or BSD-only; shasum owns the same byte check.
       writeFileSync(path.join(bin, "sha256sum"), "#!/bin/bash\nexec /usr/bin/shasum -a 256 -c\n", {
         mode: 0o755,
       });

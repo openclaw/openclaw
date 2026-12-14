@@ -19,6 +19,7 @@ import type {
   ExecApprovalStandingGrant,
   ExecApprovalsNodeSetParams,
 } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   getTerminalTableWidth,
   renderTerminalSafeTable,
@@ -34,15 +35,18 @@ import {
   SESSION_EXEC_OVERRIDES_NOTE,
 } from "../infra/exec-approvals-effective.js";
 import {
+  getLegacyExecApprovalsAgentError,
   redactExecApprovals,
   type ExecApprovalsAgent,
   type ExecApprovalsDefaults,
   type ExecApprovalsFile,
 } from "../infra/exec-approvals.js";
-import { classifyExecAllowlistScope } from "../infra/exec-command-resolution.js";
+import { classifyExecAllowlistScope, hasPathSelector } from "../infra/exec-command-resolution.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   EXEC_APPROVALS_STDIN_MAX_BYTES,
   formatCliError,
@@ -103,8 +107,6 @@ const APPROVAL_TERMINAL_UNSAFE_CHAR =
   /^[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u115F\u1160\u3164\uFFA0]$/u;
 
 async function readApprovalsFile(filePath: string): Promise<string> {
-  // Explicit CLI file inputs have historically followed symlinks and readable
-  // special files. Pin that opened target while bounding the bytes consumed.
   const handle = await fs.open(filePath, "r");
   try {
     const bytes = await readFileDescriptorBounded(handle.fd, EXEC_APPROVALS_STDIN_MAX_BYTES);
@@ -117,8 +119,6 @@ async function readApprovalsFile(filePath: string): Promise<string> {
 async function resolveTargetNodeId(opts: ExecApprovalsCliOpts): Promise<string | null> {
   const nodeTarget = normalizeOptionalString(opts.node) ?? "";
   if (opts.gateway && nodeTarget) {
-    // Reject the ambiguous pair so a targeted --node write cannot silently
-    // fall back to the gateway approvals policy.
     throw new Error("Pass only one of --gateway or --node.");
   }
   if (opts.gateway) {
@@ -180,7 +180,6 @@ function requireTrimmedNonEmpty(value: string, message: string): string {
 }
 
 async function loadWritableSnapshotTarget(opts: ExecApprovalsCliOpts) {
-  // Writes carry the base hash so gateway/node updates can reject stale snapshots.
   const { snapshot, nodeId, source } = await loadSnapshotTarget(opts);
   const targetLabel = source === "local" ? "local" : nodeId ? `node:${nodeId}` : "gateway";
   if (isNativeApprovalsSnapshot(snapshot) && !snapshot.enabled) {
@@ -214,22 +213,25 @@ async function saveSnapshotTargeted(params: SaveSnapshotTargetedParams): Promise
       native: params.native,
       baseHash: params.baseHash,
     });
-    next = await loadSnapshot(params.opts, params.nodeId);
-  } else if (params.source === "local") {
-    // Announced at the write, not at target resolution: no-op allowlist edits and
-    // rejected `set` input never reach here and must not claim a write happened.
-    // JSON mode owns stdout: the written snapshot below is the record of the write.
-    if (!params.opts.json) {
-      defaultRuntime.log(theme.muted("Writing approvals for this state root."));
-    }
-    next = await saveSnapshotLocal(params.file, params.baseHash);
+    next = await runOutsideAsyncWorkScope(() => loadSnapshot(params.opts, params.nodeId));
   } else {
-    const { opts, nodeId, file, baseHash } = params;
-    next = (await callGatewayFromCli(
-      nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
-      opts,
-      nodeId ? { nodeId, file, baseHash } : { file, baseHash },
-    )) as ExecApprovalsSnapshot;
+    const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+    if (legacyAgentError) {
+      throw new Error(legacyAgentError);
+    }
+    if (params.source === "local") {
+      if (!params.opts.json) {
+        defaultRuntime.log(theme.muted("Writing approvals for this state root."));
+      }
+      next = await saveSnapshotLocal(params.file, params.baseHash);
+    } else {
+      const { opts, nodeId, file, baseHash } = params;
+      next = (await callGatewayFromCli(
+        nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
+        opts,
+        nodeId ? { nodeId, file, baseHash } : { file, baseHash },
+      )) as ExecApprovalsSnapshot;
+    }
   }
   if (params.opts.json) {
     defaultRuntime.writeJson(isFileApprovalsSnapshot(next) ? redactExecApprovals(next) : next, 0);
@@ -266,17 +268,8 @@ function escapeApprovalTextForTerminal(value: string): string {
   return escaped;
 }
 
-// Gateway-minted ids are UUID-shaped, but explicit ids from an agent host are
-// stored verbatim, so hostile ids (ANSI escapes, controls) are possible. Show
-// the raw id when it is terminal-safe; wrap only unsafe ids in a copyable
-// token that `resolve` decodes.
-// Leading hyphen excluded: a raw `-x`/`--flag` id could not be pasted into
-// `approvals resolve <id>` without Commander eating it as an option.
 const APPROVAL_ID_TERMINAL_SAFE_RE = /^[A-Za-z0-9._:][A-Za-z0-9._:-]{0,127}$/;
 
-// Tokens encode UTF-16 code units, not UTF-8: ids are opaque JS strings and
-// UTF-8 replaces lone surrogates with U+FFFD, which would let two distinct
-// ids collide into one token on this remote-execution surface.
 function formatApprovalIdForTerminal(value: string): string {
   if (APPROVAL_ID_TERMINAL_SAFE_RE.test(value)) {
     return value;
@@ -300,13 +293,6 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
   if (!isRecord(value) || !isRecord(value.request)) {
     return null;
   }
-  // Approval ids are opaque and stored verbatim by the gateway — never trim
-  // them, or two ids differing only in whitespace collapse into one display
-  // form and resolving could target the wrong request. Whitespace-bearing ids
-  // fail the terminal-safe charset and render as exact-round-trip id64 tokens.
-  // Ill-formed (lone-surrogate) ids are skipped outright: the unified
-  // approval.get/resolve schema rejects them, so listing one would advertise
-  // a token that can never be resolved.
   const id = typeof value.id === "string" && isWellFormedApprovalId(value.id) ? value.id : null;
   const createdAtMs = value.createdAtMs;
   const expiresAtMs = value.expiresAtMs;
@@ -327,9 +313,6 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
   const description =
     typeof request.description === "string" && request.description ? request.description : null;
   const prose = title && description ? `${title}: ${description}` : (title ?? description);
-  // System-agent approvals stay on their reviewer-safe presentation (title,
-  // description); the raw operation is host-local by contract and must not
-  // leak into terminals, scripts, or logs.
   const summarySource =
     kind === "exec"
       ? command
@@ -360,8 +343,6 @@ function readPendingApprovalList(value: unknown, kind: ApprovalKind): PendingApp
 async function loadPendingApprovals(
   opts: ExecApprovalsCliOpts,
 ): Promise<PendingApprovalCliEntry[]> {
-  // The owner-specific list methods retain requester filtering unless the caller is an admin.
-  // Request admin explicitly so this operator command cannot silently omit live approvals.
   const listCall = (method: string) =>
     callGatewayFromCli(method, opts, {}, { scopes: [ADMIN_SCOPE] });
   const [exec, plugin, systemAgent] = await Promise.all([
@@ -378,8 +359,6 @@ async function loadPendingApprovals(
 
 function describeGrantState(grant: ExecApprovalStandingGrant, nowMs: number): string {
   if (grant.revokedAtMs !== null) {
-    // revokedBy carries the revoking client's self-reported display name;
-    // escape it visibly rather than relying on the table's silent strip.
     return `revoked${grant.revokedBy ? ` by ${escapeApprovalTextForTerminal(grant.revokedBy)}` : ""}`;
   }
   if (grant.expiresAtMs !== null && grant.expiresAtMs <= nowMs) {
@@ -522,7 +501,7 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         Agent: agentId,
         Pattern: pattern,
         Scope: classifyExecAllowlistScope(entry),
-        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("unknown"),
+        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("never"),
       });
     }
   }
@@ -641,6 +620,15 @@ function registerAllowlistMutationCommand(params: {
     .action(async (pattern: string, opts: ExecApprovalsCliOpts) => {
       await runApprovalsAction(opts, async () => {
         const trimmedPattern = requireTrimmedNonEmpty(pattern, "Pattern required.");
+        if (
+          params.name === "add" &&
+          /\s/.test(trimmedPattern) &&
+          !hasPathSelector(trimmedPattern)
+        ) {
+          defaultRuntime.error(
+            'Warning: Allowlist patterns match the executable only, not its arguments. If you intended to restrict arguments, use argPattern with "openclaw approvals set". See https://docs.openclaw.ai/tools/exec-approvals#restricting-arguments-with-argpattern',
+          );
+        }
         const context = await loadWritableAllowlistAgent(opts);
         const shouldSave = params.mutate({ ...context, trimmedPattern });
         if (!shouldSave) {
@@ -731,9 +719,6 @@ export function registerExecApprovalsCli(program: Command) {
     )
     .action(async (idInput: string, decisionInput: string, opts: ExecApprovalsCliOpts) => {
       await runApprovalsAction(opts, async () => {
-        // Never trim the id: `pending --json` emits ids verbatim, and a
-        // whitespace-bearing id fed back through a script must target exactly that
-        // approval, not its trimmed sibling.
         if (idInput.length === 0) {
           throw new Error("Approval id required.");
         }
@@ -747,10 +732,6 @@ export function registerExecApprovalsCli(program: Command) {
           throw new Error("Reason must not be empty.");
         }
 
-        // No explicit device identity: operator.admin authorizes resolution on its
-        // own (canReviewOperatorApproval), and forcing a local identity onto a
-        // loopback token/password session can trigger pairing for an otherwise
-        // authorized credential.
         const approvalCallOptions = {
           scopes: [ADMIN_SCOPE, APPROVALS_SCOPE] as OperatorScope[],
         };
@@ -1176,7 +1157,7 @@ export function registerExecApprovalsCli(program: Command) {
         `\n${theme.heading("Examples:")}\n${formatHelpExamples([
           [
             'openclaw approvals allowlist add "~/Projects/**/bin/rg"',
-            "Allowlist a local binary pattern for the main agent.",
+            "Allowlist a local binary pattern for all agents.",
           ],
           [
             'openclaw approvals allowlist add --agent main --node <id|name|ip> "/usr/bin/uptime"',
@@ -1204,7 +1185,7 @@ export function registerExecApprovalsCli(program: Command) {
         defaultRuntime.log("Already allowlisted.");
         return false;
       }
-      allowlistEntries.push({ pattern: trimmedPattern, lastUsedAt: Date.now() });
+      allowlistEntries.push({ pattern: trimmedPattern });
       agent.allowlist = allowlistEntries;
       file.agents = { ...file.agents, [agentKey]: agent };
       return true;
@@ -1220,7 +1201,27 @@ export function registerExecApprovalsCli(program: Command) {
         (entry) => normalizeOptionalString(entry?.pattern) !== trimmedPattern,
       );
       if (nextEntries.length === allowlistEntries.length) {
-        defaultRuntime.log("Pattern not found.");
+        const matchingAgents = Object.entries(file.agents ?? {})
+          .filter(
+            ([id, otherAgent]) =>
+              id !== agentKey &&
+              otherAgent.allowlist?.some(
+                (entry) => normalizeOptionalString(entry?.pattern) === trimmedPattern,
+              ),
+          )
+          .map(([id]) => id);
+        if (matchingAgents.length === 0) {
+          defaultRuntime.log("Pattern not found.");
+        } else {
+          defaultRuntime.log(
+            terminalText`Pattern not found for agent ${JSON.stringify(agentKey)}.`,
+          );
+          for (const id of matchingAgents) {
+            defaultRuntime.log(
+              terminalText`Found under agent ${JSON.stringify(id)}; rerun with --agent ${shellEscape(id)}.`,
+            );
+          }
+        }
         return false;
       }
       if (nextEntries.length === 0) {
@@ -1248,5 +1249,3 @@ export function registerExecApprovalsCli(program: Command) {
 
   applyParentDefaultHelpAction(approvals);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

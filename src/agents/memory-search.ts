@@ -1,6 +1,3 @@
-/**
- * Resolves memory-search source, sync, and ranking configuration.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/config.js";
 import {
@@ -85,10 +82,6 @@ export type ResolvedMemorySearchSyncConfig = ResolvedMemorySearchConfig["sync"];
 const DEFAULT_MAX_RESULTS = 6;
 const DEFAULT_MIN_SCORE = 0.35;
 const DEFAULT_CACHE_ENABLED = true;
-// LRU bound for the embedding cache. #111382 purged the operator knob but left the
-// built-in default unset, so pruneEmbeddingCacheIfNeeded early-returns and the cache grows
-// without limit. Must stay above a typical live chunk count: a cap below the working set
-// evicts rows the next sync needs and forces paid re-embedding.
 const DEFAULT_CACHE_MAX_ENTRIES = 50_000;
 const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
 
@@ -102,7 +95,6 @@ export function resolveMemorySearchProviderId(provider?: string): string {
     : DEFAULT_MEMORY_EMBEDDING_PROVIDER;
 }
 
-/** Compare provider identities without collapsing distinct configured tenants into their adapter. */
 export function isSameMemorySearchProvider(left?: string, right?: string): boolean {
   const canonical = (id?: string) => {
     const normalized = resolveMemorySearchProviderId(normalizeProviderId(id ?? ""));
@@ -112,15 +104,12 @@ export function isSameMemorySearchProvider(left?: string, right?: string): boole
 }
 
 function getConfiguredMemoryEmbeddingProvider(providerId: string, cfg: OpenClawConfig) {
-  // `none` is the built-in FTS-only sentinel, never a plugin capability.
-  // Avoid cold plugin discovery when semantic memory is intentionally disabled.
   if (normalizeProviderId(providerId) === "none") {
     return undefined;
   }
   return getMemoryEmbeddingProvider(providerId, cfg);
 }
 
-/** Resolves source and query settings without loading an embedding provider runtime. */
 export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: string) {
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
@@ -133,7 +122,6 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
   const configuredSessionMemory =
     overrides?.experimental?.sessionMemory ?? defaults?.experimental?.sessionMemory ?? false;
   const configuredSources = overrides?.sources ?? defaults?.sources;
-  /** Resolve query and indexed sources from already-selected memory policy facts. */
   const sessionMemory = rememberAcrossConversations || configuredSessionMemory;
   const searchSources = normalizeSources(configuredSources, sessionMemory);
   const sources = normalizeSources(
@@ -152,6 +140,18 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
       ...(defaults?.extraPaths ?? []),
       ...(overrides?.extraPaths ?? []),
     ]),
+    excludePaths: [
+      ...new Set(
+        [...(defaults?.excludePaths ?? []), ...(overrides?.excludePaths ?? [])].flatMap((entry) => {
+          const pattern = entry
+            .trim()
+            .replaceAll("\\", "/")
+            .replace(/^\.?\//, "")
+            .replace(/\/$/, "/**");
+          return pattern ? [pattern] : [];
+        }),
+      ),
+    ],
     query: {
       maxResults:
         overrides?.query?.maxResults ?? defaults?.query?.maxResults ?? DEFAULT_MAX_RESULTS,
@@ -183,12 +183,12 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
+  const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
+  const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
-  // Auth can follow another adapter only when the shared destination follows it too.
   const inheritedRemote =
-    isSameMemorySearchProvider(provider, defaults?.provider) ||
-    (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim())
+    sameProvider || (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim())
       ? defaultRemote
       : undefined;
   const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";
@@ -218,29 +218,63 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
         },
       }
     : undefined;
-  const model = overrides?.model ?? defaults?.model ?? primaryAdapter?.defaultModel ?? "";
-  const inputType = overrides?.inputType?.trim() || defaults?.inputType?.trim() || undefined;
+  const inputType =
+    overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined;
   const queryInputType =
-    overrides?.queryInputType?.trim() || defaults?.queryInputType?.trim() || undefined;
+    overrides?.queryInputType?.trim() || providerDefaults?.queryInputType?.trim() || undefined;
   const documentInputType =
-    overrides?.documentInputType?.trim() || defaults?.documentInputType?.trim() || undefined;
-  const outputDimensionality = overrides?.outputDimensionality ?? defaults?.outputDimensionality;
-  const multimodal = normalizeMemoryMultimodalSettings({
+    overrides?.documentInputType?.trim() ||
+    providerDefaults?.documentInputType?.trim() ||
+    undefined;
+  const outputDimensionality =
+    overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
+  const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
+  const configuredMultimodal = normalizeMemoryMultimodalSettings({
     enabled: overrides?.multimodal?.enabled ?? defaults?.multimodal?.enabled,
     modalities: overrides?.multimodal?.modalities ?? defaults?.multimodal?.modalities,
     maxFileBytes: overrides?.multimodal?.maxFileBytes ?? defaults?.multimodal?.maxFileBytes,
   });
-  const resolved = {
+  const configuredMediaActive = isMemoryMultimodalEnabled(configuredMultimodal);
+  const supportedMedia =
+    configuredMediaActive &&
+    primaryAdapter &&
+    (primaryAdapter.mediaModalities?.({ model }) ??
+      (primaryAdapter.supportsMultimodalEmbeddings?.({ model }) ? ["image", "audio"] : []));
+  const skippedModalities = supportedMedia
+    ? configuredMultimodal.modalities.filter((modality) => !supportedMedia.includes(modality))
+    : [];
+  const allowPartial = overrides?.multimodal?.allowPartial ?? defaults?.multimodal?.allowPartial;
+  if (skippedModalities.length && !allowPartial) {
+    throw new Error(
+      `memory.search.multimodal requires a provider adapter that supports multimodal embeddings for the configured model. Unsupported modalities: ${skippedModalities.join(", ")}.`,
+    );
+  }
+  if (configuredMediaActive && fallback !== "none") {
+    throw new Error(
+      'memory.search.multimodal does not support memory.search.fallback. Set fallback to "none".',
+    );
+  }
+  const multimodal = skippedModalities.length
+    ? {
+        ...configuredMultimodal,
+        modalities: configuredMultimodal.modalities.filter(
+          (modality) => !skippedModalities.includes(modality),
+        ),
+        skippedModalities,
+      }
+    : configuredMultimodal;
+  return {
     ...indexConfig,
     multimodal,
     provider,
     remote,
     fallback,
     model,
-    inputFormat: overrides?.inputFormat ?? defaults?.inputFormat,
+    inputFormat: overrides?.inputFormat ?? providerDefaults?.inputFormat,
     inputType,
     queryInputType,
-    queryInstruction: (overrides?.queryInstruction ?? defaults?.queryInstruction) || undefined,
+    queryInstruction:
+      (overrides?.queryInstruction ?? providerDefaults?.queryInstruction) || undefined,
     documentInputType,
     outputDimensionality,
     local: { modelPath: overrides?.local?.modelPath ?? defaults?.local?.modelPath },
@@ -263,24 +297,6 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
       maxEntries: DEFAULT_CACHE_MAX_ENTRIES,
     },
   };
-  const multimodalActive = isMemoryMultimodalEnabled(resolved.multimodal);
-  // Custom provider ids can map to a memory adapter through models.providers.<id>.api.
-  // Reuse the same config-aware adapter for defaults and multimodal validation.
-  if (
-    multimodalActive &&
-    primaryAdapter &&
-    !(primaryAdapter.supportsMultimodalEmbeddings?.({ model: resolved.model }) ?? false)
-  ) {
-    throw new Error(
-      "memory.search.multimodal requires a provider adapter that supports multimodal embeddings for the configured model.",
-    );
-  }
-  if (multimodalActive && resolved.fallback !== "none") {
-    throw new Error(
-      'memory.search.multimodal does not support memory.search.fallback. Set fallback to "none".',
-    );
-  }
-  return resolved;
 }
 
 export function resolveMemorySearchConfig(

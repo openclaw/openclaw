@@ -5,16 +5,20 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureUpdateCommandExecutorAuthority } from "../cli/update-cli/update-command-executor.js";
+import { UpdateCommandRecoveryPendingError } from "../cli/update-cli/update-command-recovery-error.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
+import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import {
   completePackageActivationCustody,
   inspectPackageActivationCustody,
+  packageActivationIdentityOrAbsent,
 } from "./package-update-activation-custody.js";
 import {
   type PackageActivationDescriptor,
+  type PackageActivationJournal,
   type PackageActivationRecord,
   createPackageActivationJournal,
   openPackageActivationSettlementJournal,
@@ -29,6 +33,10 @@ import {
 } from "./package-update-activation-journal.js";
 import { packageActivationRuntimeIdentity } from "./package-update-activation-paths.js";
 import { packageActivationRuntimeEntrypoint } from "./package-update-activation-runtime-assets.js";
+import {
+  inspectPackageActivationLease,
+  isUnpublishedPreparation,
+} from "./package-update-activation-settlement.js";
 import {
   packageActivationSqliteEnvironment,
   readPackageActivationSqliteLibrary,
@@ -69,12 +77,10 @@ function packageActivationRecoveryCommand(
   return `${prefix}${quoteCliArg(node)} ${quoteCliArg(helper)} --anchor ${quoteCliArg(anchor)} --operation ${quoteCliArg(operationId)}`;
 }
 
-export function resolvePackageActivationRecoveryCommand(record: PackageActivationRecord): string {
+function readRecordedPackageActivationHelper(record: PackageActivationRecord) {
   const anchor = resolvePackageActivationAnchor(record.descriptor.authority.installKey);
   let helper = resolvePackageActivationHelper(anchor);
   if (record.phase === "preparing") {
-    // Replacement already records the staged helper before its transfer. Expose
-    // that durable locator even when no command-print acknowledgement survived.
     const custody = inspectPackageActivationCustody(anchor, record).find(
       (entry) => entry.name === "helper",
     );
@@ -83,18 +89,115 @@ export function resolvePackageActivationRecoveryCommand(record: PackageActivatio
     }
     helper = custody.moved ? custody.destination : custody.source;
   }
-  const node = record.descriptor.recoveryNodePath;
   const bytes = fs.readFileSync(helper);
   if (createHash("sha256").update(bytes).digest("hex") !== record.descriptor.helperDigest) {
     throw new Error("Package recovery helper digest changed.");
   }
+  return { anchor, helper, bytes };
+}
+
+export function resolvePackageActivationRecoveryCommand(record: PackageActivationRecord): string {
+  const { anchor, helper, bytes } = readRecordedPackageActivationHelper(record);
   return packageActivationRecoveryCommand(
-    node,
+    record.descriptor.recoveryNodePath,
     anchor,
     record.descriptor.operationId,
     helper,
     readPackageActivationSqliteLibrary(bytes),
   );
+}
+
+function isPackageActivationHelperBuild(record: PackageActivationRecord): boolean {
+  const { bytes } = readRecordedPackageActivationHelper(record);
+  let own: Buffer;
+  try {
+    own = fs.readFileSync(resolveRuntimeWorkerUrl(packageActivationRuntimeEntrypoint));
+  } catch (error) {
+    return ignoreMissingPath(error) ?? false;
+  }
+  return sealPackageActivationSqliteLibrary(own, readPackageActivationSqliteLibrary(bytes)).equals(
+    bytes,
+  );
+}
+
+const REINSTALL_NEXT_STEP =
+  "reinstall openclaw with your package manager (https://docs.openclaw.ai/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun), then run openclaw update, which retires the superseded operation";
+
+export function inspectResumablePackagePublication(
+  journal: Pick<PackageActivationJournal, "inspectRemount">,
+  record: PackageActivationRecord,
+): "abort" | "publish" | undefined {
+  const installed = packageActivationIdentityOrAbsent(record.descriptor.authority.installKey, true);
+  const resumable =
+    installed === null
+      ? record.phase === "publishing"
+      : installed === record.descriptor.previous.identity &&
+        ["preparing", "prepared", "publishing"].includes(record.phase) &&
+        !isUnpublishedPreparation(record, installed);
+  const lease = resumable && inspectPackageActivationLease(record.descriptor.authority);
+  if (
+    !lease ||
+    !lease.current ||
+    lease.changed ||
+    journal.inspectRemount(record) ||
+    !isPackageActivationHelperBuild(record)
+  ) {
+    return undefined;
+  }
+  return installed === null ? "publish" : "abort";
+}
+
+export function noteResumedPackagePublication<T extends { detail: string | undefined }>(
+  settled: T,
+  outcome: "abort" | "publish",
+  preview = false,
+) {
+  const resumed = `${
+    outcome === "abort"
+      ? "The publication was interrupted before its candidate was installed and is aborted: the installed package is kept and the unpublished candidate is discarded."
+      : "The publication was interrupted after the previous package left the package path: its recorded candidate is published."
+  }${preview ? " A real update does this only after it claims the installation, which the original updater must have released." : ""}`;
+  return { ...settled, resumed, detail: settled.detail ? `${resumed} ${settled.detail}` : resumed };
+}
+
+export function previewResumedPackagePublication(
+  record: PackageActivationRecord,
+  outcome: "abort" | "publish",
+) {
+  return noteResumedPackagePublication(
+    {
+      operationId: record.descriptor.operationId,
+      reason:
+        outcome === "abort" ? "publication-not-started" : "publication-settled-external-change",
+      retained: undefined,
+      detail: undefined,
+    },
+    outcome,
+    true,
+  );
+}
+
+export function refusePackagePublicationResume(record: PackageActivationRecord, cause: unknown) {
+  return cause instanceof UpdateCommandRecoveryPendingError
+    ? cause
+    : new Error(
+        `Package publication ${record.descriptor.operationId} cannot be resumed: its recorded recovery refuses the installation as it is now. Retry once; if it refuses again, ${REINSTALL_NEXT_STEP}. Cause: ${formatErrorMessage(cause)}`,
+        { cause },
+      );
+}
+
+export function explainLostPublicationLease(error: unknown): unknown {
+  return error instanceof Error &&
+    "code" in error &&
+    (error.code === "managed-handoff-lease-identity-changed" || error.code === "ENOENT")
+    ? Object.assign(
+        new Error(
+          `${error.message} If repair reports the same, no updater can prove that this unfinished package publication's original updater has exited: ${REINSTALL_NEXT_STEP}.`,
+          { cause: error },
+        ),
+        { code: error.code },
+      )
+    : error;
 }
 
 export async function preparePackageActivationJournal(
@@ -171,7 +274,6 @@ export async function preparePackageActivationJournal(
       "candidate package fingerprint incomplete; activation requires the directory identity, package version and launchers; full package contents are unverified",
     );
   }
-  // Optional content verification must not consume the launcher reader's deadline.
   const reader = createPackageIntegrityReader();
   const launchers = [];
   for (const entry of params.launchers) {
@@ -193,8 +295,6 @@ export async function preparePackageActivationJournal(
   ) {
     throw new Error("Package publication recovery requires same-filesystem directories.");
   }
-  // A completed receipt may be replaced only by this new, genuinely admitted
-  // operation under its current fence. Legacy/incomplete artifacts refuse.
   assertPackageActivationLayout(anchor);
   const priorJournal = fs.lstatSync(resolvePackageActivationControl(anchor), {
     throwIfNoEntry: false,
@@ -243,7 +343,6 @@ export async function preparePackageActivationJournal(
     identity: entry.identity,
     sourceParentIdentity: packageActivationIdentity(path.dirname(entry.source), "parent"),
   }));
-  // Preflight the sealed helper before creating any blocking recovery artifact.
   const source = resolveRuntimeWorkerUrl(packageActivationRuntimeEntrypoint);
   if (!source.pathname.endsWith(".mjs")) {
     throw new Error("Package publication recovery requires its built sealed helper.");
@@ -251,9 +350,6 @@ export async function preparePackageActivationJournal(
   const helperBytes = sealPackageActivationSqliteLibrary(fs.readFileSync(source), sqliteLibrary);
   assertCurrent();
   assertRuntime();
-  // These objects remain inside the existing stage cleanup owner's prefix
-  // until the stable slot records their exact identities. A failed replacement
-  // cannot create blocking artifacts over the prior completion receipt.
   const stagedAnchor = await fsp.mkdtemp(path.join(path.dirname(stageRoot), ".activation-anchor-"));
   const anchorIdentity = packageActivationIdentity(stagedAnchor, true);
   const stagedControl = await fsp.mkdtemp(
@@ -268,8 +364,6 @@ export async function preparePackageActivationJournal(
   } finally {
     fs.closeSync(helperFd);
   }
-  // The durable journal may refer to these staged objects immediately after
-  // its CAS. Persist their contents and names before handing cleanup custody off.
   for (const directory of new Set([
     stagedAnchor,
     path.dirname(stagedHelper),
@@ -337,7 +431,6 @@ export async function preparePackageActivationJournal(
     params.options.onPrepared(`${command} status`),
   );
   const initial = journal.read();
-  // Carry in-process entry observations without expanding the durable journal.
   initial.descriptor.previous = params.previous;
   initial.descriptor.candidate = candidate;
   return { anchor, journal, command, initial };

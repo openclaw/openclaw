@@ -12,9 +12,9 @@ export type RealtimeTranscriptionProviderResolveConfigContext = {
 export type RealtimeTranscriptionProviderConfiguredContext = {
   cfg?: OpenClawConfig;
   providerConfig: RealtimeTranscriptionProviderConfig;
+  selectedExplicitly?: boolean;
 };
 
-/** Inputs passed to a provider when creating a transcription session. */
 export type RealtimeTranscriptionSessionCreateRequest = RealtimeTranscriptionSessionCallbacks & {
   cfg?: OpenClawConfig;
   providerConfig: RealtimeTranscriptionProviderConfig;

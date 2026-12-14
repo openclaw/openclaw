@@ -69,11 +69,7 @@ import {
   buildMissingXSearchApiKeyPayload,
   createXSearchToolDefinition,
 } from "./x-search-tool-shared.js";
-import {
-  createXaiDeviceCodeAuthMethod,
-  createXaiOAuthAuthMethod,
-  refreshXaiOAuthCredential,
-} from "./xai-oauth-entry.js";
+import { createXaiOAuthAuthMethod, refreshXaiOAuthCredential } from "./xai-oauth-entry.js";
 
 const SUPERGROK_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const SUPERGROK_CLIENT_MODE = "cli";
@@ -265,8 +261,6 @@ function shouldExposeXaiBilledTool(params: {
   if (!activeProvider || params.enabled === false) {
     return false;
   }
-  // Cross-provider billing requires explicit consent; xAI models retain the
-  // credential-backed default. Unknown providers fail closed.
   return isXaiProviderId(activeProvider) || params.enabled === true;
 }
 
@@ -304,11 +298,6 @@ function createLazyCodeExecutionTool(ctx: OpenClawPluginToolContext) {
   );
 }
 
-/**
- * Grok OAuth runs x_search on the user's SuperGrok/X Premium subscription, so a known
- * non-xAI model needs no cross-provider billing opt-in. Execution then uses only that
- * OAuth credential; an explicit `enabled: false` still wins.
- */
 function canExposeXSearchWithSubscription(ctx: OpenClawPluginToolContext): boolean {
   const enabled = resolveEffectiveXSearchConfig(ctx.runtimeConfig ?? ctx.config)?.enabled;
   return (
@@ -370,7 +359,7 @@ export default defineSingleProviderPluginEntry({
         },
       },
     ],
-    extraAuth: [createXaiOAuthAuthMethod(), createXaiDeviceCodeAuthMethod()],
+    extraAuth: [createXaiOAuthAuthMethod()],
     catalog: {
       order: "simple",
       run: async (ctx) => {
@@ -383,7 +372,6 @@ export default defineSingleProviderPluginEntry({
         const grokProxy = isXaiGrokProxyBaseUrl(
           ctx.config.models?.providers?.[PROVIDER_ID]?.baseUrl,
         );
-        // Static token material can already be ready in a cold command or worker.
         const resolvedAuth =
           auth.mode === "token" && grokProxy && auth.discoveryApiKey
             ? { ...auth, apiKey: auth.discoveryApiKey }
@@ -393,12 +381,10 @@ export default defineSingleProviderPluginEntry({
                 ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}),
                 ...(ctx.workspaceDir ? { workspaceDir: ctx.workspaceDir } : {}),
                 ...(auth.profileId ? { profileId: auth.profileId, lockedProfile: true } : {}),
-                // Prepared direct auth must not reopen failed profile candidates.
                 ...(!auth.profileId && auth.mode !== "none"
                   ? { allowAuthProfileFallback: false }
                   : {}),
               }).catch(() => undefined);
-        // Static token storage does not distinguish subscription tokens from Console API tokens.
         const subscriptionToken =
           (resolvedAuth?.mode === "token" || auth.mode === "token") && grokProxy;
         if (subscriptionToken && (!resolvedAuth?.apiKey || resolvedAuth.mode !== "token")) {
@@ -444,10 +430,6 @@ export default defineSingleProviderPluginEntry({
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
     wrapStreamFn: (ctx) => wrapXaiProviderStream(ctx),
     wrapSimpleCompletionStreamFn: (ctx) => wrapXaiSimpleCompletionStream(ctx),
-    // Provider-specific fallback auth stays owned by the xAI plugin so core
-    // auth/discovery code can consume it generically without parsing xAI's
-    // private config layout. Callers may receive a real key from the active
-    // runtime snapshot or a non-secret SecretRef marker from source config.
     resolveSyntheticAuth: ({ config }) => {
       const fallbackAuth = resolveFallbackXaiAuth(config);
       if (!fallbackAuth) {
@@ -510,9 +492,6 @@ export default defineSingleProviderPluginEntry({
         const billing = resolveBilling(config);
         const plan =
           parsePlan(payload?.["subscription_tier"] ?? payload?.["subscriptionTier"]) ?? "SuperGrok";
-        // xAI omits default-zero included-usage scalars on valid weekly/monthly
-        // billing responses. Do not invent a percent, and do not read on-demand
-        // pay-as-you-go counters as SuperGrok subscription quota.
         if (
           window ||
           ((config["creditUsagePercent"] ?? config["credit_usage_percent"]) === undefined &&

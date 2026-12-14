@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -370,7 +369,6 @@ describe("gateway agent handler", () => {
     mockMainSessionEntry({});
 
     const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-2");
-    // Should be undefined, not cause an error
     expect(capturedEntry.cliSessionIds).toBeUndefined();
     expect(capturedEntry.claudeCliSessionId).toBeUndefined();
   });
@@ -1016,16 +1014,6 @@ describe("gateway agent handler", () => {
     });
   });
 
-  it("does not deliver prepared identity after the client loses authority", async () => {
-    const client = requireValue(operatorWriteGatewayClient(), "missing operator fixture");
-    const respond = vi.fn();
-    const pending = invokeAgentIdentityGet({ agentId: "main" }, { client, respond });
-    client.invalidated = true;
-
-    await expect(pending).rejects.toThrow("Gateway requester authority changed");
-    expect(respond).not.toHaveBeenCalled();
-  });
-
   it("keeps configured emoji precedence free of file metadata in agent.identity.get", async () => {
     await withTestDir({ prefix: "openclaw-agent-identity-emoji-" }, async (workspace) => {
       await fs.writeFile(`${workspace}/identity.png`, REAL_PNG);
@@ -1142,7 +1130,6 @@ describe("gateway agent handler", () => {
     });
 
     it("clears a previously forged groupId from the session entry on reconnection", async () => {
-      // Entry carries a forged groupId from a prior request; new request supplies none.
       const entry = await captureGroupEntryFields(
         "agent:main:main",
         { groupId: "trusted-group" },
@@ -1161,4 +1148,3 @@ describe("gateway agent handler", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

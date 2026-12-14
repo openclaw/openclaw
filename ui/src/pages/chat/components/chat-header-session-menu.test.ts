@@ -107,6 +107,7 @@ async function mountMenu(
 
 async function openMenu(menu: HeaderMenuElement) {
   expect(menu.openMenu()).toBe(true);
+  await import("./chat-header-session-menu-content.tsx");
   await waitForSolid(() => expect(menu.querySelector('[data-value="rename"]')).not.toBeNull());
 }
 
@@ -404,7 +405,6 @@ it.each([false, true])("keeps bubble mode on the menu session in compact=%s", as
   });
   menu.settings = { ...menu.settings, ...onSettingsChange.mock.calls[0]![0] };
   await menu.updateComplete;
-  // The open checkbox keeps its DOM identity and keyboard navigation position.
   expect(item(menu, "Speech bubbles")).toBe(bubbleItem);
   expect(bubbleItem.getAttribute("aria-checked") === "true").toBe(true);
   expect(bubbleItem.closest('[role="menu"]')?.matches(":popover-open")).toBe(true);

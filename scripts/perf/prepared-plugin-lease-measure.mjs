@@ -1,17 +1,3 @@
-/**
- * Compare built prepared-plugin lease owners, excluding Gateway/model/network latency.
- * node --expose-gc scripts/perf/prepared-plugin-lease-measure.mjs --dist <built-dist>
- *   --arm base|candidate --overlap=false|true --mode timing|allocation|counts --output <report.json>
- * Source comparisons: node --import ./scripts/tsx.mjs --expose-gc <this-script>
- *   --source-root <checkout> --arm candidate ... (actual lease owner in each checkout).
- * Defaults: 40 plugins, 4000 leases, 16 calls per lease, 200 warmup leases.
- * Base uses the former lease literal with that build's real generation-retention API;
- * candidate calls its actual built lease factory. Imports/setup are not measured.
- * Run timing and sampled allocation in separate processes; interleave base/candidate arms.
- * Report default-off and opted-in workloads separately. Counts inspects one held lease
- * through existing retentionSnapshot diagnostics, outside timing/allocation measurement.
- * This synthetic owner workload supplements lifecycle proofs; it does not exercise reload.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, readdir, mkdir, writeFile } from "node:fs/promises";
@@ -296,7 +282,6 @@ try {
     if (values.mode === "allocation") {
       ({ profile } = await inspector.post("HeapProfiler.stopSampling"));
     }
-    // Timing runs exclude the profiler; allocation-run clocks include observer overhead.
     const elapsedMs = performance.now() - start;
     const threadCpu = process.threadCpuUsage(threadStart);
     const processCpu = process.cpuUsage(processStart);

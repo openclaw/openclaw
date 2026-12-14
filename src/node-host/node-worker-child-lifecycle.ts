@@ -13,6 +13,7 @@ import {
 } from "../worker/worker-process-protocol.js";
 import { nodeWorkerLaunchSecrets } from "./node-worker-child-secrets.js";
 import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
+import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import {
   observeNodeWorkerChild,
   type NodeWorkerTerminalOutcome,
@@ -56,8 +57,8 @@ import {
 } from "./node-worker-supervisor-ownership.js";
 import { createNodeWorkerTerminalReconciliation } from "./node-worker-supervisor-recovery.js";
 import { stopOwnedNodeWorkerTree } from "./node-worker-tree-control.js";
+import { nodeWorkerWorkspaceLaunchGenerationKey } from "./node-worker-workspace-identity.js";
 
-/** Owns physical children and their observed exit, turn settlement, and retained idle lifetime. */
 export class NodeWorkerChildLifecycle {
   private readonly owners = new Map<string, NodeWorkerActiveOwnership>();
   readonly active: ReadonlyMap<string, NodeWorkerActiveOwnership> = this.owners;
@@ -118,7 +119,6 @@ export class NodeWorkerChildLifecycle {
     throwSettledAggregate(results, "node worker idle cleanup failed");
   }
 
-  /** Starts one physical owner behind the durable journal gate, independent of turn reuse. */
   async startChild(params: {
     workerEnv: NodeJS.ProcessEnv;
     homeDir?: string;
@@ -136,14 +136,13 @@ export class NodeWorkerChildLifecycle {
       this.options.managedIdentityTransport,
     );
     const scrubber = createNodeWorkerCredentialScrubber(sensitiveValues);
-    // Turn cancellation can beat the child's admission retry deadline. Retain the
-    // producer's latest cause so the durable terminal receipt does not become generic.
     const connectionFailure: { errorText?: string } = {};
     for (const value of sensitiveValues) {
       registerSecretValueForRedaction(value);
     }
-    const finishFailed = (errorText: string) =>
-      this.options.capacity.finish({
+    const finishFailed = (errorText: string) => {
+      params.turn.gatewayProxy?.close();
+      return this.options.capacity.finish({
         launchId: params.input.launchId,
         planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
@@ -151,11 +150,15 @@ export class NodeWorkerChildLifecycle {
         state: "failed",
         errorText,
       });
+    };
+    const binding = nodeWorkerEnvironmentBinding(params.input);
     let adapter: NodeWorkerChildAdapter;
     let container: NodeWorkerContainerIdentity | undefined;
     let cleanupMode: NodeWorkerCleanupMode | null;
+    let descriptor = params.descriptor;
     try {
       params.assertWorkspaceCurrent?.();
+      descriptor = await this.routeTurn(params.turn, descriptor, scrubber, sensitiveValues);
       const prepared = await prepareNodeWorkerLaunchTransport({
         bundleRoot: this.options.bundleRoot,
         workerEnv: params.workerEnv,
@@ -164,6 +167,7 @@ export class NodeWorkerChildLifecycle {
         nativeInferenceSnapshot: this.options.nativeInferenceSnapshot,
         input: params.input,
         descriptor: params.descriptor,
+        placement: binding,
         planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
         connectionFailure,
@@ -172,8 +176,10 @@ export class NodeWorkerChildLifecycle {
         containerEngine: this.options.containerEngine,
         containerLifecycle: this.options.containerLifecycle,
         containerImage: this.options.containerImage,
+        filesystemIsolation: this.options.filesystemIsolation,
       });
       if (prepared.kind === "terminal") {
+        params.turn.gatewayProxy?.close();
         return prepared.receipt;
       }
       adapter = prepared.adapter;
@@ -213,7 +219,7 @@ export class NodeWorkerChildLifecycle {
     const { promise: journalReady, resolve: releaseJournal } = createDeferredCore();
     const active = {
       state: "running",
-      binding: nodeWorkerEnvironmentBinding(params.input),
+      binding,
       turn: params.turn,
       retiring: false,
       idleRetention: params.idleRetention,
@@ -242,6 +248,7 @@ export class NodeWorkerChildLifecycle {
         ...(container ? { container } : {}),
       });
     } catch (error) {
+      params.turn.gatewayProxy?.close();
       releaseJournal();
       if (container) {
         await this.stopChild(active, "interrupted");
@@ -264,6 +271,7 @@ export class NodeWorkerChildLifecycle {
       return (await this.options.store.get(active.launchId)) ?? running;
     }
     if (running.state !== "running") {
+      params.turn.gatewayProxy?.close();
       if (container) {
         await this.stopChild(active, "interrupted");
       } else {
@@ -295,9 +303,10 @@ export class NodeWorkerChildLifecycle {
       await sendNodeWorkerInput(
         adapter,
         buildWorkerProcessTurn(
-          params.descriptor,
-          params.idleRetention === true,
+          descriptor,
+          active.idleRetention,
           Boolean(params.assertWorkspaceCurrent),
+          true,
           true,
         ),
       );
@@ -307,8 +316,6 @@ export class NodeWorkerChildLifecycle {
         : params.signal?.aborted || active.turn?.cancelled
           ? "cancelled"
           : undefined;
-      // A child can close stdin between the start gate and descriptor delivery. Preserve its
-      // observed exit diagnostic; cancellation and shutdown likewise own their terminal reason.
       if (!stopState && active.adapter.stdin?.writable !== false) {
         active.connectionFailure.errorText ??= sanitizeNodeWorkerDiagnostic(
           error,
@@ -316,7 +323,6 @@ export class NodeWorkerChildLifecycle {
           scrubber.scrub,
         );
       }
-      // Only cancellation and shutdown override the child's observed exit.
       await this.stopChild(active, stopState);
       return (await this.options.store.get(active.launchId)) ?? running;
     }
@@ -375,7 +381,6 @@ export class NodeWorkerChildLifecycle {
     for (const value of secrets) {
       registerSecretValueForRedaction(value);
     }
-    // The IPC diagnostic handler shares this object, so rotate its contents rather than its owner.
     Object.assign(active.scrubber, createNodeWorkerCredentialScrubber(secrets));
     active.connectionFailure.errorText = undefined;
     const onAbort = () => {
@@ -383,13 +388,16 @@ export class NodeWorkerChildLifecycle {
     };
     signal.addEventListener("abort", onAbort, { once: true });
     try {
+      const routedDescriptor = await this.routeTurn(turn, descriptor, active.scrubber, secrets);
+      signal.throwIfAborted();
       assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
         active.adapter,
         buildWorkerProcessTurn(
-          descriptor,
+          routedDescriptor,
           active.idleRetention,
           Boolean(assertWorkspaceCurrent),
+          true,
           true,
         ),
       );
@@ -407,6 +415,35 @@ export class NodeWorkerChildLifecycle {
       signal.removeEventListener("abort", onAbort);
     }
     return (await this.options.turns.get(claim.launchId)) ?? admitted.receipt;
+  }
+
+  private async routeTurn(
+    turn: NodeWorkerActiveTurn,
+    descriptor: WorkerLaunchDescriptor,
+    scrubber: NodeWorkerRunningChild["scrubber"],
+    secrets: string[],
+  ): Promise<WorkerLaunchDescriptor> {
+    const env = this.options.gatewayProxyEnv;
+    const proxy =
+      env &&
+      (await openNodeWorkerGatewayProxy(
+        descriptor.connectionEndpoint,
+        env,
+        this.options.gatewayUpstreams.take(
+          nodeWorkerWorkspaceLaunchGenerationKey(turn.claim),
+          descriptor.connectionEndpoint,
+        ),
+      ));
+    if (!proxy) {
+      return descriptor;
+    }
+    turn.gatewayProxy = proxy;
+    void turn.done.then(proxy.close);
+    Object.assign(
+      scrubber,
+      createNodeWorkerCredentialScrubber([...secrets, proxy.endpoint.socketPath]),
+    );
+    return { ...descriptor, connectionEndpoint: proxy.endpoint };
   }
 
   async statusOwner(launchId: string): Promise<NodeWorkerLaunchReceipt | undefined> {
@@ -434,7 +471,6 @@ export class NodeWorkerChildLifecycle {
           if (clientState !== "dead" && clientState !== "reused") {
             return this.options.store.get(launchId);
           }
-          // Observe the dead attach client's result before fencing its still-running owner.
           await active.done;
           if (this.owners.get(launchId) === active) {
             await this.stopChild(active, "interrupted");
@@ -492,8 +528,6 @@ export class NodeWorkerChildLifecycle {
     const startup = this.options.starting.get(expected.launchId);
     if (startup && receipt.supervisor.pid === process.pid) {
       if (receipt.container || (receipt.state === "pending" && this.options.containerEngine)) {
-        // Startup may already own a container while its create/start client is
-        // in flight; retain the durable slot until normal cancellation fences it.
         await startup;
         return await this.cancelOwner(expected, awaitCleanup);
       }
@@ -525,7 +559,13 @@ export class NodeWorkerChildLifecycle {
       return;
     }
     active.adapter.dispose();
-    await this.observeTerminalOutcome(active, observation.outcome);
+    const pinError = active.turn?.gatewayProxy?.pinError;
+    await this.observeTerminalOutcome(
+      active,
+      pinError && observation.outcome.state === "failed"
+        ? { ...observation.outcome, errorText: pinError.message }
+        : observation.outcome,
+    );
   }
 
   private async settleTurn(
@@ -566,7 +606,6 @@ export class NodeWorkerChildLifecycle {
         throw new Error("node worker returned a result outside its active turn");
       }
       turn.mcp?.close();
-      // Publish this operation before finish can invoke a reentrant cancellation.
       await (turn.settling = Promise.resolve()
         .then(async () => {
           const receipt = await this.options.turns.finish({
@@ -638,7 +677,6 @@ export class NodeWorkerChildLifecycle {
       return;
     }
     this.owners.set(active.launchId, observed);
-    // A child can exit before its coalesced final registry notification is written.
     this.publishProcessesChanged(active);
     clearNodeWorkerRetention(active);
     if (active.idleRetention) {
@@ -647,7 +685,6 @@ export class NodeWorkerChildLifecycle {
     try {
       await this.reconcileActiveTerminal(observed);
     } catch {
-      // The observed outcome stays owned in memory for the next supervisor operation.
       return;
     }
     active.turn = undefined;
@@ -702,8 +739,6 @@ export class NodeWorkerChildLifecycle {
       }
       active.stopState ??= state;
       if (active.container) {
-        // The attach client owns no workload; fence the container and prove its
-        // removal before its launch can become terminal or release capacity.
         await this.cleanupChildContainer(active);
       }
       active.adapter.kill("SIGTERM");

@@ -1,41 +1,43 @@
 import { constants } from "node:os";
 import { toErrorObject } from "../infra/errors.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
-import { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
-import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { killProcessTree, signalPtySessionTree } from "./kill-tree.js";
+import { releaseAgentExecCgroupScope } from "./linux-exec-cgroup.js";
 import { BrokerChild } from "./spawn-broker/child.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
 import { spawnProcess } from "./spawn-utils.js";
 import type { TerminalPtyControl, TerminalPtyEvent } from "./terminal-pty-protocol.js";
-import type { TerminalPtyHandle, TerminalPtySpawnParams } from "./terminal-pty.js";
+import {
+  resolveTerminalPtyHelper,
+  type TerminalPtyHandle,
+  type TerminalPtySpawnParams,
+} from "./terminal-pty.js";
 
 const STARTUP_TIMEOUT_MS = 10_000;
 const CLEANUP_TIMEOUT_MS = 2_000;
 
-/** Owns native PTY I/O and inherited exec resource policy outside the Gateway. */
 export async function spawnNodeTerminalPty(
   params: TerminalPtySpawnParams,
   beforeSpawn?: () => void,
   initiateSpawn?: SpawnInitiation,
   prepareCurrent?: () => Promise<void>,
 ): Promise<TerminalPtyHandle> {
-  const node = resolveNodeRuntimeExecutable();
-  if (!node) {
+  const helper = await resolveTerminalPtyHelper();
+  if (!helper) {
     throw new Error("A Node executable is required for this terminal helper; add node to PATH.");
   }
-  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.terminalPty);
+  const { executable, worker } = helper;
   const broker = getSpawnBroker();
   const child = runWithMainThreadTask(
     "process:spawn",
     () =>
-      spawnProcess(node, resolveRuntimeWorkerArgv(worker, node), {
+      spawnProcess(executable, resolveRuntimeWorkerArgv(worker, executable), {
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         serialization: "json",
-        env: process.env,
+        env: resolveRuntimeWorkerEnv(worker, process.env),
       }),
     "pty-helper",
   );
@@ -109,7 +111,6 @@ export async function spawnNodeTerminalPty(
       }
     }
   };
-  // The broker queues IPC. Check authority when the final launch frame is written.
   const authorizeLaunch: SpawnInitiation = (launch) => {
     beforeSpawn?.();
     return initiateSpawn
@@ -134,6 +135,9 @@ export async function spawnNodeTerminalPty(
       startupError ?? new Error(stderr.trim() || "Terminal Node worker exited before startup"),
     );
     exited = startupError ? { exitCode: 1 } : (reportedExit ?? helperExit);
+    if (params.executionIntent === "agent-tool") {
+      void releaseAgentExecCgroupScope(params.executionScopeKey);
+    }
     for (const listener of listeners) {
       listener(exited);
     }
@@ -168,7 +172,6 @@ export async function spawnNodeTerminalPty(
       if (helperExit) {
         return;
       }
-      // Broker loss closes the transport without an exit receipt; its owner retains the tree cleanup.
       void broker
         .waitForCleanup()
         .catch((error: unknown) => {
@@ -182,7 +185,6 @@ export async function spawnNodeTerminalPty(
         });
     });
   }
-  // The version-matched PTY helper is the sole writer on this private IPC channel.
   child.on("message", (message: TerminalPtyEvent) => {
     if (message.type === "boot" || message.type === "prepared") {
       try {
@@ -197,7 +199,6 @@ export async function spawnNodeTerminalPty(
           if (!initiateSpawn && !prepareCurrent) {
             throw new Error("Terminal launch authority is unavailable");
           }
-          // Accepted preparation retains caller resources even if the helper closes first.
           const launch = async () => {
             await prepareCurrent?.();
             if (!startupError) {
@@ -238,8 +239,6 @@ export async function spawnNodeTerminalPty(
     if (ptyPid === undefined) {
       stdout.resume();
     }
-    // Node can omit ChildProcess.close after a host-side IPC disconnect. Join
-    // process exit, final IPC delivery, and output EOF without dropping tail bytes.
     finish();
   });
   let pid: number;
@@ -290,7 +289,6 @@ export async function spawnNodeTerminalPty(
     },
     kill: (signal) => {
       send({ type: "kill", signal });
-      // A paused pipe must drain so process cleanup can reach the close event.
       stdout.resume();
     },
   };

@@ -184,16 +184,80 @@ it("keeps admitted paths and checkpoint documents out of root-publication reques
       currentManifestRaw: rawManifest,
       currentManifestRef: manifestRef,
       buildCacheInputs,
+      fingerprints: {
+        target: "projection",
+        blob: Buffer.alloc(8192, 7).toString("base64"),
+        oppositeBlob: Buffer.alloc(8192, 9).toString("base64"),
+      },
     };
     const reserved = await store.update(baseline, { checkpoint_json: JSON.stringify(checkpoint) });
-    return store.update(reserved, { pending_target: null }, undefined, checkpoint);
+    return store.update(reserved, { pending_target: null }, undefined, {
+      ...checkpoint,
+      fingerprintsFromCheckpoint: true,
+    });
   });
   expect(await readLocalWorkspaceProjection(worktreeId, env)).toEqual(accepted);
   expect(accepted.source_paths_json).toBe(sourcePaths);
   expect(JSON.parse(accepted.checkpoint_json!)).toMatchObject({ buildCacheInputs });
+  expect(Buffer.from(accepted.projection_fingerprints!)).toEqual(Buffer.alloc(8192, 7));
+  expect(Buffer.from(accepted.canonical_fingerprints!)).toEqual(Buffer.alloc(8192, 9));
   expect(bytes).toHaveLength(4);
   expect.soft(bytes[0], "create request bytes").toBeLessThan(2048);
   expect.soft(bytes[3], "settlement request bytes").toBeLessThan(2048);
+  // SAFETY: The store just persisted this owner-written checkpoint.
+  const checkpoint = JSON.parse(accepted.checkpoint_json!) as LocalWorkspaceManifestCheckpoint;
+  await expect(
+    withLocalWorkspaceStore({ worktreeId, env }, (store) =>
+      store.update(store.get()!, {}, undefined, {
+        ...checkpoint,
+        resultingRoot: `sha256:${"f".repeat(64)}`,
+        fingerprintsFromCheckpoint: true,
+      }),
+    ),
+  ).rejects.toThrow("checkpoint changed before acceptance");
+  expect(await readLocalWorkspaceProjection(worktreeId, env)).toEqual(accepted);
+});
+
+it("bounds reconcile checkpoint requests while preserving the durable recovery document", async () => {
+  const worktreeId = randomUUID();
+  const entries = Array.from({ length: 25000 }, (_, index) => ({
+    path: `file-${index}.txt`,
+    type: "file",
+    mode: 0o644,
+    size: 32,
+    sha256: "b".repeat(64),
+  }));
+  const raw = JSON.stringify({
+    version: 1,
+    baseCommit: "a".repeat(40),
+    entries: entries.slice(0, 2),
+  });
+  const checkpoint = JSON.stringify({
+    baseManifestRaw: raw,
+    currentManifestRaw: raw,
+    records: [],
+    removed: [],
+    buildCacheInputs: entries.map((entry) => `.artifacts/build-cache-inputs/${entry.path}`),
+  });
+  const bytes: number[] = [];
+  probe.command(stateWorker, (command, options, scope) => {
+    if (command.type === "localWorkspace.mutate") {
+      bytes.push(serialize(command).byteLength);
+    }
+    return scope.execute(command, options);
+  });
+  await withLocalWorkspaceStore({ worktreeId, env }, async (store) => {
+    const created = await store.create(localWorkspaceProjectionFixture(worktreeId, root));
+    await store.update(created, {
+      checkpoint_json: checkpoint,
+      pending_target: "canonical",
+    });
+  });
+  await closeOpenClawStateDatabaseAsync();
+  const recovered = await readLocalWorkspaceProjection(worktreeId, env);
+  expect(recovered?.checkpoint_json).toBe(checkpoint);
+  expect(bytes).toHaveLength(2);
+  expect(Math.max(...bytes)).toBeLessThan(1024 * 1024);
 });
 
 it("looks up workspace identity without returning pending recovery payloads", async () => {
@@ -381,7 +445,6 @@ it("releases the state reader with captured manifest facts before filesystem dis
   const worktreeId = randomUUID();
   const fixture = localWorkspaceProjectionFixture(worktreeId, root);
   await withLocalWorkspaceStore({ worktreeId, env }, (store) => store.create(fixture));
-  // Neither path exists: the database reader must not try to discover its files.
   const action = {
     kind: "scan" as const,
     target: "canonical" as const,
@@ -523,7 +586,6 @@ it("keeps prepared baseline replacement atomic through GC, rollback, and a lost 
         store.get()!,
         {
           pending_ref: "refs/openclaw/results/accepted",
-          // Manifest publication must override obsolete full-document fields in the patch.
           baseline_ref: "sha256:superseded",
           baseline_json: "superseded",
         },
@@ -652,8 +714,6 @@ it("accepts worker-prepared observations without consuming edits or replaying st
     withLocalWorkspaceStore({ worktreeId, env }, async (store) => {
       const scan = await store.manifest(store.get()!, action);
       assert(scan.kind === "scan");
-      // Count expanded tree records crossing the worker boundary, regardless of field name.
-      // Unchanged metadata must remain encoded instead of cloning the whole inventory on host.
       const expandedRecords = Object.values(scan).reduce<number>(
         (count, value) =>
           count +
@@ -696,7 +756,6 @@ it("accepts worker-prepared observations without consuming edits or replaying st
     });
     expect(JSON.parse(observed.source_paths_json)).toContain(addedPath);
     const persisted = readManifestRows(database.db, worktreeId);
-    // Path admission cannot mutate the immutable accepted content or consume pending edits.
     expect(persisted).toEqual(initialNodes);
     expect(observed.source_paths_digest).not.toBeNull();
     const baseline = await store.manifest(observed, { kind: "materialize" });
@@ -827,6 +886,7 @@ it("recovers an oversized committed row after reply loss without replaying or tr
   );
   const baseline = JSON.stringify({ synthetic: "x".repeat(SQLITE_WORKER_MAX_MESSAGE_BYTES / 4) });
   const journalPack = Buffer.alloc(1024, 7);
+  const publicationPack = new Uint8Array(journalPack);
   let writes = 0;
   let retainedGuard: (() => void) | undefined;
   const lostReply = probe.command(stateWorker, async (command, executeOptions, scope) => {
@@ -848,12 +908,16 @@ it("recovers an oversized committed row after reply loss without replaying or tr
         journal_pack: journalPack,
         paused_runtimes_json: undefined,
       },
+      undefined,
+      undefined,
+      publicationPack,
     );
     expect(store.get()).toEqual(row);
     return row;
   });
   lostReply.mockRestore();
   expect(writes).toBe(1);
+  expect(publicationPack.byteLength).toBe(0);
   assert(retainedGuard);
   expect(retainedGuard).toThrow();
   const committed = await readLocalWorkspaceProjection(worktreeId, env);
@@ -865,7 +929,6 @@ it("recovers an oversized committed row after reply loss without replaying or tr
     paused_runtimes_json: null,
   });
   expect(acknowledged.baseline_json).toBe(baseline);
-  // Keep the worker's plain byte-view shape without another main-thread copy.
   expect(acknowledged.journal_pack?.constructor).toBe(Uint8Array);
   expect(acknowledged.journal_pack?.buffer).toBe(journalPack.buffer);
   expect(acknowledged.journal_pack?.byteOffset).toBe(journalPack.byteOffset);
@@ -910,7 +973,6 @@ it("queues an expanded checkpoint receipt behind another workspace write", async
         probe.command(stateWorker, (command, options, scope) => {
           const result = scope.execute(command, options);
           if (command.type === "localWorkspace.mutate") {
-            // Release only after the real broker has admitted or refused the second write.
             replies.mockRestore();
             publish?.();
           }

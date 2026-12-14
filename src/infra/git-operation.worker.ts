@@ -72,9 +72,9 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "workspace.manifest.local":
             case "workspace.manifest.capture":
             case "workspace.manifest.base-refresh":
-            case "workspace.manifest.equal":
             case "workspace.manifest.snapshot":
             case "workspace.manifest.document":
+            case "workspace.manifest.initial":
             case "workspace.manifest.template":
             case "workspace.manifest.reference":
             case "workspace.manifest.parse":
@@ -133,7 +133,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "workspace.reconcile.patch":
             case "workspace.reconcile.diff":
             case "workspace.manifest.remote-capture":
-              // Streamed fs-safe creation owns native descriptors until cleanup settles.
               return control.runNativeSection(async () => {
                 const { executeWorkspaceManifestComputation } =
                   await import("../gateway/worker-environments/workspace-manifest-computation.runtime.js");
@@ -159,7 +158,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "worktree.eviction-repositories":
             case "worktree.git-size":
             case "worktree.checkout-transition-size":
-            case "worktree.directory-size":
               return import("../agents/worktrees/git-worktree-operations.runtime.js").then(
                 ({ executeGitWorktreeOperation }) => executeGitWorktreeOperation(command),
               );
@@ -215,7 +213,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
     } catch (error) {
       return { ok: false, error: serializeGitWorkerFailure(error) };
     } finally {
-      // V8 retains the last successful regex input, including task-owned checkout paths.
       /(?:)/.test("");
     }
   },
@@ -229,7 +226,13 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
         return [value.buffer];
       }
       if (value && typeof value === "object" && "patch" in value) {
-        return [value.patch.buffer, value.basePack.buffer];
+        return [
+          ...new Set([
+            value.patch.buffer,
+            value.basePack.buffer,
+            ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ]),
+        ];
       }
       return [];
     },

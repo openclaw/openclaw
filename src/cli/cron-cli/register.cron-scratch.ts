@@ -1,5 +1,4 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-// Cron scratch CLI: private per-job prompt context reads and compare-and-swap writes.
 import type { Command } from "commander";
 import type {
   CronScratchGetResult,
@@ -9,12 +8,7 @@ import { CRON_JOB_SCRATCH_MAX_BYTES } from "../../cron/scratch-contract.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { CronCliError } from "./cron-cli-error.js";
 import { createCronOutputCommand } from "./output-mode.js";
-import {
-  callCronReadFromCli,
-  handleCronCliError,
-  printCronJson,
-  requireCronJobId,
-} from "./shared.js";
+import { handleCronCliError, printCronJson, requireCronJobId } from "./shared.js";
 import { readCronScratchContent } from "./trigger-options.js";
 
 export function registerCronScratchCommand(cron: Command) {
@@ -37,8 +31,6 @@ export function registerCronScratchCommand(cron: Command) {
           if (mutations > 1) {
             throw new CronCliError("choose only one of --set, --file, or --unset");
           }
-          // Inline writes with a valid explicit revision already have their CAS input.
-          // Keep the initial read before file/stdin consumption and input errors.
           let expectedRevision =
             mutations === 1 &&
             opts.expectedRevision !== undefined &&
@@ -48,7 +40,7 @@ export function registerCronScratchCommand(cron: Command) {
               ? parseStrictNonNegativeInteger(opts.expectedRevision)
               : undefined;
           if (expectedRevision === undefined) {
-            const current = (await callCronReadFromCli("cron.scratch.get", opts, {
+            const current = (await callGatewayFromCli("cron.scratch.get", opts, {
               id,
             })) as CronScratchGetResult;
             if (mutations === 0) {

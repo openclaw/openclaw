@@ -1,7 +1,7 @@
 import {
   resolveIdentityPathViaExistingAncestor,
   resolveIdentityPathViaExistingAncestorSync,
-} from "../../infra/boundary-path.js";
+} from "../../infra/path-existence.js";
 import {
   captureSystemEventStoreCurrentCheck,
   getSystemEventStorePath,
@@ -35,7 +35,6 @@ export function resolvePhysicalSessionStorePath(
   );
 }
 
-/** Exact locators already select a path; only legacy families need worker ownership discovery. */
 export async function preparePhysicalSessionStorePath(
   scope: SessionStorePathScope,
   cfg?: OpenClawConfig,
@@ -71,7 +70,6 @@ export function publishSystemEventStoreConfig(cfg: OpenClawConfig): void {
       const { scope, key } = resolve(sessionKey, owner);
       if (!paths.has(key)) {
         const prepared = await preparePhysicalSessionStorePath(scope, cfg);
-        // A synchronous sibling may already have installed the same owner's selection.
         if (!paths.has(key)) {
           paths.set(key, prepared);
         }
@@ -100,7 +98,6 @@ export type PreparedSessionWatcherStorePaths = {
   assertCurrent(): void;
 };
 
-/** Prepare exact watcher stores and retain their owner checks through worker admission. */
 export async function prepareSessionWatcherStorePaths(
   keys: readonly string[] = [],
   env?: NodeJS.ProcessEnv,

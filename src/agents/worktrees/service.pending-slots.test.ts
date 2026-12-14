@@ -89,6 +89,47 @@ describe("managed worktree pending slots", () => {
     return waiting.promise;
   }
 
+  it("offers a generated name when a requested branch already has a checkout", async () => {
+    const branch = "openclaw/occupied";
+    const checkout = tempDirs.make("openclaw-occupied-checkout-");
+    await requireGit(repoRoot, ["worktree", "add", "-b", branch, checkout, "HEAD"]);
+    const tip = await requireGit(repoRoot, ["rev-parse", branch]);
+    const readme = path.join(checkout, "README.md");
+    await fs.writeFile(readme, "local edit\n");
+
+    await expect(service.create({ repoRoot, name: "occupied", baseRef: "HEAD" })).rejects.toThrow(
+      "branch already exists: openclaw/occupied. Choose an unused worktree name or omit the name to generate one.",
+    );
+    expect(await readPendingWorktrees(env)).toEqual([]);
+    const generated = await service.create({ repoRoot, baseRef: "HEAD" });
+    expect(generated.branch).not.toBe(branch);
+    expect(await requireGit(checkout, ["symbolic-ref", "--short", "HEAD"])).toBe(branch);
+    expect(await requireGit(repoRoot, ["rev-parse", branch])).toBe(tip);
+    expect(await fs.readFile(readme, "utf8")).toBe("local edit\n");
+  });
+
+  it("gives concurrent owners with the same title distinct names", async ({ signal }) => {
+    const create = (ownerId: string) =>
+      service.create({
+        repoRoot,
+        suggestedName: "release-planning",
+        ownerKind: "session",
+        ownerId,
+        signal,
+      });
+
+    const [first, second] = await withinTest(
+      Promise.all([create("first"), create("second")]),
+      signal,
+    );
+
+    expect(first.name).toMatch(/^release-planning-[0-9a-f]{6}$/);
+    expect(second.name).toMatch(/^release-planning-[0-9a-f]{6}$/);
+    expect(first.name).not.toBe(second.name);
+    expect(await service.listRegistryRecords()).toHaveLength(2);
+    expect(await readPendingWorktrees(env)).toEqual([]);
+  });
+
   async function holdLease(scope: string, key: string) {
     const entered = createDeferred();
     const release = createDeferred();
@@ -268,7 +309,6 @@ describe("managed worktree pending slots", () => {
         ),
         signal,
       );
-      // A zero-wait contender makes the old global lease fail directly, without a timing race.
       await stateLease.withOpenClawStateLeaseAsync(
         { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
         captureWorktreeRunEndContext(env),
@@ -523,7 +563,6 @@ describe("managed worktree pending slots", () => {
       let clock = 0;
       vi.spyOn(performance, "now").mockImplementation(() => clock);
       vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => {
-        // The actual acquisition loop must wait with global allocation available.
         await stateLease.withOpenClawStateLeaseAsync(
           { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
           captureWorktreeRunEndContext(env),
@@ -551,7 +590,6 @@ describe("managed worktree pending slots", () => {
         }
       } finally {
         release.resolve();
-        // The source holder shares cancellation for this fixture and must drain too.
         await Promise.allSettled([holder]);
       }
       expect(await service.listRegistryRecords()).toEqual([]);
@@ -576,7 +614,6 @@ describe("managed worktree pending slots", () => {
       );
       expect(await readPendingWorktrees(env)).toHaveLength(1);
       releaseAllocation = await holdLease(WORKTREE_CREATE_LEASE_SCOPE, "capacity");
-      // An occupied allocation lane must not delay the count-neutral pending → live transaction.
       vi.spyOn(backoff, "sleepWithAbort").mockRejectedValue(
         new Error("Publication waited for the unrelated allocation holder"),
       );
@@ -622,7 +659,6 @@ describe("managed worktree pending slots", () => {
         ),
         signal,
       );
-      // A native clone may temporarily replace .git; pending custody still owns the whole path.
       const markerPath = path.join(checkoutPath, ".git");
       const marker = await fs.readFile(markerPath);
       await fs.unlink(markerPath);
@@ -637,7 +673,6 @@ describe("managed worktree pending slots", () => {
       } finally {
         await fs.writeFile(markerPath, marker);
       }
-      // Clone replacement can also leave no directory; GC must retain its fingerprint parent.
       const replacingPath = path.join(env.OPENCLAW_STATE_DIR!, "materializing-checkout");
       await fs.rename(checkoutPath, replacingPath);
       try {
@@ -755,7 +790,6 @@ describe("managed worktree pending slots", () => {
           waiting.resolve();
         }
         const operation = acquire(options, context, run);
-        // Let the queued owner enter after custody ends, before any outer rollback can repair it.
         return initial
           ? operation.catch(async (error: unknown) => {
               await retrySettled.promise;
@@ -856,7 +890,7 @@ describe("managed worktree pending slots", () => {
         release.resolve();
         await expect(withinTest(crashed, signal)).rejects.toThrow(failure.message);
         const replacement = await withinTest(retry, signal);
-        expect(replacement.name).toBe("crashed-2");
+        expect(replacement.name).toMatch(/^crashed-[0-9a-f]{6}$/);
         expect(await fs.readFile(path.join(replacement.path, "README.md"), "utf8")).toBe("base\n");
         expect(await fs.readFile(path.join(record.path, "partial.txt"), "utf8")).toBe(
           "uncertain native output\n",
@@ -874,26 +908,14 @@ describe("managed worktree pending slots", () => {
     "rolls back the slot and registration after %s fails",
     async (stage) => {
       config.worktreeMaxCount = 1;
-      const execute = gitExec.executeGitCommand;
       const failure = new Error(`synthetic ${stage} failure`);
       let failedPath: string | undefined;
-      const injection =
-        stage === "publication"
-          ? vi
-              .spyOn(registry, "insertRegistryWorktree")
-              .mockImplementationOnce(async (_env, record) => {
-                failedPath = record.path;
-                throw failure;
-              })
-          : vi
-              .spyOn(gitExec, "executeGitCommand")
-              .mockImplementation(async (cwd, args, options) => {
-                if (args[0] === "read-tree" && args.includes("-u")) {
-                  failedPath = cwd;
-                  throw failure;
-                }
-                return await execute(cwd, args, options);
-              });
+      const injection = vi
+        .spyOn(registry, "insertRegistryWorktree")
+        .mockImplementationOnce(async (_env, record) => {
+          failedPath = record.path;
+          throw failure;
+        });
       await expect(service.create({ repoRoot, name: "retry", baseRef: "HEAD" })).rejects.toThrow(
         failure.message,
       );

@@ -1,17 +1,3 @@
-/**
- * Compare client roster work with an observed versus absent sidebar owner-count query.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sidebar-owner-counts-measure.ts \
- *   --mode cpu --iterations 3000 --output .local/owner-counts-cpu.json
- * Repeat with --mode allocation for a separate Inspector allocation pass.
- *
- * ABBA order; 10,000 prepared synthetic rows, 60 held active rows. Each iteration
- * delivers one full lifecycle snapshot and advances virtual coordinator time by
- * six seconds. Both arms retain the same primary roster; initial hydration is
- * excluded. Mock RPCs return prepared results: this measures client owners, not
- * database/server work, network, serialization, rendering, or production rates.
- * Allocation sampling includes collected objects at a 16 KiB sampling interval.
- */
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { mock } from "node:test";
@@ -23,6 +9,7 @@ import { createConnectionBootstrapCoordinator } from "../../ui/src/app/connectio
 import { SidebarOwnerSessionCounts } from "../../ui/src/components/sidebar-owner-session-counts.ts";
 import { createSessionCapability } from "../../ui/src/lib/sessions/index.ts";
 import type { SessionGateway } from "../../ui/src/lib/sessions/session-types.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -106,7 +93,6 @@ async function run(active: boolean) {
     recoveryScope: { get: () => "synthetic-scope" },
     recoveryScopeReady: { get: () => true },
   });
-  // This synthetic transport supplies the selected method's prepared response.
   client.request = async <T = unknown>(
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => transport(args[0], args[1]) as T;
@@ -143,12 +129,7 @@ async function run(active: boolean) {
     countsReads = primaryReads = 0;
     globalThis.gc?.();
     if (inspector) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 16_384,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 16_384);
     }
     const start = process.hrtime.bigint();
     const cpu = process.cpuUsage();

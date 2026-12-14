@@ -1,4 +1,3 @@
-// Node-only authority: pending invitations never admit a key; an owner signs every addition.
 import { hexToBytes } from "../bytes.js";
 import { inviteSecretHash } from "../invites.js";
 import {
@@ -23,6 +22,7 @@ import { withoutSpentInvites } from "./invite-retention.js";
 import {
   applied,
   ownerLookup,
+  isMemberRecoveryKey,
   proofKeyHex,
   refuse,
   type AuthorityEvent,
@@ -31,7 +31,6 @@ import {
   type OwnerApprover,
 } from "./state.js";
 
-/** Register a single-use NodeInviteCap directly; member and node invite IDs share one namespace. */
 export async function registerNodeInvite(
   state: AuthorityState,
   input: unknown,
@@ -92,7 +91,6 @@ export async function registerNodeInvite(
   });
 }
 
-/** Accountless W-signed redemption; reserves the invite but grants no access. */
 export async function submitNodeRedemption(
   state: AuthorityState,
   input: unknown,
@@ -137,7 +135,6 @@ export async function submitNodeRedemption(
   };
 }
 
-/** Owner-signed approval, called only after signature, channel and seq checks. */
 export async function addNode(
   state: AuthorityState,
   target: Extract<MembershipTarget, { op: "add_node" }>,
@@ -187,9 +184,9 @@ export async function addNode(
   );
 }
 
-/** A raw key cannot have both node authority and human/root authority, even with a different prefix. */
 export function isHumanKey(state: AuthorityState, key: IrohEndpointKey): boolean {
   return (
+    isMemberRecoveryKey(state, key) ||
     formatIrohEndpointKey(rawPublicKey(state.anchor.root_pub)) === key ||
     Object.values(state.owner_devices).some(
       (record) =>
@@ -200,7 +197,6 @@ export function isHumanKey(state: AuthorityState, key: IrohEndpointKey): boolean
   );
 }
 
-/** Node keys bound to these owner devices. */
 export function ownerDeviceNodes(
   state: AuthorityState,
   fps: ReadonlySet<KeyFingerprint>,
@@ -213,10 +209,6 @@ export function ownerDeviceNodes(
   );
 }
 
-/**
- * Lists `node` as the node of owner device `fp`, replacing any other node bound to it. `state`
- * already lists the device (with its new certificate), so its own keys count as human keys.
- */
 export function bindOwnerDeviceNode(
   state: AuthorityState,
   fp: KeyFingerprint,
@@ -255,7 +247,6 @@ export function bindOwnerDeviceNode(
   );
 }
 
-/** Deletes node listings only; caller decides the seq and combines other removal effects. */
 export function withoutNodes(
   state: AuthorityState,
   peers: readonly IrohEndpointKey[],
@@ -267,7 +258,6 @@ export function withoutNodes(
   return { ...state, nodes };
 }
 
-/** Every node removal also removes the node-role device pairings associated with W. */
 export function nodeRemovalEvents(peers: IrohEndpointKey[]): AuthorityEvent[] {
   return [
     { type: "disconnect", peer_keys: peers },

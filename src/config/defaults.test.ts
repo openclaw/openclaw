@@ -307,9 +307,6 @@ describe("applyModelDefaults catalog seeding", () => {
     },
   }) as never;
 
-  // Regression: an override entry pinning only sizing fields materialized as a
-  // text-only, non-reasoning, zero-cost model, silently dropping vision-gated
-  // tools (like `computer`) for that model downstream.
   it.each([
     { providerId: "openai", generatedRows: false },
     { providerId: " OpenAI ", generatedRows: true },

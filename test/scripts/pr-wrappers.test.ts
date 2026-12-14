@@ -1,4 +1,3 @@
-// PR wrapper tests cover maintainer helper command delegation.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -60,7 +59,7 @@ import {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const templateDirs = useAutoCleanupTempDirTracker(afterAll);
-const fixtureTemplates = new Map<string, ReturnType<typeof createMismatchedWrapperTemplate>>();
+const fixtureTemplates = new Map<string, ReturnType<typeof initializeWrapperRepo>>();
 const outcomeOid = "a".repeat(40);
 const selectedHead = "b".repeat(40);
 const otherHead = "c".repeat(40);
@@ -185,7 +184,6 @@ function createWrapperGit(fixtureEnv: ReturnType<typeof isolatedWrapperEnv>) {
       args,
       {
         ...fixtureEnv,
-        // Template copies must not race detached object-store maintenance.
         GIT_CONFIG_PARAMETERS: "'maintenance.auto=false' 'gc.auto=0'",
       },
       cwd,
@@ -243,27 +241,26 @@ function unanchoredWrapperFixture(prefix: string) {
   return { repo, linked, git, run };
 }
 
-function createMismatchedWrapperTemplate({
-  realModules,
-  dispatchBody,
-  toolingOnly,
-}: {
-  realModules: boolean;
-  dispatchBody: string;
-  toolingOnly: boolean;
-}) {
-  const root = templateDirs.make("openclaw-pr-dev-wrapper-template-");
+function initializeWrapperRepo(
+  root: string,
+  {
+    realModules,
+    dispatchBody,
+    toolingOnly,
+  }: {
+    realModules: boolean;
+    dispatchBody: string;
+    toolingOnly: boolean;
+  },
+) {
   const bin = join(root, "bin");
   const canonicalPath = join(root, "canonical");
   const originPath = join(root, "origin.git");
   mkdirSync(bin, { recursive: true });
-  // This fixture exercises wrapper trust routing, not the host command inventory.
   for (const command of ["pnpm", "rg"]) {
     const commandPath = join(bin, command);
     writeExecutable(commandPath, "#!/bin/sh\nexit 0\n");
   }
-  // Deterministic gh stub: main-only subcommands fail fast on the base-branch
-  // gate instead of reaching the network, proving which wrapper actually ran.
   const ghStub = join(bin, "gh");
   writeExecutable(ghStub, baseBranchGhStub("not-main"));
 
@@ -279,8 +276,6 @@ function createMismatchedWrapperTemplate({
   } else {
     copyPrWrapperSources(canonical);
   }
-  // Marker stub committed to main (the origin/main anchor), so tests can tell
-  // an anchor-substituted canonical run apart from a local wrapper run.
   if (!realModules) {
     writeFileSync(
       join(canonical, "scripts", "pr-lib", "gates.sh"),
@@ -298,7 +293,6 @@ function createMismatchedWrapperTemplate({
   expect(git(canonical, ["rev-parse", "refs/remotes/origin/main"]).stdout.trim()).toBe(
     git(canonical, ["rev-parse", "main"]).stdout.trim(),
   );
-  // Prepare both histories once; worktree back-links belong to each private copy.
   git(canonical, ["checkout", "-b", "feature"]);
   writeFileSync(
     join(canonical, "scripts", "pr-lib", "gates.sh"),
@@ -308,9 +302,10 @@ function createMismatchedWrapperTemplate({
   git(canonical, ["commit", "-m", "test: local wrapper"]);
   const localRevision = git(canonical, ["rev-parse", "HEAD"]).stdout.trim();
   git(canonical, ["checkout", "main"]);
-  // Pack once so private fixture copies do not repeat thousands of loose files.
-  git(canonical, ["repack", "-ad"]);
-  git(origin, ["repack", "-ad"]);
+  if (toolingOnly) {
+    git(canonical, ["repack", "-ad"]);
+    git(origin, ["repack", "-ad"]);
+  }
   return { canonical, origin, bin, localRevision };
 }
 
@@ -320,12 +315,6 @@ function makeMismatchedWrapperRepo({
   toolingOnly = false,
 } = {}) {
   const options = { realModules, dispatchBody, toolingOnly };
-  const key = JSON.stringify(options);
-  let template = fixtureTemplates.get(key);
-  if (!template) {
-    template = createMismatchedWrapperTemplate(options);
-    fixtureTemplates.set(key, template);
-  }
   const root = tempDirs.make("openclaw-pr-dev-wrapper-");
   const bin = join(root, "bin");
   const canonical = join(root, "canonical");
@@ -333,13 +322,25 @@ function makeMismatchedWrapperRepo({
   const linkedPath = join(root, "linked");
   const fixtureEnv = isolatedWrapperEnv(root);
   const git = createWrapperGit(fixtureEnv);
-  // Copy private object stores before creating worktrees, whose absolute
-  // back-links must refer to this fixture. No refs or mutable files are shared.
-  // PATH stubs and canonical scripts/pr are executed directly.
-  copyTreeCloseOnExec(template.bin, bin);
-  copyTreeCloseOnExec(template.canonical, canonical);
-  cpSync(template.origin, origin, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
-  git(canonical, ["remote", "set-url", "origin", origin]);
+  let localRevision: string;
+  if (toolingOnly) {
+    const key = JSON.stringify(options);
+    let template = fixtureTemplates.get(key);
+    if (!template) {
+      template = initializeWrapperRepo(
+        templateDirs.make("openclaw-pr-dev-wrapper-template-"),
+        options,
+      );
+      fixtureTemplates.set(key, template);
+    }
+    copyTreeCloseOnExec(template.bin, bin);
+    copyTreeCloseOnExec(template.canonical, canonical);
+    cpSync(template.origin, origin, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
+    git(canonical, ["remote", "set-url", "origin", origin]);
+    localRevision = template.localRevision;
+  } else {
+    localRevision = initializeWrapperRepo(root, options).localRevision;
+  }
   git(canonical, ["worktree", "add", linkedPath, "feature"]);
 
   const linked = realpathSync(linkedPath);
@@ -351,7 +352,7 @@ function makeMismatchedWrapperRepo({
     env: fixtureEnv,
     git,
     linked,
-    localRevision: template.localRevision,
+    localRevision,
     root,
     gitText(args: string[], cwd = canonical) {
       return git(cwd, args).stdout.trim();
@@ -455,7 +456,6 @@ describe("scripts/pr wrappers", () => {
     const bindingRef = "refs/openclaw/pr-workflow-bindings/123";
     const origin = join(fixture.root, "origin.git");
     const currentWrapper = readScript("scripts/pr");
-    // The retained entry uses the real worktree owner, including journal replay.
     const reviewPath = join(fixture.canonical, "scripts/pr-lib/review.sh");
     writeFileSync(
       reviewPath,
@@ -470,7 +470,6 @@ describe("scripts/pr wrappers", () => {
         ].join("\n"),
     );
     fixture.write("recovery-tracked.txt", "source bytes\n");
-    // Model an older advertised interface without depending on runner Git history.
     fixture.write(
       "scripts/pr",
       currentWrapper.replaceAll("review-transition-recover", "unavailable-review-recovery"),
@@ -597,8 +596,6 @@ describe("scripts/pr wrappers", () => {
       if (fault === "foreign") {
         fixture.git(fixture.canonical, ["remote", "set-url", "origin", fixture.origin]);
       } else if (fault === "unlanded") {
-        // Only the old wrapper is published. A clean committed candidate must
-        // not self-admit its new operation from the canonical checkout.
         fixture.git(fixture.origin, ["update-ref", "refs/heads/main", fixture.oldSource]);
         fixture.git(fixture.canonical, [
           "update-ref",
@@ -669,10 +666,11 @@ review_guard() {
     },
   );
 
-  itPosix("keeps the admitted workflow after a failed command and main advances", () => {
+  itPosix("keeps the admitted workflow across main advances with collection deferred", () => {
     const fixture = workflowFixture();
     const { source, reviewPath } = fixture;
-    const first = fixture.run("1");
+    const env = { ...fixture.env, OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" };
+    const first = fixture.run("1", env);
     expect(first.status, first.stderr).toBe(1);
     expect(first.stdout).toContain(`admitted workflow ${source}`);
     const ref = "refs/openclaw/pr-workflow-bindings/123";
@@ -683,7 +681,7 @@ review_guard() {
     );
     fixture.commit(["scripts/pr-lib/review.sh"], true);
 
-    const resumed = fixture.run();
+    const resumed = fixture.run("0", env);
     expect(resumed.status, resumed.stderr).toBe(0);
     expect(resumed.stdout).toContain(`admitted workflow ${source}`);
     expect(resumed.stdout).not.toContain("new workflow");
@@ -714,14 +712,14 @@ esac
 exit "$status"
 `,
     );
-    const raced = fixture.run();
+    const raced = fixture.run("0", env);
     expect(raced.status, raced.stderr).toBe(1);
     expect(raced.stderr).toContain("Workflow selection changed across handoff");
     expect(raced.stdout).not.toContain("admitted workflow");
     expect(fixture.gitText(["rev-parse", ref])).toBe(successor);
   });
 
-  itPosix("keeps the captured revision when main advances during archive materialization", () => {
+  itPosix("keeps the captured revision when main advances during blob materialization", () => {
     const fixture = workflowFixture();
     writeFileSync(
       fixture.reviewPath,
@@ -737,7 +735,7 @@ exit "$status"
 "${resolveCommand("git")}" "$@"
 status=$?
 case " $* " in
-  *' archive '*) "${resolveCommand("git")}" -C "${fixture.canonical}" update-ref refs/remotes/origin/main ${advanced} ;;
+  *' cat-file --batch '*) "${resolveCommand("git")}" -C "${fixture.canonical}" update-ref refs/remotes/origin/main ${advanced} ;;
 esac
 exit "$status"
 `,
@@ -783,7 +781,6 @@ exit "$status"
       rmSync(join(fixture.bin, command), { force: true });
       symlinkSync(resolveCommand(command), join(fixture.bin, command));
     }
-    // Keep rg absent from the wrapper while preserving the selected Git's discovery PATH.
     writeExecutable(
       join(fixture.bin, "git"),
       '#!/bin/sh\nPATH="$OPENCLAW_TEST_BACKEND_PATH" exec "$OPENCLAW_TEST_GIT" "$@"\n',
@@ -880,6 +877,7 @@ exit "$status"
     confirmed: "false",
     merged: "",
     observed: "",
+    retain: "false",
   };
   function expectedDispatch(fields: Partial<typeof dispatchFields>) {
     return Object.values({ ...dispatchFields, ...fields })
@@ -905,6 +903,21 @@ exit "$status"
     main?: boolean;
     nested?: boolean;
   }>([
+    {
+      name: "resource retention",
+      args: ["merge-run", "123", "--retain-resources"],
+      fields: { retain: "true" },
+    },
+    {
+      name: "omitted retention flag during recovery",
+      args: recoveryArgs,
+      fields: { outcome: outcomeOid },
+    },
+    {
+      name: "explicit retention during recovery",
+      args: [...recoveryArgs, "--retain-resources"],
+      fields: { outcome: outcomeOid, retain: "true" },
+    },
     {
       name: "body relative to caller",
       args: ["merge-run", "123", "--body-file", "operator body.md"],
@@ -959,6 +972,37 @@ exit "$status"
   });
 
   itPosix(
+    "runs retention recovery and contradictory-option guards through the anchored CLI",
+    () => {
+      const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+      fixture.write("gh", baseBranchGhStub("main"), fixture.bin);
+      fixture.write(
+        "scripts/pr-lib/merge.sh",
+        `${readScript("scripts/pr-lib/merge.sh")}\nmerge_outcome_init() { MERGE_OUTCOME_OID=${outcomeOid}; MERGE_OUTCOME_RECORD='{"version":2,"retention":{}}'; }\nmerge_outcome_resume() { echo retained-reconciliation; }\n`,
+      );
+      fixture.commit(["scripts/pr-lib/merge.sh"], true);
+      const inherited = runWrapper(fixture, recoveryArgs, "canonical");
+      expect(inherited, inherited.stderr).toMatchObject({
+        status: 0,
+        stdout: "retained-reconciliation\n",
+      });
+      for (const flags of [
+        ["--auto-merge"],
+        ["--admin-evidence", "unused.json", "--confirmed-operator-admin"],
+      ]) {
+        const refused = runWrapper(
+          fixture,
+          ["merge-run", "123", "--retain-resources", ...flags],
+          "canonical",
+        );
+        expect(refused.status, refused.stdout + refused.stderr).toBe(1);
+        expect(refused.stderr).toContain("retention requires ordinary immediate exact-head squash");
+        expect(refused.stdout).not.toContain("retained-reconciliation");
+      }
+    },
+  );
+
+  itPosix(
     "requires an exact receipt and explicit confirmation for completion-only dispatch",
     () => {
       const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
@@ -997,6 +1041,7 @@ exit "$status"
       ["merge-run", "123", "--body-file", ""],
       ["merge-run", "123", "--body-file", "one", "--body-file", "two"],
       ["merge-run", "123", "--auto-merge", "--auto-merge"],
+      ["merge-run", "123", "--retain-resources", "--retain-resources"],
       ["merge-recover", "123", outcomeOid, "--body-file", "one"],
       ...[
         ["--admin-evidence", "proof.json"],
@@ -1074,8 +1119,6 @@ exit "$status"
         expect(existsSync(join(cache, ".metadata-lock"))).toBe(false);
       }
     }
-    // Use the existing official-origin fixture transport without reaching the
-    // network; production admission still checks the configured official URL.
     useOfficialOrigin(fixture);
     const recovered = runWrapper(fixture, args, "canonical");
     expect(recovered.status, recovered.stderr).toBe(0);
@@ -1118,8 +1161,6 @@ exit "$status"
     expect(existsSync(marker)).toBe(false);
     expect(existsSync(join(fixture.canonical, "node_modules"))).toBe(false);
 
-    // Canonical execution does not need substitution, but still must match the
-    // main closure before importing a recovery helper or opening the database.
     fixture.write(
       helper,
       `${readScript(join(fixture.canonical, helper))}\n// unlanded canonical edit\n`,
@@ -1175,8 +1216,6 @@ exit "$status"
     const args = sealPrDependencyPlan(fixture.root, plan, "--confirmed-operator-recovery");
     useOfficialOrigin(fixture);
     parkCanonicalOffAnchor(fixture);
-    // Spill dirty pages, then crash only this fixture's writer. Opening this
-    // ledger normally would roll it back before checking the stale owner row.
     const writer = runCommand(
       requireNodeTool("node"),
       [
@@ -1199,8 +1238,6 @@ process.kill(process.pid, "SIGKILL");
     const databaseBytes = readFileSync(database);
     const journalBytes = readFileSync(journal);
     expect(journalBytes.length).toBeGreaterThan(512);
-    // Prove the journal is hot using an isolated copy; leave the subject pair
-    // unopened until the real extracted official wrapper reaches recovery.
     const probe = join(fixture.root, "probe.sqlite");
     cpSync(database, probe);
     cpSync(journal, probe + "-journal");
@@ -1349,12 +1386,10 @@ exec "$anchor/scripts/pr" "$@"
 
   it("substitutes the canonical wrapper for a stale-base worktree once main moves the wrapper", () => {
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
-    // Stale worktree: created at the pushed main base, no local wrapper edits.
     const stale = join(fixture.root, "stale");
     const baseline = fixture.gitText(["rev-parse", "main"]);
     fixture.git(fixture.canonical, ["worktree", "add", "-b", "stale-feature", stale, baseline]);
 
-    // main's wrapper then advances and the canonical checkout tracks it.
     fixture.write("scripts/pr-lib/gates.sh", 'ci_dispatch() { echo "canonical v2 executed"; }\n');
     fixture.commit(["scripts/pr-lib/gates.sh"], true);
 
@@ -1370,9 +1405,6 @@ exec "$anchor/scripts/pr" "$@"
     expect(result.stderr).not.toContain("Refusing to silently substitute");
   });
 
-  // Parks the canonical checkout on a diverging branch so neither the linked
-  // worktree nor canonical matches the fetched origin/main anchor — the shape
-  // that previously refused and forced a rebase.
   function parkCanonicalOffAnchor(fixture: ReturnType<typeof makeMismatchedWrapperRepo>) {
     fixture.git(fixture.canonical, ["checkout", "-b", "parked"]);
     fixture.write(
@@ -1381,6 +1413,121 @@ exec "$anchor/scripts/pr" "$@"
     );
     fixture.commit(["scripts/pr-lib/gates.sh"]);
   }
+
+  function useLegacyBootstrapParent(
+    fixture: ReturnType<typeof makeMismatchedWrapperRepo>,
+    beforeHandoff = "",
+  ) {
+    const legacyPrepare = [
+      "pr_prepare_bootstrap() {",
+      "  local anchor selection record revision",
+      '  anchor=$(cd -P -- "$1" && pwd -P) || return 1',
+      '  [ -z "$pr_bootstrap_anchor" ] || [ "$pr_bootstrap_anchor" = "$anchor" ] || return 1',
+      '  pr_bootstrap_anchor="$anchor"',
+      '  pr_bootstrap_root="$anchor/.pr-bootstrap"',
+      '  if [ ! -e "$pr_bootstrap_root" ] && [ ! -L "$pr_bootstrap_root" ]; then',
+      '    selection=$(pr_batch_wrapper_git bootstrap-source "$canonical_repo_root" "" "${2:-${PR_WORKFLOW_SOURCE_REVISION:-}}") || return 1',
+      "    IFS=$'\t' read -r revision record <<< \"$selection\"",
+      '    pr_batch_wrapper_git bootstrap-owner "$canonical_repo_root" "$anchor" "$$" || return 1',
+      '    mkdir -m 700 "$pr_bootstrap_root" || return 1',
+      '    pr_git -C "$canonical_repo_root" archive "$revision" -- "${pr_bootstrap_components[@]}" > "$pr_bootstrap_root/source.tar" || return 1',
+      '    tar -xf "$pr_bootstrap_root/source.tar" -C "$pr_bootstrap_root" || return 1',
+      '    rm "$pr_bootstrap_root/source.tar"',
+      '    printf \'%s\' "$record" > "$pr_bootstrap_root/source.json" || return 1',
+      '    chmod 400 "$pr_bootstrap_root/source.json" || return 1',
+      '    pr_bootstrap_revision="$revision"',
+      "  fi",
+      "  pr_verify_bootstrap",
+      "}",
+    ].join("\n");
+    const path = "scripts/pr";
+    const source = readScript(join(fixture.linked, path))
+      .replace(/pr_prepare_bootstrap\(\) \{[\s\S]*?\n\}/u, () => legacyPrepare)
+      .replace(
+        '"${pr_bootstrap_components[@]}" scripts/pr-lib/export-tree.py',
+        '"${pr_bootstrap_components[@]}"',
+      )
+      .replace(
+        'if python3 -I -B "$pr_bootstrap_root/scripts/pr-lib/export-tree.py" "$GIT_EXEC" \\\n' +
+          '            "$anchor_git_root" "$anchor_commit" "$anchor_exec_dir" "${anchor_components[@]}"; then',
+        'if pr_git -C "$anchor_git_root" archive "$anchor_commit" -- "${anchor_components[@]}" > "$anchor_exec_dir/anchor.tar" &&\n' +
+          '            tar -xf "$anchor_exec_dir/anchor.tar" -C "$anchor_exec_dir"; then\n' +
+          '            rm "$anchor_exec_dir/anchor.tar"',
+      )
+      .replace(
+        '            OPENCLAW_PR_ANCHOR_REPO_ROOT="$canonical_repo_root" \\\n',
+        `${beforeHandoff}\n            OPENCLAW_PR_ANCHOR_REPO_ROOT="$canonical_repo_root" \\\n`,
+      );
+    fixture.write(path, source, fixture.linked);
+    fixture.commit([path], false, fixture.linked);
+    parkCanonicalOffAnchor(fixture);
+  }
+
+  itPosix("completes a verified legacy bootstrap before entering the current child", () => {
+    const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+    useLegacyBootstrapParent(fixture);
+    const result = runWrapper(fixture, ["ci-dispatch", "123"], "linked", {
+      env: { ...fixture.env, OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" },
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toContain("running wrapper code materialized from");
+    expect(result.stdout).toContain("canonical wrapper executed");
+  });
+
+  itPosix.each([
+    [
+      "changed component",
+      'printf changed >> "$anchor_exec_dir/.pr-bootstrap/scripts/windows-cmd-helpers.mjs"',
+    ],
+    ["missing component", 'rm "$anchor_exec_dir/.pr-bootstrap/scripts/windows-cmd-helpers.mjs"'],
+    [
+      "invalid exporter",
+      'printf invalid > "$anchor_exec_dir/.pr-bootstrap/scripts/pr-lib/export-tree.py"',
+    ],
+    [
+      "symlink exporter",
+      'ln -s "$anchor_exec_dir/scripts/pr-lib/export-tree.py" "$anchor_exec_dir/.pr-bootstrap/scripts/pr-lib/export-tree.py"',
+    ],
+    [
+      "changed provenance",
+      'chmod 600 "$anchor_exec_dir/.pr-bootstrap/source.json"; printf \'{}\' > "$anchor_exec_dir/.pr-bootstrap/source.json"; chmod 400 "$anchor_exec_dir/.pr-bootstrap/source.json"',
+    ],
+    ["unexpected entry", 'printf extra > "$anchor_exec_dir/.pr-bootstrap/extra"'],
+    ["missing creator descriptor", "exec 9>&-"],
+  ])("retains a legacy bootstrap with %s before adding its exporter", (fault, mutation) => {
+    const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+    useLegacyBootstrapParent(fixture, mutation);
+    const result = runWrapper(fixture, ["ci-dispatch", "123"], "linked", {
+      env: { ...fixture.env, OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" },
+    });
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(result.stderr).toContain("running wrapper code materialized from");
+    expect(result.stdout).not.toContain("canonical wrapper executed");
+    const anchors = matchingEntries(fixture.root, ANCHOR_PREFIX);
+    expect(anchors).toHaveLength(1);
+    const bootstrap = join(fixture.root, anchors[0]!, ".pr-bootstrap");
+    const exporter = join(bootstrap, "scripts/pr-lib/export-tree.py");
+    if (fault === "invalid exporter") {
+      expect(readScript(exporter)).toBe("invalid");
+    } else if (fault === "symlink exporter") {
+      expect(lstatSync(exporter).isSymbolicLink()).toBe(true);
+    } else {
+      expect(existsSync(exporter)).toBe(false);
+    }
+    const component = join(bootstrap, "scripts/windows-cmd-helpers.mjs");
+    if (fault === "missing component") {
+      expect(existsSync(component)).toBe(false);
+    }
+    if (fault === "changed component") {
+      expect(readScript(component)).toMatch(/changed$/u);
+    }
+    if (fault === "changed provenance") {
+      expect(readScript(join(bootstrap, "source.json"))).toBe("{}");
+    }
+    if (fault === "unexpected entry") {
+      expect(readScript(join(bootstrap, "extra"))).toBe("extra");
+    }
+  });
 
   itPosix.each([
     "scripts/pr-lib/cache-lifetime.mjs",
@@ -1451,8 +1598,8 @@ exec "$anchor/scripts/pr" "$@"
     const appended = `\nimport { writeFileSync as recordReplacement } from "node:fs"; recordReplacement(${JSON.stringify(marker)}, "bad");\n`;
     const shellAppended = "'" + appended.replaceAll("'", "'\\''") + "'";
     writeExecutable(
-      join(fixture.bin, "tar"),
-      `#!/bin/sh\nif [ "$(basename "$2")" = anchor.tar ]; then\n  printf '%s' ${shellAppended} >> "$4/.pr-bootstrap/scripts/pr-lib/cache-lifetime.mjs"\n  exit 9\nfi\nexec '${resolveCommand("tar")}' "$@"\n`,
+      join(fixture.bin, "python3"),
+      `#!/bin/sh\ncase " $* " in *" scripts/pr-lib "*)\n  printf '%s' ${shellAppended} >> "$7/.pr-bootstrap/scripts/pr-lib/cache-lifetime.mjs"\n  exit 9 ;;\nesac\nexec '${resolveCommand("python3")}' "$@"\n`,
     );
     const result = runWrapper(fixture, ["ls"]);
     expect(result.status).not.toBe(0);
@@ -1515,8 +1662,6 @@ exec "$anchor/scripts/pr" "$@"
     env: NodeJS.ProcessEnv = fixture.env,
   ) {
     const node = join(fixture.bin, "node");
-    // Crash the creator at its supervisor exec, after extraction and dependency
-    // verification. This retains a real crash leftover without an orphan child.
     writeExecutable(
       node,
       '#!/bin/sh\ncase "$1" in\n  */process-group-runner.mjs) kill -KILL "$$" ;;\nesac\nexec "$PR_TEST_REAL_NODE" "$@"\n',
@@ -1554,7 +1699,7 @@ exec "$anchor/scripts/pr" "$@"
     fixture.commit([inventory, dependency, "scripts/pr-lib/review-artifacts.mjs"], true);
   }
 
-  function archiveFaultFixture(
+  function exportFaultFixture(
     fixture: ReturnType<typeof makeMismatchedWrapperRepo>,
     failure: string,
     phase: "bootstrap" | "selected",
@@ -1580,7 +1725,7 @@ for (let i = 0; i < args.length; i++) {
   if (/^-(?:C|c)./.test(args[i]) || ["--no-pager", "--literal-pathspecs", "--no-replace-objects"].includes(args[i])) continue;
   command = args[i]; break;
 }
-const components = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+const components = tool === "export" ? args.slice(7) : args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
 const componentPhase = components.includes("scripts/pr-lib") ? "selected"
   : components.includes("scripts/pr-lib/cache-lifetime.mjs") ? "bootstrap" : undefined;
 let input;
@@ -1588,10 +1733,7 @@ let targeted = false;
 let destination;
 let extractedPhase;
 if (tool === "git") {
-  if (command === "archive") {
-    appendFileSync(env.OPENCLAW_TEST_ARCHIVES, JSON.stringify({ phase: componentPhase, components }) + "\n");
-    targeted = componentPhase === phase;
-  } else if (command === "ls-tree") {
+  if (command === "ls-tree") {
     // Before extraction these listings also check namespace disjointness and
     // source selection. Fault only the selected extraction's verification.
     targeted = componentPhase === phase && (phase === "bootstrap" || existsSync(extracted));
@@ -1603,17 +1745,15 @@ if (tool === "git") {
     targeted = phase === "bootstrap" ? bootstrap : selected;
   }
 } else {
-  // The wrapper uses -xf, not separate -x -f. Parse both native spellings.
-  const fileIndex = args.findIndex(arg => /^-[^-]*f$/.test(arg));
-  const file = fileIndex >= 0 ? args[fileIndex + 1] : undefined;
-  extractedPhase = basename(file ?? "") === "source.tar" ? "bootstrap"
-    : basename(file ?? "") === "anchor.tar" ? "selected" : undefined;
-  destination = args[args.indexOf("-C") + 1];
+  extractedPhase = componentPhase;
+  destination = args[6];
   targeted = extractedPhase === phase;
+  appendFileSync(env.OPENCLAW_TEST_ARCHIVES, JSON.stringify({ phase: componentPhase, components }) + "\n");
+  if (targeted && failure === "producer failure") process.exit(42);
   if (extractedPhase === "selected") appendFileSync(env.OPENCLAW_TEST_READER_LOG, "started\n");
 }
 const capture = tool === "git" && (command === "ls-tree" || command === "hash-object");
-const result = spawnSync(tool === "git" ? env.OPENCLAW_TEST_GIT : env.OPENCLAW_TEST_TAR, args, {
+const result = spawnSync(tool === "git" ? env.OPENCLAW_TEST_GIT : env.OPENCLAW_TEST_PYTHON, args, {
   env: backendEnv, input, stdio: [input === undefined ? 0 : "pipe", capture ? "pipe" : 1, 2],
 });
 if (result.stderr) writeFileSync(2, result.stderr);
@@ -1623,10 +1763,9 @@ if (result.status !== 0) {
   process.exit(result.status ?? 1);
 }
 let output = result.stdout;
-if (extractedPhase === "selected") writeFileSync(extracted, "selected archive extracted\n");
+if (extractedPhase === "selected") writeFileSync(extracted, "selected export completed\n");
 if (targeted) {
-  if ((tool === "git" && command === "archive" && failure === "producer failure") ||
-      (tool === "tar" && failure === "reader failure") ||
+  if ((tool === "export" && failure === "reader failure") ||
       (tool === "git" && command === "ls-tree" && failure === "listing producer failure") ||
       (tool === "git" && command === "hash-object" && failure === "hash producer failure")) {
     if (output) writeFileSync(1, output);
@@ -1641,7 +1780,7 @@ if (targeted) {
     const retained = failure === "incomplete hash output" ? records.slice(0, -1)
       : records.filter(record => record.slice(record.indexOf("\t") + 1) !== "package.json");
     output = Buffer.from(retained.join(separator) + separator);
-  } else if (tool === "tar") {
+  } else if (tool === "export") {
     const relative = phase === "bootstrap" ? "scripts/pr-lib/cache-lifetime.mjs"
       : failure === "parent symlink" ? "scripts/lib"
       : failure === "leaf symlink" ? "scripts/lib/plain-gh.mjs"
@@ -1658,21 +1797,30 @@ if (targeted) {
 if (output) writeFileSync(1, output);
 `,
     );
-    writeExecutable(
-      join(fixture.bin, "git"),
-      `#!/bin/sh
-# Only archive verification needs Node; other prefixes retain its Git parser.
-# Restore the backend PATH for direct calls so policy Git cannot select this stub again.
-case "$1:\${3-}" in
-  -C:|-C:-*|-C:archive|-C:ls-tree|-C:hash-object) ;;
-  --version:|-C:*) PATH="$OPENCLAW_TEST_BACKEND_PATH" exec "$OPENCLAW_TEST_GIT" "$@" ;;
-esac
-exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
+    const gitFault = ["hash producer failure", "incomplete hash output"].includes(failure)
+      ? "hash-object"
+      : [
+            "listing producer failure",
+            "unterminated listing",
+            "omitted required inventory component",
+          ].includes(failure)
+        ? "ls-tree"
+        : undefined;
+    if (gitFault) {
+      writeExecutable(
+        join(fixture.bin, "git"),
+        `#!/bin/sh
+# Let the helper parse prefixes and decide the phase only for possible fault calls.
+for arg do
+  if [ "$arg" = "${gitFault}" ]; then exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"; fi
+done
+PATH="$OPENCLAW_TEST_BACKEND_PATH" exec "$OPENCLAW_TEST_GIT" "$@"
 `,
-    );
+      );
+    }
     writeExecutable(
-      join(fixture.bin, "tar"),
-      '#!/bin/sh\nexec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" tar "$@"\n',
+      join(fixture.bin, "python3"),
+      `#!/bin/sh\ncase "\${3-}" in */export-tree.py) exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" export "$@" ;; esac\nexec '${resolveCommand("python3")}' "$@"\n`,
     );
     return {
       readerLog,
@@ -1680,7 +1828,7 @@ exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
       env: {
         ...fixture.env,
         OPENCLAW_TEST_GIT: resolveCommand("git"),
-        OPENCLAW_TEST_TAR: resolveCommand("tar"),
+        OPENCLAW_TEST_PYTHON: resolveCommand("python3"),
         OPENCLAW_TEST_NODE: requireNodeTool("node"),
         OPENCLAW_TEST_BACKEND_PATH: process.env.PATH,
         OPENCLAW_TEST_FAULT_HELPER: helper,
@@ -1789,7 +1937,6 @@ exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
       return entries;
     };
     const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
-    // The original failure: a previously pinned directory has disappeared.
     rmSync(join(modules, "yaml"));
     symlinkSync(join(fixture.root, "removed-install/yaml"), join(modules, "yaml"));
     const helper = join(anchor, "scripts/pr-lib/materialize-dependencies.mjs");
@@ -1851,7 +1998,6 @@ exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
     "recovers a frozen dangling projection through the locked wrapper (exchange reports failure: %s)",
     (reportsFailure) => {
       const fixture = recoveryFixture();
-      // Older parents can have pinned only part of the child's dependency set.
       rmSync(join(fixture.modules, "zod"));
       chmodSync(fixture.modules, 0o2775);
       chmodSync(join(fixture.modules, "@openclaw"), 0o1775);
@@ -1890,7 +2036,6 @@ exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
       expect(readFileSync(join(yamlPackage, "package.json"))).toEqual(donorBytes);
       expect(readlinkSync(join(fixture.canonical, "node_modules/yaml"))).toBe(alias);
       expect(readScript(join(fixture.anchor, "retained-evidence"))).toBe("unchanged");
-      // An already exchanged plan cannot swap the original directory back.
       const repeat = fixture.run();
       expect(repeat.status).not.toBe(0);
       expect(repeat.stderr).toContain("Projection preimage differs");
@@ -1950,7 +2095,6 @@ exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
     (state) => {
       const fixture = recoveryFixture();
       const original = fixture.projection(fixture.modules);
-      // Real PATH process boundary, without a production-only interruption seam.
       const mv = resolveCommand("mv");
       fixture.write(
         "mv",
@@ -2008,8 +2152,6 @@ exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
     const helper = "scripts/pr-lib/materialize-dependencies.mjs";
     const materializerCalls = join(fixture.root, "materializer-calls");
     if (oldHelper) {
-      // A selected pre-lifetime helper still owns its complete package/version
-      // policy, but cannot guard private-cache donors on the current parent's behalf.
       const source = readScript(helper).replace(
         "    assertDependencyTarget(target, process.argv[3]);\n",
         "",
@@ -2048,7 +2190,6 @@ ${source}`,
     const calls = join(fixture.root, "frozen-install-calls");
     writeFileSync(join(fixture.stale, "package.json"), '{"name":"tsx","version":"99.0.0"}');
     const expected = realpathSync(join(fixture.tooling, "node_modules/tsx"));
-    // The anchor needs the original package; the shared installation has moved on.
     rmSync(join(fixture.tooling, "node_modules/tsx"));
     symlinkSync(fixture.stale, join(fixture.tooling, "node_modules/tsx"), "dir");
     fixture.write(
@@ -2211,8 +2352,6 @@ DatabaseSync.prototype.exec = function(sql) {
         ]);
         return { archive, revision };
       };
-      // This is the actual embedded producer and selected helper. The creator,
-      // not Vitest, owns FD9; its package reader deliberately survives that PID.
       const creatorSource = `
 import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -2444,8 +2583,6 @@ closeSync(fd);
       fixture.write(sourceOnly, "first source revision\n");
       fixture.commit([sourceOnly]);
       const rows = fixture.gitText(["ls-tree", "-r", "-z", "HEAD"]).split("\0").filter(Boolean);
-      // This fixture audits every tracked input except its inert source-only file
-      // and the audit record itself; no production audit is renewed by the test.
       const inputs = rows.filter((row) => {
         const name = row.slice(row.indexOf("\t") + 1);
         return name !== sourceOnly && name !== auditPath;
@@ -2576,8 +2713,6 @@ closeSync(fd);
       retire(first);
       expect(consumers()).toEqual([second]);
       expect(readPrCacheState(installation).settled).toBe(false);
-      // Pressure entries are already settled fixture installations. The shared
-      // entry and both of its holds above came only from the real bootstrap.
       for (let index = 0; index < 5; index++) {
         createSettledPrCacheEntry(cache, String(index).repeat(64));
       }
@@ -2603,8 +2738,6 @@ closeSync(fd);
 
   itPosix("guards an older selected helper before private-cache donor projection", () => {
     const fixture = makeFrozenDependencyFixture({ oldHelper: true });
-    // The selected old materializer still owns package policy. A rejected
-    // invoking helper must not become the parent's current lifetime authority.
     const rejected = "scripts/pr-lib/cache-lifetime.mjs";
     const marker = join(fixture.root, "rejected-parent-helper-ran");
     fixture.write(
@@ -2630,7 +2763,6 @@ closeSync(fd);
         fixture.gitText(["show", `refs/remotes/origin/main:${manifest}`]),
       );
     }
-    // Reproduce the old helper's unprotected success in isolated fixture data.
     const counterfactual = runCommand(
       requireNodeTool("node"),
       [
@@ -2699,8 +2831,6 @@ EOF_HELD_PROJECTION
 `,
       });
       const donorEntry = privateToolingDonor(fixture);
-      // A physical package is copied into the frozen installation, so dispatch
-      // exercises a real held cache target rather than only external aliases.
       const yaml = join(donorEntry, "node_modules/yaml");
       const packagePath = realpathSync(yaml);
       rmSync(yaml);
@@ -2800,8 +2930,6 @@ EOF_HELD_PROJECTION
         expect(creator.errors()).toContain("running wrapper code materialized from");
       }
       const cache = join(fixture.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
-      // Flock retirement waits for the final process descriptor, including the
-      // creator, to close. The following invocation owns that collection.
       collectFinishedDependencies(fixture);
       expect(prCacheEntries(cache)).toHaveLength(1);
       expect(readdirSync(cache).toSorted()).toEqual(
@@ -2814,8 +2942,6 @@ EOF_HELD_PROJECTION
       expect(matchingEntries(fixture.root, "openclaw-pr-anchor-v3.")).toEqual([]);
       expect(readPrCacheState(join(cache, prCacheEntries(cache)[0]!)).anchors).toEqual([]);
       expect(readPrCacheState(join(cache, prCacheEntries(cache)[0]!)).settled).toBe(true);
-      // A later real consumer also reuses the published entry without an install,
-      // holds its projection, then retires its own anchor canonically.
       const previousCalls = existsSync(fixture.materializerCalls)
         ? jsonLines(fixture.materializerCalls).length
         : 0;
@@ -2858,17 +2984,16 @@ EOF_HELD_PROJECTION
     (fault) => {
       const fixture = makeFrozenDependencyFixture();
       writeExecutable(
-        join(fixture.bin, "tar"),
+        join(fixture.bin, "python3"),
         `#!/bin/sh
-"$PR_TEST_REAL_TAR" "$@" || exit
-case "$4" in
-  */install-*) ${fault === "changed manifest" ? "printf 'changed manifest' > \"$4/package.json\"" : 'touch "$4/.pnpmfile.cjs"'} ;;
+'${resolveCommand("python3")}' "$@" || exit
+case "\${7-}" in
+  */install-*) ${fault === "changed manifest" ? "printf 'changed manifest' > \"$7/package.json\"" : 'touch "$7/.pnpmfile.cjs"'} ;;
 esac
 `,
       );
       const result = fixture.run({
         OPENCLAW_PR_TOOLING_ROOT: fixture.tooling,
-        PR_TEST_REAL_TAR: resolveCommand("tar"),
       });
       expect(result.status, result.stdout + result.stderr).toBe(1);
       expect(result.stderr).toContain(
@@ -2961,8 +3086,6 @@ echo "canonical wrapper executed";`,
     parkCanonicalOffAnchor(fixture);
     const result = runWrapper(fixture, ["ci-dispatch", "123"]);
     expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
-    // The anchor (pushed main) marker proves materialized anchor code ran,
-    // not the linked worktree's wrapper and not the parked canonical one.
     expect(result.stdout).toContain("canonical wrapper executed");
     expect(result.stdout).toContain("anchored paths verified");
     expect(result.stdout).not.toContain("local wrapper executed");
@@ -3057,11 +3180,14 @@ if (process.env.PR_TEST_INTERRUPT !== "1") process.exit(Number(process.env.PR_TE
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
     parkCanonicalOffAnchor(fixture);
     writeExecutable(
-      join(fixture.bin, "tar"),
-      '#!/bin/sh\n"$PR_TEST_REAL_TAR" "$@" || exit\nchmod -x "$4/scripts/pr"\n',
+      join(fixture.bin, "python3"),
+      `#!/bin/sh
+'${resolveCommand("python3")}' "$@" || exit
+case "\${3##*/}:\${7##*/}" in export-tree.py:${ANCHOR_PREFIX}*) chmod a-x "$7/scripts/pr" ;; esac
+`,
     );
     const result = runWrapper(fixture, ["unknown-command"], "linked", {
-      env: { ...fixture.env, PR_TEST_REAL_TAR: resolveCommand("tar") },
+      env: fixture.env,
     });
     expect(result.status, result.stdout + result.stderr).toBe(1);
     collectFinishedDependencies(fixture);
@@ -3069,32 +3195,44 @@ if (process.env.PR_TEST_INTERRUPT !== "1") process.exit(Number(process.env.PR_TE
     expect(result.stderr).toContain("Unable to execute the materialized scripts/pr wrapper.");
   });
 
-  itPosix("materializes the anchor when tar stops before the producer's trailing padding", () => {
+  itPosix("rejects altered exporter bytes before executing them", () => {
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
     parkCanonicalOffAnchor(fixture);
-    const git = join(fixture.bin, "git");
-    writeFileSync(
-      git,
+    const executed = join(fixture.root, "unverified-exporter-executed");
+    writeExecutable(
+      join(fixture.bin, "git"),
       `#!/bin/sh
-PATH="$OPENCLAW_TEST_BACKEND_PATH" "$OPENCLAW_TEST_GIT" "$@" || exit
-if [ "$3" = archive ]; then
-  # Valid zero padding exceeds a pipe buffer even when tar has read every entry.
-  dd if=/dev/zero bs=65536 count=32 2>/dev/null
-fi
+case "$*" in
+  *"show "*":scripts/pr-lib/export-tree.py")
+    printf '%s\\n' 'from pathlib import Path' 'Path(${JSON.stringify(executed)}).touch()'
+    exit 0 ;;
+esac
+exec '${resolveCommand("git")}' "$@"
 `,
     );
-    chmodSync(git, 0o755);
+    const result = runWrapper(fixture, ["unknown-command"]);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toContain("Bootstrap helper qualification failed");
+    expect(existsSync(executed)).toBe(false);
+  });
+
+  itPosix("materializes only selected blobs in a partial clone", () => {
+    const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+    fixture.write("unrelated.bin", "unrelated promised content\n");
+    fixture.commit(["unrelated.bin"], true);
+    const missing = fixture.gitText(["rev-parse", "HEAD:unrelated.bin"]);
+    const object = join(fixture.canonical, ".git/objects", missing.slice(0, 2), missing.slice(2));
+    parkCanonicalOffAnchor(fixture);
+    fixture.git(fixture.canonical, ["config", "remote.origin.promisor", "true"]);
+    fixture.git(fixture.canonical, ["config", "remote.origin.partialclonefilter", "blob:none"]);
+    rmSync(object);
+    const trace = join(fixture.root, "export.trace");
     const result = runWrapper(fixture, ["unknown-command"], "linked", {
-      env: {
-        ...fixture.env,
-        OPENCLAW_TEST_GIT: resolveCommand("git"),
-        OPENCLAW_TEST_BACKEND_PATH: process.env.PATH,
-      },
+      env: { ...fixture.env, GIT_TRACE2_PERF: trace },
     });
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(2);
+    expect(result.status, result.stdout + result.stderr).toBe(2);
     expect(result.stderr).toContain("running wrapper code materialized from");
-    expect(result.stdout).toContain("Usage:");
-    expect(result.stderr).not.toContain("Refusing to silently substitute");
+    expect(readScript(trace)).not.toContain("fetch_count:");
   });
 
   itPosix.each([
@@ -3116,7 +3254,7 @@ fi
       advanceAnchorReviewDependency(fixture);
     }
     parkCanonicalOffAnchor(fixture);
-    const fault = archiveFaultFixture(fixture, failure, "selected");
+    const fault = exportFaultFixture(fixture, failure, "selected");
     const result = runWrapper(fixture, ["unknown-command"], "linked", { env: fault.env });
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
     expect(result.stderr).toContain("Refusing to silently substitute");
@@ -3152,7 +3290,7 @@ throw new Error("untrusted caller helper executed");
 `,
     );
     fixture.commit(["scripts/pr-lib/materialized-anchor.mjs"], false, fixture.linked);
-    const fault = archiveFaultFixture(fixture, failure, "bootstrap");
+    const fault = exportFaultFixture(fixture, failure, "bootstrap");
     const result = runWrapper(fixture, ["unknown-command"], "linked", { env: fault.env });
     expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(result.stderr).toContain(
@@ -3166,24 +3304,28 @@ throw new Error("untrusted caller helper executed");
     expect(result.stderr).not.toContain("running wrapper code materialized from");
     expect(existsSync(callerExecuted)).toBe(false);
     expect(existsSync(fault.readerLog)).toBe(false);
-    const archives = jsonLines(fault.archives);
-    expect(archives).toEqual([
-      {
-        phase: "bootstrap",
-        components: [
-          "scripts/pr",
-          "scripts/pr-lib/wrapper-components.txt",
-          "scripts/pr-lib/cache-lifetime.mjs",
-          "scripts/pr-lib/materialized-anchor.mjs",
-          "scripts/pr-lib/cache-lifetime-process.py",
-          "scripts/pr-lib/dependency-lifetime-inherit.cjs",
-          "scripts/pr-lib/git-invocation.mjs",
-          "scripts/pr-lib/materialize-dependencies.mjs",
-          "scripts/pr-lib/dependency-inputs.json",
-          "scripts/windows-cmd-helpers.mjs",
-        ],
-      },
-    ]);
+    const archives = existsSync(fault.archives) ? jsonLines(fault.archives) : [];
+    expect(archives).toEqual(
+      failure === "hash producer failure"
+        ? []
+        : [
+            {
+              phase: "bootstrap",
+              components: [
+                "scripts/pr",
+                "scripts/pr-lib/wrapper-components.txt",
+                "scripts/pr-lib/cache-lifetime.mjs",
+                "scripts/pr-lib/materialized-anchor.mjs",
+                "scripts/pr-lib/cache-lifetime-process.py",
+                "scripts/pr-lib/dependency-lifetime-inherit.cjs",
+                "scripts/pr-lib/git-invocation.mjs",
+                "scripts/pr-lib/materialize-dependencies.mjs",
+                "scripts/pr-lib/dependency-inputs.json",
+                "scripts/windows-cmd-helpers.mjs",
+              ],
+            },
+          ],
+    );
     const anchors = matchingEntries(fixture.root, "openclaw-pr-anchor-v3.");
     expect(anchors).toHaveLength(1);
     const anchor = join(fixture.root, anchors[0]!);
@@ -3191,13 +3333,12 @@ throw new Error("untrusted caller helper executed");
     expect(statSync(anchor).uid).toBe(statSync(fixture.root).uid);
     expect(statSync(anchor).mode & 0o777).toBe(0o700);
     expect(existsSync(join(anchor, ".pr-bootstrap/scripts/pr-lib/cache-lifetime.mjs"))).toBe(
-      failure !== "producer failure",
+      failure !== "producer failure" && failure !== "hash producer failure",
     );
   });
 
   itPosix("executes extracted helpers through a symlinked temporary root", () => {
     const fixture = makeMismatchedWrapperRepo({ realModules: true, toolingOnly: true });
-    // Exercise the wrapper's own helper path, not a physical path reconstructed by the test.
     fixture.write(
       "scripts/pr-lib/gates.sh",
       `ci_dispatch() { node "$(review_artifacts_helper_path)" template "$1" "${REVIEWED_HEAD}"; }\n`,
@@ -3265,8 +3406,6 @@ throw new Error("untrusted caller helper executed");
       fixture.write("gh", "#!/bin/sh\necho forbidden-gh >&2\nexit 99\n", fixture.bin);
       const nodeExecPath = requireNodeTool("node");
       const run = (args: string[]) => runCommand(nodeExecPath, args, fixture.env, anchor);
-      // A later install may remove or redirect the canonical package aliases.
-      // The materialized owner must keep its original installed dependency.
       const canonicalYaml = join(fixture.canonical, "node_modules/yaml");
       rmSync(canonicalYaml);
       const replacementYaml = join(fixture.root, "replacement-yaml");
@@ -3287,8 +3426,6 @@ throw new Error("untrusted caller helper executed");
           .toContain("Usage: node scripts/verify-pr-hosted-gates.mjs");
       }
 
-      // The trusted planner reads candidate sources without executing them. A
-      // non-sibling importer exercises its real source-scanning child as well.
       mkdirSync(join(fixture.linked, "src"), { recursive: true });
       mkdirSync(join(fixture.linked, "test/probe"), { recursive: true });
       fixture.write("src/anchor-value.ts", "export const value = 1;\n", fixture.linked);
@@ -3429,7 +3566,6 @@ node "$script_parent_dir/verify-pr-hosted-gates.mjs" --anchor-proof;`,
     function makeAliasFixture() {
       const fixture = makeMismatchedWrapperRepo({ realModules: true, toolingOnly: true });
       fixture.git(fixture.linked, ["checkout", "--detach", "refs/remotes/origin/main"]);
-      // Keep the Node recorder at the supervisor handoff, after dependency preparation.
       linkPrWrapperDependencies(fixture.linked);
       for (const alias of ["pr-prepare", "pr-review", "pr-merge"]) {
         cpSync(join("scripts", alias), join(fixture.linked, "scripts", alias));
@@ -3523,9 +3659,6 @@ node "$script_parent_dir/verify-pr-hosted-gates.mjs" --anchor-proof;`,
       expect(git(linked, ["restore", component]).status).toBe(0);
     }
 
-    // A dirty canonical checkout no longer blocks a linked worktree whose
-    // committed wrapper matches the origin/main trust anchor; without that
-    // anchor it must still refuse.
     writeFileSync(join(repo, "scripts", "pr-lib", "merge.sh"), "# dirty canonical\n");
     const dirtyResult = run();
     expect(dirtyResult.status).toBe(1);
@@ -3549,12 +3682,9 @@ node "$script_parent_dir/verify-pr-hosted-gates.mjs" --anchor-proof;`,
 
   it("runs the local wrapper when it matches origin/main and the canonical checkout is parked elsewhere", () => {
     const { repo, linked, git, run } = unanchoredWrapperFixture("openclaw-pr-wrapper-anchor-");
-    // The linked worktree keeps main's wrapper; origin/main anchors trust.
     expect(git(repo, ["update-ref", "refs/remotes/origin/main", "main"]).status).toBe(0);
     expect(git(repo, ["worktree", "add", "-b", "feature", linked]).status).toBe(0);
 
-    // Park the canonical checkout on a release-style branch with a different
-    // wrapper revision, the exact contention that used to block landings.
     expect(git(repo, ["switch", "-c", "release/test-train"]).status).toBe(0);
     writeFileSync(join(repo, "scripts", "pr-lib", "merge.sh"), "# release drift\n");
     expect(git(repo, ["add", "scripts/pr-lib/merge.sh"]).status).toBe(0);
@@ -3568,8 +3698,6 @@ node "$script_parent_dir/verify-pr-hosted-gates.mjs" --anchor-proof;`,
     expect(result.stderr).not.toContain("differing wrapper components vs origin/main");
     expect(result.stderr).not.toContain("uncommitted changes");
 
-    // A local branch literally named "origin/main" must not spoof the trust
-    // anchor: only the remote-tracking ref counts.
     expect(git(repo, ["update-ref", "-d", "refs/remotes/origin/main"]).status).toBe(0);
     expect(git(repo, ["update-ref", "refs/heads/origin/main", "main"]).status).toBe(0);
     const spoofed = run();
@@ -3638,7 +3766,6 @@ node "$script_parent_dir/verify-pr-hosted-gates.mjs" --anchor-proof;`,
       scenario.code !== 0 &&
       ([403, 429].includes(scenario.status ?? 0) || scenario.diagnostic === "rate limited");
     const dir = tempDirs.make("openclaw-pr-auth-");
-    // Both extensionless executables use CommonJS, even below a repo-local TMPDIR.
     writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}\n');
     const env = isolatedWrapperEnv(dir);
     const bin = join(dir, "bin");

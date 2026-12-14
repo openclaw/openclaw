@@ -1,4 +1,3 @@
-/** Canonical operational instance and optional enabled execution-identity evidence. */
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
@@ -16,6 +15,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeGatewayOperatorRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
   captureAgentRunDelegatedSourceAssertion,
   claimAgentRunDelegatedAuthority,
@@ -30,6 +30,7 @@ import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-erro
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import {
   createOperationalRunInstanceRef,
@@ -37,90 +38,96 @@ import {
 } from "./operational-run-instance.js";
 import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
 
-type OperatorModelSelection = ModelRef & { cyberAccessProgram?: CyberAccessProgram };
+type OperatorModelSelection = ModelRef & {
+  cyberAccessProgram?: CyberAccessProgram;
+  configuredDefault?: boolean;
+};
 
 export {
   createOperationalRunInstanceRef,
   type OperationalRunInstanceRef,
 } from "./operational-run-instance.js";
 
-/** Exact context carried by one admitted execution and every retry/fallback it owns. */
 export type AdmittedRunContext = Readonly<{
   operationalRunInstance: OperationalRunInstanceRef;
-  /** Scheduler-authored ingress authority, independent of optional audit collection. */
   admissionSource?: "operator-schedule" | "requester-schedule";
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
 }>;
 
 export type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 
-// Source and bundled module instances must recognize the same host-issued object.
 const operatorAuthorityIssuers = resolveGlobalSingleton(
   Symbol.for("openclaw.admittedRunOperatorAuthority.issuers"),
   () => new WeakSet<object>(),
 );
 
-/** Host-only construction; public reply options cannot manufacture a source capability. */
 export function createAdmittedRunOperatorAuthority(
   source: AdmittedRunOperatorAuthority,
 ): AdmittedRunOperatorAuthority {
-  const check = source.assertCurrent;
-  const signal = source.signal;
-  let revoked = false;
-  let revocationReason: unknown;
-  const assertCurrent = composeSessionSourceAssertion(
-    [check],
-    scopeOperatorAccessDecisions((assertSource: () => void) => {
-      if (revoked) {
-        throw revocationReason;
-      }
-      try {
-        signal?.throwIfAborted();
-        assertSource();
-      } catch (error) {
-        if (!isOperatorAuthorityUnavailable(error)) {
-          revoked = true;
-          revocationReason = error;
-        }
-        throw error;
-      }
-    }),
-    { synchronousCheck: true },
-  );
-  const readRoleFacts = source.readCurrentRoleFacts;
+  const readCurrentRoleFacts = source.readCurrentRoleFacts;
+  const recoverySnapshot =
+    source.participationCeiling && source.recoverySnapshot
+      ? normalizeGatewayOperatorRecoverySnapshot({
+          ...source.recoverySnapshot,
+          version: 2,
+          participationCeiling: source.participationCeiling,
+          scopes: intersectOperatorScopes(source.recoverySnapshot.scopes, source.scopes),
+        })
+      : source.recoverySnapshot;
   const authority = Object.freeze({
     profileId: source.profileId,
+    canonicalIdentity:
+      source.canonicalIdentity &&
+      Object.freeze({
+        profileId: source.canonicalIdentity.profileId,
+      }),
+    clientId: source.clientId,
     openclawIdPrincipal: source.openclawIdPrincipal
       ? freezeJsonSnapshot(structuredClone(source.openclawIdPrincipal))
       : undefined,
-    recoverySnapshot: source.recoverySnapshot
-      ? freezeJsonSnapshot(structuredClone(source.recoverySnapshot))
+    device: source.device && Object.freeze({ ...source.device }),
+    deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
+    authPolicy: source.authPolicy && Object.freeze({ ...source.authPolicy }),
+    sharedGeneration: source.sharedGeneration,
+    ingress:
+      source.ingress &&
+      Object.freeze({
+        ...source.ingress,
+        principal: Object.freeze({ ...source.ingress.principal }),
+        scopeCeiling: Object.freeze([...source.ingress.scopeCeiling]),
+      }),
+    recoverySnapshot: recoverySnapshot
+      ? freezeJsonSnapshot(structuredClone(recoverySnapshot))
       : undefined,
+    recoverySnapshotUnavailableReason:
+      source.recoverySnapshot && !recoverySnapshot
+        ? ("decode-failed" as const)
+        : source.recoverySnapshotUnavailableReason,
     channelRecoverySource: source.channelRecoverySource
       ? Object.freeze({
           reference: Object.freeze({ ...source.channelRecoverySource.reference }),
           modelPolicy: source.channelRecoverySource.modelPolicy,
         })
       : undefined,
+    channelOwner: source.channelOwner && Object.freeze({ ...source.channelOwner }),
+    localOwner: source.localOwner,
     scopes: Object.freeze([...source.scopes]),
+    grant: source.grant,
+    originStartGrant: source.originStartGrant,
+    participationCeiling: source.participationCeiling
+      ? freezeJsonSnapshot(structuredClone(source.participationCeiling))
+      : undefined,
     gatewayAccessGrant: source.gatewayAccessGrant
       ? Object.freeze({ ...source.gatewayAccessGrant })
       : source.gatewayAccessGrant,
     source: source.source ?? {},
     invocation: source.invocation,
-    signal,
+    signal: source.signal,
     retain: source.retain,
-    onModelPolicyChanged: source.onModelPolicyChanged,
     get modelPolicy() {
       return source.modelPolicy;
     },
-    assertCurrent,
-    readCurrentRoleFacts: readRoleFacts
-      ? () => {
-          assertCurrent();
-          return readRoleFacts();
-        }
-      : undefined,
+    readCurrentRoleFacts,
     rolePolicy: source.rolePolicy
       ? Object.freeze({
           ...source.rolePolicy,
@@ -152,7 +159,6 @@ export function assertAdmittedRunOperatorAuthority(
   }
 }
 
-/** Selection never grants authority; callers must pass the original host-issued source. */
 export function assertOperatorModelAllowed(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
@@ -160,17 +166,15 @@ export function assertOperatorModelAllowed(
   createOperatorModelSelectionAssertion(authority, model)();
 }
 
-/** Carry the operator's source checks into writes without rereading its store on the host. */
 export function createOperatorModelSelectionAssertion(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
 ): SessionSourceAssertion {
-  return composeSessionSourceAssertion([authority?.assertCurrent], (assertSource) => {
+  return composeSessionSourceAssertion([], () => {
     if (!authority) {
       return;
     }
     assertAdmittedRunOperatorAuthority(authority);
-    assertSource();
     const policy = authority.modelPolicy;
     if (policy && (!model || !policy.allows(model))) {
       throw new Error(
@@ -181,7 +185,6 @@ export function createOperatorModelSelectionAssertion(
   });
 }
 
-/** Clearing a stale Access selection must not require permission to its old model. */
 export function assertOperatorAccessProgramAllowed(
   authority: AdmittedRunOperatorAuthority | undefined,
   program: CyberAccessProgram | undefined,
@@ -190,7 +193,6 @@ export function assertOperatorAccessProgramAllowed(
     return;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  authority.assertCurrent();
   if (!isOperatorAccessProgramAllowed(authority, program)) {
     throw new Error(
       "Your operator role cannot use this Access level. Choose Standard or ask a gateway administrator to grant this Access level to your role.",
@@ -198,7 +200,6 @@ export function assertOperatorAccessProgramAllowed(
   }
 }
 
-/** Keeps one selected model current without revoking other work from the same source. */
 export function bindOperatorModelExecution(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
@@ -222,37 +223,18 @@ export function bindOperatorModelExecution(
   let released = false;
   const assertCurrent = () => {
     if (released) {
-      throw mapError(new Error("operator model execution authority is no longer active"));
+      throw mapError(new Error("This agent run is no longer active. Start a new turn to retry."));
     }
     revoked.signal.throwIfAborted();
-    try {
-      assertModelAllowed();
-    } catch (error) {
-      const failure = mapError(error);
-      if (!isOperatorAuthorityUnavailable(error)) {
-        revoked.abort(failure);
-      }
-      throw failure;
-    }
-  };
-  const recheck = () => {
-    try {
-      assertCurrent();
-    } catch {
-      // The latched signal owns cancellation; notification must reach other executions.
-    }
   };
   const onSourceAbort = () => revoked.abort(mapError(authority.signal?.reason));
   authority.signal?.addEventListener("abort", onSourceAbort, { once: true });
-  const unsubscribe = authority.onModelPolicyChanged?.(recheck);
-  recheck();
   return {
     signal: revoked.signal,
     assertCurrent,
     release: () => {
       if (!released) {
         released = true;
-        unsubscribe?.();
         authority.signal?.removeEventListener("abort", onSourceAbort);
         releaseAuthority?.();
       }
@@ -260,7 +242,6 @@ export function bindOperatorModelExecution(
   };
 }
 
-/** Prepared and admitted paths share the same source throughout retries and detached work. */
 export function readRunOperatorAuthority(params: {
   preparedRunAdmission?: PreparedAgentRunAdmission;
   admittedRunContext?: AdmittedRunContext;
@@ -273,18 +254,13 @@ export function readRunOperatorAuthority(params: {
 
 export type PreparedAgentRunAdmission = Readonly<{
   operationalRunInstance: OperationalRunInstanceRef;
-  /** Exact post-prepare owner; repeated fallback/retry returns the same object. */
   admit: (
     runtimeKind: ExecutionIdentityAdmissionFacts["runtime"]["kind"],
     runtimeInstanceId?: string,
   ) => Promise<AdmittedRunContext>;
-  /** Checks latched source revocation after normal close; never grants execution authority. */
   assertSourceCurrent: () => void;
-  /** Checks open preparation and its exact admitted owner without evaluating source predicates. */
   assertCurrent: () => void;
-  /** Host-only source restriction available before the runtime prepares its tools. */
   readOperatorAuthority?: () => AdmittedRunOperatorAuthority | undefined;
-  /** Idempotently closes the exact delegated approval lease, if admission occurred. */
   close: () => void;
 }>;
 
@@ -302,7 +278,6 @@ const activeNativeHookRecoveryLeases = new Map<
   { lease: DelegatedAuthorityLease; releaseOperatorAuthority?: () => void }
 >();
 
-/** Reprepare source predicates after the caller establishes an exact transcript fence. */
 export function runWithPreparedRunSourceScope<T>(
   params: {
     preparedRunAdmission?: PreparedAgentRunAdmission;
@@ -312,11 +287,11 @@ export function runWithPreparedRunSourceScope<T>(
 ): Promise<T> {
   let assertion = params.preparedRunAdmission?.assertSourceCurrent;
   if (params.admittedRunContext) {
-    const lease = delegatedAuthorityLeases.get(params.admittedRunContext);
-    const captured =
-      lease && captureAdmittedRunActiveAssertion(params.admittedRunContext, lease.authority);
+    const captured = resolveAdmittedRunActiveAssertion(params.admittedRunContext);
     if (!captured) {
-      return Promise.reject(new Error("admitted run authority is no longer active"));
+      return Promise.reject(
+        new Error("This agent run is no longer active. Start a new turn to retry."),
+      );
     }
     assertion = captured;
   }
@@ -342,7 +317,6 @@ function bindAdmittedRunDelegatedAuthority(
   }
 }
 
-/** Reads the immutable outer-run authority without reviving a closed claim. */
 export function getAdmittedRunDelegatedAuthority(
   context: AdmittedRunContext,
 ): AgentRunDelegatedAuthority | undefined {
@@ -352,7 +326,6 @@ export function getAdmittedRunDelegatedAuthority(
     : undefined;
 }
 
-/** Captures the operator's source lifetime from a live run, including for detached children. */
 export function readAdmittedRunOperatorAuthority(
   context: AdmittedRunContext | undefined,
 ): AdmittedRunOperatorAuthority | undefined {
@@ -364,12 +337,11 @@ export function readAdmittedRunOperatorAuthority(
     return undefined;
   }
   if (!getAdmittedRunDelegatedAuthority(context)) {
-    throw new Error("admitted run operator authority is no longer active");
+    throw new Error("This agent run is no longer active. Start a new turn to retry.");
   }
   return operatorAuthority;
 }
 
-/** Reads the same source ceiling used by admission without minting run authority. */
 export function readPreparedRunOperatorAuthority(
   prepared: PreparedAgentRunAdmission | undefined,
 ): AdmittedRunOperatorAuthority | undefined {
@@ -380,7 +352,6 @@ export function readPreparedRunOperatorAuthority(
   return authority;
 }
 
-/** Reads the original admission source only through its exact live authority. */
 export function getAdmittedRunSource(
   authority: AgentRunDelegatedAuthority | undefined,
 ): AdmittedRunContext["admissionSource"] {
@@ -390,38 +361,40 @@ export function getAdmittedRunSource(
     : undefined;
 }
 
-/** Captures an exact admitted-run assertion for work that may cross an await boundary. */
+export function getAdmittedRunOperatorProfileId(
+  authority: AgentRunDelegatedAuthority,
+): string | undefined {
+  const context = admittedContextsByAuthority.get(authority);
+  if (!context || getAdmittedRunDelegatedAuthority(context) !== authority) {
+    return undefined;
+  }
+  return readAdmittedRunOperatorAuthority(context)?.profileId;
+}
+
 export function resolveAdmittedRunActiveAssertion(
   context: AdmittedRunContext,
   signal?: AbortSignal,
-): ReturnType<typeof captureAdmittedRunActiveAssertion> {
-  const authority = getAdmittedRunDelegatedAuthority(context);
-  return authority ? captureAdmittedRunActiveAssertion(context, authority, signal) : undefined;
-}
-
-/** Capture an already-resolved authority without repeating its source reads. */
-export function captureAdmittedRunActiveAssertion(
-  context: AdmittedRunContext,
-  authority: AgentRunDelegatedAuthority,
-  signal?: AbortSignal,
 ) {
-  const operationalRunInstance = context.operationalRunInstance;
   const lease = delegatedAuthorityLeases.get(context);
+  if (!lease || lease.foregroundClosed) {
+    return undefined;
+  }
+  const { authority } = lease;
+  const operationalRunInstance = context.operationalRunInstance;
   const refuse = (): never => {
     throw new Error(
-      "admitted run authority is no longer active",
+      "This agent run is no longer active. Start a new turn to retry.",
       readAgentRunDelegatedAuthorityFailure(authority),
     );
   };
   const source = captureAgentRunDelegatedSourceAssertion(authority, refuse);
-  if (!lease || lease.foregroundClosed || lease.authority !== authority || !source) {
+  if (!source) {
     return undefined;
   }
   const assertLocalCurrent = (assertSource: () => void) => {
     if (
       signal?.aborted ||
       context.operationalRunInstance !== operationalRunInstance ||
-      delegatedAuthorityLeases.get(context) !== lease ||
       lease.foregroundClosed
     ) {
       refuse();
@@ -429,18 +402,15 @@ export function captureAdmittedRunActiveAssertion(
     assertSource();
   };
   return Object.assign(
-    composeSessionSourceAssertion(
-      [source.assertCurrent],
-      scopeOperatorAccessDecisions(assertLocalCurrent),
-      { synchronousCheck: true },
-    ),
+    composeSessionSourceAssertion([source.assertCurrent], assertLocalCurrent, {
+      synchronousCheck: true,
+    }),
     {
       assertScopeCurrent: () => assertLocalCurrent(source.assertBinding),
     },
   );
 }
 
-/** Idempotently compare-releases the authority captured by this admission. */
 export function closeAdmittedRunDelegatedAuthority(context: AdmittedRunContext): boolean {
   const lease = delegatedAuthorityLeases.get(context);
   if (!lease || lease.foregroundClosed) {
@@ -456,7 +426,6 @@ type AdmittedRunBeforeToolCallRecovery = Readonly<{
   release: () => void;
 }>;
 
-/** Recovery-only lease for the already-created native pre-tool policy callback. */
 export function retainAdmittedRunBeforeToolCallRecovery(
   context: AdmittedRunContext,
 ): AdmittedRunBeforeToolCallRecovery | undefined {
@@ -476,7 +445,6 @@ export function retainAdmittedRunBeforeToolCallRecovery(
   };
   activeNativeHookRecoveryLeases.set(runId, recovery);
   const assertActive = () => {
-    // Retaining native policy outlives the foreground claim, never its source owner.
     lease.assertSourceCurrent?.();
     if (
       getAgentRunLifecycleGeneration() !== lease.authority.lifecycleGeneration ||
@@ -496,7 +464,6 @@ export function retainAdmittedRunBeforeToolCallRecovery(
   };
 }
 
-/** Prepares a system-owned run without selecting its eventual execution runtime early. */
 export function prepareSystemAgentRunAdmission(
   cfg: OpenClawConfig,
   runId: string,
@@ -518,10 +485,6 @@ export function prepareSystemAgentRunAdmission(
   });
 }
 
-/**
- * Freezes ingress facts before preparation while deferring allocation/capture until the
- * authoritative runtime owner is selected immediately before execution.
- */
 export function prepareAgentRunAdmission(params: {
   cfg: OpenClawConfig;
   admissionSource?: AdmittedRunContext["admissionSource"];
@@ -540,13 +503,12 @@ export function prepareAgentRunAdmission(params: {
   if (operatorAuthority !== undefined) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
-  const assertOperatorCurrent = operatorAuthority?.assertCurrent;
   const releaseOperatorAuthority = operatorAuthority?.retain?.();
   let sourceFailure: Error | undefined;
   const assertSourceCurrent =
-    (sourceAssertion || assertOperatorCurrent) &&
+    sourceAssertion &&
     composeSessionSourceAssertion(
-      [sourceAssertion, assertOperatorCurrent],
+      [sourceAssertion],
       scopeOperatorAccessDecisions((assertSources: () => void) => {
         if (sourceFailure) {
           throw sourceFailure;
@@ -555,9 +517,12 @@ export function prepareAgentRunAdmission(params: {
           assertSources();
         } catch (error) {
           if (!isOperatorAuthorityUnavailable(error)) {
-            sourceFailure = new Error("source execution authority is no longer active", {
-              cause: error,
-            });
+            sourceFailure = new Error(
+              "This agent run is no longer active. Start a new turn to retry.",
+              {
+                cause: error,
+              },
+            );
           }
           throw error;
         }
@@ -589,11 +554,9 @@ export function prepareAgentRunAdmission(params: {
       if (!admittedContext) {
         return;
       }
-      const lease = delegatedAuthorityLeases.get(admittedContext);
-      const assertActive =
-        lease && captureAdmittedRunActiveAssertion(admittedContext, lease.authority);
+      const assertActive = resolveAdmittedRunActiveAssertion(admittedContext);
       if (!assertActive) {
-        throw new Error("prepared execution authority is no longer active");
+        throw new Error("This agent run is no longer active. Start a new turn to retry.");
       }
       assertActive.assertScopeCurrent();
     },
@@ -608,11 +571,8 @@ export function prepareAgentRunAdmission(params: {
       },
     ),
     readOperatorAuthority: () => {
-      if (operatorAuthority) {
-        if (closed) {
-          throw new Error("prepared operator authority is no longer active");
-        }
-        operatorAuthority.assertCurrent();
+      if (operatorAuthority && closed) {
+        throw new Error("This agent run is no longer active. Start a new turn to retry.");
       }
       return operatorAuthority;
     },
@@ -632,8 +592,6 @@ export function prepareAgentRunAdmission(params: {
       if (closed) {
         return Promise.reject(new Error("prepared execution context is already closed"));
       }
-      // The first runtime that actually executes fixes the captured runtime fact.
-      // Later fallback paths reuse this exact admission instead of recapturing identity.
       const fixedRuntimeKind = (admittedRuntimeKind ??= runtimeKind);
       admittedRuntimeInstanceId ??= runtimeInstanceId?.trim() || undefined;
       admitted ??= runWithSessionSourceScope(
@@ -673,7 +631,6 @@ export function prepareAgentRunAdmission(params: {
   return prepared;
 }
 
-/** Resolves a host-only continuation or validates an already-admitted internal caller. */
 export async function resolvePreparedRunAdmission(params: {
   runId: string;
   runtimeKind: ExecutionIdentityAdmissionFacts["runtime"]["kind"];
@@ -692,15 +649,11 @@ export async function resolvePreparedRunAdmission(params: {
   }
   const lease = delegatedAuthorityLeases.get(admitted);
   if (lease && !getAdmittedRunDelegatedAuthority(admitted)) {
-    throw new Error("prepared execution authority is no longer active");
+    throw new Error("This agent run is no longer active. Start a new turn to retry.");
   }
   return admitted;
 }
 
-/**
- * Owns the single post-prepare allocation/adoption/capture decision for an execution.
- * Queue loss remains audit loss only; the admitted execution keeps its exact token object.
- */
 function admitPreparedAgentRun(params: {
   cfg: OpenClawConfig;
   admissionSource?: AdmittedRunContext["admissionSource"];

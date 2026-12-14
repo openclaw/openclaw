@@ -1,8 +1,3 @@
-/**
- * Session settings manager.
- *
- * Holds attempt-local settings after global, plugin, and project preparation.
- */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createInvalidConfigError } from "../../config/io.invalid-config.js";
 import { mergeDeep } from "../../infra/deep-merge.js";
@@ -53,7 +48,6 @@ export class SettingsManager {
   private runtimeOverrides: Settings = {};
 
   private constructor(settings: Settings) {
-    // Prepared snapshots are shared and frozen; setters own this top-level record.
     this.baseSettings = { ...settings };
     this.recomputeSettings();
   }
@@ -70,7 +64,6 @@ export class SettingsManager {
     this.settings = mergeDeep(this.baseSettings, this.runtimeOverrides) as Settings;
   }
 
-  /** Layer runtime policy above the prepared settings and local default changes. */
   applyOverrides(overrides: Partial<Settings>): void {
     this.runtimeOverrides = mergeDeep(this.runtimeOverrides, overrides) as Settings;
     this.recomputeSettings();
@@ -144,15 +137,11 @@ export class SettingsManager {
     enabled: boolean;
     reserveTokens: number;
     keepRecentTokens: number;
-    maxSummaryChars?: number;
   } {
     return {
       enabled: this.getCompactionEnabled(),
       reserveTokens: this.getCompactionReserveTokens(),
       keepRecentTokens: this.getCompactionKeepRecentTokens(),
-      ...(this.settings.compaction?.maxSummaryChars !== undefined
-        ? { maxSummaryChars: this.settings.compaction.maxSummaryChars }
-        : {}),
     };
   }
 

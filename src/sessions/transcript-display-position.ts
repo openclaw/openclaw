@@ -7,12 +7,10 @@ export type TranscriptDisplayActivity = Pick<
   "afterEntryId" | "scopeId" | "startOrder"
 >;
 
-/** Keep source namespaces and rewrite generations separate without exposing storage paths. */
 export function createTranscriptDisplaySource(parts: readonly string[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("base64url");
 }
 
-/** Archive indexes retain validated placement facts without retaining tool input/output. */
 export function createTranscriptDisplayPositionFromActivity(
   source: string,
   rawSeq: number,
@@ -25,8 +23,6 @@ export function createTranscriptDisplayPositionFromActivity(
   }
   const { afterEntryId, scopeId, startOrder } = activity;
   const afterRawSeq = afterEntryId === null ? null : entrySeq(afterEntryId);
-  // The dispatch cut is a physical fact, not the anchor's relocated display position.
-  // Unresolved or rewritten anchors keep completion order rather than guessing a parent.
   if (afterRawSeq === null || (afterRawSeq !== undefined && afterRawSeq < rawSeq)) {
     position.activity = { afterRawSeq, scopeId, startOrder };
   }

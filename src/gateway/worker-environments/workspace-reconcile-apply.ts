@@ -43,7 +43,7 @@ import {
 import { reconciliationDirectories } from "./workspace-reconcile-derived-paths.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile-recovery.js";
 
-export async function applyStagedWorkerWorkspace(params: {
+type WorkspaceApplyParameters = {
   root: string;
   stagingRoot: string;
   baseManifestRef: string;
@@ -54,7 +54,6 @@ export async function applyStagedWorkerWorkspace(params: {
   journal: WorkerWorkspaceReconciliationJournalAdapter;
   assertCurrent?: () => void;
   workerAuthority?: WorktreeWorkerAuthority;
-  /** Holds every target writer through acceptance or rollback. */
   freezeTarget?: () => Promise<void>;
   onPhase?: (phase: "preflight" | "patch" | "capture" | "verification" | "apply") => void;
   acceptance:
@@ -66,9 +65,29 @@ export async function applyStagedWorkerWorkspace(params: {
           conflictPaths: string[];
         }) => Promise<void>;
       }
-    | { kind: "exact-target"; verify: () => Promise<void> };
-}): Promise<WorkerWorkspaceApplyResult> {
-  return await withWorkspaceHashContext(async (): Promise<WorkerWorkspaceApplyResult> => {
+    | { kind: "exact-target"; verify: () => Promise<void> }
+    | { kind: "checkpoint"; publish: (conflictPaths: string[]) => Promise<void> };
+};
+
+export function applyStagedWorkerWorkspace(
+  params: WorkspaceApplyParameters & { acceptance: { kind: "checkpoint" } },
+): Promise<Pick<WorkerWorkspaceApplyResult, "conflictPaths">>;
+export function applyStagedWorkerWorkspace(
+  params: WorkspaceApplyParameters & { acceptance: { kind: "reconcile" | "exact-target" } },
+): Promise<WorkerWorkspaceApplyResult>;
+export function applyStagedWorkerWorkspace(
+  params: WorkspaceApplyParameters,
+): Promise<Pick<WorkerWorkspaceApplyResult, "conflictPaths">>;
+export async function applyStagedWorkerWorkspace(
+  params: WorkspaceApplyParameters,
+): Promise<Pick<WorkerWorkspaceApplyResult, "conflictPaths">> {
+  const { preflight: preflightInput, includePaths: preparedPaths } = params.reconciliation;
+  if (preflightInput.changedPaths.length > MAX_WORKSPACE_RESULT_CHANGED_PATHS) {
+    throw new WorkspaceResultLimitError(
+      `Workspace result changes ${preflightInput.changedPaths.length} files/directories (limit ${MAX_WORKSPACE_RESULT_CHANGED_PATHS}).`,
+    );
+  }
+  return await withWorkspaceHashContext(async () => {
     const target =
       params.workerAuthority?.workspaceEvidence?.find(
         (evidence) => evidence.workspaceDir === params.root,
@@ -81,12 +100,6 @@ export async function applyStagedWorkerWorkspace(params: {
         createWorkspaceFilesystemSource(target, () => {}),
       ]),
     };
-    const { preflight: preflightInput, includePaths: preparedPaths } = params.reconciliation;
-    if (preflightInput.changedPaths.length > MAX_WORKSPACE_RESULT_CHANGED_PATHS) {
-      throw new WorkspaceResultLimitError(
-        `Workspace result changes ${preflightInput.changedPaths.length} files/directories (limit ${MAX_WORKSPACE_RESULT_CHANGED_PATHS}).`,
-      );
-    }
     const baseNodes = new Map(preflightInput.baseNodes);
     const currentNodes = new Map(preflightInput.currentNodes);
     const changed = new Set(preflightInput.changedPaths);
@@ -144,21 +157,43 @@ export async function applyStagedWorkerWorkspace(params: {
         buildCacheInputs && [...buildCacheInputs],
       ),
     );
-    // Git workspaces must keep the eligibility boundary established at dispatch.
-    // Local-only ignored files are outside both manifests and must never enter the accepted state.
-    const includePaths =
-      preparedPaths && params.additionalPaths?.size
-        ? new Set([...preparedPaths, ...params.additionalPaths])
-        : preparedPaths;
     const inspectPaths = () => {
       params.onPhase?.("preflight");
       return preflightWorkspaceApply({ root, ...preflightInput });
     };
     const preflight = await inspectPaths();
+    const includePaths =
+      preparedPaths && new Set([...preparedPaths, ...(params.additionalPaths ?? [])]);
+    if (includePaths) {
+      for (const entryPath of currentNodes.keys()) {
+        if (
+          !baseNodes.has(entryPath) &&
+          !params.additionalPaths?.has(entryPath) &&
+          !preflight.applyPaths.has(entryPath)
+        ) {
+          includePaths.delete(entryPath);
+        }
+      }
+      for (const entryPath of includePaths) {
+        const separator = entryPath.lastIndexOf("/");
+        if (separator !== -1) {
+          includePaths.add(entryPath.slice(0, separator));
+        }
+      }
+    }
     const acceptReconciled = async (
-      reconcile: Extract<typeof acceptance, { kind: "reconcile" }>,
+      reconcile: Extract<typeof acceptance, { kind: "reconcile" | "checkpoint" }>,
       preparedPreflight?: Awaited<ReturnType<typeof inspectPaths>>,
     ) => {
+      if (reconcile.kind === "checkpoint") {
+        const finalPreflight = preparedPreflight ?? (await inspectPaths());
+        params.assertCurrent?.();
+        const conflictPaths = retainedConflictPaths(finalPreflight, preflight.applyPaths);
+        await reconcile.publish(conflictPaths);
+        params.assertCurrent?.();
+        await params.journal.commit(params.currentManifestRef);
+        return { conflictPaths };
+      }
       params.onPhase?.("capture");
       const actual = await captureWorkspaceManifest({
         root,
@@ -176,8 +211,6 @@ export async function applyStagedWorkerWorkspace(params: {
         includePaths,
         buildCacheInputs,
       });
-      // A frozen target cannot change between capture and acceptance. Unfenced
-      // host callers still verify, and the returned verifier protects later use.
       if (!params.freezeTarget) {
         params.onPhase?.("verification");
         await verifyLocalStable();
@@ -193,11 +226,11 @@ export async function applyStagedWorkerWorkspace(params: {
         verifyLocalStable,
       };
     };
-    if (changed.size === 0) {
+    if (preflight.applyPaths.size === 0 && preflight.conflictPaths.length === 0) {
       await params.freezeTarget?.();
       return acceptance.kind === "exact-target"
         ? await acceptExactTarget(acceptance.verify)
-        : await acceptReconciled(acceptance, preflight);
+        : await acceptReconciled(acceptance, changed.size === 0 ? preflight : undefined);
     }
     const baseEntries = [...baseNodes.values()].filter(
       (entry): entry is WorkerWorkspaceManifestEntry =>
@@ -205,8 +238,6 @@ export async function applyStagedWorkerWorkspace(params: {
         changed.has(entry.path) &&
         preflight.applyPaths.has(entry.path),
     );
-    // Preflight selects paths still matching base and skips already-applied entries.
-    // The confirming preflight below detects changes during patch preparation.
     const appliedEntries = [...currentNodes.values()].filter(
       (entry): entry is WorkerWorkspaceManifestEntry =>
         entry.type !== "directory" &&
@@ -225,14 +256,14 @@ export async function applyStagedWorkerWorkspace(params: {
       stagingRoot: params.stagingRoot,
       baseEntries,
       appliedEntries,
+      publicationCopy:
+        acceptance.kind === "checkpoint" && typeof params.journal.begin === "function",
     });
-    // Preparation may run beside guest writes; fence them before confirming the plan.
     await params.freezeTarget?.();
     const confirmedPreflight = await inspectPaths();
     if (!isDeepStrictEqual(confirmedPreflight, preflight)) {
       throw new Error("Gateway workspace changed while cloud reconciliation was being prepared");
     }
-    // Revalidate before mutation, not after applying our own newly admitted paths.
     await assertInputOwnership();
     const journal: WorkerWorkspaceReconciliationJournal = {
       version: 1,
@@ -248,7 +279,7 @@ export async function applyStagedWorkerWorkspace(params: {
       basePack: snapshot.basePack,
     };
     params.assertCurrent?.();
-    await params.journal.begin(journal);
+    await params.journal.begin?.(journal, snapshot.publicationPack?.slice());
     try {
       params.onPhase?.("apply");
       const temporary = await prepareWorkspaceTemporaryDirectory("openclaw-workspace-apply-input-");
@@ -265,7 +296,10 @@ export async function applyStagedWorkerWorkspace(params: {
                 currentNodes,
                 applyPaths: preflight.applyPaths,
               }),
-              appliedEntries,
+              appliedEntries: appliedEntries.filter((entry) => {
+                const base = baseNodes.get(entry.path);
+                return !base || base.type === "directory";
+              }),
               buildCacheInputs,
               patchPath,
             },
@@ -281,8 +315,6 @@ export async function applyStagedWorkerWorkspace(params: {
         return await acceptReconciled(acceptance);
       }
     } catch (error) {
-      // Transport or settlement timeouts are observation evidence, never authority
-      // for an inverse operation; recovery owns restoring both sides.
       if (
         error instanceof AcceptedWorkspacePublicationIndeterminateError ||
         hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED") ||
@@ -290,7 +322,6 @@ export async function applyStagedWorkerWorkspace(params: {
       ) {
         throw error;
       }
-      // A revoked owner cannot authorize an inverse mutation or consume the journal.
       params.assertCurrent?.();
       try {
         await recoverWorkerWorkspaceReconciliation({
@@ -310,8 +341,6 @@ export async function applyStagedWorkerWorkspace(params: {
       }
       throw error;
     }
-    // A late exact-target fence failure leaves the prepared owner's mutation pending.
-    // It is not evidence permitting rollback or reopening that binding.
     return await acceptExactTarget(acceptance.verify);
   });
 }

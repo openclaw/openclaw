@@ -42,15 +42,14 @@ it("keeps a contention check separate from sending and the composer draft", asyn
 });
 
 it.each([
-  ["waiting_for_state", "Temporarily busy—retrying…"],
-  ["preparing_context", "Preparing reply…"],
+  ["waiting_for_state", "Temporarily busy—retrying"],
+  ["preparing_context", "Preparing reply"],
   ["answer", null],
   ["finishing", null],
 ] as const)("keeps Stop available during %s", async (phase, status) => {
   const onAbort = vi.fn();
   const onSend = vi.fn();
   if (!status) {
-    // A mount must not synchronously drain another owner's pending layout frame.
     const queuedLayout = {};
     scheduleLayout(queuedLayout, () => {});
     onTestFinished(() => cancelLayout(queuedLayout));
@@ -83,12 +82,11 @@ it.each([
 });
 
 it("waits for startup progress rather than claiming preparation before the first status", async () => {
-  // A pending shared frame keeps this mount's transcript admission asynchronous.
   const queuedLayout = {};
   scheduleLayout(queuedLayout, () => {});
   onTestFinished(() => cancelLayout(queuedLayout));
   const container = renderChatView({ runActive: true, stream: "" });
-  await waitForSolid(() => expect(workingStatus(container)).toContain("Working…"));
+  await waitForSolid(() => expect(workingStatus(container)).toContain("Working"));
   expect(
     container.querySelector(".chat-working-indicator__status > span:first-child")?.className,
   ).toContain("sr-only");
@@ -105,7 +103,7 @@ it.each(["submitting", "sending", "waiting-model"] as const)(
         { id: "pending-send", sessionKey: "main", text: "Continue", createdAt: 1, sendState },
       ],
     });
-    await waitForSolid(() => expect(workingStatus(container)).toContain("Working…"));
+    await waitForSolid(() => expect(workingStatus(container)).toContain("Working"));
     expect(container.querySelector(".chat-send-btn--stop")).toBeNull();
   },
 );

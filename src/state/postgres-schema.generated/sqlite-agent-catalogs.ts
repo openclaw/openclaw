@@ -77,6 +77,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
       "idx_agent_session_nodes_entry_not_valid",
       "idx_agent_session_nodes_entry_valid_pending",
       "idx_agent_session_nodes_label",
+      "idx_agent_session_nodes_optional_references",
       "idx_agent_session_nodes_parent_session_key",
       "idx_agent_session_nodes_spawned_by",
       "idx_agent_session_nodes_status",
@@ -135,6 +136,15 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["standing_intents_fts_data", []],
   ["standing_intents_fts_docsize", []],
   ["standing_intents_fts_idx", []],
+  [
+    "trajectory_archive_runs",
+    [
+      "idx_agent_trajectory_archive_cursor",
+      "idx_agent_trajectory_archive_ready",
+      "idx_agent_trajectory_archive_tail",
+    ],
+  ],
+  ["trajectory_archive_state", []],
   ["trajectory_runtime_events", ["idx_agent_trajectory_runtime_run"]],
   [
     "transcript_event_identities",
@@ -146,6 +156,21 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ],
   ["transcript_events", []],
   ["transcript_rewrite_watermarks", []],
+  [
+    "session_nodes",
+    [
+      "idx_agent_session_nodes_active",
+      "idx_agent_session_nodes_archived_at",
+      "idx_agent_session_nodes_current_session_id",
+      "idx_agent_session_nodes_entry_not_valid",
+      "idx_agent_session_nodes_entry_valid_pending",
+      "idx_agent_session_nodes_label",
+      "idx_agent_session_nodes_parent_session_key",
+      "idx_agent_session_nodes_spawned_by",
+      "idx_agent_session_nodes_status",
+      "idx_agent_session_nodes_updated_at",
+    ],
+  ],
   ["context_engine_turn_outbox", ["idx_agent_context_engine_turn_outbox_engine"]],
   [
     "conversation_deliveries",
@@ -159,6 +184,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ],
   ["memory_index_sources", ["idx_memory_index_sources_source"]],
   ["session_input_completions", []],
+  ["session_members", ["idx_agent_session_members_identity"]],
   [
     "session_nodes",
     [
@@ -176,6 +202,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
     ],
   ],
   ["session_participants", []],
+  ["session_pending_inputs", ["idx_agent_session_pending_inputs_session"]],
   ["session_reactions", ["idx_agent_session_reactions_message"]],
   [
     "session_windows",
@@ -280,214 +307,284 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
     ],
   ],
   ["transcript_events", []],
+  [
+    "session_nodes",
+    [
+      "idx_agent_session_nodes_active",
+      "idx_agent_session_nodes_archived_at",
+      "idx_agent_session_nodes_current_session_id",
+      "idx_agent_session_nodes_entry_not_valid",
+      "idx_agent_session_nodes_entry_valid_pending",
+      "idx_agent_session_nodes_label",
+      "idx_agent_session_nodes_parent_session_key",
+      "idx_agent_session_nodes_spawned_by",
+      "idx_agent_session_nodes_status",
+      "idx_agent_session_nodes_updated_at",
+    ],
+  ],
   ["state_leases", []],
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
-  // agent, agent-version-42
-  afcfcf93ca60eab84c0b9c33cd6d8d342d42ad526e10371f9f43a3d201a5a28e: [
+  // agent, agent-version-48
+  "17c181664b539d35b50016dc2b1ffd8ec42a163ca32de3e58728dc7b5f6ca6ff": [
     "agent",
-    "8e70873f6fddd58ffc765c3786c293164dfe8ad7754ae73272875acbae360fc7",
+    "5aba4ef680b2411fbb169b7ca06161de1054d2c347634d8d473f9f8444485c7a",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+    ],
+    [],
+  ],
+  // agent-before-optional-references-index
+  "146736279e29349e4d874d630dc83f13fb4d1e342227e41eba2ac6eed4baaba4": [
+    "agent-before-optional-references-index",
+    "89abf119b51056e0468ad6e2c52d08a231877128e45295c7bc4346ef81fb3243",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 62, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
     ],
     [],
   ],
   // agent-version-1, agent-version-2, agent-version-3, agent-version-4, agent-version-5, agent-version-6, agent-version-7, agent-version-8, agent-version-9, agent-version-10, agent-version-11, agent-version-12, agent-version-13, agent-version-14, agent-version-15, agent-version-16, agent-version-17
-  "0d8863d033ed867b9e5410fbf5653fff5668cde5bc9933efdc54a948ef28b3a7": [
+  "6570ff583668649a1303f36b4e4ac75a44a693105b176b40a0c37107ef0cc457": [
     "agent-version-1",
     "0ac0c6eca2bd401dba88942343f73a31b0c1fa320b4ef72672a421775667f341",
     [
-      0, 2, 3, 4, 5, 6, 60, 61, 9, 10, 62, 63, 13, 14, 64, 16, 65, 18, 19, 20, 21, 23, 26, 66, 28,
-      29, 67, 68, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 70, 50, 51, 52, 53, 54,
-      55, 71, 72, 73, 59,
+      0, 2, 3, 4, 5, 6, 63, 64, 9, 10, 65, 66, 13, 14, 67, 16, 68, 18, 19, 20, 21, 23, 26, 69, 28,
+      70, 71, 72, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 75, 50, 51, 52, 53, 54,
+      55, 76, 77, 78, 61,
     ],
     [],
   ],
   // agent-version-18, agent-version-19, agent-version-20
-  "987c7895f0acfaa27bdd4af5532a6a9d7364cbbefe8fe63fa9775b9520b25f85": [
+  "7ebaaf559f5e5b6a80710034d5cc0926fd66ac6b4880623caeed5b9358170de4": [
     "agent-version-18",
     "516c6a0cbc9a63134e84a65c3af806fbc6b526292c614c84109f4a2b2c106afc",
     [
-      0, 2, 3, 4, 5, 6, 60, 61, 9, 10, 62, 63, 13, 14, 64, 16, 65, 18, 19, 20, 21, 23, 26, 66, 28,
-      29, 67, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 70, 50, 51, 52, 53, 54,
-      55, 71, 72, 73, 59,
+      0, 2, 3, 4, 5, 6, 63, 64, 9, 10, 65, 66, 13, 14, 67, 16, 68, 18, 19, 20, 21, 23, 26, 69, 28,
+      70, 71, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 75, 50, 51, 52, 53, 54,
+      55, 76, 77, 78, 61,
     ],
     [],
   ],
   // agent-version-21
-  "7a92498057481f996a0c0716dd078ea69694645fbdb3a011dadaee411478b7ad": [
+  "15848a5049abe56d3b4ab539e5be33ccc5e4743735e9383d2b5d53025f88100c": [
     "agent-version-21",
     "fd83bd56e757e27046bc16f16e0dfd056a4bdb4c187672807f9286089fd4c130",
     [
-      0, 2, 3, 4, 5, 6, 60, 61, 9, 10, 62, 63, 13, 14, 64, 16, 65, 18, 19, 20, 21, 22, 23, 26, 66,
-      74, 29, 75, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 76, 50, 51, 52, 53,
-      54, 55, 71, 72, 73, 59,
+      0, 2, 3, 4, 5, 6, 63, 64, 9, 10, 65, 66, 13, 14, 67, 16, 68, 18, 19, 20, 21, 22, 23, 26, 69,
+      79, 70, 80, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 81, 50, 51, 52, 53,
+      54, 55, 76, 77, 78, 61,
     ],
     [],
   ],
   // agent-version-22
-  "789a67b22bc47d0b58acb19a6041b3ba55bd68c7e7271a4043573739edae02d1": [
+  "0916a07e895b5c18fdc51a10b284cfcbc749f32e3ed49e781746f722aa004034": [
     "agent-version-22",
     "1571750d60d036d5b09e53c9d062396551d72f79642ee52ae104e9213da8592c",
     [
-      0, 2, 3, 4, 5, 6, 60, 61, 9, 10, 62, 63, 13, 14, 64, 16, 65, 18, 19, 20, 21, 22, 23, 26, 66,
-      74, 29, 75, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 77, 78, 76, 50, 51, 52,
-      53, 54, 55, 71, 72, 73, 59,
+      0, 2, 3, 4, 5, 6, 63, 64, 9, 10, 65, 66, 13, 14, 67, 16, 68, 18, 19, 20, 21, 22, 23, 26, 69,
+      79, 70, 80, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 82, 83, 81, 50, 51, 52,
+      53, 54, 55, 76, 77, 78, 61,
     ],
     [],
   ],
   // agent-version-23
-  dd91f9df477a6b80f156003269b951f0d4e55d62e6dec37ad23dc909ed61f71f: [
+  "7a86199e451ad7b1dcd2101f33a77e2bd7ef968d9bdaab81350e676a70697bdd": [
     "agent-version-23",
     "4cd5cf45ce55fd199d3025021381ad10187c3a5db5340aec56aa108c5a315611",
     [
-      0, 2, 3, 4, 5, 6, 60, 61, 9, 10, 11, 63, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 26, 66,
-      74, 29, 75, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 76, 50, 51, 52,
-      53, 54, 55, 71, 72, 80, 59,
+      0, 2, 3, 4, 5, 6, 63, 64, 9, 10, 11, 66, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 26, 69,
+      79, 70, 80, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 81, 50, 51, 52,
+      53, 54, 55, 76, 77, 85, 61,
     ],
     [],
   ],
   // agent-version-24
-  "9b51fb6f3b7692ed5b1d114c9123184aacb35d5c8450f896b5d289fd46f0ae60": [
+  d9e239f90216d6930dd4b7d9a287a41833567dd09821ada23ef0ef994c0e0300: [
     "agent-version-24",
     "7ba969c7ed61eb3596c809150d7c46676bfb3d8310052ca5f07141762b345e9b",
     [
-      0, 2, 3, 4, 5, 6, 60, 61, 9, 10, 11, 63, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 74, 29, 81, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 76, 50, 51,
-      52, 53, 54, 55, 71, 72, 80, 59,
+      0, 2, 3, 4, 5, 6, 63, 64, 9, 10, 11, 66, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 79, 70, 86, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 81, 50, 51,
+      52, 53, 54, 55, 76, 77, 85, 61,
     ],
     [],
   ],
   // agent-version-25
-  "17cbb50319db12e22248e0397cb068ce670687a96328f502ce3577e4798ae299": [
+  a5b48bcefb6785bf44a9ef3e546cecc71bd6cd015e9bb97737d91c782fb956d4: [
     "agent-version-25",
     "f4118fc6b09e2d36542335eec66c82e9846b7f50e69e56076814dea6e1244aeb",
     [
-      0, 2, 3, 4, 5, 6, 60, 61, 9, 10, 11, 63, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 82, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 70, 50, 51,
-      52, 53, 54, 55, 71, 72, 80, 59,
+      0, 2, 3, 4, 5, 6, 63, 64, 9, 10, 11, 66, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 87, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 75, 50, 51,
+      52, 53, 54, 55, 76, 77, 85, 61,
     ],
     [],
   ],
   // agent-version-26
-  ff21eb3fb5a5836d520af3ea0777944cbcfa61aff52a64d0726a4d6b527823c3: [
+  dcbdcf6dba5e0a8ead25b46d44f6345f25fe93cf7691ce2d4d8ffd9d668feab7: [
     "agent-version-26",
     "86dbc086643d83045d9397da12e5e7a5d197b08a10a8aea4942ee7473f03d9ee",
     [
-      0, 2, 3, 4, 5, 6, 83, 61, 9, 10, 11, 63, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 84, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 70, 50, 51,
-      52, 53, 54, 55, 71, 72, 85, 59,
+      0, 2, 3, 4, 5, 6, 88, 64, 9, 10, 11, 66, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 89, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 75, 50, 51,
+      52, 53, 54, 55, 76, 77, 90, 61,
     ],
     [],
   ],
   // agent-version-27
-  "227fcd299f5dfd3012abd0f110cd028ba6add9155bc74e2e558aadeae2761349": [
+  f21d6830ad6645d3ee1b31f2f2111a37665ec801965ee9f58fa04784a3827d2b: [
     "agent-version-27",
     "40d0b84e2467b65ff57c4e8171af1a6b0cc54e0e1b5602b6abbe53fc8c10e151",
     [
-      0, 2, 3, 4, 5, 6, 7, 61, 9, 10, 11, 63, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 84, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 70, 50, 51,
-      52, 53, 54, 55, 71, 72, 85, 59,
+      0, 2, 3, 4, 5, 6, 7, 64, 9, 10, 11, 66, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 89, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 75, 50, 51,
+      52, 53, 54, 55, 76, 77, 90, 61,
     ],
     [],
   ],
   // agent-version-28
-  b2e17ebad450773253e5dddaeb87e6baef26b1c20a48982ed9df7ffea4210511: [
+  "2e6012ce5fe242fb9a52243ceb719f89d32393c9c1852a136ff11be972cab93d": [
     "agent-version-28",
     "a48c6c4d7bc63bb0c14eb2010893f31aa216e4a0ee135e40c81598a39c64b61f",
     [
-      0, 2, 3, 4, 5, 6, 7, 61, 9, 10, 11, 12, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 84, 31, 32, 33, 69, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-      52, 53, 54, 55, 71, 57, 85, 59,
+      0, 2, 3, 4, 5, 6, 7, 64, 9, 10, 11, 12, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 89, 31, 73, 33, 74, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+      52, 53, 54, 55, 76, 59, 90, 61,
     ],
     [],
   ],
   // agent-version-29
-  abf65b8c18ccb84f0e65b8e4faa6fef6abc23b6bab5e93086339f640d2146082: [
+  "5049abae49f3f4a3a4684df9b58112376d777bf78d833c2b1007198c3782c96d": [
     "agent-version-29",
     "ede47c9558c7c22dfd89ed56f0bc28a9d22e512aa69af0ae3acacc989337dc0e",
     [
-      0, 2, 3, 4, 5, 6, 7, 61, 9, 10, 11, 12, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-      52, 53, 54, 55, 71, 57, 85, 59,
+      0, 2, 3, 4, 5, 6, 7, 64, 9, 10, 11, 12, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 91, 31, 73, 33, 34, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+      52, 53, 54, 55, 76, 59, 90, 61,
     ],
     [],
   ],
   // agent-version-30
-  dbab54723ad6be5e0146085df0789ef92d03b867c53bed915d804fb4c60b3068: [
+  "8da55c8ca314b74685554a9109b25a665f21f98ef52a4aa8bc26bb9131642edd": [
     "agent-version-30",
     "afa4044fdeabdb3042002c27a39be73d1f2edf8c4135515266cf6613adc7f0ba",
     [
-      0, 2, 3, 4, 5, 6, 7, 61, 9, 10, 11, 12, 13, 14, 79, 16, 65, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-      52, 53, 54, 55, 56, 57, 85, 59,
+      0, 2, 3, 4, 5, 6, 7, 64, 9, 10, 11, 12, 13, 14, 84, 16, 68, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 91, 31, 73, 33, 34, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+      52, 53, 54, 55, 58, 59, 90, 61,
     ],
     [],
   ],
   // agent-version-31, agent-version-32, agent-version-33, agent-version-34, agent-version-35, agent-version-36
-  "57f4523156caf6b8446afbd95e0fede01f1c917771242cd05c61c1b48b7e157e": [
+  "6da9f6386d18e91c1b7f7205a1c5086f59faf5c0fc40787e51ba67841951160b": [
     "agent-version-31",
     "4ac0d88399760668d6021213299ff6897bcfd672d2373d5c47b6f0afa31e04a1",
     [
-      0, 2, 3, 4, 5, 6, 7, 61, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-      52, 53, 54, 55, 56, 57, 85, 59,
+      0, 2, 3, 4, 5, 6, 7, 64, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 91, 31, 73, 33, 34, 35, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+      52, 53, 54, 55, 58, 59, 90, 61,
     ],
     [],
   ],
   // agent-version-37, agent-version-38
-  "9ffa671518cafee606f88dd17bfdfa9792d9deece5f6773e3cae4de2c10fc84b": [
+  "4a2f8ae4128b7c3ddb67b6df934c3fa19ac011fa926c2a7949b2e56c633f2d27": [
     "agent-version-37",
     "08f828422ad38a4ad92a46abdd793fd45ce6c9e09e72d83177130079588ea41e",
     [
-      0, 2, 3, 4, 5, 6, 7, 61, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26,
-      66, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
-      51, 52, 53, 54, 55, 56, 57, 85, 59,
+      0, 2, 3, 4, 5, 6, 7, 64, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26,
+      69, 28, 70, 91, 31, 73, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+      51, 52, 53, 54, 55, 58, 59, 90, 61,
     ],
     [],
   ],
   // agent-version-39
-  a67326c9ddb50583c3b76b9854324d6a42a4d94b87b6aa2285cefb42a9ff1f27: [
+  "72b01d5e94598e5c1ccd20ee954d9ec54ff9e3ce8c68a50174067c1457aa64f6": [
     "agent-version-39",
     "4a73468ea8dc4b374449c5a8455df0b5b161d9028d4e8a925763d6805dee8664",
     [
       0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27,
-      28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-      52, 53, 54, 55, 56, 57, 58, 59,
+      28, 70, 91, 31, 73, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+      52, 53, 54, 55, 58, 59, 60, 61,
     ],
     [],
   ],
   // agent-version-40
-  "4000b93c887a95d954a139e5d78b74e06586e65f8e9dda9d8ffab73b61ee5568": [
+  "97727e893e516799f12a6e55a8f80625f4a43c6c57945ce4abc072f402b97681": [
     "agent-version-40",
     "d84ecca0d1e44048fac7058389b356bb26e83c05c99631f5f2cbf5d442cf04f4",
     [
       0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
-      51, 52, 53, 54, 55, 56, 57, 58, 59,
+      27, 28, 70, 91, 31, 73, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+      51, 52, 53, 54, 55, 58, 59, 60, 61,
     ],
     [],
   ],
   // agent-version-41
-  "91916d079ab20e9e5fd2380d0ec99561d144fed2d0eeca7324d370f295a7205a": [
+  "27b00871dc3870e77649d52497138f4d512327ded52c40d3fbe98b5c8dd4d47e": [
     "agent-version-41",
     "6b80dff64cad8216687329ec4a9685348b511986ca622623406f44a8164b118b",
     [
       0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-      50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+      27, 28, 70, 91, 31, 73, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+      50, 51, 52, 53, 54, 55, 58, 59, 60, 61,
+    ],
+    [],
+  ],
+  // agent-version-42
+  "0147fac4fdd66d6b5f31e7a2afdb68464fd6df9ff30bd6f98cd7050311e8f565": [
+    "agent-version-42",
+    "8e70873f6fddd58ffc765c3786c293164dfe8ad7754ae73272875acbae360fc7",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 70, 91, 31, 73, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 58, 59, 60, 61,
+    ],
+    [],
+  ],
+  // agent-version-43
+  "05d179dc3c36336021997164646ceba8faa9dcac6402cc9418684a051eac6c34": [
+    "agent-version-43",
+    "ae963123e7fcc3059134c666528fae3f891d1adcf3d6d34688e75a04b2e77467",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 70, 91, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 58, 59, 60, 61,
+    ],
+    [],
+  ],
+  // agent-version-44
+  "10dfb01067245546dd9e2477cfe6688fd07d9696eeeb90db39705137a9ffb01a": [
+    "agent-version-44",
+    "b4be28f55b8e808c5f673000b7477f24cf0b5a8da1867ed40c1a19bf42f80910",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 91, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 58, 59, 60, 61,
+    ],
+    [],
+  ],
+  // agent-version-45, agent-version-46, agent-version-47
+  d58020373cb9e9a0ef0baf5191edeea0fb6440d88997149c1d05c45a3dc649db: [
+    "agent-version-45",
+    "57b5370fb5d03d95b1bdfb80e33fab0ae9deb514f6a1fd84c6e6d10c1bac1a46",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 62, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 58, 59, 60, 61,
     ],
     [],
   ],
   // agent-v14-core
-  "067f95cffb76737d9084b726b640bc79b266b19279e6b1a3d2322d0e298c6ab6": [
+  c4c8aa35847fe2ef539c834d76f53e768d7b67598e5f92f73d8117ca274aa7bd: [
     "agent-v14-core",
     "14b30834a4c01ee92da4b3390aebbd49d9a8f4d0fb3a40fb517b8093ffb11c76",
     [
-      0, 2, 3, 6, 60, 61, 9, 10, 62, 63, 13, 14, 64, 16, 65, 18, 19, 20, 21, 23, 26, 66, 28, 67, 68,
-      32, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 70, 50, 51, 52, 53, 54, 55, 71, 72, 73, 59,
+      0, 2, 3, 6, 63, 64, 9, 10, 65, 66, 13, 14, 67, 16, 68, 18, 19, 20, 21, 23, 26, 69, 28, 71, 72,
+      73, 37, 38, 40, 41, 42, 43, 44, 45, 46, 48, 75, 50, 51, 52, 53, 54, 55, 76, 77, 78, 61,
     ],
     [],
   ],
@@ -495,14 +592,14 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   aca181a3ea4d5a94d263653e1b75d2327bd449673d631e9d22c6cb9fe25e40ea: [
     "agent-v14-session-sharing",
     "dcd6c30e5c80fa6647cf4b3257fc0c5a6e3440c20333797263b813add4f43fa2",
-    [29],
+    [70],
     [],
   ],
   // agent-v14-additive
   be5d39d4389597fcfe2942f51a97d5b1f4e0aa1d6b184677e6abcedc162a2cf0: [
     "agent-v14-additive",
     "08e596f53eef1390bb3048a8c3807ea2413fde157899e0feb314aeebeb26e132",
-    [69, 35],
+    [74, 35],
     [],
   ],
   // agent-v14-board
@@ -523,31 +620,80 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   fdc21b6dc361c491311c11d91fbda296535a9c34dd20f0ab03b949b8a698ded0: [
     "agent-retired-state-leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
-    [86],
+    [92],
     [],
   ],
   // agent-legacy-participants
   c45b82b3c3aa8ecc3b2cc09dcf38bd568edfa8305f54b5bb959c975a55571ece: [
     "agent-legacy-participants",
     "30851780a54c5bd9b7bd3be1f420fc2b3e61839901e1a726e6cb24a10f8d4276",
-    [68],
+    [72],
     [],
   ],
   // agent-deployed-fts-rows
   "6ce6f0ae658b1b77759d335e07e75d9371e27363c998bbf9b0e5fc5a132bc4cb": [
     "agent-deployed-fts-rows",
     "81df0b00eeb5ae756a6acce81b099c432f6127233d47582dd60ca32eed304768",
-    [77],
+    [82],
     [],
   ],
   // agent-legacy-transcript-events
   "0e9e5f47efa71d187ed505aee8d1e423865a5de8df5387a15759194561307e72": [
     "agent-legacy-transcript-events",
     "6e5d060cc60439ef893bf9bcf395552be213733a1021f82d9ea1173e6103ed2e",
-    [73],
+    [78],
     [],
   ],
 };
+
+Object.assign(fingerprints, {
+  "067f95cffb76737d9084b726b640bc79b266b19279e6b1a3d2322d0e298c6ab6":
+    fingerprints["c4c8aa35847fe2ef539c834d76f53e768d7b67598e5f92f73d8117ca274aa7bd"],
+  "0d8863d033ed867b9e5410fbf5653fff5668cde5bc9933efdc54a948ef28b3a7":
+    fingerprints["6570ff583668649a1303f36b4e4ac75a44a693105b176b40a0c37107ef0cc457"],
+  "17cbb50319db12e22248e0397cb068ce670687a96328f502ce3577e4798ae299":
+    fingerprints["a5b48bcefb6785bf44a9ef3e546cecc71bd6cd015e9bb97737d91c782fb956d4"],
+  "227fcd299f5dfd3012abd0f110cd028ba6add9155bc74e2e558aadeae2761349":
+    fingerprints["f21d6830ad6645d3ee1b31f2f2111a37665ec801965ee9f58fa04784a3827d2b"],
+  "4000b93c887a95d954a139e5d78b74e06586e65f8e9dda9d8ffab73b61ee5568":
+    fingerprints["97727e893e516799f12a6e55a8f80625f4a43c6c57945ce4abc072f402b97681"],
+  "57f4523156caf6b8446afbd95e0fede01f1c917771242cd05c61c1b48b7e157e":
+    fingerprints["6da9f6386d18e91c1b7f7205a1c5086f59faf5c0fc40787e51ba67841951160b"],
+  "65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55":
+    fingerprints["d58020373cb9e9a0ef0baf5191edeea0fb6440d88997149c1d05c45a3dc649db"],
+  "789a67b22bc47d0b58acb19a6041b3ba55bd68c7e7271a4043573739edae02d1":
+    fingerprints["0916a07e895b5c18fdc51a10b284cfcbc749f32e3ed49e781746f722aa004034"],
+  "7a92498057481f996a0c0716dd078ea69694645fbdb3a011dadaee411478b7ad":
+    fingerprints["15848a5049abe56d3b4ab539e5be33ccc5e4743735e9383d2b5d53025f88100c"],
+  "8b4399730f3a96d1450de6aa72b44698a4acef4d9a04d1199556ffec719e3007":
+    fingerprints["10dfb01067245546dd9e2477cfe6688fd07d9696eeeb90db39705137a9ffb01a"],
+  "91916d079ab20e9e5fd2380d0ec99561d144fed2d0eeca7324d370f295a7205a":
+    fingerprints["27b00871dc3870e77649d52497138f4d512327ded52c40d3fbe98b5c8dd4d47e"],
+  "987c7895f0acfaa27bdd4af5532a6a9d7364cbbefe8fe63fa9775b9520b25f85":
+    fingerprints["7ebaaf559f5e5b6a80710034d5cc0926fd66ac6b4880623caeed5b9358170de4"],
+  "9b51fb6f3b7692ed5b1d114c9123184aacb35d5c8450f896b5d289fd46f0ae60":
+    fingerprints["d9e239f90216d6930dd4b7d9a287a41833567dd09821ada23ef0ef994c0e0300"],
+  "9ffa671518cafee606f88dd17bfdfa9792d9deece5f6773e3cae4de2c10fc84b":
+    fingerprints["4a2f8ae4128b7c3ddb67b6df934c3fa19ac011fa926c2a7949b2e56c633f2d27"],
+  a67326c9ddb50583c3b76b9854324d6a42a4d94b87b6aa2285cefb42a9ff1f27:
+    fingerprints["72b01d5e94598e5c1ccd20ee954d9ec54ff9e3ce8c68a50174067c1457aa64f6"],
+  abf65b8c18ccb84f0e65b8e4faa6fef6abc23b6bab5e93086339f640d2146082:
+    fingerprints["5049abae49f3f4a3a4684df9b58112376d777bf78d833c2b1007198c3782c96d"],
+  afcfcf93ca60eab84c0b9c33cd6d8d342d42ad526e10371f9f43a3d201a5a28e:
+    fingerprints["0147fac4fdd66d6b5f31e7a2afdb68464fd6df9ff30bd6f98cd7050311e8f565"],
+  b2e17ebad450773253e5dddaeb87e6baef26b1c20a48982ed9df7ffea4210511:
+    fingerprints["2e6012ce5fe242fb9a52243ceb719f89d32393c9c1852a136ff11be972cab93d"],
+  c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e:
+    fingerprints["146736279e29349e4d874d630dc83f13fb4d1e342227e41eba2ac6eed4baaba4"],
+  dbab54723ad6be5e0146085df0789ef92d03b867c53bed915d804fb4c60b3068:
+    fingerprints["8da55c8ca314b74685554a9109b25a665f21f98ef52a4aa8bc26bb9131642edd"],
+  dbfb977f921cbd823f4c51fd2d33f1d5bca0d09e35dfaf3f148b0ac6e11a38cb:
+    fingerprints["05d179dc3c36336021997164646ceba8faa9dcac6402cc9418684a051eac6c34"],
+  dd91f9df477a6b80f156003269b951f0d4e55d62e6dec37ad23dc909ed61f71f:
+    fingerprints["7a86199e451ad7b1dcd2101f33a77e2bd7ef968d9bdaab81350e676a70697bdd"],
+  ff21eb3fb5a5836d520af3ea0777944cbcfa61aff52a64d0726a4d6b527823c3:
+    fingerprints["dcbdcf6dba5e0a8ead25b46d44f6345f25fe93cf7691ce2d4d8ffd9d668feab7"],
+});
 
 type CatalogData = {
   tables: SqliteSchemaCatalog["tables"];

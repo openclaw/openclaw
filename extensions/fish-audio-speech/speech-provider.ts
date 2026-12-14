@@ -33,8 +33,7 @@ const FISH_AUDIO_MODELS = [
   "s2.1-pro",
   "s2-pro",
   "s1",
-] as const;
-type FishAudioModel = (typeof FISH_AUDIO_MODELS)[number];
+];
 type FishAudioLatency = "low" | "balanced" | "normal";
 type FishAudioFormat = "mp3" | "opus" | "wav" | "pcm";
 
@@ -42,7 +41,7 @@ type FishAudioTtsRequest = {
   text: string;
   apiKey: string;
   baseUrl: string;
-  model: FishAudioModel;
+  model: string;
   referenceId?: string;
   format: FishAudioFormat;
   sampleRate?: number;
@@ -132,20 +131,12 @@ function parseVoiceItem(value: unknown): SpeechVoiceOption | undefined {
   };
 }
 
-const DEFAULT_MODEL: FishAudioModel = "s2.1-pro";
+const DEFAULT_MODEL = "s2.1-pro";
 const DEFAULT_LATENCY: FishAudioLatency = "balanced";
 const DEFAULT_TIMEOUT_MS = 240_000;
 
-function normalizeModel(value: unknown): FishAudioModel {
-  const model = trimToUndefined(value);
-  if (!model) {
-    return DEFAULT_MODEL;
-  }
-  const supported = FISH_AUDIO_MODELS.find((candidate) => candidate === model);
-  if (supported) {
-    return supported;
-  }
-  throw new Error(`invalid Fish Audio model "${model}"`);
+function normalizeModel(value: unknown): string {
+  return trimToUndefined(value) ?? DEFAULT_MODEL;
 }
 
 function normalizeLatency(value: unknown): FishAudioLatency {
@@ -438,9 +429,7 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         publicVoices = (Array.isArray(payload.items) ? payload.items : []).flatMap(
           (item) => parseVoiceItem(item) ?? [],
         );
-      } catch {
-        // Own voices remain useful when the public catalog is temporarily unavailable.
-      }
+      } catch {}
 
       const seen = new Set<string>();
       return [...own, ...publicVoices].filter((voice) => {
@@ -451,7 +440,6 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         return true;
       });
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

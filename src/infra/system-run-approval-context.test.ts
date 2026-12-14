@@ -6,7 +6,6 @@ import {
 } from "./system-run-approval-context.js";
 
 const identity = { cwd: "/tmp", agentId: "main", sessionKey: "agent:main:main" };
-// Shared input/expectation fixtures must not hide mutations by the normalizer.
 const preparedPlan = Object.freeze({
   argv: Object.freeze(["jq", "--version"]),
   commandText: "jq --version",

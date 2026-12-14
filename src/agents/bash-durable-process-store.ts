@@ -10,26 +10,25 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 
-/** Only registry-owned restart facts; never environment, output, or requester authority. */
 export type DurableProcessRecord = Pick<
   ProcessSession,
   | "id"
+  | "title"
   | "scopeKey"
   | "cwd"
   | "startedAt"
+  | "startedByRunId"
   | "cleanupMs"
   | "maxOutputChars"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
   | "cancellationRequested"
+  | "operatorSource"
 > & {
-  /** An ordinary wake-armed process: no unit, so a restart always settles it as lost. */
   kind?: "ordinary";
-  /** The ordinary process ran in a sandbox container, whose fate the Gateway cannot observe. */
   sandboxed?: true;
   agentId: string;
   sessionKey: string;
-  sessionId: string;
   unitName: string;
   command: string;
   logPath: string;

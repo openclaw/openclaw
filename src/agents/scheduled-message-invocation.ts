@@ -15,7 +15,6 @@ import type { ScheduledToolPolicyContext } from "./scheduled-tool-policy.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { DeclaredToolAllowlistContext } from "./tool-policy.js";
 
-/** Admit each new invocation against published policy without changing an accepted invocation. */
 export function createScheduledMessageInvocationAdmission(params: {
   config?: OpenClawConfig;
   isAllowed: (config: OpenClawConfig) => boolean;
@@ -36,7 +35,6 @@ export function createScheduledMessageInvocationAdmission(params: {
   };
 }
 
-/** Reuse the assembled embedded catalog and resource ceilings for prospective message policy. */
 export function createEmbeddedMessageInvocationPolicy(params: {
   config?: OpenClawConfig;
   capabilityProfile: ResolvedConversationCapabilityProfile;
@@ -53,21 +51,26 @@ export function createEmbeddedMessageInvocationPolicy(params: {
   };
   isAvailable: () => boolean;
 }) {
-  const resolvePolicies = (capabilityProfile: ResolvedConversationCapabilityProfile) =>
+  const resolvePolicies = (
+    capabilityProfile: ResolvedConversationCapabilityProfile,
+    listingAlsoAllow: readonly string[] = [],
+  ) =>
     resolveConversationToolPolicies({
       capabilityProfile,
-      additionalProfileAllow: params.runtimeProfileAlsoAllow,
+      additionalProfileAllow: [...params.runtimeProfileAlsoAllow, ...listingAlsoAllow],
       additionalPolicyAllow: params.toolSearchControlAllowlist,
     });
   const policies = resolvePolicies(params.capabilityProfile);
   const filter = (
     currentProfile = params.capabilityProfile,
     onFilter?: (event: ToolPolicyFilterEvent) => void,
-    // Listing retains the requester's own ceiling; completion replay only gates calls.
     scope: "turn" | "session" = "turn",
+    listing?: { profileAlsoAllow: readonly string[]; includeRuntimeToolPolicy: boolean },
   ): AnyAgentTool[] => {
     const currentPolicies =
-      currentProfile === params.capabilityProfile ? policies : resolvePolicies(currentProfile);
+      currentProfile === params.capabilityProfile && !listing
+        ? policies
+        : resolvePolicies(currentProfile, listing?.profileAlsoAllow);
     const { tools, declaredToolAllowlist, unavailableCoreToolReason } = params.catalog();
     return applyToolPolicyPipeline({
       tools,
@@ -77,9 +80,8 @@ export function createEmbeddedMessageInvocationPolicy(params: {
         capabilityProfile: currentProfile,
         policies: {
           ...currentPolicies,
-          // Resource and inherited ceilings belong to the assembled turn.
-          groupPolicy: policies.groupPolicy,
-          senderPolicy: policies.senderPolicy,
+          groupPolicy: listing ? undefined : policies.groupPolicy,
+          senderPolicy: listing ? undefined : policies.senderPolicy,
           sandboxPolicy: policies.sandboxPolicy,
           subagentPolicy: policies.subagentPolicy,
           runtimeToolPolicy: policies.runtimeToolPolicy,
@@ -88,7 +90,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
               ? params.capabilityProfile.policy.sessionInheritedToolPolicy
               : policies.inheritedToolPolicy,
         },
-        includeRuntimeToolPolicy: true,
+        includeRuntimeToolPolicy: listing?.includeRuntimeToolPolicy ?? true,
         unavailableCoreToolReason,
       }),
       declaredToolAllowlist,
@@ -116,7 +118,6 @@ export function createEmbeddedMessageInvocationPolicy(params: {
                 scheduledToolPolicy: params.scheduledToolPolicy,
                 runtimePluginToolGrant: profile.policy.runtimePluginToolGrant,
                 pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-                // The filter retains the admitted turn's resource and inherited ceilings.
                 preparedSessionCapabilityStore: {},
               });
         return (

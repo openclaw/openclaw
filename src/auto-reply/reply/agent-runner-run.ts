@@ -4,7 +4,9 @@ import {
   isRequiredReplyExpectation,
   resolveReplyCompletion,
 } from "../../agents/reply-completion.js";
+import { isUserInitiatedAgentRunAbortReason } from "../../agents/run-termination.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
+import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { logVerbose } from "../../globals.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -16,6 +18,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -24,6 +27,10 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
+import {
+  isReplyOperationCleanupExhausted,
+  runAfterReplyOperationClear,
+} from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -46,9 +53,11 @@ import {
 } from "./agent-runner-presentation.js";
 import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { touchQueuedReplySessionActivity } from "./agent-runner-session-activity.js";
-import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
-import type { CompactionNoticePhase } from "./compaction-notice.js";
-import { createFollowupRunner } from "./followup-runner.js";
+import {
+  runActiveReplySteer,
+  yieldPlanFollowupToQueuedInput,
+} from "./agent-runner-steer-adoption.js";
+import { createFollowupRunner, createFollowupTyping } from "./followup-runner.js";
 import { REPLY_RUN_STILL_SHUTTING_DOWN_TEXT } from "./get-reply-run-queue.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import {
@@ -60,6 +69,7 @@ import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { bindReplyOperationQueueDisposition, resolveFollowupAbortSignal } from "./queue/types.js";
 import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
+import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 import * as replyRunState from "./reply-operation-run-state.js";
 import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { enqueueReplySourceAdmission } from "./reply-source-admission.js";
@@ -120,7 +130,6 @@ export async function runReplyAgent(
   const preparationResources: { stopBlockReply?: () => void } = {};
   const inputGeneration = getAgentEventLifecycleGeneration();
   try {
-    followupRun.operatorAuthority?.assertCurrent();
     const resolveGatewayContext = providedReplyOperation
       ? getGatewayContextResolver(providedReplyOperation)
       : (readChannelContextGatewayContextResolver(sessionCtx) ??
@@ -154,7 +163,6 @@ export async function runReplyAgent(
         ),
     });
     if (replyOperationRunState && isRequiredReplyExpectation(replyExpectation)) {
-      // Preparation has not transferred the accepted input into an executable turn yet.
       replyOperationRunState.continueStalledTurn = () => false;
     }
     if (replyOperationRunState) {
@@ -198,8 +206,6 @@ export async function runReplyAgent(
       }
       return undefined;
     }
-    // A rejected or vanished target leaves input with the follow-up queue,
-    // independently of whether the incoming requester could collaborate.
     const shouldQueueUnavailableSteer =
       isActiveSteer &&
       (collaborationBlocked ||
@@ -209,7 +215,6 @@ export async function runReplyAgent(
       typing,
       mode: typingMode,
     });
-    // Direct question creators can attest their caller before publishing a reply operation.
     const questionInput: Awaited<ReturnType<typeof runReplyQuestionInput>> =
       steeringRequesterMismatch && activeReplyOperation
         ? { handled: false }
@@ -245,7 +250,6 @@ export async function runReplyAgent(
     const queuedRunFollowupTurn = createFollowupRunner({
       resolveGatewayContext,
       opts,
-      typing,
       typingMode,
       sessionEntry: activeSessionEntry,
       sessionStore: activeSessionStore,
@@ -305,10 +309,7 @@ export async function runReplyAgent(
         input: controllerInput,
         followupRun,
         runId,
-        assertCurrent: () => {
-          assertAgentRunLifecycleGenerationCurrent(inputGeneration);
-          followupRun.operatorAuthority?.assertCurrent();
-        },
+        assertCurrent: () => assertAgentRunLifecycleGenerationCurrent(inputGeneration),
         enqueue: () =>
           enqueueFollowupRun(
             queueKey,
@@ -320,6 +321,8 @@ export async function runReplyAgent(
           ),
       });
       if (shouldQueueUnavailableSteer) {
+        const supersededPlanFollowup =
+          enqueued && yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
         diagnosticLogger.warn("steering rejected; applying follow-up policy", {
           reason:
             messageInjectionDisposition === "rejected"
@@ -333,6 +336,7 @@ export async function runReplyAgent(
           ...(opts?.messageInjectionRejection?.errorMessage
             ? { error: opts.messageInjectionRejection.errorMessage.slice(0, 512) }
             : {}),
+          ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
           disposition: enqueued
             ? "followup-queued"
             : replyOperationRunState?.admission?.status === "skipped" &&
@@ -359,10 +363,16 @@ export async function runReplyAgent(
           effectiveShouldSteer && (isActive || messageInjectionDisposition === "rejected"),
         followupRun,
       });
-      // The queue must stay dormant while the active owner can still collect
-      // messages. Registering after enqueue closes the owner-clear race.
       const queuedOperationOwner =
         controllerInput.mailbox.owner.active ?? activeReplyOperation ?? providedReplyOperation;
+      if (
+        replyOperationRunState &&
+        queuedOperationOwner &&
+        isReplyOperationCleanupExhausted(queuedOperationOwner)
+      ) {
+        replyOperationRunState.queuedBehindStuckRun = true;
+        markSessionControllerInputQueuedBehindStuckRun(controllerInput);
+      }
       if (queuedOperationOwner) {
         scheduleFollowupDrainAfterReplyOperationClear({
           operation: queuedOperationOwner,
@@ -374,10 +384,12 @@ export async function runReplyAgent(
       }
       const queuedBehindActiveRun = (await isRunActive?.()) === true;
       await touchActiveSessionEntry();
-      if (queuedBehindActiveRun) {
-        await typingSignals.signalToolStart();
-      } else {
-        typing.cleanup();
+      typing.cleanup();
+      if (queuedBehindActiveRun && queuedOperationOwner) {
+        const queuedTyping = createFollowupTyping(opts, followupRun);
+        runAfterReplyOperationClear(queuedOperationOwner, queuedTyping.cleanup);
+        void controllerInput.settlement.promise.then(queuedTyping.cleanup, queuedTyping.cleanup);
+        await createTypingSignaler({ typing: queuedTyping, mode: typingMode }).signalToolStart();
       }
       return undefined;
     }
@@ -396,9 +408,6 @@ export async function runReplyAgent(
         });
     let callerOwnedReplyOperation = providedReplyOperation;
     const pendingCompactionNotices: ReplyPayload[] = [];
-    let directCompactionNotice:
-      | ((phase: CompactionNoticePhase, text?: string) => Promise<void>)
-      | undefined;
     const preparation = await prepareReplyAgentTurn({
       queued: followupRun,
       defaults: {
@@ -445,19 +454,11 @@ export async function runReplyAgent(
         return Boolean(providedReplyOperation);
       },
       configure: (cfg) => {
-        const presentation = prepareReplyRunPresentation(
-          params,
-          cfg,
-          pendingCompactionNotices,
-          blockReplyTimeoutMs,
-        );
+        const presentation = prepareReplyRunPresentation(params, cfg, blockReplyTimeoutMs);
         preparationResources.stopBlockReply = presentation.blockReplyPipeline?.stop;
-        directCompactionNotice = presentation.sendDirectCompactionNotice;
         return presentation;
       },
       signalRunStart: typingSignals.signalRunStart,
-      trace: traceAgentPhase,
-      onCompactionNotice: async (phase, text) => await directCompactionNotice?.(phase, text),
     });
     if (preparation.kind === "skipped") {
       if (preparation.operation && preparation.operation !== callerOwnedReplyOperation) {
@@ -483,6 +484,7 @@ export async function runReplyAgent(
       replyOperationRunState.admission = { status: "owned" };
     }
     const turn = preparation.turn;
+    runOpts.runId = turn.runId;
     Object.assign(followupRun, turn.queued);
     activeSessionEntry = turn.session.current();
     activeSessionStore = turn.sessionStore;
@@ -496,7 +498,6 @@ export async function runReplyAgent(
       blockReplyPipeline,
     } = preparation.configured;
     const resolveVisibleReplyDelivery = async () => {
-      // Settle accepted blocks before deciding whether a terminal failure may stay silent.
       try {
         await blockReplyPipeline?.flush({ force: true });
       } catch (flushError) {
@@ -507,8 +508,6 @@ export async function runReplyAgent(
       return hasVisiblePartialReply() || blockReplyPipeline?.didStream() === true;
     };
     bindReplyOperationTyping(replyOperation, typing);
-    // In message-tool-only delivery, a final message-tool send is the answer while the run
-    // continues. Report it now, so channel progress UI stops before it renders below it.
     const stopSourceReplyObservation = replyOperation.onSourceReplyDelivered(() => {
       if (followupRun.run.sourceReplyDeliveryMode !== "message_tool_only") {
         return;
@@ -526,9 +525,6 @@ export async function runReplyAgent(
       return value;
     };
     if (replyOperationRunState && isRequiredReplyExpectation(replyExpectation)) {
-      // Dispatch owns the stall notice; this owner holds the queue facts needed to answer
-      // instead. The same sender's next queued request inherits the guidance; otherwise one
-      // recovery run bound to this turn's route and authority is queued.
       replyOperationRunState.continueStalledTurn = (guidance, owner = replyOperation) =>
         owner === replyOperation &&
         continueStalledReplyTurn({
@@ -543,6 +539,7 @@ export async function runReplyAgent(
     const { admitUserTurn, recordPendingDelivery } = createReplyInputAdmission({
       followupRun,
       replyOperation,
+      runId: turn.runId,
       sourceTurnId,
       sessionKey,
       storePath,
@@ -554,7 +551,16 @@ export async function runReplyAgent(
       },
     });
     try {
-      if (turn.preflightError) {
+      if (preparation.kind === "observed") {
+        if (replyOperationRunState) {
+          replyOperationRunState.replyCompletion = resolveReplyCompletion(
+            replyExpectation,
+            "silent",
+          );
+        }
+        return returnWithQueuedFollowupDrain(undefined);
+      }
+      if (turn.preflightError && !isChannelRunAuthorizationError(turn.preflightError)) {
         throw turn.preflightError;
       }
       await replyOperation.bindToolAuthoritySnapshotAsync(
@@ -589,7 +595,6 @@ export async function runReplyAgent(
           returnWithQueuedFollowupDrain,
           runFollowupTurn,
           preflightCompactionApplied: turn.preflightCompactionApplied,
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
           setRunFollowupTurn: (runner) => {
             runFollowupTurn = runner;
           },
@@ -598,7 +603,6 @@ export async function runReplyAgent(
           traceAgentPhase,
           typingSignals,
         });
-      // Direct callers also need the admitted owner during nested runtime admission.
       const result = await runWithReplyOperationLifecycleAdmission(replyOperation, executePrepared);
       return prependCompactionNotices(result, pendingCompactionNotices, replyOperation);
     } catch (error) {
@@ -606,6 +610,21 @@ export async function runReplyAgent(
         followupRun.replyOperationRunStates,
         replyOperation,
       );
+      if (
+        turn.preflightFailurePayload &&
+        (!replyOperation.abortSignal.aborted ||
+          (followupRun.operatorAuthority?.signal?.aborted &&
+            replyOperation.abortSignal.reason === followupRun.operatorAuthority.signal.reason &&
+            !isUserInitiatedAgentRunAbortReason(replyOperation.abortSignal.reason) &&
+            resolveReplyOperationAbortReason(replyOperation) === "user"))
+      ) {
+        replyOperation.fail("run_failed", error);
+        return prependCompactionNotices(
+          returnWithQueuedFollowupDrain(turn.preflightFailurePayload),
+          pendingCompactionNotices,
+          replyOperation,
+        );
+      }
       const result = await handleReplyAgentRunError(error, {
         config: cfg,
         resolveVisibleReplyDelivery,
@@ -615,6 +634,7 @@ export async function runReplyAgent(
         resolvedVerboseLevel,
         returnWithQueuedFollowupDrain,
         sessionCtx,
+        audience: followupRun.providerFailureAudience,
       });
       return prependCompactionNotices(result, pendingCompactionNotices, replyOperation);
     } finally {
@@ -640,7 +660,6 @@ export async function runReplyAgent(
     typing.cleanup();
     throw error;
   } finally {
-    // A queued fallback may already own this source by the time ingress returns.
     if (immediateClaim) {
       releaseSessionControllerClaim(immediateClaim);
     }

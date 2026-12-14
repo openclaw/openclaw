@@ -637,7 +637,6 @@ describe("model selection policy", () => {
             return [key, localStorage.getItem(key)];
           }),
         );
-      // This owner promise includes identity hydration and its initial browser mirror.
       await first.gateway.persistPreference("main", "/repo", saved);
       await loadModelCatalog(client, scope);
       control.reset();
@@ -646,13 +645,12 @@ describe("model selection policy", () => {
       const stored = structuredClone(prefs.stored());
       expect(stored).toMatchObject(saved);
       const browser = browserBytes();
-      const writes = vi.spyOn(first.gateway, "persistPreference");
+      const writes = vi.spyOn(first.gateway, "persistModelPreference");
 
       catalog = restricted;
       control.invalidate();
       await loadModelCatalog(client, scope);
       first.place.adoptAgentDefaults();
-      // Adopt uses the accepted cached receipt; join any real queued writer it started.
       for (const result of writes.mock.results) {
         await result.value;
       }
@@ -674,7 +672,7 @@ describe("model selection policy", () => {
       expect(next.place.modelControl).toMatchObject({ ...savedControls, selected: model });
       expect(prefs.stored()).toEqual(stored);
 
-      const repairs = vi.spyOn(next.gateway, "persistPreference");
+      const repairs = vi.spyOn(next.gateway, "persistModelPreference");
       first.request.mockClear();
       catalog = { models };
       next.place.modelControl.invalidate();

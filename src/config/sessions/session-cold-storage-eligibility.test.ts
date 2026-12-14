@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import * as entryStatus from "./session-accessor.sqlite-status.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
@@ -70,7 +71,7 @@ it("selects live, marked, and recent windows without preserving idle history", (
   addWindow(idle.key, "recent-transcript", cutoff - 1, cutoff);
   const live = addNode("live-history");
   addWindow(live.key, "running-history", cutoff - 1, null);
-  const protectedNode = addNode("busy", { resumeAfterRestart: { queuedInputIds: [] } });
+  const protectedNode = addNode("busy", { resumeAfterRestart: {} });
   addWindow(protectedNode.key, "old-busy-history", cutoff - 1, null);
   for (const column of ["updated_at", "last_activity_at", "last_interaction_at"]) {
     addNode(column, { updatedAt: column === "updated_at" ? cutoff : 1 });
@@ -100,7 +101,23 @@ it("retains explicit cross-generation references without treating archive or pin
     usageFamilySessionIds: ["idle", "usage"],
     compactionCheckpoints: [checkpoint("checkpoint", "before", "after")],
   });
-  expectProtection(["previous", "usage", "checkpoint", "before", "after"]);
+  expectProtection(["previous", "checkpoint", "before", "after"]);
+});
+
+it("lets idle runs of an active rotating session cool despite usage-family lineage", () => {
+  const runs = Array.from({ length: 50 }, (_, i) => `run-${i}`);
+  const { key } = addNode("cron", {
+    previousSessionId: "run-49",
+    usageFamilySessionIds: [...runs, "cron"],
+  });
+  for (const id of runs) {
+    addWindow(key, id);
+  }
+  database.prepare("UPDATE session_nodes SET last_activity_at = ?").run(cutoff);
+  expectProtection(["cron", "run-49"]);
+  expect(
+    readSessionColdStorageProtection({ db: database }, cutoff, new Set(), ["run-0", "run-49"]),
+  ).toEqual(new Set(["cron", "run-49"]));
 });
 
 it("does not let legacy checkpoint self-references protect an idle current window", () => {
@@ -161,7 +178,7 @@ it.each([false, true])(
 );
 
 it("checks selected windows against their owners and all cross-generation references", () => {
-  const busy = addNode("marked", { resumeAfterRestart: { queuedInputIds: [] } });
+  const busy = addNode("marked", { resumeAfterRestart: {} });
   addWindow(busy.key, "busy-history");
   const invalid = addNode("invalid", {}, "not-json");
   addWindow(invalid.key, "invalid-history");
@@ -184,6 +201,7 @@ it("checks selected windows against their owners and all cross-generation refere
 it("uses admitted reference facts while retaining invalid and trimmed current IDs", () => {
   addNode("current");
   addNode(" padded ");
+  addNode("\ttabbed\t");
   for (let i = 0; i < 100; i++) {
     addNode(`unrelated-${i}`);
   }
@@ -191,20 +209,32 @@ it("uses admitted reference facts while retaining invalid and trimmed current ID
   addNode("reference-owner", { previousSessionId: "historical" });
   addNode("invalid", {}, "not-json");
   const parse = vi.spyOn(entryStatus, "parseSessionEntryJson");
-  expect(
-    readSessionAdmissionProtectionKeys({ db: database }, [
-      "current",
-      "padded",
-      "historical",
-      "invalid",
-    ]),
-  ).toEqual(
-    new Set([
-      "agent:main:current",
-      "agent:main: padded",
-      "agent:main:reference-owner",
-      "agent:main:invalid",
-    ]),
+  const work = trackSqliteStatementExecutions(database, ["nodes"], (sql) =>
+    sql.includes('from "session_nodes"') ? "nodes" : null,
   );
-  expect(parse).toHaveBeenCalledTimes(2);
+  try {
+    expect(readSessionAdmissionProtectionKeys({ db: database }, [])).toEqual(new Set());
+    expect(work.counts.nodes).toBe(0);
+    expect(
+      readSessionAdmissionProtectionKeys({ db: database }, [
+        "current",
+        "padded",
+        "tabbed",
+        "historical",
+        "invalid",
+      ]),
+    ).toEqual(
+      new Set([
+        "agent:main:current",
+        "agent:main: padded",
+        "agent:main:\ttabbed",
+        "agent:main:reference-owner",
+        "agent:main:invalid",
+      ]),
+    );
+    expect(work.rowCounts.nodes).toBe(5);
+    expect(parse).toHaveBeenCalledTimes(2);
+  } finally {
+    work.restore();
+  }
 });

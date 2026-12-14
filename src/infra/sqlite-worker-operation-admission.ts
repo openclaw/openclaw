@@ -4,18 +4,17 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { StateDatabaseAdmissionPendingError } from "./gateway-state-owner-errors.js";
 import {
   resolveIdentityPathViaExistingAncestor,
   resolveIdentityPathViaExistingAncestorSync,
-} from "./boundary-path.js";
-import { StateDatabaseAdmissionPendingError } from "./gateway-state-owner-errors.js";
+} from "./path-existence.js";
 import {
   installSqliteDatabaseAdmissions,
   prepareSqliteDatabaseAdmission,
   prepareSqliteDatabaseAdmissionAsync,
   retainPreparedSqliteDatabaseAdmissionLocation,
   readSqliteDatabaseAdmissions,
-  retainSqliteDatabaseAdmissionLocation,
 } from "./sqlite-database-admission.js";
 import {
   readSqliteWorkerAdmissionDecision,
@@ -38,7 +37,7 @@ import {
   type RetainedWorkerTransactionAdmission,
   type SqliteWorkerNativeSettlementOwner,
 } from "./sqlite-worker-operation-settlement.js";
-import { recordWorkerMessage } from "./worker-message-metrics.js";
+import { recordWorkerAuthorityMessage } from "./worker-message-metrics.js";
 
 export {
   deferSqliteWorkerCommitReceipt,
@@ -61,7 +60,7 @@ const REFUSED = 2;
 type AdmissionFailureSource = "authority" | "domain" | "protocol";
 export type SqliteWorkerOperationAdmission = SqliteWorkerNativeSettlementOwner & {
   readonly port: MessagePort;
-  requestClass?: string; // Broker-owned telemetry, never authority.
+  requestClass?: string;
   readonly attachment?: { value: unknown };
   readonly failure: unknown;
   readonly failureSource: AdmissionFailureSource | undefined;
@@ -84,7 +83,6 @@ const commitObserverBindings = new WeakMap<
   (observer: CommitObserver) => void
 >();
 
-// Source and bundled callers can share one admission object in the same process.
 const executionAuthorities = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteWorkerExecutionAuthorities"),
   () => new WeakMap<SqliteWorkerOperationAdmission, SqliteWorkerExecutionAuthority>(),
@@ -106,7 +104,6 @@ export function readSqliteWorkerExecutionAuthority(
   return executionAuthorities.get(admission);
 }
 
-/** Private publication binding leaves released SDK admission factories structurally unchanged. */
 export function observeSqliteWorkerCommittedFacts(
   admission: SqliteWorkerOperationAdmission,
   observer: CommitObserver,
@@ -118,14 +115,12 @@ export function observeSqliteWorkerCommittedFacts(
   bind(observer);
 }
 
-/** The optional continuation runs under live host authority before releasing the native writer. */
 export const createSqliteWorkerOperationAdmission = (
   admit: AdmissionHandler,
   attachment?: unknown,
   prepare?: (request: SqliteWorkerAdmissionRequest) => Promise<void>,
 ) => createOperationAdmission(admit, attachment, undefined, prepare);
 
-/** Task lifetime channels relay a broker's creation grant without acquiring database authority. */
 export function createSqliteDatabaseAdmissionRelay(assertCurrent: () => void) {
   return createOperationAdmission(
     () => {
@@ -142,7 +137,6 @@ function createOperationAdmission(
   assertRelayCurrent?: () => void,
   prepare?: (request: SqliteWorkerAdmissionRequest) => Promise<void>,
 ) {
-  // Closed Node ports retain their creation context; only the carrier is context-free.
   const { port1, port2 } = runInDetachedAsyncContext(() => new MessageChannel());
   let callbacks:
     | {
@@ -157,13 +151,13 @@ function createOperationAdmission(
     assertRelayCurrent,
     inOwnerContext: AsyncLocalStorage.snapshot(),
   };
-  // Only accepted broker creation attaches filesystem completion to its decision.
   const decisions = new Map<Int32Array, Promise<void> | undefined>();
   let finishing: Promise<void> | undefined;
   const databaseReplies = createSqliteDatabaseAdmissionReplies();
   const cleanupFailures: unknown[] = [];
   let closed = false;
   let started = false;
+  let samplePayload: boolean | undefined;
   let observeRequest: ((request: SqliteWorkerAdmissionRequest) => void) | undefined;
   let failure: { error: unknown; source: AdmissionFailureSource } | undefined;
   let databaseAuthority:
@@ -171,7 +165,6 @@ function createOperationAdmission(
     | undefined;
   const waiting = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const recordFailure = (error: unknown, source: AdmissionFailureSource) => {
-    // A handled domain refusal cannot hide a later loss of physical custody or protocol failure.
     if (!failure || (failure.source === "domain" && source !== "domain")) {
       failure = { error, source };
     }
@@ -189,15 +182,9 @@ function createOperationAdmission(
     (error) => recordFailure(error, "protocol"),
   );
   const receive = (wire: unknown) => {
-    // Reentrant finish releases the owner record, not an already-running callback frame.
     const currentCallbacks = callbacks;
     const metric = isRecord(wire) ? wire : undefined;
-    recordWorkerMessage(
-      metric?.kind === "sqlite-database-admissions" ? "admission" : "authority",
-      "from_worker",
-      typeof metric?.payloadBytes === "number" ? metric.payloadBytes : undefined,
-      admission.requestClass,
-    );
+    samplePayload = recordWorkerAuthorityMessage(metric, admission.requestClass, samplePayload);
     started = true;
     if (metric?.kind === "sqlite-database-admissions") {
       const received = databaseReplies.receive(
@@ -235,7 +222,6 @@ function createOperationAdmission(
         if (!admissions) {
           throw new SqliteWorkerError("SQLite admission facts request is invalid", "unavailable");
         }
-        // The paired registry owns these records; sharing them grants no database authority.
         installSqliteDatabaseAdmissions(admissions);
         const authority = databaseAuthority;
         const expected = authority?.databaseIdentity;
@@ -246,25 +232,21 @@ function createOperationAdmission(
             ? expected
             : undefined;
         const upstream = getSqliteDatabaseAdmissionUpstream();
-        const prepared =
-          !message.create &&
-          (!message.location ||
-            retainPreparedSqliteDatabaseAdmissionLocation(
-              message.location,
-              expectedIdentity,
-              observedLocation,
-            ));
-        if (!upstream && prepared) {
-          publishFacts(admissions);
-          return;
-        }
-        if (
-          !upstream &&
-          message.location &&
-          (!message.create || authority || assertRelayCreation)
-        ) {
+        if (!upstream) {
           const location = message.location;
-          const createRequest = message.create;
+          const createRequest = authority || assertRelayCreation ? message.create : undefined;
+          if (
+            !location ||
+            (!createRequest &&
+              retainPreparedSqliteDatabaseAdmissionLocation(
+                location,
+                expectedIdentity,
+                observedLocation,
+              ))
+          ) {
+            publishFacts(admissions);
+            return;
+          }
           const assertCurrent = () => {
             assertWaiting();
             if (closed || callbacks !== currentCallbacks || databaseAuthority !== authority) {
@@ -284,9 +266,18 @@ function createOperationAdmission(
                 expectedIdentity,
                 observedLocation,
                 assertCurrent,
+                retainAcquisition(completion) {
+                  decisions.set(decision, completion);
+                  void completion.catch((error: unknown) => {
+                    if (!cleanupFailures.includes(error)) {
+                      cleanupFailures.push(error);
+                    }
+                  });
+                },
                 ...(createRequest
                   ? {
                       create: {
+                        created: authority?.created,
                         async authorize(creationLocation: string) {
                           assertCurrent();
                           if (createRequest === "admitted") {
@@ -318,15 +309,6 @@ function createOperationAdmission(
                           assertCurrent();
                           currentCallbacks.inOwnerContext(() => authority.assertAccess());
                           coldOpenPath = undefined;
-                        },
-                        retain(completion: Promise<void>) {
-                          // The same waiting decision now also owns the submitted host effect.
-                          decisions.set(decision, completion);
-                          void completion.catch((error: unknown) => {
-                            if (!cleanupFailures.includes(error)) {
-                              cleanupFailures.push(error);
-                            }
-                          });
                         },
                       },
                     }
@@ -379,48 +361,21 @@ function createOperationAdmission(
         if (closed) {
           throw new SqliteWorkerError("SQLite worker admission is closed", "closed");
         }
-        if (upstream) {
-          if (upstream.closed) {
-            throw new SqliteWorkerError("SQLite admission upstream is closed", "closed");
-          }
-          // A descendant publication must reach the descriptor owner before its sibling opens.
-          installSqliteDatabaseAdmissions(
-            withSqliteDatabaseAdmissionWait(
-              {
-                deadlineAtMs,
-                assertActive: assertWaiting,
-              },
-              () =>
-                exchangeDatabaseAdmissions(
-                  upstream.port,
-                  admissions,
-                  location,
-                  create ? "admitted" : undefined,
-                  observedLocation,
-                ),
-            ),
-          );
-        } else if (location) {
-          try {
-            assertWaiting();
-            if (create) {
-              prepareSqliteDatabaseAdmission(location, { create: true });
-            }
-            const identity = databaseAuthority?.databaseIdentity;
-            retainSqliteDatabaseAdmissionLocation(
-              location,
-              identity &&
-                (location === identity.databasePath || location === databaseAuthority?.databasePath)
-                ? identity
-                : undefined,
-              observedLocation,
-            );
-          } catch (error) {
-            if (!isRecord(error) || error.code !== "ENOENT") {
-              throw error;
-            }
-          }
+        if (upstream.closed) {
+          throw new SqliteWorkerError("SQLite admission upstream is closed", "closed");
         }
+        installSqliteDatabaseAdmissions(
+          withSqliteDatabaseAdmissionWait({ deadlineAtMs, assertActive: assertWaiting }, () =>
+            exchangeDatabaseAdmissions(
+              upstream.port,
+              admissions,
+              location,
+              create ? "admitted" : undefined,
+              observedLocation,
+            ),
+          ),
+          "parent",
+        );
         publishFacts(admissions);
       } catch (error) {
         failFacts(error, coldOpenPath);
@@ -444,12 +399,10 @@ function createOperationAdmission(
     }
     const { decision, expired, request } = receivedDecision;
     if (expired()) {
-      // The worker has abandoned this request; even policy preparation must not run late.
       return;
     }
     decisions.set(decision, undefined);
     try {
-      // A queued fact may describe an earlier COMMIT; observing it never grants more work.
       if (observeRequest) {
         currentCallbacks?.inOwnerContext(observeRequest, request);
       }
@@ -469,7 +422,6 @@ function createOperationAdmission(
       if (closed || expired() || Atomics.load(decision, 0) !== REQUESTED) {
         return false;
       }
-      // Domain admission can reenter owner lifecycle before handing the native writer its grant.
       try {
         currentCallbacks.inOwnerContext(() => databaseAuthority?.assertAccess());
       } catch (error) {
@@ -561,8 +513,6 @@ function createOperationAdmission(
         resolveIdentityPathViaExistingAncestorSync(request.facts.databasePath) ===
           databaseAuthority.databasePath
       ) {
-        // No schema lease or body has begun; let the cold-open owner's bounded
-        // wait handle another process creating this database first.
         if (
           Atomics.compareExchange(decision, 0, REQUESTED, SQLITE_COLD_ADMISSION_PENDING) ===
           REQUESTED
@@ -573,7 +523,6 @@ function createOperationAdmission(
         refuse(decision, error, source);
       }
     } finally {
-      // Async preparation retains its decision so finish() can refuse it immediately.
       if (!preparing) {
         finishDecision();
       }
@@ -588,18 +537,15 @@ function createOperationAdmission(
     }
   };
   const service = () => {
-    // Observers may inspect retained facts without recursively publishing the next receipt.
     if (receipts.observingCommit) {
       return;
     }
     const queued = receiveMessageOnPort(port1);
     if (queued) {
-      // Callbacks restore this frame; each message still rechecks live authority.
       return callbacks ? callbacks.inOwnerContext(drain, queued) : drain(queued);
     }
   };
   const admission: SqliteWorkerOperationAdmission & {
-    /** Only untouched construction can finish synchronously; started work keeps its normal join. */
     abortConstruction(): void;
   } = {
     port: port2,
@@ -632,7 +578,6 @@ function createOperationAdmission(
       return cleanupFailures;
     },
     get committed() {
-      // Event callbacks can precede delivery of already queued commit facts.
       service();
       return receipts.committed;
     },
@@ -666,8 +611,6 @@ function createOperationAdmission(
           "closed",
         );
       }
-      // Finish closes before draining, so queued requests cannot submit a new CREATE.
-      // Use the actual method so installed finish observers retain their existing order.
       const completion = admission.finish();
       if (completion !== undefined) {
         throw new SqliteWorkerError(
@@ -681,9 +624,8 @@ function createOperationAdmission(
         return finishing;
       }
       closed = true;
-      // Receipts remain observable; late requests can no longer obtain authority.
       service();
-      const acceptedCreations = [...decisions.values()].filter(
+      const acceptedAcquisitions = [...decisions.values()].filter(
         (pending): pending is Promise<void> => pending !== undefined,
       );
       for (const decision of decisions.keys()) {
@@ -711,15 +653,14 @@ function createOperationAdmission(
         if (!databaseAuthority?.lease) {
           databaseAuthority = undefined;
         }
-        // Recovery retains receipts, not the finished request's callbacks or async context.
         callbacks = undefined;
         databaseReplies.release(admission);
       };
-      if (acceptedCreations.length === 0) {
+      if (acceptedAcquisitions.length === 0) {
         release();
         return undefined;
       }
-      finishing = Promise.allSettled(acceptedCreations)
+      finishing = Promise.allSettled(acceptedAcquisitions)
         .then(release)
         .finally(() => {
           finishing = undefined;

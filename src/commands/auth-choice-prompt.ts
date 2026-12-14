@@ -47,7 +47,6 @@ function groupMatchesProvider(group: AuthChoiceGroup, provider: string | undefin
   return candidates.some((candidate) => normalizeProviderId(candidate) === provider);
 }
 
-/** Prompt for a provider group and auth method, with fallback flat selection when needed. */
 export function promptAuthChoiceGrouped(
   params: PromptAuthChoiceGroupedParams & { allowKeepCurrentProvider: true },
 ): Promise<PromptAuthChoiceResult>;
@@ -74,8 +73,6 @@ export async function promptAuthChoiceGrouped(
   const detectedBuiltInGroups = availableBuiltInGroups
     .filter(isDetectedGroup)
     .toSorted(compareAuthChoiceGroups);
-  // Caller-supplied groups carry pre-vetted context such as detected onboarding routes.
-  // Keep them and reachable local providers ahead of the generic catalog.
   const featuredGroups = [
     ...additionalGroups,
     ...detectedBuiltInGroups,
@@ -112,7 +109,6 @@ export async function promptAuthChoiceGrouped(
     });
   };
 
-  // Without featured providers, the searchable catalog is the root page.
   const hasFeaturedGroups = featuredGroups.length > 0;
   let showingMore = false;
   while (true) {

@@ -4,6 +4,7 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import type { BoardProvider } from "../../../lib/board/provider.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
@@ -16,15 +17,28 @@ import type { AssistantMessageDisclosure } from "./chat-message-text-preparation
 import type { ReplyLine } from "./chat-reply-attribution.ts";
 import type { ToolRenderOptions } from "./chat-tool-render-model.ts";
 
+export type ActivityOperationGroup = Omit<ToolCallGroup<ToolCard>, "children"> & {
+  children: ActivityOperationGroup[];
+  executionCards?: readonly ToolCard[];
+};
+
+export type ActivityOperationContext = {
+  messageKey: string;
+  sourceOrder?: number;
+  runId?: string;
+  disclosureId: string;
+  onOpenWorkspaceFile?: ToolRenderOptions["onOpenWorkspaceFile"];
+};
+
 export type ActivityOperationProps = {
-  group: ToolCallGroup<ToolCard>;
+  group: ActivityOperationGroup;
   options: Omit<ToolRenderOptions, "messageKey"> &
     Pick<GroupedMessageOptions, "isToolExpanded" | "onToggleToolExpanded">;
-  contexts: ReadonlyMap<ToolCard, { messageKey: string; disclosureId: string }>;
+  contexts: ReadonlyMap<ToolCard, ActivityOperationContext>;
 };
 
 export type MessageRenderOptions = {
-  /** Links a handoff's child sessions; absent where this pane cannot open sessions. */
+  skillCommands?: readonly SlashCommandDef[];
   handoffSessionLinks?: import("../chat-subagent-wait.ts").HandoffSessionLinks;
   onOpenReply?: (replyToId: string) => void;
   replyNavigationId?: string | null;
@@ -35,10 +49,12 @@ export type MessageRenderOptions = {
   displayFacts?: import("../../../lib/chat/row-display-facts.ts").ChatDisplayFacts;
   agentId?: string;
   runActive?: boolean;
+  interruptedRunIds?: ReadonlySet<string>;
   asyncQuestions?: AsyncQuestionPresentation;
   mediaOwner?: object;
   toolMessageSource?: ChatToolMessageSource;
-  /** Saved transcript text can render before live resource admission. */
+  retainGroupedToolOutput?: ToolRenderOptions["retainGroupedToolOutput"];
+  contextGrowth?: ToolRenderOptions["contextGrowth"];
   mediaReadAllowed?: boolean;
   canvasPluginSurfaceUrl?: string | null;
   resourceBasePath?: string;
@@ -64,15 +80,15 @@ export type MessageRenderOptions = {
 export type GroupedMessageOptions = MessageRenderOptions & {
   isStreaming: boolean;
   isForwarded?: boolean;
-  /** Search reveals matching transcript text inside disclosures. */
+  forwardedDescription?: { text: string; disclosureId: string };
   searchResult?: boolean;
   transcriptVisible?: PresentationValue;
   showReasoning: boolean;
   bubbleMode?: boolean;
-  /** First visible message of the containing group/frame; null means none. */
   firstBubbleKey?: string | null;
   showToolCalls?: boolean;
   inlineCommands?: InlineCommandPresentation;
+  isToolMessageExplicitlyExpanded?: (messageId: string) => boolean;
   isToolMessageExpanded?: (messageId: string, card?: ToolCard) => boolean | undefined;
   onToggleToolMessageExpanded?: (messageId: string, expanded?: boolean) => void;
   isUserMessageExpanded?: (messageId: string) => boolean;
@@ -86,6 +102,5 @@ export type GroupedMessageOptions = MessageRenderOptions & {
   fileLinkSessionKey?: string;
   avatar?: () => JSX.Element;
   entryId?: string;
-  /** This message's own "Replying to" line, drawn inside the bubble. */
   replyLine?: ReplyLine;
 };

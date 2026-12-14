@@ -75,11 +75,8 @@ class RosterActivityStore {
       onSnapshot: () => this.synchronize(),
       onAttach: () => {
         cleanups = [
-          // Visible consumers share this capability-owned all-agent window and metadata projection.
           context.agents.subscribe(() => this.project()),
-          // Identity receipts update names and avatars in the shared roster snapshot.
           context.agentIdentity.subscribe(() => this.project()),
-          // Session observer failures propagate through the shared roster snapshot.
           context.sessions.subscribe(() => {
             if (this.current.subscriptionError !== context.sessions.eventSubscriptionError) {
               this.project();
@@ -206,8 +203,6 @@ class RosterActivityStore {
         metadataError: null,
       };
       this.binding = binding;
-      // The capability owns one bounded window, including its enriched pages,
-      // mutation receipts, event reconciliation, and refresh pacing.
       binding.observation = this.context.sessions.observeList(binding.query, (snapshot) => {
         if (this.isCurrent(binding)) {
           binding.snapshot = snapshot;
@@ -238,6 +233,13 @@ class RosterActivityStore {
     return this.binding && this.visible() ? this.refreshBinding(this.binding) : Promise.resolve();
   }
 
+  wake() {
+    this.synchronize();
+    if (this.binding) {
+      this.context.sessions.wakeList(this.binding.query);
+    }
+  }
+
   private refreshBinding(binding: RosterBinding): Promise<void> {
     if (binding.request) {
       return binding.request;
@@ -256,8 +258,6 @@ class RosterActivityStore {
           }
           return;
         }
-        // Membership has no dependency on agent display metadata. Keep its single
-        // managed window moving while names and avatars hydrate independently.
         const membership = (
           initial
             ? this.context.sessions.refreshList(binding.query)

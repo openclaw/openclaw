@@ -1,9 +1,10 @@
 import { link, lstat, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
+import { resolveFilesystemPath } from "../infra/home-dir.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { digestTemplateBytes } from "./digest.js";
@@ -16,7 +17,6 @@ import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
 
 export const TEMPLATE_BUILD_RESULT_SCHEMA_VERSION = "openclaw.templateBuild.v1" as const;
 
-// zlib's public numeric API defines Z_FILTERED as strategy 1.
 const ZLIB_FILTERED_STRATEGY = 1;
 
 async function readSelectedProjectFile(
@@ -55,7 +55,7 @@ export async function extractBuiltTemplateArtifact(
     prefix: "openclaw-template-artifact-",
   });
   try {
-    await tar.x({ cwd: workspace.dir, file: resolve(artifact), strict: true });
+    await tar.x({ cwd: workspace.dir, file: resolveFilesystemPath(artifact), strict: true });
     const packageRoot = workspace.path("package");
     const packageStat = await lstat(packageRoot);
     if (!packageStat.isDirectory()) {
@@ -80,7 +80,7 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
     );
   }
 
-  const artifact = resolve(outputPath);
+  const artifact = resolveFilesystemPath(outputPath);
   if (!artifact.toLowerCase().endsWith(".tgz")) {
     throw new TemplateProjectError(
       "invalid_artifact_path",
@@ -167,8 +167,7 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
       {
         cwd: stagingRoot,
         file: temporaryArtifact,
-        // Stabilize supported zlib output without disabling normal match compression.
-        gzip: { level: 9, portable: true, strategy: ZLIB_FILTERED_STRATEGY },
+        gzip: { level: 9, strategy: ZLIB_FILTERED_STRATEGY },
         mtime: new Date(0),
         portable: true,
         prefix: "package",

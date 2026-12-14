@@ -1,7 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Only this reviewed native protocol is implemented. Catalog strings cannot select
-// an arbitrary destination, model alias, or another upstream credential owner.
 export function grantsLuna(rows: readonly unknown[]): boolean {
   return rows.some(
     (provider) =>

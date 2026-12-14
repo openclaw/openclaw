@@ -49,7 +49,6 @@ function appendContextMessages(
   events: Array<{ event: unknown }>,
   messages: SessionCompanionContextMessage[],
 ): void {
-  // Keep newest-first context across pages; older discarded rows need no text work.
   for (
     let index = events.length - 1;
     index >= 0 && messages.length < CONTEXT_MAX_MESSAGES;
@@ -148,8 +147,6 @@ async function readSessionCompanionContextFromEntry(
       }
       totalMessages = page.totalMessages;
       const pageIsPartial = page.newestContiguousEventCount !== page.scannedMessages;
-      // Sparse bounded pages may include older rows beyond an oversized gap.
-      // Only the contiguous newest suffix is authoritative companion context.
       const pageEvents =
         page.newestContiguousEventCount === page.events.length
           ? page.events

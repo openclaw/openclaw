@@ -1,5 +1,7 @@
 /* @vitest-environment jsdom */
+
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
 import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
@@ -82,6 +84,7 @@ const work = (runId: string, timestamp: number) => ({
 });
 const reply = (runId: string, timestamp: number, content = "Finished " + runId) => ({
   role: "assistant",
+  ...openAIModel,
   content,
   timestamp,
   runId,
@@ -200,7 +203,6 @@ it("keeps persisted elapsed time across lifecycle changes and history reconstruc
   props.transcriptMetadata = projectChatTranscriptMetadata(liveSession);
   props.selectedSession = { key: props.sessionKey, kind: "direct", updatedAt: 1 };
   const { container, text, rerender } = mount(props);
-  // A fresh pane reconstructs elapsed time from the persisted endpoints.
   await flushDeferredRowPrune();
   const duration = () => text(".chat-activity-group__label");
   const expectDuration = (expected: string) => {
@@ -217,7 +219,6 @@ it("keeps persisted elapsed time across lifecycle changes and history reconstruc
   expectDuration("Worked");
   props.messages = messages;
   props.selectedSession.lastRunId = "unrelated-run";
-  // An advancing session row cannot erase timing already recorded for this answer.
   expectDuration("Worked for 27m 35s");
   expect(container.querySelector(".chat-work-group")).not.toBeNull();
   props.selectedSession.lastRunId = runId;
@@ -240,7 +241,6 @@ it.each([false, true])(
     const messages = [
       prompt("first", 1_000),
       work("first", 2_000),
-      // The earlier run's reply was written after its creation timestamp.
       ...(steer ? [] : [{ ...reply("first", 3_000), __openclaw: { recordTimestampMs: 9_000 } }]),
       prompt("second", 4_000, steer ? "first" : undefined),
       work(runId, 5_000),
@@ -313,6 +313,14 @@ it("keeps progress after accepted steers and before queued input", async () => {
   expect(container.querySelectorAll(".chat-working-indicator")).toHaveLength(1);
   expect(progress.textContent).toContain("5.6k output tokens");
   expect(progress.querySelector("openclaw-elapsed-time")?.textContent).toBe("30s");
+  await vi.waitFor(() => expect(container.querySelector(".chat-activity-group")).not.toBeNull());
+  vi.mocked(Date.now).mockReturnValue(31_250);
+  await vi.waitFor(() => {
+    const activity = container.querySelector<HTMLElement>(".chat-activity-group")!;
+    expect(activity.hidden).toBe(false);
+  });
+  container.querySelector<HTMLButtonElement>(".chat-activity-group__summary")!.click();
+  await flushDeferredRowPrune();
   for (const id of ["latest-answer", "latest-tool", "earlier-steer", "latest-steer"]) {
     const preceding = container.querySelector(`[data-entry-id="${id}"]`)!;
     expect(preceding.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(

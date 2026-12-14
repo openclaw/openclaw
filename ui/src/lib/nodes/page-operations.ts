@@ -1,6 +1,3 @@
-// Presentation-free by contract: confirmations and secret reveals belong to the owning
-// page, because native window.confirm/window.prompt silently answer in webviews with no
-// dialog bridge and would end the action with no outcome and no recorded reason.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type {
@@ -25,7 +22,6 @@ export type ExecApprovalsResolvedDefaults = NonNullable<
 >;
 export type ExecSecurity = ExecApprovalsResolvedDefaults["security"];
 export type ExecAsk = ExecApprovalsResolvedDefaults["ask"];
-// Editor choices stay closed even though the wire accepts policy strings for host normalization.
 type ExecApprovalsDefaults = Partial<ExecApprovalsResolvedDefaults>;
 
 export type ExecApprovalsFile = {
@@ -59,8 +55,6 @@ export type ExecApprovalsTarget = { kind: "gateway" } | { kind: "node"; nodeId: 
 type NodesRequestState = {
   client: GatewayRequestClient | null;
   connected: boolean;
-  // Auto-reconnect keeps the same client; the page advances this generation
-  // whenever requests from the previous connection must become inert.
   requestGeneration: number;
 };
 
@@ -75,7 +69,6 @@ type InventoryState = NodesRequestState & {
   devicesQueuedRefresh: QueuedRefresh;
   devicesError: string | null;
   devicesList: DevicePairingList | null;
-  // Device and node pairing requestIds with an approve or reject in flight.
   devicesDeciding: readonly { requestId: string }[];
 };
 
@@ -84,6 +77,7 @@ type ExecApprovalsState = NodesRequestState & {
   execApprovalsSaving: boolean;
   execApprovalsDirty: boolean;
   execApprovalsSnapshot: ExecApprovalsSnapshot | null;
+  gatewayHostDefaults: ExecApprovalsResolvedDefaults | null;
   execApprovalsForm: ExecApprovalsFile | null;
   execApprovalsError: string | null;
   execApprovalsSavedNotice: boolean;
@@ -112,6 +106,7 @@ export function createInitialDevicesState(
     execApprovalsSaving: false,
     execApprovalsDirty: false,
     execApprovalsSnapshot: null,
+    gatewayHostDefaults: null,
     execApprovalsForm: null,
     execApprovalsError: null,
     execApprovalsSavedNotice: false,
@@ -184,7 +179,6 @@ async function loadInventory(
   }
 }
 
-// Persist accepted mutations before fencing their captured connection's view refresh.
 async function runDeviceMutation<T>(
   state: InventoryState,
   mutate: (client: GatewayRequestClient) => Promise<T>,
@@ -208,8 +202,6 @@ async function runDeviceMutation<T>(
   }
 }
 
-// One decision per request: the Gateway answers a repeat with "unknown requestId",
-// which would replace the accepted outcome with an error.
 async function decidePairing(
   state: InventoryState,
   requestId: string,
@@ -223,7 +215,6 @@ async function decidePairing(
   try {
     await decide();
   } finally {
-    // A retired decision must not release a replacement for the same request.
     state.devicesDeciding = state.devicesDeciding.filter((pending) => pending !== decision);
   }
 }
@@ -251,9 +242,6 @@ async function removeInventoryEntryRpc(
   client: GatewayRequestClient,
   entry: InventoryRemovalRequest,
 ) {
-  // Node removal first: it revokes the node role (deleting node-only device rows)
-  // and clears any legacy node pairing under the same id. A mixed-role record
-  // then loses its remaining roles via the device-level removal.
   if (entry.removeNode) {
     await client.request("node.pair.remove", { nodeId: entry.id });
   }
@@ -262,8 +250,6 @@ async function removeInventoryEntryRpc(
   }
 }
 
-// Reload quietly and assign the failure afterwards: a non-quiet loadDevices
-// clears devicesError first, which would erase the message before it renders.
 async function reloadInventory(state: InventoryState, opts?: { error?: string }) {
   const quiet = opts?.error !== undefined;
   await Promise.all([loadDevices(state, { quiet }), loadNodes(state, { quiet })]);
@@ -272,7 +258,6 @@ async function reloadInventory(state: InventoryState, opts?: { error?: string })
   }
 }
 
-// Inventory mutations refresh the current connection, including after failed partial removals.
 async function runInventoryMutation(
   state: InventoryState,
   mutate: (client: GatewayRequestClient) => Promise<unknown>,
@@ -319,7 +304,6 @@ export async function removeStaleInventoryEntries(
   );
 }
 
-/** Null closes the rename dialog; an error leaves the attempted alias retryable. */
 export async function renameDevice(
   state: InventoryState,
   params: { deviceId: string; label: string },
@@ -358,26 +342,14 @@ export function rejectNodePairingRequest(state: InventoryState, requestId: strin
   );
 }
 
-/**
- * How a rotation ended, for the owning page to report. The Gateway echoes the bearer
- * token only to a device rotating its own token, so a cross-device rotation is a real
- * outcome with no secret to show rather than a failure.
- */
 export type RotatedDeviceTokenOutcome =
   | { delivery: "in-band"; token: string }
   | { delivery: "withheld-cross-device" };
 
-/**
- * The Gateway echoes back the raw request `deviceId` and the stored `role`, so a returned
- * grant is compared on the same trim normalization the device-auth store applies
- * (`normalizeDeviceAuthRole`) rather than by raw equality.
- */
 function matchesRequestedGrant(value: unknown, requested: string): boolean {
   return typeof value === "string" && value.trim().length > 0 && value.trim() === requested.trim();
 }
 
-// Browser RPC responses are unvalidated. Require the requested grant and a matching
-// delivery/secret pair before presenting either outcome: the old token is already dead.
 function classifyRotationOutcome(
   payload: unknown,
   requested: { deviceId: string; role: string },
@@ -393,7 +365,6 @@ function classifyRotationOutcome(
     typeof rotatedAtMs === "number" &&
     Number.isInteger(rotatedAtMs) &&
     rotatedAtMs >= 0;
-  // An empty token is malformed, not a withheld secret.
   const rawToken = result?.token;
   const token = typeof rawToken === "string" && rawToken.length > 0 ? rawToken : undefined;
   const tokenAbsent = rawToken === undefined;
@@ -427,8 +398,6 @@ export async function rotateDeviceToken(
     const outcome = classifyRotationOutcome(res, requestParams);
     if (outcome.delivery === "in-band") {
       const identity = await loadOrCreateDeviceIdentity();
-      // RPC success retires the old bearer and may immediately reconnect the page.
-      // Commit the exact captured credential scope before fencing render projections.
       if (res.deviceId === identity.deviceId || requestParams.deviceId === identity.deviceId) {
         storeDeviceAuthToken({
           deviceId: identity.deviceId,
@@ -451,8 +420,6 @@ export async function revokeDeviceToken(
     const { gatewayUrl, ...requestParams } = params;
     await client.request("device.token.revoke", requestParams);
     const identity = await loadOrCreateDeviceIdentity();
-    // Clearing the successfully revoked credential belongs to this captured scope,
-    // not to the page generation invalidated by the resulting reconnect.
     if (requestParams.deviceId === identity.deviceId) {
       clearDeviceAuthToken({
         deviceId: identity.deviceId,
@@ -497,10 +464,15 @@ export async function loadExecApprovals(
     }
     const res = await client.request<ExecApprovalsSnapshot>(rpc.method, rpc.params);
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults =
+        target?.kind !== "node" && !isNativeExecApprovalsSnapshot(res)
+          ? (res.resolvedDefaults ?? null)
+          : null;
       applyExecApprovalsSnapshot(state, res);
     }
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults = null;
       state.execApprovalsError = formatUiError(err);
     }
   } finally {
@@ -511,7 +483,6 @@ export async function loadExecApprovals(
 }
 
 function applyExecApprovalsSnapshot(state: ExecApprovalsState, snapshot: ExecApprovalsSnapshot) {
-  // A refresh must not rebase an authored security policy onto another writer's hash.
   if (state.execApprovalsDirty) {
     return;
   }
@@ -521,7 +492,6 @@ function applyExecApprovalsSnapshot(state: ExecApprovalsState, snapshot: ExecApp
     state.execApprovalsDirty = false;
     return;
   }
-  // Edits copy their path, so the saved receipt can stay shared until the first edit.
   state.execApprovalsForm = snapshot.file;
 }
 
@@ -564,12 +534,13 @@ export async function saveExecApprovals(
     if (!isCurrentNodesRequest(state, client, generation)) {
       return;
     }
-    // Set together, so the row holding the Save a person just pressed stays mounted.
     state.execApprovalsDirty = false;
     state.execApprovalsSavedNotice = true;
+    state.gatewayHostDefaults = null;
     await loadExecApprovals(state, target);
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults = null;
       state.execApprovalsError = formatUiError(err);
     }
   } finally {

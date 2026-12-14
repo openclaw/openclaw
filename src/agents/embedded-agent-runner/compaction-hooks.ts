@@ -13,11 +13,11 @@ import { emitSessionTranscriptUpdate } from "../../sessions/transcript-events.js
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { resolveMemorySearchIndexConfig } from "../memory-search.js";
-import type { AgentMessage } from "../runtime/index.js";
-import { estimateCompactedRequestTokens } from "../sessions/compaction/request-budget.js";
-import type { CompactionRequestBudget } from "../sessions/compaction/request-budget.types.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
+import type { buildBeforeCompactionHookMetrics } from "./compaction-hook-metrics.js";
 import { log } from "./logger.js";
+
+export { estimateTokensAfterCompaction } from "./compaction-hook-metrics.js";
 
 type PostCompactionSession = {
   config?: OpenClawConfig;
@@ -40,9 +40,6 @@ async function runPostCompactionSessionMemorySync(
       config: params.config,
       agentId: params.agentId,
     });
-    // A native slot owner owns its refresh. Classification reads owners this process
-    // already loaded; every other owner keeps the session-sync checks below, which
-    // never load the slot plugin or call it just to decide.
     if (resolveLoadedMemoryProviderKind(params.config) === "native") {
       const sessionKey = params.sessionKey?.trim();
       const authority =
@@ -58,9 +55,6 @@ async function runPostCompactionSessionMemorySync(
       let provider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
       try {
         await params.assertActive?.();
-        // Providers check currency synchronously before I/O; the memory runtime adds audience
-        // currency to this guard. The caller's writer check can await a session read, so it
-        // runs at the awaited gates around open and refresh instead.
         const acquired = await getActiveMemoryProviderCore({
           cfg: params.config,
           agentId,
@@ -89,8 +83,6 @@ async function runPostCompactionSessionMemorySync(
       }
       return;
     }
-    // The memory backend owns provider resolution; an unavailable backend must
-    // not cold-load embedding plugins just to decide whether to sync.
     const resolvedMemory = resolveMemorySearchIndexConfig(params.config, agentId);
     if (!resolvedMemory || !resolvedMemory.sources.includes("sessions")) {
       return;
@@ -153,13 +145,10 @@ export async function runPostCompactionSideEffects(params: PostCompactionSession
         )
       : undefined;
   if (mode !== "await") {
-    // Async indexing cannot leak an abort rejection after foreground settlement.
     void syncTask?.catch((error: unknown) => {
       log.debug(`memory sync cancelled (post-compaction): ${formatErrorMessage(error)}`);
     });
   }
-  // Manager/provider acquisition still needs the caller's authority. Once invoked,
-  // the memory owner retains accepted indexing through foreground and Gateway close.
   if (syncTask) {
     void syncTask.then(
       () => started.resolve(),
@@ -173,73 +162,6 @@ export async function runPostCompactionSideEffects(params: PostCompactionSession
 type CompactionHookRunner = Partial<
   Pick<HookRunner, "hasHooks" | "runBeforeCompaction" | "runAfterCompaction">
 >;
-
-function estimateTokenCountSafe(
-  messages: AgentMessage[],
-  estimateTokensFn: (message: AgentMessage) => number,
-): number | undefined {
-  try {
-    let total = 0;
-    for (const message of messages) {
-      total += estimateTokensFn(message);
-    }
-    return total;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Builds before-hook metrics while tolerating providers that cannot estimate all messages. */
-export function buildBeforeCompactionHookMetrics(params: {
-  prepared?: { messageCount: number; estimatedTokens: number };
-  originalMessages: AgentMessage[];
-  currentMessages: AgentMessage[];
-  observedTokenCount?: number;
-  estimateTokensFn: (message: AgentMessage) => number;
-}) {
-  if (params.prepared) {
-    return {
-      messageCountOriginal: params.prepared.messageCount,
-      messageCountBefore: params.prepared.messageCount,
-      tokenCountOriginal: params.prepared.estimatedTokens,
-      tokenCountBefore: params.observedTokenCount ?? params.prepared.estimatedTokens,
-    };
-  }
-  return {
-    messageCountOriginal: params.originalMessages.length,
-    tokenCountOriginal: estimateTokenCountSafe(params.originalMessages, params.estimateTokensFn),
-    messageCountBefore: params.currentMessages.length,
-    tokenCountBefore:
-      params.observedTokenCount ??
-      estimateTokenCountSafe(params.currentMessages, params.estimateTokensFn),
-  };
-}
-
-/** Estimates compacted-session token count and rejects impossible growth from stale estimates. */
-export function estimateTokensAfterCompaction(params: {
-  messagesAfter: AgentMessage[];
-  observedTokenCount?: number;
-  fullSessionTokensBefore: number;
-  estimateTokensFn: (message: AgentMessage) => number;
-  requestBudget?: CompactionRequestBudget;
-}) {
-  if (params.requestBudget) {
-    return estimateCompactedRequestTokens(params.messagesAfter, {
-      ...params.requestBudget,
-      pendingTokens: 0,
-    });
-  }
-  const tokensAfter = estimateTokenCountSafe(params.messagesAfter, params.estimateTokensFn);
-  if (tokensAfter === undefined) {
-    return undefined;
-  }
-  const sanityCheckBaseline = params.observedTokenCount ?? params.fullSessionTokensBefore;
-  return sanityCheckBaseline > 0 &&
-    tokensAfter >
-      (params.observedTokenCount !== undefined ? sanityCheckBaseline : sanityCheckBaseline * 1.1)
-    ? undefined
-    : tokensAfter;
-}
 
 type CompactionHookParams = {
   hookRunner?: CompactionHookRunner | null;
@@ -266,7 +188,6 @@ type CompactionHookParams = {
     }
 );
 
-/** Internal hooks settle and forward messages before plugin hooks see the same phase. */
 export async function runCompactionHooks(params: CompactionHookParams): Promise<void> {
   params.assertActive?.();
   const logHookFailure = (hookName: string, error: unknown) => {

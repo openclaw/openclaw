@@ -121,8 +121,6 @@ async function connectAccount(
   runtime: RuntimeEnv,
 ): Promise<UsersAuthConnectStatusResult> {
   signal.throwIfAborted();
-  // Consume start's bounded response even after Ctrl-C so cancellation can
-  // retire the exact operation instead of leaving an unknown id on the Gateway.
   const started = await client.request<UsersAuthConnectStartResult>(
     "users.authConnect.start",
     start,
@@ -175,8 +173,6 @@ async function connectAccount(
           ),
         };
       }
-      // Status polling continues while input is open. RPCs remain serial so a
-      // late poll cannot overwrite an answered step or terminal result.
       const tick = new AbortController();
       let answer: { value: unknown } | { error: unknown } | undefined;
       try {
@@ -211,8 +207,6 @@ async function connectAccount(
     await retirePrompt();
     let cancelled: UsersAuthConnectStatusResult;
     try {
-      // Keep the initiating socket until cancellation is acknowledged; the
-      // cancelled prompt signal must not abort this bounded request.
       cancelled = await client.request<UsersAuthConnectStatusResult>(
         "users.authConnect.cancel",
         params,
@@ -303,12 +297,16 @@ export async function modelsAccountsLoginCommand(
           options.provider,
           prompter,
         );
-        const method = await selectAccountChoice(
-          "Sign-in method",
-          provider.methods,
-          options.method,
-          prompter,
-        );
+        const method =
+          options.method?.trim() === "device-code" &&
+          !provider.methods.some((entry) => entry.id === "device-code")
+            ? { id: "device-code" }
+            : await selectAccountChoice(
+                "Sign-in method",
+                provider.methods,
+                options.method,
+                prompter,
+              );
         signal.throwIfAborted();
         const result = await connectAccount(
           client,
@@ -463,7 +461,6 @@ async function withModelsAccountsGateway<T>(
           : error,
       ),
     onClose: () => {
-      // A personal connect belongs to this socket; never move it to a reconnect.
       fail(new Error("Gateway connection closed. Re-run the personal-account command."));
     },
   });
@@ -515,8 +512,6 @@ async function withModelsAccountsGateway<T>(
       }
       throw error;
     }
-    // Identity lookup can await provider verification; cancellation must still
-    // retire this socket before a provider login or account mutation starts.
     lifetime.signal.throwIfAborted();
     const person =
       profile.displayName?.trim() ||

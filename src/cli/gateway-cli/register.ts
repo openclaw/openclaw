@@ -3,6 +3,7 @@ import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { HealthSummary } from "../../commands/health.js";
+import { isReadOnlyGatewayCliCall } from "../../gateway/cli-read-policy.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.js";
 import type { DiagnosticStabilitySnapshot } from "../../logging/diagnostic-stability.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -30,7 +31,7 @@ import { normalizeStabilityBundleTarget } from "./stability-bundle-target.js";
 import { formatStabilityBytes, formatStabilityEvent } from "./stability-format.js";
 import { runGatewayResume, runGatewaySuspend } from "./suspend-cli.js";
 
-type GatewayRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1];
+type GatewayRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1] & { admin?: boolean };
 
 const loadWideAreaDnsModule = createLazyPromise(() => import("../../infra/widearea-dns.js"));
 const loadCostUsageRenderer = createLazyPromise(() => import("./usage-cost-renderer.js"));
@@ -41,21 +42,6 @@ const loadStabilityBundleModule = createLazyPromise(
 const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 10_000;
 const SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS = 40_000;
 
-/**
- * Cancellation follows established read-only CLI contracts, not authorization
- * scopes: operator.read also covers side-effecting flows such as GitHub sign-in.
- * Other generic calls can write, so preserve their settlement receipts during
- * cleanup.
- */
-const READ_ONLY_GATEWAY_CALL_METHODS = new Set([
-  "health",
-  "status",
-  "system-presence",
-  "usage.cost",
-  "diagnostics.stability",
-  "diagnostics.capabilities",
-]);
-
 function gatewayCallOpts(cmd: Command): Command {
   return addGatewayClientOptions(cmd, { timeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS }).option(
     "--json",
@@ -64,20 +50,14 @@ function gatewayCallOpts(cmd: Command): Command {
   );
 }
 
-async function callGatewayReadOnlyCli(
-  method: string,
-  opts: GatewayRpcOpts,
-  params?: unknown,
-  signal?: AbortSignal,
-) {
+async function callGatewayReadOnlyCli(method: string, opts: GatewayRpcOpts, params?: unknown) {
   return await callGatewayFromCliWithTransport(method, opts, params, {
     defaultTimeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
     sharedStateMode: "read-only",
-    signal,
+    ...(opts.admin ? { scopes: ["operator.admin"] } : {}),
   });
 }
 
-/** Ctrl+C owns the exit; a reply that lands after it must not be printed. */
 async function callGatewayReadOnlyCliUnlessAborted(
   method: string,
   opts: GatewayRpcOpts,
@@ -86,7 +66,7 @@ async function callGatewayReadOnlyCliUnlessAborted(
   const signal = getAsyncWorkSignal();
   let result: unknown;
   try {
-    result = await callGatewayReadOnlyCli(method, opts, params, signal);
+    result = await callGatewayReadOnlyCli(method, opts, params);
   } catch (error) {
     if (!signal?.aborted) {
       throw error;
@@ -112,7 +92,6 @@ function parseDaysOption(raw: unknown): number {
     if (parsed !== undefined) {
       return parsed;
     }
-    // A present but malformed value is operator error, like an invalid --timeout.
     throw new Error(`Invalid --days. Use a positive integer, e.g. --days 30. Received: "${raw}".`);
   }
   return 30;
@@ -285,10 +264,13 @@ export function registerGatewayCli(program: Command) {
         "Fail if the resolved Gateway URL differs; preserves configured authentication",
       )
       .option("--params <json>", "JSON object string for params", "{}")
+      .option(
+        "--admin",
+        "Request admin access (operator.admin), subject to Gateway approval",
+        false,
+      )
       .action(
         gatewayAction(async (method, opts, command) => {
-          // Setup detection owns a 30s worker deadline; its transport must
-          // leave enough grace for the Gateway to return the typed outcome.
           const callOpts =
             method === "openclaw.setup.detect" &&
             command.getOptionValueSource("timeout") === "default"
@@ -296,10 +278,7 @@ export function registerGatewayCli(program: Command) {
               : opts;
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
           const params = parseGatewayCallParams(String(opts.params ?? "{}"));
-          // Established read-only methods cancel their read on Ctrl+C and do not
-          // print a reply that lands after it. Generic calls can execute writes,
-          // so their settlement receipt is preserved during cleanup.
-          const abortable = READ_ONLY_GATEWAY_CALL_METHODS.has(method);
+          const abortable = isReadOnlyGatewayCliCall(method, params);
           const reply = abortable
             ? await callGatewayReadOnlyCliUnlessAborted(method, rpcOpts, params)
             : { result: await callGatewayReadOnlyCli(method, rpcOpts, params) };
@@ -370,8 +349,6 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const days = parseDaysOption(opts.days);
           const agentId = typeof opts.agent === "string" ? opts.agent.trim() : undefined;
-          // The gateway honors agentScope only when no agentId is set, so reject the
-          // ambiguous combination here instead of silently dropping --all-agents.
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }
@@ -401,7 +378,7 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           let result: unknown;
           try {
-            result = await callGatewayReadOnlyCli("health", rpcOpts, undefined, signal);
+            result = await callGatewayReadOnlyCli("health", rpcOpts);
           } catch (error) {
             if (signal?.aborted) {
               return;

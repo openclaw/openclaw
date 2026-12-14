@@ -1,7 +1,3 @@
-/**
- * Classifies transcript messages that contain real user-visible conversation
- * for compaction and history pruning.
- */
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import { isSilentAssistantTranscriptMessage } from "../shared/chat-message-content.js";
 import { isToolCallBlockType } from "../shared/tool-block-contract.js";
@@ -17,7 +13,7 @@ const CONVERSATION_ANCHOR_ROLES = new Set([
   "compactionSummary",
 ]);
 
-function hasMeaningfulText(text: string): boolean {
+function hasMeaningfulConversationText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) {
     return false;
@@ -26,7 +22,6 @@ function hasMeaningfulText(text: string): boolean {
   return !heartbeat.didStrip || heartbeat.text.trim().length > 0;
 }
 
-/** Returns whether a message has content worth preserving as conversation. */
 function hasMeaningfulConversationContent(message: AgentMessage): boolean {
   if ("excludeFromContext" in message && message.excludeFromContext === true) {
     return false;
@@ -41,11 +36,11 @@ function hasMeaningfulConversationContent(message: AgentMessage): boolean {
   if (message.role === "bashExecution") {
     const command = typeof message.command === "string" ? message.command : "";
     const output = typeof message.output === "string" ? message.output : "";
-    return hasMeaningfulText(`${command}\n${output}`);
+    return hasMeaningfulConversationText(`${command}\n${output}`);
   }
   if (message.role === "branchSummary" || message.role === "compactionSummary") {
     const summary = message.summary;
-    return typeof summary === "string" && hasMeaningfulText(summary);
+    return typeof summary === "string" && hasMeaningfulConversationText(summary);
   }
   const content = (message as { content?: unknown }).content;
   return hasMeaningfulMessageContent(content);
@@ -53,78 +48,68 @@ function hasMeaningfulConversationContent(message: AgentMessage): boolean {
 
 function hasMeaningfulMessageContent(content: unknown): boolean {
   if (typeof content === "string") {
-    return hasMeaningfulText(content);
+    return hasMeaningfulConversationText(content);
   }
   if (!Array.isArray(content)) {
     return false;
   }
-  let sawMeaningfulNonTextBlock = false;
-  for (const block of content) {
-    if (!block || typeof block !== "object") {
-      continue;
-    }
-    const { type, text } = block as { type?: unknown; text?: unknown };
-    if (type === "text") {
-      if (typeof text === "string" && hasMeaningfulText(text)) {
-        return true;
-      }
-    } else if (!isToolCallBlockType(type) && !NON_CONVERSATION_BLOCK_TYPES.has(String(type))) {
-      // Tool-call metadata and internal reasoning blocks do not make a
-      // heartbeat-only transcript count as real conversation.
-      sawMeaningfulNonTextBlock = true;
-    }
-  }
-  return sawMeaningfulNonTextBlock;
+  return content.some(collectMeaningfulConversationBlock);
 }
 
-function isToolResultConversationAnchor(message: AgentMessage): boolean {
-  return CONVERSATION_ANCHOR_ROLES.has(message.role) && hasMeaningfulConversationContent(message);
-}
-
-/** Returns whether a transcript message should count as real conversation. */
-export function isRealConversationMessage(
-  message: AgentMessage,
-  messages: AgentMessage[],
-  index: number,
-): boolean {
-  if (message.role === "assistant" || CONVERSATION_ANCHOR_ROLES.has(message.role)) {
-    return hasMeaningfulConversationContent(message);
-  }
-  if (message.role !== "toolResult") {
+function collectMeaningfulConversationBlock(block: unknown): boolean {
+  if (!block || typeof block !== "object") {
     return false;
   }
-  const start = Math.max(0, index - TOOL_RESULT_REAL_CONVERSATION_LOOKBACK);
-  for (let i = index - 1; i >= start; i -= 1) {
-    const candidate = messages[i];
-    if (candidate && isToolResultConversationAnchor(candidate)) {
-      return true;
-    }
-  }
-  return false;
+  const { type, text } = block as { type?: unknown; text?: unknown };
+  return type === "text"
+    ? typeof text === "string" && hasMeaningfulConversationText(text)
+    : !isToolCallBlockType(type) && !NON_CONVERSATION_BLOCK_TYPES.has(String(type));
 }
 
-/** Content-independent facts let compaction reuse classification after releasing a payload. */
-export function prepareRealConversationFacts(message: AgentMessage) {
+type RealConversationMessageFact = { real: boolean; anchor: boolean; toolResult: boolean };
+
+function collectRealConversationMessageFact(message: AgentMessage): RealConversationMessageFact {
+  const anchorRole = CONVERSATION_ANCHOR_ROLES.has(message.role);
+  const meaningful =
+    (anchorRole || message.role === "assistant") && hasMeaningfulConversationContent(message);
   return {
+    real: meaningful,
+    anchor: anchorRole && meaningful,
     toolResult: message.role === "toolResult",
-    meaningful: message.role !== "toolResult" && isRealConversationMessage(message, [], 0),
-    anchor: isToolResultConversationAnchor(message),
   };
 }
 
-export function createRealConversationFactClassifier() {
+function createRealConversationFactClassifier(): (fact: RealConversationMessageFact) => boolean {
   let anchorLookback = 0;
-  return (facts: ReturnType<typeof prepareRealConversationFacts>) => {
-    const real = facts.toolResult ? anchorLookback > 0 : facts.meaningful;
-    anchorLookback = facts.anchor
+  return (fact) => {
+    const real = fact.toolResult ? anchorLookback > 0 : fact.real;
+    anchorLookback = fact.anchor
       ? TOOL_RESULT_REAL_CONVERSATION_LOOKBACK
       : Math.max(0, anchorLookback - 1);
     return real;
   };
 }
 
-/** Classifies an ordered transcript without retaining earlier pages. */
+export function isRealConversationMessage(
+  message: AgentMessage,
+  messages: AgentMessage[],
+  index: number,
+): boolean {
+  const fact = collectRealConversationMessageFact(message);
+  if (!fact.toolResult) {
+    return fact.real;
+  }
+  const start = Math.max(0, index - TOOL_RESULT_REAL_CONVERSATION_LOOKBACK);
+  for (let i = index - 1; i >= start; i -= 1) {
+    const candidate = messages[i];
+    if (candidate && collectRealConversationMessageFact(candidate).anchor) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function createRealConversationClassifier(): (message: AgentMessage) => boolean {
   const classify = createRealConversationFactClassifier();
-  return (message) => classify(prepareRealConversationFacts(message));
+  return (message) => classify(collectRealConversationMessageFact(message));
 }
