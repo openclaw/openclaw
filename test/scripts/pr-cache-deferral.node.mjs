@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import childProcess, { spawnSync } from "node:child_process";
+import childProcess, { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   closeSync,
   existsSync,
@@ -49,6 +50,30 @@ function run(args, env, options = {}) {
 
 function succeeded(result) {
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+}
+
+function startInspectionFixtureProcess(args, env) {
+  const child = spawn(process.execPath, args, {
+    env,
+    stdio: ["pipe", "pipe", "pipe", "pipe"],
+    timeout: 10_000,
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const exit = once(child, "close").then(([status]) => ({ status, stdout, stderr }));
+  const ready = Promise.race([
+    once(child.stdio[3], "data"),
+    exit.then(({ status, stderr }) => {
+      throw new Error(`Expected fixture readiness before exit ${status}: ${stderr}`);
+    }),
+  ]);
+  return { input: child.stdin, exit, ready };
 }
 
 async function inspectionFixture(t, initialize = true) {
@@ -316,8 +341,139 @@ if (process.argv[2] === "operation") {
       mkdirSync(stale, { recursive: true, mode: 0o700 });
       refused(inspect(f), /metadata is busy/);
       assert.equal(existsSync(stale), true);
+      const { path, dev, ino } = f.anchor;
+      refused(
+        run([owner, "inspect-anchor", path, dev, ino, "--wait-present-ms", "50"], f.env),
+        /metadata is busy/,
+      );
+      assert.equal(existsSync(stale), true);
+      rmSync(path, { recursive: true });
+      refused(
+        run([owner, "inspect-anchor", path, dev, ino, "--wait-ms", "50"], f.env),
+        /metadata is busy/,
+      );
+      assert.equal(existsSync(stale), true);
     },
   );
+
+  for (const [presence, outcome] of [
+    ["absent", "released"],
+    ["absent", "released at deadline"],
+    ["absent", "deadline"],
+    ["absent", "reappeared"],
+    ["present", "released"],
+    ["present", "deadline"],
+    ["present", "disappeared"],
+    ["present", "replaced"],
+  ]) {
+    const expectPresent = presence === "present";
+    test(
+      `${presence} anchor ${expectPresent ? "precheck" : "postcheck"} with a live metadata holder: ${outcome}`,
+      { skip: process.platform === "win32" },
+      async (t) => {
+        const f = await inspectionFixture(t);
+        const { path, dev, ino } = f.anchor;
+        const moved = join(f.root, "moved");
+        if (!expectPresent) {
+          renameSync(path, moved);
+        }
+        const bytes = readFileSync(f.database);
+        const holder = startInspectionFixtureProcess(
+          [
+            "--input-type=module",
+            "-e",
+            `
+        import { readSync, writeSync } from "node:fs";
+        import { withDependencyCacheLock } from ${JSON.stringify(pathToFileURL(owner).href)};
+        withDependencyCacheLock(process.argv[1], () => {
+          writeSync(3, "held");
+          readSync(0, Buffer.alloc(1));
+        });
+      `,
+            f.cache,
+          ],
+          f.env,
+        );
+        let inspector;
+        try {
+          await holder.ready;
+          const waitMs = outcome.includes("deadline") ? "250" : "3000";
+          const releaseAtDeadline = outcome === "released at deadline";
+          const preload = `
+          import { readSync, writeSync } from "node:fs";
+          const wait = Atomics.wait;
+          let signaled = false;
+          Atomics.wait = (...args) => {
+            if (!signaled) {
+              writeSync(3, "waiting");
+              signaled = true;
+              if (${releaseAtDeadline}) {
+                readSync(0, Buffer.alloc(1));
+                return wait(args[0], args[1], args[2], ${waitMs});
+              }
+            }
+            return wait(...args);
+          };
+        `;
+          inspector = startInspectionFixtureProcess(
+            [
+              "--import",
+              `data:text/javascript,${encodeURIComponent(preload)}`,
+              owner,
+              "inspect-anchor",
+              path,
+              dev,
+              ino,
+              expectPresent ? "--wait-present-ms" : "--wait-ms",
+              waitMs,
+            ],
+            f.env,
+          );
+          await inspector.ready;
+          if (outcome === "reappeared") {
+            renameSync(moved, path);
+          } else if (outcome === "disappeared" || outcome === "replaced") {
+            renameSync(path, moved);
+            if (outcome === "replaced") {
+              mkdirSync(path, { mode: 0o700 });
+            }
+          }
+          if (outcome !== "deadline") {
+            holder.input.end();
+            succeeded(await holder.exit);
+          }
+          inspector.input.end();
+          const result = await inspector.exit;
+          if (outcome.startsWith("released")) {
+            succeeded(result);
+            const receipt = JSON.parse(result.stdout);
+            assert.deepEqual(receipt.anchor, f.anchor);
+            assert.equal(receipt.anchorPresent, expectPresent);
+            assert.deepEqual(receipt.references, {
+              holds: false,
+              pending_lifetimes: false,
+              operation_lifetimes: false,
+              dependency_transitions: false,
+            });
+          } else if (outcome === "deadline") {
+            refused(result, /metadata is busy/);
+            assert.equal(existsSync(join(f.cache, ".metadata-lock")), true);
+          } else if (outcome === "replaced") {
+            refused(result, /directory identity differs/);
+          } else {
+            refused(result, /directory identity changed/);
+          }
+          assert.deepEqual(readFileSync(f.database), bytes);
+        } finally {
+          holder.input.end();
+          inspector?.input.end();
+          await holder.exit;
+          await inspector?.exit;
+        }
+        assert.deepEqual(readdirSync(f.cache), ["lifetime.sqlite"]);
+      },
+    );
+  }
 
   test(
     "exact anchor inspection refuses missing, changed or journaled ledger state",
@@ -364,6 +520,24 @@ if (process.argv[2] === "operation") {
       const { path } = f.anchor;
       refused(inspect(f, "relative"), /normalized absolute anchor path/);
       refused(inspect(f, path, "01"), /decimal device\/inode/);
+      const args = [owner, "inspect-anchor", path, f.anchor.dev, f.anchor.ino, "--wait-ms"];
+      refused(run([...args, "10001"], f.env), /Expected inspect-anchor/);
+      refused(run([...args, "1"], f.env), /requires an absent anchor/);
+      refused(
+        run(
+          [
+            owner,
+            "inspect-anchor",
+            join(f.root, "absent"),
+            f.anchor.dev,
+            f.anchor.ino,
+            "--wait-present-ms",
+            "1",
+          ],
+          f.env,
+        ),
+        /requires a present anchor/,
+      );
       refused(inspect(f, join(f.cache, "absent")), /outside the dependency cache/);
       const cacheAlias = join(f.root, "cache-alias");
       symlinkSync(f.cache, cacheAlias);
