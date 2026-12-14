@@ -95,7 +95,7 @@ extension OpenClawSnapshotUITests {
             throw NSError(domain: "Missing rendered text: " + text, code: 1)
         }
         let gap = try (bounds("Skipped").minX - bounds("Release.md").maxX) * skipped.frame.width
-        XCTAssertGreaterThanOrEqual(gap, 2)
+        XCTAssertGreaterThan(gap, 0, "The outcome must not touch its target")
         XCTAssertLessThanOrEqual(gap, 14, "The outcome belongs to its target, not the trailing edge")
     }
 

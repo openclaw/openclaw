@@ -53,7 +53,11 @@ struct ChatCompletedWorkSummaryTests {
             (mixed, "Read 4 files, ran 3 commands"),
             ([call("read"), call("edit"), call("exec")], "Read 1 file, changed 1 file, ran 1 command"),
             ([call("exec", .failed), call("bash", .failed)], "Ran 2 commands"),
-            ([call("exec", .unavailable), call("exec", .blocked)], "Commands"),
+            ([call("exec", .unavailable), call("exec", .blocked)], "2 commands"),
+            ([call("exec", .skipped)], "1 command"),
+            (
+                [call("read", .unavailable), call("edit", .blocked), call("exec")],
+                "1 file read, 1 file change, ran 1 command"),
             ([call("exec", .running), call("bash", .running)], "Running commands"),
             ([call("sessions_spawn")], "Started 1 subagent"),
             ([call("sessions_spawn"), call("sessions_spawn"), call("sessions_spawn")], "Started 3 subagents"),

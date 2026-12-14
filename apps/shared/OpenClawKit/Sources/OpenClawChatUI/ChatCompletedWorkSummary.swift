@@ -60,7 +60,7 @@ enum ChatCompletedWorkSummary {
         let hasFileWork = !reads.isEmpty || !changes.isEmpty
         // Combine the same kind of work only when both verbs describe the recorded state.
         let combineFiles = !reads.isEmpty && !changes.isEmpty && phase(reads) == phase(changes) &&
-            !(countingOperations && phase(reads) == .summary)
+            !(countingOperations && phase(reads) != .running)
         let meaningfulWork = grouped.contains { $0.key != .other && !$0.value.isEmpty }
         let phrases = Kind.allCases.compactMap { kind -> String? in
             guard let actions = grouped[kind], !actions.isEmpty, !(combineFiles && kind == .changes) else { return nil }
@@ -73,6 +73,10 @@ enum ChatCompletedWorkSummary {
             let actionPhase = phase(actions)
             if countingOperations, actionPhase == .summary, let summary = kind.countedSummary(actions.count) {
                 return summary
+            }
+            // A settled stretch with no result still says how many calls it made, without claiming they ran.
+            if countingOperations, actionPhase == .pending, let count = kind.countedCalls(actions.count) {
+                return count
             }
             switch kind {
             case .memory:
@@ -154,6 +158,23 @@ enum ChatCompletedWorkSummary {
             case .questions: (String(localized: "Asked %lld question"), String(localized: "Asked %lld questions"))
             case .other: (String(localized: "Made %lld tool call"), String(localized: "Made %lld tool calls"))
             case .subagents: (String(localized: "Started %lld subagent"), String(localized: "Started %lld subagents"))
+            case .memory: nil
+            }
+            return forms.map { String(format: count == 1 ? $0.one : $0.other, Int64(count)) }
+        }
+
+        func countedCalls(_ count: Int) -> String? {
+            let forms: (one: String, other: String)? = switch self {
+            case .reads: (String(localized: "%lld file read"), String(localized: "%lld file reads"))
+            case .changes: (String(localized: "%lld file change"), String(localized: "%lld file changes"))
+            case .commands: (String(localized: "%lld command"), String(localized: "%lld commands"))
+            case .searches: (String(localized: "%lld search"), String(localized: "%lld searches"))
+            case .fetches: (String(localized: "%lld page fetch"), String(localized: "%lld page fetches"))
+            case .messages: (String(localized: "%lld message send"), String(localized: "%lld message sends"))
+            case .waits: (String(localized: "%lld wait for agents"), String(localized: "%lld waits for agents"))
+            case .questions: (String(localized: "%lld question request"), String(localized: "%lld question requests"))
+            case .other: (String(localized: "%lld tool call"), String(localized: "%lld tool calls"))
+            case .subagents: (String(localized: "%lld subagent launch"), String(localized: "%lld subagent launches"))
             case .memory: nil
             }
             return forms.map { String(format: count == 1 ? $0.one : $0.other, Int64(count)) }
