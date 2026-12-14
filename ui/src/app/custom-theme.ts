@@ -141,6 +141,17 @@ export function describeThemeLabel(value: string | undefined) {
   return normalized ? truncateUtf16Safe(normalized, 80) : "";
 }
 
+export function parseStoredThemePalette(value: unknown) {
+  const record = readThemeRecord(value);
+  try {
+    const light = normalizeStoredTokenMap(readThemeRecord(record?.light) ?? undefined);
+    const dark = normalizeStoredTokenMap(readThemeRecord(record?.dark) ?? undefined);
+    return light && dark ? { light, dark } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function parseImportedCustomTheme(value: unknown): ImportedCustomTheme | null {
   const record = readThemeRecord(value);
   if (!record) {
@@ -157,9 +168,8 @@ export function parseImportedCustomTheme(value: unknown): ImportedCustomTheme | 
   }
   try {
     requireThemeId(themeId);
-    const light = normalizeStoredTokenMap(readThemeRecord(record.light) ?? undefined);
-    const dark = normalizeStoredTokenMap(readThemeRecord(record.dark) ?? undefined);
-    if (!light || !dark) {
+    const palette = parseStoredThemePalette(record);
+    if (!palette) {
       return null;
     }
     return {
@@ -167,8 +177,7 @@ export function parseImportedCustomTheme(value: unknown): ImportedCustomTheme | 
       themeId,
       label: describeThemeLabel(label),
       importedAt,
-      light,
-      dark,
+      ...palette,
     };
   } catch {
     return null;
@@ -182,31 +191,22 @@ export function syncCustomThemeStyleTag(
     return;
   }
   let style = document.getElementById(CUSTOM_THEME_STYLE_ID) as HTMLStyleElement | null;
-  if (!theme) {
+  const palette = parseStoredThemePalette(theme);
+  if (!palette) {
     style?.remove();
     return;
   }
-  let cssText;
-  try {
-    const light = normalizeStoredTokenMap(theme.light);
-    const dark = normalizeStoredTokenMap(theme.dark);
-    if (!light || !dark) {
-      throw new Error("Stored custom theme is missing required tokens.");
-    }
-    const renderDeclarations = (modeTokens: ThemeTokenMap) =>
-      MODE_TOKEN_ORDER.map((key) => `  --${key}: ${modeTokens[key]};`).join("\n");
-    cssText = [
-      `:root[data-theme="custom"] {`,
-      renderDeclarations(dark),
-      `}`,
-      `:root[data-theme="custom-light"] {`,
-      renderDeclarations(light),
-      `}`,
-    ].join("\n");
-  } catch {
-    style?.remove();
-    return;
-  }
+  const { light, dark } = palette;
+  const renderDeclarations = (modeTokens: ThemeTokenMap) =>
+    MODE_TOKEN_ORDER.map((key) => `  --${key}: ${modeTokens[key]};`).join("\n");
+  const cssText = [
+    `:root[data-theme="custom"] {`,
+    renderDeclarations(dark),
+    `}`,
+    `:root[data-theme="custom-light"] {`,
+    renderDeclarations(light),
+    `}`,
+  ].join("\n");
   if (!style) {
     style = document.createElement("style");
     style.id = CUSTOM_THEME_STYLE_ID;

@@ -231,6 +231,27 @@ describe("Control UI mount fallback", () => {
     ).toEqual(["rgb(232, 226, 220)", "rgb(232, 226, 220)"]);
   });
 
+  it("only paints the selected Gateway's settings before the app loads", () => {
+    const win = createIsolatedWindow("/team/chat");
+    win.localStorage.clear();
+    const scope = `ws${win.location.protocol === "https:" ? "s" : ""}://${win.location.host}`;
+    win.document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "/team");
+    win.localStorage.setItem(
+      `openclaw.control.settings.v1:${scope}/other`,
+      JSON.stringify({ theme: "tide", themeMode: "dark" }),
+    );
+    win.localStorage.setItem(
+      `openclaw.control.settings.v1:${scope}/team`,
+      JSON.stringify({ theme: "rose", themeMode: "light" }),
+    );
+    installShell(win, "var THEMES = {");
+    expect(win.document.documentElement.dataset.theme).toBe("rose-light");
+    win.localStorage.setItem(`openclaw.control.currentGateway.v1:${scope}/team`, `${scope}/other/`);
+    installShell(win, "var THEMES = {");
+    expect(win.document.documentElement.dataset.theme).toBe("tide");
+    win.localStorage.clear();
+  });
+
   it("keeps the fallback visible until the app completes its first render", async () => {
     const win = boot();
     if (!win.customElements.get("openclaw-app")) {
