@@ -43,6 +43,7 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
+  assertCompletionsPrewarmable,
   withPrewarmOutputCap,
 } from "./openai-completions-params.js";
 import {
@@ -428,6 +429,7 @@ export function streamOpenAICompletionsRequest(
       if (options?.cachePrewarm) {
         // Chat Completions has no zero-output request: one output token reads the cached prefix,
         // which the output cap is not part of. Applied after onPayload, which may replay a limit.
+        assertCompletionsPrewarmable(params, getCompat(model));
         params = withPrewarmOutputCap(params, getCompat(model).maxTokensField);
       }
       if (mode === "managed") {

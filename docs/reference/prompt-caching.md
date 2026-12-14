@@ -361,7 +361,12 @@ A session gets prewarms only when all of these hold:
   an ordinary request. Chat Completions on the native OpenAI API gets none:
   OpenAI fails a reasoning reply cut short by the one-token cap instead of
   returning it, so those sessions keep their cache countdown but get no
-  prewarm (OpenAI Responses, the provider's default, prewarms). With `cacheRetention: "none"` the request carries no
+  prewarm (OpenAI Responses, the provider's default, prewarms). Claude with
+  budget thinking gets none: Anthropic sizes the thinking budget from the
+  output cap, and a changed budget invalidates the cached conversation, so a
+  capped prewarm would rewrite the history it meant to read. On Chat
+  Completions routes (such as OpenRouter) any reasoning setting counts; the
+  prewarm is refused before it is sent. With `cacheRetention: "none"` the request carries no
   cache markers, so it gets none even when earlier replies wrote a cache.
 - The session runs on the embedded OpenClaw runtime (non-embedded harnesses
   such as Codex or Agents API get none).

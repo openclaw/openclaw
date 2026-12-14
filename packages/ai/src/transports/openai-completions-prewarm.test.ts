@@ -164,3 +164,32 @@ it("keeps the cache checkpoint off the prewarm's placeholder, where the next tur
   expect(JSON.stringify(sent.at(-2))).not.toContain("cache_control");
   expect(JSON.stringify(sent.at(1))).toContain("cache_control");
 });
+
+it("refuses an Anthropic-format prewarm of a thinking request before sending", async () => {
+  let sent = false;
+  await withServer(
+    (_req, res) => {
+      sent = true;
+      res.writeHead(500).end();
+    },
+    async (baseUrl) => {
+      const model = makeCompletionsModel({
+        id: "anthropic/claude-sonnet-4.6",
+        provider: "openrouter",
+        baseUrl,
+        compat: { cacheControlFormat: "anthropic" },
+      });
+      const { result } = await collectStream(
+        createOpenAICompletionsTransportStreamFn()(model, replyContext(), {
+          apiKey: "test-key",
+          cachePrewarm: true,
+          streaming: false,
+          onPayload: (payload) => ({ ...(payload as object), reasoning: { effort: "medium" } }),
+        } as SimpleStreamOptions),
+      );
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain("not available with budget thinking");
+    },
+  );
+  expect(sent).toBe(false);
+});

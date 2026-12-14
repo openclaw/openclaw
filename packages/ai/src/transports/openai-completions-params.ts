@@ -4,6 +4,7 @@ import {
   estimateStringChars,
 } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { convertMessages } from "../openai-completions-messages.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import {
@@ -205,6 +206,31 @@ const contextOutputBudgets = new WeakMap<
 
 function completionsInputHash(payload: CompletionsRequest): string {
   return shortHash(JSON.stringify([payload.messages, payload.tools, payload.response_format]));
+}
+
+/**
+ * Anthropic derives a thinking budget from the output cap, and a changed thinking budget
+ * invalidates message cache breakpoints. A one-token prewarm of a thinking request would
+ * rewrite the history it meant to read, as the native transport's budget-thinking refusal notes.
+ */
+export function assertCompletionsPrewarmable(
+  payload: Record<string, unknown>,
+  compat: Pick<ResolvedOpenAICompletionsCompat, "cacheControlFormat">,
+): void {
+  if (compat.cacheControlFormat !== "anthropic") {
+    return;
+  }
+  const reasoning = isRecord(payload.reasoning) ? payload.reasoning : undefined;
+  const thinking = isRecord(payload.thinking) ? payload.thinking : undefined;
+  const effortOn = (effort: unknown) => typeof effort === "string" && effort !== "none";
+  if (
+    reasoning?.enabled === true ||
+    effortOn(reasoning?.effort) ||
+    effortOn(payload.reasoning_effort) ||
+    thinking?.type === "enabled"
+  ) {
+    throw new Error("Anthropic cache prewarm is not available with budget thinking.");
+  }
 }
 
 /** A cache prewarm generates one token: the request's own output cap, else the compat field. */
