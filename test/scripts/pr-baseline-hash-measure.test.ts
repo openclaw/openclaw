@@ -6,13 +6,16 @@ import { createBaselineFixture } from "./pr-baseline-native.test-support.js";
 
 const output = process.env.OPENCLAW_PR_HASH_MEASURE;
 it.skipIf(!output || process.platform === "win32")(
-  "validates retained evidence with bounded captured-hash reuse",
+  "validates retained evidence with bounded Git object work",
   () => {
     const root = resolve(output!);
     mkdirSync(root);
     const files = Number(process.env.OPENCLAW_PR_HASH_FILES ?? 32);
     const logBytes = Number(process.env.OPENCLAW_PR_HASH_LOG_BYTES ?? 256 * 1024);
     const bytes = Buffer.alloc(18000, 0xa5);
+    const mergePath = (index: number) => `payload/merge-${index}.txt`;
+    const mergeText = (index: number, first = "base", last = "base") =>
+      `${first} ${index}\n${"middle\n".repeat(128)}${last} ${index}\n`;
     const f = createBaselineFixture(root, 2, "IMPORTANT", (repo) => {
       for (let i = 0; i < files; i++) {
         const directory = join(repo, "payload", String(Math.floor(i / 100)));
@@ -21,8 +24,15 @@ it.skipIf(!output || process.platform === "win32")(
         }
         bytes.writeUInt32LE(i);
         writeFileSync(join(directory, `${i}.bin`), bytes);
+        writeFileSync(join(repo, mergePath(i)), mergeText(i));
       }
     });
+    for (let i = 0; i < files; i++) {
+      writeFileSync(join(f.worktree, mergePath(i)), mergeText(i, "source"));
+      writeFileSync(join(f.repo, mergePath(i)), mergeText(i, "base", "main"));
+    }
+    f.prepGit("commit", "-qam", "fix: benchmark source edits");
+    f.approve();
     f.writeLocal("gates-build.log", Buffer.alloc(logBytes, 0x61));
     f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("synthetic baseline")));
     f.approve();
@@ -81,7 +91,7 @@ const readIo = () => process.platform === 'linux' ? Object.fromEntries(
  fs.readFileSync('/proc/self/io','utf8').trim().split('\\n').map(l => {
   const [key,value] = l.split(':'); return [key,Number(value)];
  })) : null;
-const before = readIo(), hashes = [];
+const before = readIo(), hashes = [], objectCalls = [];
 let temporaryBytes = 0, temporaryFiles = 0, peakHeap = 0, peakExternal = 0, capturedReadBytes = 0;
 const write = fs.writeFileSync, read = fs.readFileSync, run = cp.execFileSync, runAsync = cp.execFile;
 fs.readFileSync = function(path,...rest) {
@@ -101,6 +111,7 @@ function recordHash(args,size,result) {
   peakHeap = Math.max(peakHeap,memory.heapUsed); peakExternal = Math.max(peakExternal,memory.external);
 }
 cp.execFileSync = function(file,args,options,...rest) {
+ if(args[0] === 'cat-file') objectCalls.push(args.slice(1));
  const hashing = args[0] === 'hash-object' && args.includes('--stdin');
  const size = hashing ? (options.input?.length ?? fs.fstatSync(options.stdio[0]).size) : 0;
  const result = run.call(this,file,args,options,...rest);
@@ -108,6 +119,7 @@ cp.execFileSync = function(file,args,options,...rest) {
  return result;
 };
 cp.execFile = function(file,args,options,callback) {
+ if(args[0] === 'cat-file') objectCalls.push(args.slice(1));
  const hashing = args[0] === 'hash-object' && args.includes('--stdin');
  if(!hashing) return runAsync.apply(this,arguments);
  let size=0;
@@ -130,7 +142,7 @@ process.on('exit', () => {
  write(process.env.HASH_MEASURE_RESULT, JSON.stringify({milliseconds:performance.now()-start,
   cpu:process.cpuUsage(cpu),usage:process.resourceUsage(),peakHeap,peakExternal,
   io:before ? Object.fromEntries(Object.keys(before).map(k => [k,after[k]-before[k]])) : null,
-  temporaryBytes,temporaryFiles,capturedReadBytes,hashes}));
+  temporaryBytes,temporaryFiles,capturedReadBytes,hashes,objectCalls}));
 });
 `,
     );
@@ -156,7 +168,8 @@ for i,arm in enumerate(['base','base','base']+['base','candidate']*5):
   loadBefore=load,loadAfter=os.getloadavg(),wallSeconds=time.monotonic()-start,treeUserSeconds=after.ru_utime-before.ru_utime,
   treeSystemSeconds=after.ru_stime-before.ru_stime)
  results.append(sample)
- print(json.dumps({**{k:v for k,v in sample.items() if k not in ['hashes','stdout','stderr']},
+ print(json.dumps({**{k:v for k,v in sample.items() if k not in ['hashes','objectCalls','stdout','stderr']},
+  'objectCalls':len(sample['objectCalls']),
   'hashCalls':len(sample['hashes']),'hashBytes':sum(h['bytes'] for h in sample['hashes'])}),flush=True)
  assert run.returncode == 0, run.stderr
  baseline=results[0]
@@ -164,11 +177,24 @@ for i,arm in enumerate(['base','base','base']+['base','candidate']*5):
  assert set(map(key,sample['hashes'])) == set(map(key,baseline['hashes']))
  assert [h for h in sample['hashes'] if h['write']] == [h for h in baseline['hashes'] if h['write']]
  assert sample['capturedReadBytes'] == baseline['capturedReadBytes']
- if arm=='candidate': assert len(sample['hashes']) < len(baseline['hashes'])
+ if arm=='candidate':
+  assert len(sample['hashes']) <= len(baseline['hashes'])
+  assert len(sample['objectCalls']) < len(baseline['objectCalls'])
  assert sample['stdout'] == results[0]['stdout']
  assert sample['temporaryBytes'] == (0 if arm=='candidate' else results[0]['temporaryBytes'])
 (root/'results.json').write_text(json.dumps(results,indent=2))
 assert all(s['temporaryBytes'] == 0 for s in results)
+import statistics
+summary={}
+for arm in ['base','candidate']:
+ samples=[s for s in results[3:] if s['arm']==arm]
+ summary[arm]={'samples':len(samples),'objectCalls':sorted(set(len(s['objectCalls']) for s in samples))}
+ for metric in ['wallSeconds','peakHeap','peakExternal']:
+  values=sorted(s[metric] for s in samples)
+  summary[arm][metric]={'median':statistics.median(values),'p95':values[-1],'min':values[0]}
+ values=sorted(s['usage']['maxRSS'] for s in samples)
+ summary[arm]['maxRSS']={'median':statistics.median(values),'p95':values[-1],'min':values[0]}
+print(json.dumps({'summary':summary}),flush=True)
 `,
     );
     const result = spawnSync("python3", [join(root, "measure.py")], { encoding: "utf8" });
