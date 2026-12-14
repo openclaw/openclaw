@@ -80,6 +80,14 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
       });
       reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt] });
       expect(host.chatMessages).toEqual([prompt, ...cached]);
+      reduceChatSessionProjection(host, { type: "runDelta", runId: "original", seq: 1 });
+      const reply = nativeMessage("assistant", "Draft complete", 2, {
+        id: "answer",
+        runId: "original",
+        seq: 2,
+      });
+      reduceChatSessionProjection(host, { type: "messagePersisted", message: reply });
+      expect(host.chatMessages).toEqual([prompt, reply, ...cached]);
     }
     if (mode === "history first") {
       expect(messagesOf(groupsOf(buildItems({ messages: cached })))).toEqual(cached);

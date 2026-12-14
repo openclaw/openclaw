@@ -2,12 +2,21 @@ import { asNullableRecord as readRecord } from "@openclaw/normalization-core/rec
 import type { SessionProjectionEntry } from "./session-projection-message-identity.js";
 import type { SessionProjectionRun } from "./session-projection.js";
 
-function isPendingSteerFor(entry: SessionProjectionEntry, runId: string) {
+function isPendingSteerFor(
+  entry: SessionProjectionEntry,
+  runId: string,
+  run?: SessionProjectionRun,
+) {
+  if (!entry.pending || entry.identity?.role !== "user" || entry.identity.isImported) {
+    return false;
+  }
+  const metadata = readRecord(readRecord(entry.message)?.["__openclaw"]);
   return (
-    entry.pending &&
-    entry.identity?.role === "user" &&
-    !entry.identity.isImported &&
-    readRecord(readRecord(entry.message)?.["__openclaw"])?.steerTargetRunId === runId
+    metadata?.steerTargetRunId === runId ||
+    (metadata?.steerTargetRunId === undefined &&
+      metadata?.kind === "pending-send" &&
+      entry.pendingRunId !== runId &&
+      run?.status === "streaming")
   );
 }
 
@@ -30,8 +39,11 @@ export function insertSessionProjectionEntry(
   const runId = incoming.identity?.runId;
   if (runId && incoming.identity?.role === "assistant" && !incoming.identity.isImported) {
     while (nextIndex > 0) {
-      const previous = entries[nextIndex - 1]!;
-      if (previous.identity?.sequence !== null || !isPendingSteerFor(previous, runId)) {
+      const previous = entries[nextIndex - 1];
+      if (
+        previous?.identity?.sequence !== null ||
+        !isPendingSteerFor(previous, runId, runs?.[runId])
+      ) {
         break;
       }
       nextIndex--;
