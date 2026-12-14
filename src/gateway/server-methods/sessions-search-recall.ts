@@ -35,7 +35,6 @@ import { prepareProjectedSessionSharing } from "../session-sharing.js";
 import { resolveSessionChildOwners } from "../session-utils-core.js";
 import type { GatewayClient } from "./types.js";
 
-/** Recall searches transcript indexes first; current owners authorize only matching keys. */
 export async function searchRecallSessionTranscripts(params: {
   query: string;
   limit?: number;
@@ -53,7 +52,6 @@ export async function searchRecallSessionTranscripts(params: {
       (read) => {
         const scope = projection.state.scope({});
         const configured = resolveConfiguredSessionStoreTargets(read.state.cfg, process.env);
-        // Shared stores retain each configured logical agent; discovery belongs to topology admission.
         const targets = [
           ...configured,
           ...scope.targets.filter((target) => !scope.ownerAgentIds.has(target.agentId)),
@@ -106,7 +104,6 @@ export async function searchRecallSessionTranscripts(params: {
             isMember,
             owner: sharingOwner,
           });
-    // Creator reads land in the requester's transcript: only a private one may receive them.
     const requester = sandboxSpawned && sharing?.identity && select(effectiveRequesterKey);
     const canReadCreated = Boolean(requester && isPrivateSessionAudience(requester.entry));
     if (privateCreatorReads !== canReadCreated) {
@@ -155,7 +152,6 @@ export async function searchRecallSessionTranscripts(params: {
         ) {
           return false;
         }
-        // Global belongs to the worker's physical store.
         const physical = projection.capture({ ...target, key });
         row = hasEntry(physical) ? physical : undefined;
       } else {
@@ -166,7 +162,6 @@ export async function searchRecallSessionTranscripts(params: {
       }
       let requesterCreated = false;
       if (sharing) {
-        // Both sharing reads borrow the target synchronously within this selection.
         sharingTarget ??= toProjectedSessionSharingTarget(row);
         sharingTarget.agentId = row.agentId;
         sharingTarget.canonicalKey = row.key;
@@ -258,7 +253,6 @@ export async function searchRecallSessionTranscripts(params: {
       projection,
       () => queries,
       (read) => {
-        // Worker pages and their counts belong to the same disclosure facts as the response.
         if (revision !== projection.disclosureRevision) {
           return false;
         }

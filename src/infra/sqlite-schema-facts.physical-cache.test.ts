@@ -130,8 +130,6 @@ describe("connection-local SQLite physical cache facts", () => {
     const cursor = createSqliteDatabaseAdmissionCursor();
     captureSqliteDatabaseAdmissions(cursor, { location: filename });
     writer.exec("CREATE TABLE committed_sibling(id); PRAGMA user_version=2");
-    // Invalidate both delivered cache facts: the reader must inspect its own
-    // physical catalog and republish, rather than borrow the writer's result.
     revokeSqliteDatabaseAdmissions(writer);
     const exchange = vi.fn(() => {
       throw new Error("Physical catalog must not wait for its parent");

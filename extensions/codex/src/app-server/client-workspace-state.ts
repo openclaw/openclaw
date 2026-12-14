@@ -8,15 +8,11 @@ import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import { canResumeCodexRollout } from "./rollout-file-version.js";
 
-/** Codex's model-visible AGENTS.md section; null text means Codex shows none. */
 export type CodexAgentsMdSnapshot = { directory: string | null; text: string | null };
 
-/** Model context Codex recorded in its own rollout, which app-server requests do not expose. */
 export type CodexNativeModelContext = {
   baseInstructions?: string;
-  /** The base text comes from current configuration, not what the loaded thread used. */
   baseInstructionsEstimated?: true;
-  /** Absent until Codex has persisted a world-state baseline for the current window. */
   agentsMd?: CodexAgentsMdSnapshot;
 };
 
@@ -24,7 +20,6 @@ type CodexModelContextScan = {
   sessionsRoot: string;
   rolloutPath: string;
   stat?: Stats;
-  /** Byte offset after the last complete rollout line already applied. */
   offset: number;
   baseline: boolean;
   agentsMd?: CodexAgentsMdSnapshot;
@@ -91,8 +86,6 @@ async function readCodexWorkspaceSessionMetaRecord(
     return cachedRecord;
   }
   if (!rolloutPath) {
-    // The original imported-target materializer may bind before native storage
-    // assigns its path. Discover it once from the selected thread, not from disk scans.
     const { thread } = await client.request("thread/read", { threadId, includeTurns: false });
     if (thread.id !== threadId || !thread.path) {
       throw new Error("Codex native metadata has no verified thread path");
@@ -151,13 +144,6 @@ function readAgentsMdSnapshot(value: JsonValue | undefined): CodexAgentsMdSnapsh
   };
 }
 
-/**
- * Follows Codex's rollout reconstruction (codex-rs/core/src/session/rollout_reconstruction.rs):
- * a compaction drops the baseline, full world-state items replace it, and patches are
- * JSON merge patches over the current baseline. A thread rollback makes Codex replay
- * without the dropped turns' patches; rather than mirror that turn-segment replay, the
- * scan drops its baseline, so AGENTS.md reads as unverified until the next full snapshot.
- */
 function applyModelContextRolloutLine(scan: CodexModelContextScan, line: Buffer): void {
   if (
     !line.includes('"type":"world_state"') &&
@@ -207,7 +193,6 @@ function applyModelContextRolloutLine(scan: CodexModelContextScan, line: Buffer)
     : undefined;
 }
 
-/** Applies rollout lines appended since the previous scan. */
 async function scanCodexModelContextRollout(
   scan: CodexModelContextScan,
   signal: AbortSignal | undefined,
@@ -229,7 +214,6 @@ async function scanCodexModelContextRollout(
     let carry = Buffer.alloc(0);
     let position = scan.offset;
     while (position < size) {
-      // Each completed chunk is kept, so an abandoned first scan resumes on the next turn.
       signal?.throwIfAborted();
       const chunk = Buffer.allocUnsafe(Math.min(MODEL_CONTEXT_READ_CHUNK_BYTES, size - position));
       const { bytesRead } = await opened.handle.read(chunk, 0, chunk.length, position);
@@ -244,7 +228,6 @@ async function scanCodexModelContextRollout(
         applyModelContextRolloutLine(scan, bytes.subarray(start, end));
         scan.offset += end + 1 - start;
       }
-      // Codex may still be appending the final line; it is applied on a later scan.
       carry = bytes.subarray(start);
     }
   } finally {
@@ -252,7 +235,6 @@ async function scanCodexModelContextRollout(
   }
 }
 
-/** Reads what Codex itself recorded as the thread's base instructions and AGENTS.md context. */
 export async function readCodexWorkspaceModelContext(
   client: CodexAppServerClient,
   state: CodexClientWorkspaceState | undefined,
@@ -274,7 +256,6 @@ export async function readCodexWorkspaceModelContext(
     throw new Error("Codex native model context is unavailable on the selected client");
   }
   const previous = state.modelContextScans.get(threadId);
-  // Scan a copy so overlapping readers never advance one offset twice.
   const scan: CodexModelContextScan =
     previous?.sessionsRoot === sessionsRoot && previous.rolloutPath === rolloutPath
       ? { ...previous }
@@ -282,7 +263,6 @@ export async function readCodexWorkspaceModelContext(
   try {
     await scanCodexModelContextRollout(scan, signal);
   } finally {
-    // The offset only covers applied lines, so partial progress is always consistent.
     if (!state.closed && state.modelContextScans.get(threadId) === previous) {
       state.modelContextScans.delete(threadId);
       state.modelContextScans.set(threadId, scan);

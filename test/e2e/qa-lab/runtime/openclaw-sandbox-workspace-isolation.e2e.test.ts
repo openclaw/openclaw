@@ -91,9 +91,7 @@ async function createFixture(name: string, prefix: string) {
           try {
             await removeSandboxContainer(runtimeId);
             continue;
-          } catch {
-            /* Force cleanup below. */
-          }
+          } catch {}
         }
         await execDocker(["rm", "-f", runtimeId], { allowFailure: true });
       }
@@ -151,8 +149,6 @@ test("Docker enforces none, read-only, and read-write workspace isolation", asyn
       const hostSentinel = path.join(hostWorkspace, "host-sentinel.txt");
       await fs.mkdir(hostWorkspace, { recursive: true });
       if (access === "rw") {
-        // Rootful Docker otherwise creates this nested bind target as root,
-        // which leaves fixture teardown unable to remove its own temp tree.
         await fs.mkdir(path.join(hostWorkspace, ".openclaw", "sandbox-skills", "skills"), {
           recursive: true,
         });
@@ -300,8 +296,6 @@ test("Docker confines subagent attachments to the authorized session", async () 
     });
     assert(materialized?.status === "ok", "attachment materialization failed");
     attachmentId = materialized.attachmentId;
-    // Provisioning and retained reads must not depend on the now-closed parent
-    // spawn authority; the session-owned staged identity is the durable grant.
     spawnAuthorityActive = false;
 
     const attached = await fixture.resolve(config, attachedSessionKey, workspaceDir);

@@ -45,7 +45,6 @@ export function validateSessionDeviceFolderSelection(
       "sessions.create deviceFolder requires a device and path",
     );
   }
-  // The folder exists only after explicit dispatch; an inline turn would run before placement.
   if (resolveSessionCreateInitialTurn(params)?.hasInitialTurn !== false) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,
@@ -55,7 +54,6 @@ export function validateSessionDeviceFolderSelection(
   return undefined;
 }
 
-/** Validation never creates a workspace, copies files, or executes repository code. */
 export async function prepareSessionDeviceFolder(params: {
   folder: NonNullable<SessionsCreateParams["deviceFolder"]>;
   transport: NodeWorkerSupervisorTransport;
@@ -89,7 +87,6 @@ export async function prepareSessionDeviceFolder(params: {
       node,
       command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
       params: {
-        // This read-only operation returns before the node opens any namespace-owned state.
         gatewayNamespace: "device-folder-validation",
         environmentId: `validate:${randomUUID()}`,
         sessionId: "validation",

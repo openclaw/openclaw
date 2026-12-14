@@ -730,7 +730,6 @@ describe("metrics HTTP handler", () => {
     expect(before).toContain('openclaw_queue_lane_size{lane="main"} 2\n');
     complete(error);
     expect(body.toString()).toBe(error ? before : "");
-    // Releasing a response must leave the store's prepared prefixes intact.
     metrics.record({ type: "queue.lane.enqueue", lane: "main", queueSize: 3 });
     expect(metrics.render()).toContain('openclaw_queue_lane_size{lane="main"} 3\n');
   });

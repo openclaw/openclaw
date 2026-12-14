@@ -12,7 +12,6 @@ type MusicGenerationProviderConfiguredContext = {
   agentDir?: string;
 };
 
-/** Provider request after runtime fallback and override normalization. */
 export type MusicGenerationRequest = {
   provider: string;
   model: string;

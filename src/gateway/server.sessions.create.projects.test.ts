@@ -99,7 +99,6 @@ afterEach(async () => {
   testState.agentConfig = undefined;
 });
 
-// Register after the resets so stacked teardown drains fixture stores first.
 const { createSessionStoreDir, withSessionTestState } = setupGatewaySessionsHandlerTestHarness();
 
 const readReadme = (dir: string) => fs.readFile(path.join(dir, "README.md"), "utf8");
@@ -380,8 +379,6 @@ test.for([
         expect(readEntry(storePath, key)).toMatchObject({ sessionId });
         expect(readEntry(storePath, key)?.status).not.toBe("running");
         const entryAfterFailure = readEntry(storePath, key);
-        // The first chat pane subscribes only after create-and-navigate. Its history
-        // must recover the failure without receiving the already-emitted chat event.
         for (const method of ["chat.startup", "chat.history"] as const) {
           const history = await request(method, { sessionKey: key }, controlUiClient);
           expect(history).toMatchObject({
@@ -404,7 +401,6 @@ test.for([
           });
         }
 
-        // Concise display copy must not discard the recovery cause retained by the writer.
         expect(
           loadTranscriptEventsSync({ agentId: "main", sessionKey: key, sessionId, storePath }),
         ).toContainEqual(
@@ -416,7 +412,6 @@ test.for([
         );
 
         if (!worktree) {
-          // Older URL-only sessions saved no worktree intent; retry must still isolate them.
           await replaceSessionEntry(
             { agentId: "main", sessionKey: key, storePath },
             { ...entryAfterFailure!, pendingWorktree: undefined },
@@ -543,7 +538,6 @@ sendReceipt(process.argv[2], "started");
       withinTest(
         Promise.race([
           receipts.waitFor(marker, "started"),
-          // Admission can settle before socket delivery; confirm its durable marker.
           Promise.resolve(
             captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
           ).then(() => fs.access(marker)),
@@ -774,7 +768,6 @@ test("sessions.create with an empty message preserves its owned checkout above t
         .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
           const outcome = await originalCreate(this, params);
           const record = outcome.record;
-          // GC can run after allocation but before the session row is published.
           expect(loadSessionEntry(scope)).toBeUndefined();
           expect(
             await managedWorktrees.gc(createManagedWorktreeOwnerPolicy(getRuntimeConfig())),
@@ -960,7 +953,6 @@ test.each([false, true])(
             assertCurrent() {},
           });
           expect(copied.preview).toEqual(new Uint8Array(Buffer.from("accepted parent bytes\n")));
-          // The parent's source changing mid-copy is a data fence and still refuses.
           const key = "agent:main:subagent:repository-source";
           let completedCopies = 0;
           const stage = workerWorkspaceResultStaging.stageWorkerWorkspaceResult;

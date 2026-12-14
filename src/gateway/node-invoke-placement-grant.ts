@@ -46,7 +46,6 @@ async function resolveRuntimePlacementGrant(
   if (runtime.resolveAsync) {
     return runtime.resolveAsync(input);
   }
-  // Released SDK callers may supply the original synchronous runtime contract.
   const binding = runtime.resolveBinding(input);
   const result = binding ? runtime.validate(binding) : undefined;
   return {
@@ -112,8 +111,6 @@ export async function retainResolvedNodeInvokePlacementGrant(params: {
   if (decision !== "allow-always" || !binding) {
     return true;
   }
-  // The native runtime checks the durable parent once at the transport effect.
-  // Custom released SDK runtimes keep their original validation contract.
   const result = runtime?.consumeAsync
     ? undefined
     : runtime?.validateAsync
@@ -152,7 +149,6 @@ export async function prepareNodeInvokePlacementGrant(params: {
 }): Promise<boolean> {
   const binding = params.authorization.binding;
   if (!binding || !params.runtime?.consumeAsync) {
-    // Custom released SDK runtimes retain their synchronous final guard.
     return true;
   }
   try {

@@ -37,7 +37,6 @@ afterEach(async () => {
     await Promise.allSettled(ownedWork.splice(0));
   }
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 function createQueue(
   storePath = "store",
@@ -220,17 +219,14 @@ it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost)
 });
 
 it("admits disjoint keys without bypassing an earlier overlapping waiter", async () => {
-  vi.useFakeTimers();
   const { record, held, order } = createQueue();
   const first = held("first", ["a"]);
   const joined = held("joined", ["a", "b"]);
   const follower = record("follower", ["b"]);
-  const independent = record("independent", ["c"]);
-  await vi.advanceTimersByTimeAsync(0);
+  await record("independent", ["c"]);
   expect(order).toEqual(["first", "independent"]);
   first.release();
   await joined.entered;
-  await independent;
   expect(order).toEqual(["first", "independent", "joined"]);
   joined.release();
   await Promise.all([first.pending, joined.pending, follower]);

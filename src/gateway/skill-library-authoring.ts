@@ -30,7 +30,6 @@ import {
 
 const active = new Map<string, Set<{ profileId: string; revoke: () => void }>>();
 
-/** A mixed-person steer revokes mutation authority without changing the session's committed pins. */
 export function invalidateSkillAuthoringForOtherRequester(
   sessionKey: string,
   profileId?: string,
@@ -80,7 +79,6 @@ export async function prepareGatewaySkillLibraryTurn(
   return prepareGatewaySkillAuthoring(request.owner, request.sessionKey, request.grant, prepared);
 }
 
-/** The turn's admitted grant mints the namespace; actions remain normal tool policy. */
 export async function prepareGatewaySkillAuthoring(
   options: SkillLibraryRequestOwner,
   sessionKey: string,

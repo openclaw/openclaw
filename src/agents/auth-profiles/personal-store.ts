@@ -34,7 +34,6 @@ export type PersonalAuthProfileStore = {
   databasePath: string;
   read(): Promise<AuthProfileStore>;
   readCurrentCredential(this: void): AuthProfileCredential | undefined;
-  /** A retry may not revive a grant whose account selection changed during provider work. */
   captureRefreshAuthority(): Promise<() => void>;
   update(
     updater: (store: AuthProfileStore) => boolean,
@@ -46,7 +45,6 @@ export type PersonalAuthProfileStore = {
   ): Promise<OAuthCredential>;
 };
 
-/** Retain the original actor through provider preparation, acceptance, and detached settlement. */
 export function withPersonalAuthProfileStore<T>(
   profileId: string,
   consume: (owner: PersonalAuthProfileStore) => Promise<T>,
@@ -88,7 +86,6 @@ export function withPersonalAuthProfileStore<T>(
           });
           assertCurrent();
           authority.observe(profile?.credential);
-          // Recovery can prepare a replacement without reviving previously retained readers.
           owner.readCurrentCredential = authority.readCurrentCredential;
           return profile;
         };
@@ -103,7 +100,6 @@ export function withPersonalAuthProfileStore<T>(
             if (!locator) {
               throw new Error("Personal refresh requires an exact account ID");
             }
-            // Account IDs keep their original locator after a canonical profile merge.
             const locatorCurrent = captureUserProfileModelAccountLinksAuthority(
               context.admission,
               locator.ownerProfileId,
@@ -147,7 +143,6 @@ export function withPersonalAuthProfileStore<T>(
                 "Personal model accounts must be disconnected through their profile owner.",
               );
             }
-            // The updater may retain its draft; reconciliation owns the dispatched postimage.
             const next = normalizeUserModelAuthProfile({
               credential,
               usageStats: store.usageStats?.[profileId],
@@ -206,7 +201,6 @@ export function withPersonalAuthProfileStore<T>(
             }
             assertCurrent();
             assertSelectionCurrent?.(prepared);
-            // Credential writers publish before settlement; acceptance needs no database turn.
             if (!isDeepStrictEqual(owner.readCurrentCredential(), prepared)) {
               throw new Error("Personal model account changed during provider preparation");
             }

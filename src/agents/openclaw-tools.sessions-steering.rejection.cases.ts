@@ -109,7 +109,6 @@ export function registerSessionsSendRejectedSteeringTests({
         expect(queueMessage).toHaveBeenCalledOnce();
         expect(queueMessage.mock.calls[0]?.[0]).toContain("[TASK-COMPLETE] occupancy ready");
         expect(queueMessage.mock.calls[0]?.[1]?.waitForTranscriptCommit).toBe(false);
-        // Guidance joins the receiver's reply owner; it cannot impose a new output policy.
         expect(queueMessage.mock.calls[0]?.[1]).not.toHaveProperty("sourceReplyDeliveryMode");
       } else {
         expect(queueMessage).not.toHaveBeenCalled();
@@ -125,7 +124,6 @@ export function registerSessionsSendRejectedSteeringTests({
     { reason: "runtime_rejected" as const, followup: false, mode: undefined },
     { reason: "injection_unavailable" as const, followup: true, mode: "followup" as const },
     { reason: "injection_unavailable" as const, followup: true, mode: "steer" as const },
-    // A busy peer whose backend lacks guarded injection refuses before acceptance.
     {
       reason: "guarded_injection_unsupported" as const,
       followup: true,

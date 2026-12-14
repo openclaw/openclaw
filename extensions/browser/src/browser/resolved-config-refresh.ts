@@ -12,8 +12,6 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
     return;
   }
 
-  // Route-level refresh should use the shared runtime config. Config mutations
-  // refresh that snapshot and decide whether the wider runtime should restart.
   const cfg = loadBrowserConfigForRuntimeRefresh();
   const freshResolved = resolveBrowserConfig(cfg.browser, cfg);
   const { current } = params;
@@ -37,17 +35,12 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
   }
   current.resolved = {
     ...freshResolved,
-    // Admission, security and relay authentication belong to the running
-    // service; a request must not adopt changes that are waiting for its restart.
     enabled: previousResolved.enabled,
     evaluateEnabled: previousResolved.evaluateEnabled,
     ssrfPolicy: previousResolved.ssrfPolicy,
     ssrfPolicyConfigured: previousResolved.ssrfPolicyConfigured,
     extensionRelay: previousResolved.extensionRelay,
-    // Only an exact live relay owns its process-local CDP credential; stale
-    // config snapshots must never resurrect closed or replaced credentials.
     extensionRelayInternalTokens,
-    // Config refresh must not erase the lifecycle's key while a relay is starting.
     extensionRelayToken: previousResolved.extensionRelayToken,
   };
   for (const [name, runtime] of current.profiles) {
@@ -106,7 +99,6 @@ export function refreshResolvedBrowserConfigFromDisk(params: {
       runtime.profile = nextProfile;
       continue;
     }
-    // Failed cleanup stays visible; an explicit stop or restart repairs it.
     runtime.lastTargetId = null;
     void beginProfileTransition({
       state: current,

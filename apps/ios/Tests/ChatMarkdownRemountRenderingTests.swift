@@ -23,6 +23,40 @@ final class ChatMarkdownRemountRenderingTests: XCTestCase {
     ```
     """#
 
+    func testAssistantProseAfterListKeepsItsLastLine() throws {
+        let markdown = """
+        Reserve pelo menos **vinte minutos para cada visita** e mais alguns minutos para cruzar o jardim.
+
+        Neste sábado, as 11 oficinas do `museu` estarão abertas até as oito.
+
+        Separei três sugestões:
+
+        - Comece pela sala de mapas antes de sair para o jardim.
+        - Veja os trabalhos de fotografia na sala azul e siga para a galeria do centro.
+        - Use a entrada da `praça` quando voltar do passeio pela cidade.
+
+        Já confirmei os horários. As duas galerias ficam abertas até o fim do passeio.
+
+        **Minha sugestão continua sendo começar pelo jardim.** Uma única equipe acompanha 78 pessoas, \
+        visitas, oficinas, encontros e passeios até o mirante principal.
+        """
+        var truncated: Bool?
+        let row = ChatMarkdownRenderer(
+            text: markdown,
+            context: .assistant,
+            variant: .standard,
+            typography: .response,
+            textColor: OpenClawChatTheme.assistantText)
+            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                truncated = layouts.last?.layout.isTruncated
+                return Color.clear
+            }
+            .environment(\.dynamicTypeSize, .small)
+            .frame(width: ChatColumnLayout(paneWidth: 393).columnWidth, alignment: .leading)
+        _ = try XCTUnwrap(ImageRenderer(content: row).uiImage)
+        XCTAssertEqual(truncated, false)
+    }
+
     private struct Appearance {
         var scheme: ColorScheme = .light
         var type: DynamicTypeSize = .large

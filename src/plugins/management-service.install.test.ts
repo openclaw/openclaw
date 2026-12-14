@@ -19,7 +19,6 @@ import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js"
 import { invokePluginArtifactInstallMock } from "./test-helpers/install-fixtures.js";
 
 const mocks = vi.hoisted(() => {
-  // Earlier shared-worker files can cache the real config-wide metadata reader.
   vi.resetModules();
   return {
     clawhubInstall: vi.fn(),
@@ -35,8 +34,6 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-// A beta package version forces the beta update channel, so pin a stable host to keep
-// the default stable-channel expectations independent of the checkout's release train.
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
   VERSION: "2026.9.7",
@@ -173,7 +170,6 @@ function mockInstalledPlugin(id: string, packageName: string, clawhubUrl = publi
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeEach(() => {
-  // Explicit empty env fixtures must never acquire a lease in the operator's home.
   vi.spyOn(os, "homedir").mockReturnValue(tempDirs.make("openclaw-managed-install-home-"));
   clearManagedPluginCatalogCache();
   for (const mock of Object.values(mocks)) {

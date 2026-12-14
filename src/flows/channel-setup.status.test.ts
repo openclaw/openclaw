@@ -46,7 +46,6 @@ vi.mock("../commands/channel-setup/discovery.js", () => ({
 // mock-isolation: Each status scenario explicitly chooses whether its channel is configured.
 vi.mock("../config/channel-configured.js", () => ({ isChannelConfigured }));
 
-// Keep installable-catalog fixtures independent of the bundled extensions tree.
 vi.mock("../plugins/bundled-sources.js", () => ({
   resolveBundledPluginSources: () => new Map(),
   findBundledPluginSourceInMap: () => undefined,

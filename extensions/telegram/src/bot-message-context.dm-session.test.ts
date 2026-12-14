@@ -221,8 +221,6 @@ describe("Telegram recorded session destinations", () => {
         ],
       ]);
       const selected = entry(selectedSessionKey, "main");
-      // Inbound metadata can create a row before the resolver; only real reply
-      // initialization records the session start and interaction timestamps.
       expect(selected?.sessionStartedAt).toBeGreaterThanOrEqual(startedAt);
       expect(selected?.lastInteractionAt).toBeGreaterThanOrEqual(startedAt);
       for (const sessionKey of wrongSessionKeys) {

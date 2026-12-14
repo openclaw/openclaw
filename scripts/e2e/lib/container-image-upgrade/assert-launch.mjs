@@ -44,8 +44,6 @@ if (containerPath) {
     assert.equal(container.State.Running, false);
     assert.equal(container.State.Status, "exited");
     assert.equal(container.State.Error, "");
-    // The Gateway stop owner exits zero after draining; signal exits and Docker
-    // timeout SIGKILL (137) cannot qualify subsequent preserved-state checks.
     assert.equal(container.State.ExitCode, 0, "Gateway did not complete a clean stop");
   } else {
     assert.equal(container.State.Running, true);

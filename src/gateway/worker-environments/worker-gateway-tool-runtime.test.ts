@@ -203,7 +203,6 @@ async function gatewayMcpProxy(
   const [proxy] = createWorkerGatewayToolProxies(surface, {
     invokeGatewayTool: async (params) => {
       const payload = await runtime.invoke(mcpIdentity, params, sink);
-      // Cross the serialization and validation boundary used by the worker WebSocket.
       const wire = JSON.stringify({ type: "res", id: "r1", ok: true, payload });
       inspectWire?.(wire);
       const frame: unknown = JSON.parse(wire);
@@ -270,7 +269,6 @@ it.each(["node", "quickjs"] as const)(
             ok: true as const,
             payload,
           }));
-          // Fixed transport I/O: losing the response does not stop Gateway execution.
           return await Promise.race([response, disconnected.promise]);
         },
         cancelGatewayTool: async (params) => ({
@@ -469,7 +467,6 @@ it.each([
     const projection = await runtime.getPromptProjection(identity);
     expect(projection.toolSchemaDirectoryPrompt?.split("\n")[0]).toBe("Deferred tools: web_fetch");
     expect(projection.toolSchemaDirectoryPrompt).not.toContain("skill_library");
-    // A prompt-hook refusal keeps skill_library listed but out of the granted listing.
     if (granted) {
       expect(projection.runGrantedToolDirectory).toContain("- skill_library (core)");
     } else {
@@ -497,7 +494,6 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     expect(runtime.applyPromptToolsAllow(toolsAllow)).toEqual(
       toolsAllow ? ["ready"] : ["ready", "other"],
     );
-    // The session's definitions stay; a refused tool answers at the Gateway.
     expect(surface.tools.map(({ definition }) => definition.name)).toEqual([
       "remote",
       "ready",
@@ -693,7 +689,6 @@ it.each(["before execution", "during execution", "before publication"] as const)
       f.revoke();
     }
     completion.resolve(success);
-    // Let tool settlement run, then revoke before the caller's awaited result resumes.
     if (stage === "before publication") {
       queueMicrotask(f.revoke);
     }

@@ -391,7 +391,6 @@ it("keeps DM, group, forum, and mixed leased participants distinct", async () =>
       "101",
     ]);
     const update = nativeMessage();
-    // Deliver a late DM reply after two other native conversations have sent.
     const [primaryUpdate, secondUpdate] = updates;
     if (!primaryUpdate || !secondUpdate) {
       throw new Error("Expected both leased participant observers to start.");

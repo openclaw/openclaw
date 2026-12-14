@@ -59,8 +59,6 @@ export function isIndependentlyCheckedDocumentation(changedPath, cwd) {
   ) {
     return false;
   }
-  // Docs/instruction routing owns these pages; packaged templates retain runtime proof.
-  // Missing pages are deletions, but symlinks (including dangling ones) are not pages.
   const entry = lstatSync(join(cwd, changedPath), { throwIfNoEntry: false });
   return entry === undefined || entry.isFile();
 }
@@ -119,7 +117,6 @@ const EMPTY_SCOPE = {
   runUiTests: false,
 };
 
-// Skills native subscriptions need real filesystem proof on both desktop OSes.
 const SKILLS_WATCH_SCOPE_RE = /^src\/skills\/runtime\/refresh(?:[.-][^/]+)?\.ts$/;
 const SKILLS_PYTHON_SCOPE_RE = /^(skills\/|skills\/pyproject\.toml$)/;
 const NATIVE_PROTOCOL_GEN_RE = /^apps\/shared\/OpenClawKit\/Sources\/OpenClawProtocol\//;
@@ -136,34 +133,24 @@ const WORKER_DEPLOY_ARTIFACT_SCOPE_RE =
   /^src\/(?:agents\/github-exec-(?:launcher|credential)\.ts|shared\/worker-bundle-hash\.ts|worker\/workspace-rsync-receiver\.ts|gateway\/worker-environments\/workspace-(?:accepted-(?:remote-script|sync)|mutation-remote-script|rsync-path\.test|sync(?:-helpers)?)\.ts)$/;
 const IOS_BUILD_RE =
   /^(apps\/ios\/|apps\/shared\/|apps\/swabble\/|Swabble\/|scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$)/;
-// Tests and WatchTests Swift sources belong only to retained native unit-test targets.
-// UITests, resources, and project changes still prove the screenshot target graph.
 const IOS_SCREENSHOT_APP_SCOPE_RE =
   /^(?:apps\/ios\/(?!(?:Tests|WatchTests)\/.*\.swift$)|apps\/shared\/OpenClawKit\/|apps\/swabble\/|Swabble\/)/;
 const IOS_SCREENSHOT_SCRIPT_SCOPE_RE =
   /^scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|^scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|^scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$/;
 const ANDROID_NATIVE_RE =
   /^(?:apps\/android\/|apps\/shared\/(?:OpenClawKit\/Sources\/OpenClawKit\/Resources\/|mermaid\/assets\/)|\.github\/actions\/setup-android-toolchain\/)/u;
-// JVM tests and benchmark-only changes do not enter the store capture graph.
 const ANDROID_SCREENSHOT_APP_SCOPE_RE =
   /^apps\/android\/(?!(?:[^/]+\/src\/(?:test[^/]*|androidTest[^/]*)\/|benchmark\/|fastlane\/metadata\/))/;
 const ANDROID_SCREENSHOT_SCRIPT_SCOPE_RE =
   /^scripts\/(?:android-(?:screenshots\.sh|sips-linux\.sh|app-i18n\.ts|version\.ts|sync-versioning\.ts|pin-version\.ts)|native-(?:i18n-inventory|i18n-locales)\.ts|lib\/(?:android|mobile)-version\.ts|lib\/(?:canonical-json|direct-run)\.mjs)$/;
-// Native bundling owns Mermaid assets and their shared coercion dependency.
 const MERMAID_ASSET_INPUT_RE =
   /^packages\/(?:mermaid-renderer\/|normalization-core\/(?:package\.json|src\/record-coerce\.ts)$)/;
 const ANDROID_TALK_CONTRACT_FIXTURE_RE =
   /^test\/fixtures\/talk-(?:config|realtime-relay)-contract\.json$/;
 const NODE_SCOPE_RE =
   /^(src\/|test\/|extensions\/|packages\/|scripts\/|ui\/|\.github\/|openclaw\.mjs$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig.*\.json$|vitest.*\.ts$|tsdown\.config\.ts$|\.oxlintrc\.json$|\.oxfmtrc\.jsonc$)/;
-// Packaged workspace templates ship with the runtime, so they keep Node lanes.
 const WORKSPACE_TEMPLATE_SCOPE_RE = /^docs\/reference\/templates\//u;
 const WINDOWS_SQLITE_SCOPE_RE = /^src\/(?:state\/|.*sqlite.*\.ts$)/;
-// Windows process-start identity: the owner, the Windows probe it falls back to,
-// and every consumer that admits or recovers work from that identity. The
-// real-host proof for this contract only runs on the Windows lane, so a change
-// to any of them that skipped the lane would merge a Windows regression unseen.
-// Not gated on isTestOnly: the proof itself is a test file and must route here.
 const WINDOWS_PROCESS_IDENTITY_SCOPE_RE =
   /^src\/(?:shared\/pid-alive(?:\.[a-z-]+)?(?:\.test)?\.ts|infra\/(?:windows-process-start|gateway-lock)(?:\.test)?\.ts|node-host\/node-worker-process-identity(?:\.test)?\.ts|cron\/store\/run-receipt-store(?:\.test)?\.ts)$/;
 const WINDOWS_FILE_URL_SCOPE_RE =
@@ -186,7 +173,6 @@ const WINDOWS_CHILD_ENV_SCOPE_RE =
   /^src\/(?:agents\/provider-local-service(?:-process|\.(?:env-case|shutdown|settlement)\.test)?|cli\/mcp-cli(?:\.path-case\.windows)?\.test|cli\/mcp-cli|infra\/process-env(?:\.test)?)\.ts$/;
 const WINDOWS_SOURCE_CLI_SCOPE_RE =
   /^src\/infra\/openclaw-cli-(?:invocation(?:\.test(?:-support)?)?|shim(?:\.(?:windows\.)?test)?)\.ts$/;
-// The helper is test-only, but its command and receipt owners need native process proof.
 const WINDOWS_TEST_INSTANCE_SCOPE_RE =
   /^(?:test\/helpers\/openclaw-test-instance(?:\.test)?\.ts|test\/helpers\/openclaw-test-instance\.cli\.test-support\.mjs|scripts\/lib\/(?:managed-child-process|vitest-resource-ownership)\.mts)$/;
 const WINDOWS_NODE_HOST_EXECUTABLE_SCOPE_RE =
@@ -205,8 +191,6 @@ const WINDOWS_WORKER_WORKSPACE_SCOPE_RE =
   /^src\/(?:infra\/git-exec(?:\.test)?|agents\/worktrees\/(?:git|base-ref)(?:\.test)?|node-host\/node-worker-transfer-client(?:\.test)?|gateway\/worker-environments\/(?:node-worker-tunnel(?:\.test)?|workspace-result-(?:git(?:\.test)?|staging|ref-mutation\.test)|session-repository-checkpoints(?:\.test)?|workspace-sync-(?:scripts|manifest\.test)))\.ts$/;
 const CONTROL_UI_I18N_SCOPE_RE =
   /^(src\/shared\/(?:control-ui-locale|public-session-copy)\.ts$|ui\/src\/i18n\/|ui\/config\/control-ui-locales\.ts$|extensions\/(?:active-memory|memory-wiki)\/control-ui\.presentation\.json$|extensions\/[^/]+\/(?:package\.json$|(?:.*\/)?i18n\/(?:locales|\.i18n)\/)|scripts\/(?:control-ui-i18n(?:-verify)?\.ts|lib\/(?:control-ui-plugin-i18n-catalog\.ts|control-ui-i18n-(?:(?:catalog(?:-values)?|config|raw-copy|sync-plan)\.ts|config\.json)))$|\.github\/workflows\/control-ui-locale-refresh\.yml$)/;
-// A plugin can declare its browser entry in any package directory. Keep this
-// path-only planner conservative; source discovery selects actual UI owners.
 const CONTROL_UI_I18N_PRODUCTION_SOURCE_RE =
   /^(?:ui\/src\/(?:app|components|lib|pages)\/.*\.tsx?|extensions\/[^/]+\/.*\.tsx?|src\/config\/(?:schema[^/]*|zod-schema[^/]*|media-audio-field-metadata|talk-defaults|channel-config-keys)\.ts)$/;
 const CONTROL_UI_HARD_GENERATED_I18N_RE =
@@ -215,10 +199,6 @@ const RELEASE_BRANCH_RE = /^release\/\d{4}\.\d+\.\d+$/;
 
 class ControlUiGeneratedArtifactsMixedError extends Error {}
 class NativeGeneratedArtifactsMixedError extends Error {}
-// Browser setup and sharding inputs must select the same proof as the config;
-// matching the harness family also covers per-project bundle setup owners.
-// QA Lab real-Gateway suites share the same Chromium owner. The test runtime
-// owner sets the Bun UI env; main runs UI on Node, so only PRs prove it.
 const CHROMIUM_UI_TEST_SCOPE_RE =
   /^(ui\/|extensions\/(?:active-memory|memory-wiki)\/control-ui\.presentation\.json$|extensions\/[^/]+\/control-ui\.(?:channel-detail|settings-presentation|session-source)\.json$|extensions\/[^/]+\/browser(?:\/|$)|extensions\/browser\/chrome-extension\/|extensions\/qa-lab\/src\/[^/]+\.real-gateway\.e2e\.test\.ts$|test\/vitest\/vitest\.(?:ui-(?:e2e|browser)(?:-[^/.]+)?\.[^/]+\.ts|(?:pattern-file|performance-config|timeouts|weighted-sharding)\.ts|ui-(?:isolated-)?paths\.mjs)$|test\/helpers\/temp-dir\.ts$|scripts\/(?:ensure-playwright-chromium\.mts|test-desktop-resize-real\.mts|check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|control-ui-mock-[^/]+\.ts|lib\/(?:ci-test-(?:runtime|timings(?:-schema)?)|desktop-resize-proof|vitest-local-scheduling)\.mts)$|config\/(?:ci-test-timings|control-ui-startup-budget-baseline)\.json$|\.github\/workflows\/ci\.yml$)/;
 const NATIVE_I18N_SCOPE_RE =
@@ -266,7 +246,6 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
     return { ...FULL_SCOPE };
   }
 
-  // The package scripts own the native test inventory; a second whitelist drifts.
   const scripts = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   ).scripts;
@@ -311,7 +290,6 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
     hasNonDocs = true;
     hasGitOwnerChanges ||= GIT_OWNER_SCOPE_RE.test(path);
     hasSkillsWatchChanges ||= SKILLS_WATCH_SCOPE_RE.test(path);
-    // Native shell fixture support needs Darwin proof, not Swift or Windows builds.
     hasMacosNodeTestSupportChanges ||= path === "test/scripts/mac-script-fixture.test-support.ts";
 
     if (SKILLS_PYTHON_SCOPE_RE.test(path)) {
@@ -485,9 +463,6 @@ export function assertControlUiGeneratedArtifactsIsolated(changedPaths, branchNa
   if (generatedPaths.length === 0) {
     return;
   }
-  // Only the trusted locale publisher may pair generated memory with authored
-  // plugin bundles/manifests. Its native builder can repair a manifest even
-  // when that plugin's memory is unchanged; ordinary source PRs remain isolated.
   const sourcePaths = changedPaths.filter((filePath) => {
     if (CONTROL_UI_HARD_GENERATED_I18N_RE.test(filePath)) {
       return false;
@@ -612,8 +587,6 @@ export function resolveAllowedGeneratedMixBranch(
   return "";
 }
 
-// Retained-settings proof exercises these concrete producer and consumer owners.
-// Keep unrelated app/config changes out of model-download qualification.
 const MLX_SETTINGS_PROOF_INPUTS = new Set([
   "scripts/lib/macos-mlx-settings-manifest.mts",
   "scripts/lib/macos-mlx-settings-producer.mts",
@@ -808,7 +781,6 @@ export function writeGitHubOutput(
     "utf8",
   );
   const changedPathsJson = JSON.stringify(changedPaths);
-  // Same-job consumers read the complete manifest without Actions output or env limits.
   const changedPathsFile = resolve(`${outputPath}.changed-paths.json`);
   writeFileSync(changedPathsFile, changedPathsJson, "utf8");
   appendFileSync(outputPath, `changed_paths_file=${changedPathsFile}\n`, "utf8");

@@ -1,4 +1,3 @@
-// Browser tests cover chrome mcp.snapshot plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   buildAiSnapshotFromChromeMcpSnapshot,
@@ -54,7 +53,6 @@ describe("chrome MCP snapshot conversion", () => {
       expect(built.snapshot).toBe(`${firstLine}\n${childLine}`);
       const result = finalizeRoleSnapshot({
         ...built,
-        // Leave room for a false annotation so the historical bug cannot hide behind the cap.
         maxChars: clipped ? firstLine.length + 8 + 2 + marker.length : undefined,
         delta: { mode: "aria", previousKeys: new Set(known ? ["actual"] : []) },
       });
@@ -163,8 +161,6 @@ describe("chrome MCP snapshot conversion", () => {
   });
 
   it("bounds traversal of pathologically deep snapshot trees", () => {
-    // A page can nest DOM tens of thousands of levels deep; traversal must hit
-    // the depth bound instead of overflowing the stack or exploding indents.
     let root: ChromeMcpSnapshotNode = { id: "leaf", role: "text", name: "leaf" };
     for (let index = 0; index < 50_000; index += 1) {
       root = { id: `n${index}`, role: "generic", name: `n${index}`, children: [root] };

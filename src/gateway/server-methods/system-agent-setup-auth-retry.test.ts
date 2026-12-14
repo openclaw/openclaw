@@ -53,7 +53,6 @@ function authFixture() {
         ...authority,
       } as never),
     );
-    // Rejections remain available to the test while cleanup joins their settlement.
     requests.push(pending.catch(() => undefined));
     return { respond, pending };
   };

@@ -23,7 +23,6 @@ export function createChatPaneResourceProps() {
     | { state: ChatPageHost; resolve: NonNullable<ChatProps["resolveArtifactDownload"]> }
     | undefined;
   return (state: ChatPageHost, context: ApplicationContext) => {
-    // Equivalent pane frames keep the same download owner for pending file transfers.
     if (artifactDownload?.state !== state) {
       artifactDownload = {
         state,

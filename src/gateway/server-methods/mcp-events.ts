@@ -16,7 +16,6 @@ function boundedString(value: unknown, maximum: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maximum;
 }
 
-/** One bounded page, with an explicit cursor; never traverse unbounded remote catalogs. */
 function projectCatalog(value: unknown, serverName: string) {
   if (
     !isRecord(value) ||
@@ -175,7 +174,6 @@ export const mcpEventsHandlers: GatewayRequestHandlers = {
         connection.release();
       }
     } catch {
-      // Resolver URLs, auth headers, and remote diagnostic bodies are not catalog data.
       respondError(
         respond,
         ErrorCodes.UNAVAILABLE,

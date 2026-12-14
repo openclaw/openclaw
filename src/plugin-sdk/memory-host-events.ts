@@ -1,6 +1,3 @@
-/**
- * Public SDK subpath for memory host event types and helpers.
- */
 export {
   appendMemoryHostEvent,
   normalizeMemoryHostEventRecordForStorage,

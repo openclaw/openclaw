@@ -95,7 +95,6 @@
   animation: btn-spinner-spin 1.6s linear infinite;
 }
 
-/* The disc behind the ring stays opaque, so only this layer takes the mask. */
 .chat-processes__spinner::before {
   content: "";
   position: absolute;
@@ -277,7 +276,6 @@
     outline-offset: -2px;
   }
 }
-/* The full desktop row opens output; Stop remains a separate sibling action. */
 .chat-processes__desktop-row .chat-processes__open::after {
   position: absolute;
   inset: 0;
@@ -312,7 +310,6 @@
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
-/* The approved Stop mark is smaller than the shared rail's icon slot. */
 .chat-processes__stop-mark {
   display: grid;
   width: var(--session-rail-icon);
@@ -364,7 +361,6 @@
 :root[data-theme-mode="light"] .chat-processes__panel[data-mobile="false"] {
   --processes-output-bg: var(--bg-hover);
 }
-/* Mobile is supplied by the host, never inferred from this panel's width. */
 .chat-processes__panel[data-mobile="true"] {
   .chat-processes__rail-control {
     display: contents;

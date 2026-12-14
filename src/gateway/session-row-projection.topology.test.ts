@@ -247,7 +247,6 @@ it("publishes topology and membership reads while row publications continue", ()
     for (let index = 0; index < 30; index++) {
       seedRow(`agent:main:seed-${index}`, { sessionId: `seed-${index}`, updatedAt: 1 });
     }
-    // Topology and membership reads outlast the publication cadence below, as large stores do.
     const delay = () => sleep(25);
     const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
     vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
@@ -318,7 +317,6 @@ it("publishes topology and membership reads while row publications continue", ()
           }),
         ]),
       );
-      // Publications kept arriving while the reads completed.
       expect(prepared.writesAfter).toBeGreaterThan(writesBefore);
       expect(listed).toHaveBeenCalledWith(true, expect.objectContaining({ count: 31 }));
     } finally {
@@ -346,7 +344,6 @@ it("serves sessions.list while every worker read is slower than one row's writes
     }
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     await projection.ensureMaterialized();
-    // Row-facts, membership, and topology reads all outlast the write cadence below.
     const delay = () => sleep(25);
     const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
     vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
@@ -399,7 +396,6 @@ it("serves sessions.list while every worker read is slower than one row's writes
       ];
     };
     try {
-      // The busy row is dirty and still changing when the list starts.
       await sleep(30);
       sessionChanges.emit({ all: true, scope: "stores" });
       const deadline = new AbortController();
@@ -417,7 +413,6 @@ it("serves sessions.list while every worker read is slower than one row's writes
       clearInterval(writer);
     }
     try {
-      // Writes made during the busy list appear on the next request.
       const [ok, result] = await list("after");
       expect(ok).toBe(true);
       expect(result.sessions.find((row) => row.key === "agent:main:seed-0")?.label).toBe(
@@ -574,7 +569,6 @@ it("admits a committed update without host SQL while a marker awaits prepared me
     const tasks = [marker];
     const settled = Promise.allSettled(tasks);
     try {
-      // Bind waits to the test signal so a stall still releases held topology work below.
       await waitForRead(entered.promise, marker, signal, "Marker membership did not prepare");
       expect(projection.needsMembershipPreparation()).toBe(false);
       sessionChanges.emit({ all: true, scope: "catalog" });
@@ -927,8 +921,6 @@ it("keeps sentinel children in their physical store after a primary update", () 
 
 it("reads an agentDir row through another spelling of its database file (#201423)", () =>
   withSessionRowProjectionState(async (create, state) => {
-    // The reporter's layout: an upper-case agentDir that the lower-case default locator also
-    // reaches. Case-sensitive volumes get the second spelling through a link.
     const agentDir = state.statePath("agents", "Worker", "agent");
     mkdirSync(agentDir, { recursive: true });
     if (!existsSync(state.statePath("agents", "worker"))) {

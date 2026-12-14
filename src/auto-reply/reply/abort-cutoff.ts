@@ -87,8 +87,5 @@ export function shouldPersistAbortCutoff(params: {
   if (!commandSessionKey || !targetSessionKey) {
     return true;
   }
-  // Native targeted /stop can run from a slash/session-control key while the
-  // actual target session uses different message id/timestamp spaces.
-  // Persist cutoff only when command source and target are the same session.
   return commandSessionKey === targetSessionKey;
 }

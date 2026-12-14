@@ -176,8 +176,6 @@ export function createSessionLifecyclePublisher(
             }
           });
         };
-        // Terminal writes serialize with restart markers. Reload only after the
-        // write so subscribers see the canonical post-race session state.
         void persistence
           .then(
             async () => {
@@ -241,7 +239,6 @@ export function createSessionLifecyclePublisher(
             return;
           }
           broadcastSnapshot(event, sessionEventConnIds, projection, read, ancestors);
-          // Failed preparation/publication must leave the next observation publishable.
           if (runContext && modelInput) {
             publishedModelInputs.set(runContext, modelInput);
           }

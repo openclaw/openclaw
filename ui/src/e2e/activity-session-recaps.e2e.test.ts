@@ -61,7 +61,6 @@ suite.define(() => {
               sessionKey: key,
               reason: "activity-summary",
             });
-            // Cross the refresh window and deliver its nested mock response timer.
             await page.clock.runFor(5_001);
           };
           await expectText(recap).toContain(oldText);

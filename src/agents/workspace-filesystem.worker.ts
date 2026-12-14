@@ -55,7 +55,6 @@ async function removeLegacyState(
         continue;
       }
     } catch (error) {
-      // The workspace or state root may already have been removed by reset.
       if (!hasErrnoCode(error, "ENOENT")) {
         result.warnings.push({ sourcePath, action: "inspect", error: String(error) });
       }
@@ -125,7 +124,6 @@ export async function executeWorkspaceFilesystemOperation(
     if (!original) {
       throw new Error("Workspace filesystem effect has no original target");
     }
-    // Physical work can block; live logical custody is granted only afterward.
     const assertCurrent = () => {
       for (const evidence of filesystem) {
         assertWorkspaceFilesystemEvidence(evidence);
@@ -143,7 +141,6 @@ export async function executeWorkspaceFilesystemOperation(
         return false;
       }
       const root = await fsRoot(dir);
-      // Structured clone transports Buffer as Uint8Array; fs-safe create accepts Buffer.
       const bytes = typeof content === "string" ? content : Buffer.from(content);
       try {
         if (seed) {
@@ -331,9 +328,7 @@ export async function executeWorkspaceFilesystemOperation(
           } finally {
             await run.waitForExtinction?.();
           }
-        } catch {
-          // Git initialization is best effort; final launch authority remains mandatory.
-        }
+        } catch {}
         if (refusal) {
           throw refusal.error;
         }

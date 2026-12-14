@@ -88,7 +88,6 @@ describe("committed transcript rewrite notifications", () => {
     const before = loadTranscriptEventsSync(scope);
     using observed = observe(scope);
     const { internal, external } = observed;
-    // Caller labels can lag a rebound manager; only its persisted target owns the update.
     const caller = {
       sessionFile: "sqlite:other:old-session:/synthetic/old-store.json",
       sessionId: "old-session",

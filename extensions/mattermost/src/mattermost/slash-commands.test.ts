@@ -189,7 +189,6 @@ it("recreates a drifted command when its accepted delete body cannot be read", a
       return Response.json({ message: "update rejected" }, { status: 500 });
     }
     if (method === "DELETE") {
-      // Mattermost already deleted the command; its 200 {"status":"OK"} body is lost.
       const body = new ReadableStream<Uint8Array>({
         pull() {
           throw new TypeError("terminated");

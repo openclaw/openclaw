@@ -104,6 +104,7 @@ private struct SessionApprovalCard: View {
         } content: {
             VStack(alignment: .leading, spacing: 10) {
                 self.request
+                ApprovalScopeDetails(prompt: self.prompt)
                 if let warning = self.prompt.warningText, !warning.isEmpty {
                     Text(verbatim: warning)
                         .font(OpenClawType.footnote)
@@ -194,6 +195,24 @@ extension ApprovalDecision {
         case .allowOnce: "Allow once"
         case .allowAlways: "Always allow"
         case .deny: "Deny"
+        }
+    }
+}
+
+struct ApprovalScopeDetails: View {
+    let prompt: NodeAppModel.ExecApprovalPrompt
+
+    var body: some View {
+        if let scope = self.prompt.scope {
+            Text(verbatim: scope.summary)
+                .font(OpenClawType.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat-approval-scope")
+            if self.prompt.kind == ApprovalKind.plugin.rawValue, let command = scope.command {
+                Text(verbatim: command)
+                    .font(OpenClawType.mono)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

@@ -227,7 +227,6 @@ suite.define(() => {
         },
       });
       await page.route("**/api/artifacts/download/navigation/notes", async (route) => {
-        // Keep the original HTTP bytes pending until the same-session frame commits.
         await gateway.emitGatewayEvent("sessions.changed", {
           ...session,
           sessionKey: session.key,
@@ -551,7 +550,6 @@ suite.define(() => {
       await page.getByRole("menuitemradio", { name: "Grid" }).click();
       const tiles = sessionList.locator(".workspace-desktop__tile");
       await expect.poll(() => tiles.count()).toBe(9);
-      // Untitled transcript images show their pixels without a generic caption; files keep names.
       const untitled = tiles.nth(1);
       await untitled.locator("img.workspace-desktop__tile-media").waitFor();
       expect(await untitled.locator(".workspace-desktop__filename").count()).toBe(0);
@@ -587,7 +585,6 @@ suite.define(() => {
         ]);
       await capture("grid-by-type");
 
-      // Date interleaves the session file (modified between the two messages) by real time.
       await display.click();
       await page.getByRole("menuitemradio", { name: "Date" }).click();
       await expect
@@ -604,7 +601,6 @@ suite.define(() => {
           "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
         ]);
 
-      // The display is a browser preference: a reload keeps grid and date order.
       await page.reload();
       await openChatSidePanelType(page, "Files");
       await expect.poll(() => sessionList.locator(".workspace-desktop__tile").count()).toBe(9);

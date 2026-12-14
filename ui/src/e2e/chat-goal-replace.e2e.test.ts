@@ -105,7 +105,6 @@ suite.define(() => {
         if (artifacts) {
           await captureFrame(artifacts, "saved.png", page.locator("body"), [card, input]);
         }
-        // The ordinary Goal entry path submits a structured, literal objective.
         await input.fill("/goal");
         await input.press("Enter");
         await page.locator(".agent-chat__goal-mode").waitFor();
@@ -323,7 +322,6 @@ suite.define(() => {
             input,
           ]);
         }
-        // The ordinary picker must remain usable while the same turn is executing.
         await input.press("Escape");
         await input.fill("/goal");
         await input.press("Enter");

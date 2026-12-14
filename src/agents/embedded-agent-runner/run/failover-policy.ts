@@ -40,7 +40,6 @@ type AssistantDecisionParams = ProfileDecisionParams & {
   terminal: AgentRunAttemptTerminal;
   signalOwnedInterruption?: boolean;
   errorMessage?: string;
-  /** A listed model rejected the chat request; only another model can help. */
   listedModelRejected?: boolean;
 };
 
@@ -86,7 +85,6 @@ function shouldRotateAssistant(params: AssistantDecisionParams): boolean {
   return (!aborted && params.failoverFailure) || timeoutFailure;
 }
 
-/** Preserves an existing retry reason unless the current attempt produced a stronger signal. */
 export function mergeRetryFailoverReason(params: {
   previous: FailoverReason | null;
   failoverReason: FailoverReason | null;
@@ -102,11 +100,6 @@ export function resolveRunFailoverDecision(params: PromptDecisionParams): Prompt
 export function resolveRunFailoverDecision(
   params: AssistantDecisionParams,
 ): AssistantFailoverDecision;
-/**
- * Chooses whether a run should rotate auth profile, switch model fallback,
- * surface the error, continue normally, or return an error payload. Prompt,
- * assistant, and retry-limit stages intentionally use different action sets.
- */
 export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): RunFailoverDecision {
   if (params.stage === "retry_limit") {
     const reason = params.failoverReason;
@@ -127,8 +120,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
   let fallbackReason: FailoverReason = params.failoverReason ?? "unknown";
 
   if (params.stage === "prompt") {
-    // Plugin harnesses can forward CLI terminal codes through failover normalization;
-    // normal CLI paths enforce the same stop in model-fallback-runner.
     if (
       isCliTerminalStopCode(params.failoverCode) ||
       params.externalAbort ||
@@ -137,8 +128,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
       return surfaceError;
     }
     if (params.harnessOwnsTransport && params.failoverReason === "timeout") {
-      // Plugin harness lifecycle timeouts must stay inside the harness boundary;
-      // only prompt request timeouts proven replay-safe may enter model fallback.
       if (params.promptTimeoutFallbackSafe === true && params.fallbackConfigured) {
         return {
           action: "fallback_model",
@@ -161,7 +150,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
     ) {
       return surfaceError;
     }
-    // Same model, another login or a compaction cannot fix it; the next model can.
     if (params.listedModelRejected) {
       return params.fallbackConfigured
         ? { action: "fallback_model", reason: "format" }
@@ -171,15 +159,12 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
       return surfaceError;
     }
     if (params.terminal.kind === "timeout" && params.terminal.source === "run_budget") {
-      // This attempt spent its budget; only a replay-safe prompt can move to
-      // the next configured model. The caller owns replay and settlement checks.
       return params.terminal.phase === "prompt" &&
         !params.harnessOwnsTransport &&
         params.fallbackConfigured
         ? { action: "fallback_model", reason: "timeout" }
         : { action: "continue_normal" };
     }
-    // Model absence is shared by credentials; account and plan denials still rotate.
     if (
       params.failoverFailure &&
       (params.failoverReason === "tls_certificate" ||
@@ -188,7 +173,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
           (/\b(?:unknown model|invalid model|model[_\-\s]?not[_\-\s]?found|is not a valid model id|models?[/\s:].{0,120}?(?:not found|does not exist|retired|deprecated|no longer available)|no endpoints found for)\b/i.test(
             params.errorMessage ?? "",
           ) ||
-            // Suffix first, then the id behind it: a long id-like run is scanned once.
             /(?= was retired at \d{4}-\d{2}-\d{2}\b)(?<=\b[\w./:@-]+)/i.test(
               params.errorMessage ?? "",
             )) &&

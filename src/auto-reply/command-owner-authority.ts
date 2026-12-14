@@ -6,11 +6,9 @@ import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 const COMMAND_OWNER_AUTHORITY = Symbol("openclaw.commandOwnerAuthority");
 type CommandOwnerAuthority = Readonly<{
   isCurrent: () => boolean;
-  /** Exact native identity accepted by the host ingress, never a delivery projection. */
   channelPrincipal?: Readonly<UserChannelIdentity>;
   recoveryReference?: CommandOwnerReference;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** The requester's own live check for work that outlives this source occurrence. */
   successor?: CommandOwnerAuthority;
 }>;
 export type CommandOwnerAssertion = SessionSourceAssertion & {
@@ -19,7 +17,6 @@ export type CommandOwnerAssertion = SessionSourceAssertion & {
 
 const capabilities = new WeakMap<object, CommandOwnerAuthority>();
 
-/** Host ingress binds a live check; ordinary context copies retain it, wire data cannot. */
 export function bindCommandOwnerAuthority(context: object, authority: CommandOwnerAuthority): void {
   const checkCurrent = authority.isCurrent.bind(authority);
   const operatorAuthority = authority.operatorAuthority;
@@ -44,10 +41,6 @@ export function getCommandOwnerAuthority(context: object): CommandOwnerAuthority
   return typeof value === "object" && value !== null ? capabilities.get(value) : undefined;
 }
 
-/**
- * Moves inherited owner authority into a successor that outlives its source occurrence.
- * Only a source-provided requester check transfers; otherwise the successor holds none.
- */
 export function transferCommandOwnerAuthorityToSuccessor(
   context: object,
 ): "transferred" | "removed" | "none" {
