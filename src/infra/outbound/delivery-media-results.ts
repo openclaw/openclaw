@@ -67,7 +67,14 @@ export function resolveMediaReceipt(params: {
   const { accepted, attempted, replaced = 0 } = params.mediaProgress;
   const pages = receipt.parts.filter((part) => part.kind === "text");
   if (
-    (priorMedia && (priorMedia.length !== 1 || attempted > 1 || !pages.length)) ||
+    (priorMedia &&
+      (priorMedia.length !== 1 ||
+        attempted > 1 ||
+        (!pages.length &&
+          !(
+            receipt.parts.length === 1 &&
+            (receipt.parts[0]?.kind === "media" || receipt.parts[0]?.kind === "voice")
+          )))) ||
     !Number.isSafeInteger(accepted) ||
     !Number.isSafeInteger(attempted) ||
     accepted < 0 ||
