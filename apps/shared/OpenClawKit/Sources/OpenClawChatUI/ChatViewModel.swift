@@ -22,7 +22,11 @@ public final class OpenClawChatViewModel {
 
     #if os(iOS)
     let inlineVideos = ChatInlineVideos()
-    @ObservationIgnored var pendingRewindRevisions: Set<String>?
+    final class PendingRewind {
+        var revisions: Set<String> = []
+    }
+
+    @ObservationIgnored var pendingRewind: PendingRewind?
     @ObservationIgnored var appliedRewindRevision: String?
     #endif
     let sourcePreviewState = ChatSourcePreviewState()

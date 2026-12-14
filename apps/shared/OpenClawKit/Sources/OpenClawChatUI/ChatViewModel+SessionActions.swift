@@ -638,7 +638,9 @@ extension OpenClawChatViewModel {
             return
         }
         #if os(iOS)
-        if self.pendingRewindRevisions == nil { self.pendingRewindRevisions = [] }
+        let rewind = PendingRewind()
+        rewind.revisions = self.pendingRewind?.revisions ?? []
+        self.pendingRewind = rewind
         #endif
         do {
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
@@ -673,16 +675,16 @@ extension OpenClawChatViewModel {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }
             #if os(iOS)
-            self.appliedRewindRevision = nil
+            if self.pendingRewind === rewind { self.appliedRewindRevision = nil }
             #endif
             self.reportFailure(String(localized: "Couldn’t go back to this message."), error, while: "rewind")
             chatSessionActionsLogger.error(
                 "sessions.rewind failed \(error.localizedDescription, privacy: .public)")
         }
         #if os(iOS)
-        guard self.isCurrentSession(initiatingSession), let revisions = self.pendingRewindRevisions else { return }
-        self.pendingRewindRevisions = nil
-        if revisions.contains(where: { $0 != self.appliedRewindRevision }) {
+        guard self.isCurrentSession(initiatingSession), self.pendingRewind === rewind else { return }
+        self.pendingRewind = nil
+        if rewind.revisions.contains(where: { $0 != self.appliedRewindRevision }) {
             await self.refreshAfterSessionCut(branchSwitch: false).value
         }
         #endif

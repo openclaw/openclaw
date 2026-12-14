@@ -83,7 +83,7 @@ final class ChatRewindRefreshTests: XCTestCase {
         }
     }
 
-    func testSecondConfirmedRewindWhileListingBranchesStillReachesGateway() async {
+    func testSecondConfirmedRewindWhileListingBranchesStillReachesGateway() async throws {
         let transport = Transport()
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         defer { model.detachTransport() }
@@ -93,8 +93,36 @@ final class ChatRewindRefreshTests: XCTestCase {
             await model?.rewindToMessage(older)
         }
         await model.rewindToMessage(self.target)
+        try await model.handleTransportEvent(self.change("second"))?.value
+        XCTAssertEqual(transport.requests, [.rewind, .history, .branches, .rewind, .history, .branches])
         XCTAssertEqual(transport.targets, ["target", "older"])
         XCTAssertEqual(model.messages.last?.rawText, "second")
+        XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "second")
+    }
+
+    func testLaterRewindEchoAfterEarlierBranchListSettlesDoesNotReadAgain() async throws {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let older = OpenClawChatMessage(role: "user", content: [], timestamp: nil, transcriptMessageID: "older")
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        var second: Task<Void, Never>?
+        transport.beforeFirstBranchResponse = { [weak transport] in
+            transport?.revision = "second"
+            transport?.beforeRewind = {
+                started.continuation.finish()
+                for await _ in release.stream {}
+            }
+            second = Task { await model.rewindToMessage(older) }
+            for await _ in started.stream {}
+        }
+        await model.rewindToMessage(self.target)
+        release.continuation.finish()
+        await second?.value
+        try await model.handleTransportEvent(self.change("second"))?.value
+        XCTAssertEqual(transport.targets, ["target", "older"])
+        XCTAssertEqual(transport.requests, [.rewind, .history, .branches, .rewind, .history, .branches])
         XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "second")
     }
 

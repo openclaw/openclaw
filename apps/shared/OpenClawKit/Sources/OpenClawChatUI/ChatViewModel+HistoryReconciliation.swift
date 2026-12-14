@@ -831,7 +831,7 @@ extension OpenClawChatViewModel {
         self.cancelHistoryInvalidationRefresh()
         self.cancelTranscriptCacheRead()
         #if os(iOS)
-        self.pendingRewindRevisions = nil
+        self.pendingRewind = nil
         #endif
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
@@ -961,7 +961,7 @@ extension OpenClawChatViewModel {
             self.historyDeltaCursor = payload.deltaCursor
         }
         #if os(iOS)
-        if replacingCanonicalHistory, self.pendingRewindRevisions != nil {
+        if replacingCanonicalHistory, self.pendingRewind != nil {
             self.appliedRewindRevision = payload.sessionRow?.lifecycleRevision
         }
         #endif

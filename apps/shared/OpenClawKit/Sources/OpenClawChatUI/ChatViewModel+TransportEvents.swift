@@ -77,7 +77,7 @@ extension OpenClawChatViewModel {
             switch evt {
             case .routeChanged, .reconnected:
                 #if os(iOS)
-                self.pendingRewindRevisions = nil
+                self.pendingRewind = nil
                 self.appliedRewindRevision = nil
                 #endif
                 self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
@@ -266,8 +266,8 @@ extension OpenClawChatViewModel {
             guard matchesCurrentSession(change.sessionKey) else { return nil }
             #if os(iOS)
             if change.reason == "rewind", let revision = change.session?.lifecycleRevision, !revision.isEmpty {
-                if self.pendingRewindRevisions != nil {
-                    self.pendingRewindRevisions?.insert(revision)
+                if let pendingRewind = self.pendingRewind {
+                    pendingRewind.revisions.insert(revision)
                     return nil
                 }
                 if revision == self.appliedRewindRevision { return nil }
