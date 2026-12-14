@@ -196,6 +196,7 @@ it.each([
   ["attachment-after-receipt", "edit"],
   ["attachment-after-link", "dangling symlink"],
   ["attachment-before-receipt", "damaged descriptor"],
+  ["attachment-after-receipt", "restored excerpt"],
 ])(
   "retries an unpublished conversation after %s without overwriting a local %s",
   async (stage, change) => {
@@ -228,6 +229,13 @@ it.each([
     } else {
       await writeFile(file, "external edit");
     }
+    if (change === "restored excerpt") {
+      await expect(
+        f.stopAt("attachment-after-chunk").finishConversation(input, accessFor(f.owner, true)),
+      ).rejects.toThrow("interrupted");
+      expect(f.retainedChunks()).toBe(1);
+      await writeFile(original, text);
+    }
     const saved = await f.service.finish_conversation(input, f.owner);
     const claim = await f.record(saved.items![1]!.id);
     expect(claim.evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
@@ -237,7 +245,9 @@ it.each([
     if (change === "dangling symlink") {
       expect(await readlink(file)).toBe("missing");
     } else {
-      expect(await readFile(file, "utf8")).toBe("external edit");
+      expect(await readFile(file, "utf8")).toBe(
+        change === "restored excerpt" ? text : "external edit",
+      );
     }
     expect(f.retainedChunks()).toBe(0);
   },

@@ -44,19 +44,24 @@ export function resolveExcerptUpload(
   initialId: string,
 ) {
   let id = initialId;
-  for (;;) {
-    const upload = findUpload(db, scope, id);
-    if (!upload?.receipt) {
-      return { id, pending: upload?.receipt === null };
+  let upload = findUpload(db, scope, id);
+  while (upload?.receipt) {
+    const nextId = publicationRequestId(id);
+    const next = findUpload(db, scope, nextId);
+    if (next) {
+      id = nextId;
+      upload = next;
+      continue;
     }
     const receipt: AttachOutput = JSON.parse(String(upload.receipt));
     try {
       verifyOriginal(path.join(root, scope), receipt.evidence!);
       return { id, pending: false };
     } catch {
-      id = publicationRequestId(id);
+      return { id: nextId, pending: false };
     }
   }
+  return { id, pending: upload?.receipt === null };
 }
 
 function checkedChunk(
