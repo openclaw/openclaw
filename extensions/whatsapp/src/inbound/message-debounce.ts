@@ -51,16 +51,6 @@ function byReplayReceipt(a: ReplayReceipt, b: ReplayReceipt) {
   return a.receivedAt - b.receivedAt || byReceipt(a, b);
 }
 
-function groupReplayTurns(entries: BufferedMessage[]) {
-  const groups = new Map<string | undefined, BufferedMessage[]>();
-  for (const entry of entries.toSorted(byReplayReceipt)) {
-    const group = groups.get(entry.replayId) ?? [];
-    group.push(entry);
-    groups.set(entry.replayId, group);
-  }
-  return groups.values();
-}
-
 export function createWhatsAppInboundMessageDebouncer(options: {
   resolveDebounceMs: () => number;
   onMessage: (msg: AdmittedWebInboundCallbackMessage) => Promise<void>;
@@ -103,6 +93,40 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     identitiesOverlap(original.platform.sender, edit.platform.sender);
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
+
+  const senderKey = (message: WhatsAppQueuedInboundMessage): string =>
+    message.admission.conversation.kind === "group"
+      ? (getPrimaryIdentityId(message.platform.sender ?? null) ??
+        message.platform.senderJid ??
+        message.platform.senderE164 ??
+        message.platform.senderName ??
+        message.admission.sender.id)
+      : message.admission.conversation.id;
+
+  const groupReplayTurns = (entries: BufferedMessage[]) => {
+    const groups = new Map<string | BufferedMessage, BufferedMessage[]>();
+    let live: BufferedMessage | undefined;
+    for (const entry of entries.toSorted(byReplayReceipt)) {
+      if (entry.replayId) {
+        live = undefined;
+      } else if (
+        !live ||
+        entry.debounceMs <= 0 ||
+        !shouldDebounce(entry) ||
+        (!entry.event.isEdit && senderKey(live) !== senderKey(entry))
+      ) {
+        live = entry;
+      }
+      const key = entry.replayId ?? live!;
+      const group = groups.get(key) ?? [];
+      group.push(entry);
+      groups.set(key, group);
+      if (entry.debounceMs <= 0 || !shouldDebounce(entry)) {
+        live = undefined;
+      }
+    }
+    return groups.values();
+  };
 
   const splitTurns = (entries: BufferedMessage[]) => {
     if (entries.length === 1) {
@@ -174,23 +198,25 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const debouncer = createInboundDebouncer<BufferedMessage>({
     debounceMs: options.resolveDebounceMs(),
     resolveDebounceMs: (entry, pending) =>
-      !entry.replayId &&
+      pending?.find((message) => message.replayId)?.debounceMs ??
+      (!entry.replayId &&
       entry.event.isEdit &&
       (!pending ||
         (!isHistoryOnlyEdit(entry) && !pending.some((msg) => matchesBufferedEdit(msg, entry))))
         ? 0
-        : entry.debounceMs,
+        : entry.debounceMs),
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
-    shouldDebounce: (msg) => Boolean(msg.replayId) || shouldDebounce(msg),
+    shouldDebounce: (msg) =>
+      Boolean(msg.replayId || pendingKeys.get(buildKey(msg))?.expected) || shouldDebounce(msg),
     maxWaitMs: (entry) =>
       entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
     shouldHoldFlush: async (entries) => {
-      const last = entries.at(-1);
-      if (!last?.replayId || !last.debounceKey) {
+      const replay = entries.find((entry) => entry.replayId);
+      if (!replay?.debounceKey) {
         return false;
       }
-      const expected = pendingKeys.get(last.debounceKey)?.expected;
-      const backlog = await last.turnAdoptionLifecycle?.readLaneBacklog?.();
+      const expected = pendingKeys.get(replay.debounceKey)?.expected;
+      const backlog = await replay.turnAdoptionLifecycle?.readLaneBacklog?.();
       return backlog?.some((row) => expected?.has(row.id)) ?? false;
     },
     onFlush: flushTurns((deliveries, createFlush) => {
@@ -343,64 +369,47 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     };
     const key = buildKey(message);
     message.debounceKey = key;
-    const admission = message.admission;
-    const sender = message.platform.sender;
-    const senderKey =
-      admission.conversation.kind === "group"
-        ? (getPrimaryIdentityId(sender ?? null) ??
-          message.platform.senderJid ??
-          message.platform.senderE164 ??
-          message.platform.senderName ??
-          admission.sender.id)
-        : admission.conversation.id;
     let pending = pendingKeys.get(key);
     if (
       pending &&
-      (Boolean(pending.expected) !== Boolean(replayId) ||
-        (!replayId && !message.event.isEdit && pending.senderKey !== senderKey))
+      !pending.expected &&
+      (replayId || (!message.event.isEdit && pending.senderKey !== senderKey(message)))
     ) {
       await debouncer.flushKey(key);
       pending = pendingKeys.get(key);
     }
-    if (message.debounceMs > 0 && debouncer.shouldBuffer(message)) {
+    if (debouncer.shouldBuffer(message)) {
       message.debounceKeyTracked = true;
-      const batch = pending ?? { count: 0, senderKey };
+      const batch = pending ?? { count: 0, senderKey: senderKey(message) };
       batch.count++;
       if (ids && history && replayId) {
         if (!batch.expected) {
           batch.expected = new Set<string>();
-          const backlog =
-            typeof message.receiveOrder === "number"
-              ? await input.turnAdoptionLifecycle?.readLaneBacklog?.()
-              : undefined;
+          const backlog = await input.turnAdoptionLifecycle?.readLaneBacklog?.();
           batch.backlog = (backlog ?? [])
-            .flatMap(({ id, receivedAt, metadata, payload }) =>
-              isRecord(metadata) &&
-              Array.isArray(metadata.groupHistoryIngressIds) &&
-              isRecord(payload) &&
-              typeof payload.receiveOrder === "number"
-                ? [{ id, receivedAt, receiveOrder: payload.receiveOrder }]
-                : [],
-            )
+            .map(({ id, receivedAt, payload }) => ({
+              id,
+              receivedAt,
+              receiveOrder:
+                isRecord(payload) && typeof payload.receiveOrder === "number"
+                  ? payload.receiveOrder
+                  : undefined,
+            }))
             .toSorted((a, b) => byReplayReceipt(b, a));
-        }
-        while (batch.backlog?.length && byReplayReceipt(batch.backlog.at(-1)!, message) < 0) {
-          batch.expected.add(batch.backlog.pop()!.id);
         }
         batch.expected.add(history.ingressId);
         for (const id of ids) {
           batch.expected.add(id);
         }
       }
+      while (batch.backlog?.length && byReplayReceipt(batch.backlog.at(-1)!, message) < 0) {
+        batch.expected?.add(batch.backlog.pop()!.id);
+      }
       pendingKeys.set(key, batch);
       options.onPendingWorkChanged();
       notifyWork();
     }
     await debouncer.enqueue(message);
-    const batch = pendingKeys.get(key);
-    if (replayId && batch && batch.count === batch.expected?.size) {
-      await debouncer.flushKey(key);
-    }
   };
   const hasPendingWork = () => pendingKeys.size > 0 || activeFlushes.size > 0;
   const pendingWorkCount = () => pendingKeys.size + activeFlushes.size;

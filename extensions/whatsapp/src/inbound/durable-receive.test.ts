@@ -231,6 +231,25 @@ describe("WhatsApp durable receive", () => {
   });
   it.each([
     {
+      scenario: "mixed replay with debounce disabled",
+      batches: [["A1", "A2"], ["B"], ["C2"]],
+      tied: true,
+      checkpoint: true,
+      uncheckpointed: ["B", "C2"],
+      live: ["A1\nA2", "B", "C2"],
+      replay: ["A1\nA2", "B", "C2"],
+    },
+    {
+      scenario: "mixed replay with debounce enabled",
+      batches: [["A1", "A2"], ["B"], ["C2"]],
+      tied: true,
+      checkpoint: true,
+      uncheckpointed: ["B", "C2"],
+      debounceOnRestart: true,
+      live: ["A1\nA2", "B", "C2"],
+      replay: ["A1\nA2", "B", "C2"],
+    },
+    {
       scenario: "three interleaved turns at the same millisecond with debounce disabled on restart",
       batches: [["A1", "A2"], ["B"], ["C2"]],
       tied: true,
@@ -275,6 +294,11 @@ describe("WhatsApp durable receive", () => {
     const { batches, tied, checkpoint, live, replay } = scenario;
     const bodies: string[] = [];
     const recoveredIds: string[] = [];
+    const recoveredTurns: unknown[] = [];
+    const savedTurns: unknown[] = [];
+    let beforeOwner: string[] | undefined;
+    const beforeOwnerDecision = Promise.withResolvers<void>();
+    const replayed = Promise.withResolvers<void>();
     const ad = {
       label: "WhatsApp external ad reply",
       type: "external_ad_reply",
@@ -290,22 +314,48 @@ describe("WhatsApp durable receive", () => {
     const onError = vi.fn();
     let recovering = false;
     const debouncer = createWhatsAppInboundMessageDebouncer({
-      resolveDebounceMs: () => (recovering && tied ? 0 : 60_000),
+      resolveDebounceMs: () => (recovering && tied && !scenario.debounceOnRestart ? 0 : 60_000),
+      shouldDebounce: (msg) =>
+        !recovering ||
+        scenario.debounceOnRestart === true ||
+        !scenario.uncheckpointed?.includes(msg.event.id ?? ""),
       onPendingWorkChanged: () => {},
       markRead: async () => {},
       onError,
       onMessage: async (msg) => {
         bodies.push(msg.payload.body);
+        const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
+        if (recovering) {
+          recoveredTurns.push([msg.event.id, lifecycle.groupHistory?.read("group")]);
+          if (recoveredIds.at(-1) === "C2") {
+            beforeOwnerDecision.resolve();
+          }
+          if (bodies.length === replay.length) {
+            replayed.resolve();
+          }
+        }
         if (msg.event.id === "first" || msg.event.id === "next") {
           expect(msg.payload.channelStructuredContext ?? []).toEqual(
             msg.event.id === "first" ? [ad] : [],
           );
         }
         if (!recovering && !msg.event.isEdit) {
-          const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
-          if (checkpoint) {
-            await lifecycle.groupHistory!.capture("group", { entries: [] });
+          const snapshot =
+            checkpoint && !scenario.uncheckpointed?.includes(msg.event.id ?? "")
+              ? {
+                  entries: [
+                    {
+                      senderIds: ["alice"],
+                      sender: "Alice",
+                      parts: [{ body: `Context for ${msg.payload.body}` }],
+                    },
+                  ],
+                }
+              : undefined;
+          if (snapshot) {
+            await lifecycle.groupHistory!.capture("group", snapshot);
           }
+          savedTurns.push([msg.event.id, snapshot]);
           lifecycle.onDeferred();
         }
       },
@@ -321,13 +371,37 @@ describe("WhatsApp durable receive", () => {
         ...createTestWebInboundMessage({
           event: { id: target ?? id, isEdit: Boolean(target), timestamp: timestamps.get(id) ?? 1 },
           payload: { body: id, channelStructuredContext: id === "revision" ? [ad] : undefined },
-          platform: { sender: { jid: "111@s.whatsapp.net" } },
+          platform: {
+            sender: {
+              jid: scenario.uncheckpointed?.includes(id)
+                ? `${id}@s.whatsapp.net`
+                : "111@s.whatsapp.net",
+            },
+          },
           wasMentioned: !target,
           admission: { conversation: { kind: "group", id: JID } },
         }),
         receiveOrder: inbound.receiveOrder,
-        turnAdoptionLifecycle: lifecycle,
+        turnAdoptionLifecycle:
+          recovering && scenario.uncheckpointed && id === "A1"
+            ? {
+                ...lifecycle,
+                readLaneBacklog: async () => {
+                  const backlog = await lifecycle.readLaneBacklog!();
+                  if (recoveredIds.at(-1) === "C2") {
+                    beforeOwnerDecision.resolve();
+                  }
+                  return backlog;
+                },
+              }
+            : lifecycle,
       });
+      if (recovering && scenario.uncheckpointed && id === "C2") {
+        await vi.advanceTimersByTimeAsync(10);
+        await beforeOwnerDecision.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        beforeOwner = [...bodies];
+      }
       return { kind: "deferred" };
     };
     let active = monitor(dispatch);
@@ -368,14 +442,30 @@ describe("WhatsApp durable receive", () => {
       }
     }
     recovering = true;
-    active = monitor(dispatch);
-    await active.waitForIdle();
-    await debouncer.drain();
+    if (scenario.uncheckpointed) {
+      vi.useFakeTimers();
+    }
+    try {
+      active = monitor(dispatch);
+      await active.waitForIdle();
+      if (scenario.uncheckpointed) {
+        await vi.advanceTimersByTimeAsync(10);
+        await replayed.promise;
+        expect(beforeOwner).toEqual([]);
+        expect(bodies).toEqual(replay);
+      }
+      await debouncer.drain();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(onError).not.toHaveBeenCalled();
     if (tied) {
       expect(recoveredIds).toEqual(["A1", "C2", "A2", "B"]);
     }
     expect(bodies).toEqual(replay);
+    if (scenario.uncheckpointed) {
+      expect(recoveredTurns).toEqual(savedTurns);
+    }
     await completed(batches.flat());
   });
   it.each([
