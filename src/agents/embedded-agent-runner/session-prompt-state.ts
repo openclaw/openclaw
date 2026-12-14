@@ -311,12 +311,12 @@ export function readSessionToolSnapshot(params: ToolScope) {
   };
   const pin = readToolSurfaceCheckpoint(params.entries);
   if (!pin || pin.historyId !== source.historyId) {
-    return { ...source, pin: undefined, bindings: undefined };
+    return { ...source, pin: undefined, bindings: undefined, requesterChanged: false };
   }
-  const sameScope =
-    sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
-    (params.requesterMcpListingKey === undefined ||
-      params.requesterMcpListingKey === pin.requesterMcpListingKey);
+  const sameRoute = sameSystemPromptRoute(pin.routeKey, params.routeKey);
+  const requesterChanged =
+    params.requesterMcpListingKey !== undefined &&
+    params.requesterMcpListingKey !== pin.requesterMcpListingKey;
   let bindings: Map<string, string | undefined> | undefined;
   for (const name of pin.unresolvedToolNames ?? []) {
     (bindings ??= new Map()).set(name, undefined);
@@ -325,10 +325,10 @@ export function readSessionToolSnapshot(params: ToolScope) {
     if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
       (bindings ??= new Map()).set(name, undefined);
     } else if (mcpIdentity !== null) {
-      (bindings ??= new Map()).set(name, sameScope ? mcpIdentity : reservedMcpIdentity);
+      (bindings ??= new Map()).set(name, sameRoute ? mcpIdentity : reservedMcpIdentity);
     }
   }
-  return { ...source, pin, bindings };
+  return { ...source, pin, bindings, requesterChanged };
 }
 
 export function readSessionToolReservations(
@@ -530,7 +530,13 @@ export function prepareSessionToolSurface(
     if (!pinned && bindings) {
       pinned = [];
       for (const [name, identity] of bindings) {
-        if (identity === undefined || (identity === reservedMcpIdentity && !built.has(name))) {
+        if (identity === undefined) {
+          continue;
+        }
+        if (snapshot.requesterChanged || identity === reservedMcpIdentity) {
+          if (built.has(name)) {
+            pinned.push(unavailable(name, reservedMcpIdentity));
+          }
           continue;
         }
         const current = built.get(identity);

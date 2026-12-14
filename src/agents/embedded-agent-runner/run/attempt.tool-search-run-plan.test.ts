@@ -510,9 +510,12 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
 
 it("keeps old requester aliases private unless they collide with a live tool", async () => {
   const manager = SessionManager.inMemory();
-  const tools = weatherTools([], "probe");
   const seen = new Set<string>();
   for (const requesterMcpListingKey of ["alice", "bob", "alice", "bob"]) {
+    const tools = weatherTools(
+      [],
+      requesterMcpListingKey === "alice" ? "weather.probe" : "weather-probe",
+    );
     const pin = toolPin(manager, "weather", "active", requesterMcpListingKey);
     const listed = prepareSessionToolSurface({
       ...pin,
