@@ -41,6 +41,14 @@ it.each([
   });
 });
 
+it("suggests an earlier start when seeking past the end of the clip", async () => {
+  exec.mockReset().mockResolvedValueOnce({ stdout: Buffer.alloc(0) });
+  await expect(sampleVideo("/workspace", "clip.mp4", 20, 1, 1)).rejects.toThrow(
+    "Choose a start time inside the clip and retry.",
+  );
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+
 it("preserves a genuine audio decode failure", async () => {
   const { error } = mockAudioPassError("Error while decoding stream #0:1: Invalid data found\n");
   await expect(sampleVideo("/workspace", "clip.mp4", 0, 1, 1)).rejects.toMatchObject({

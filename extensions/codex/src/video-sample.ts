@@ -121,7 +121,9 @@ export async function sampleVideo(
       frames.push({ time, data });
     }
     if (!frames.length) {
-      throw new Error("No video frames in the requested interval.");
+      throw new Error(
+        "No video frames in the requested interval. Choose a start time inside the clip and retry.",
+      );
     }
     const wav = await decode(start, [
       "-map",
