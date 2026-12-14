@@ -31,6 +31,7 @@ import { claimInboundDedupe } from "./inbound-dedupe.js";
 import { emitMessageReceivedHooks as emitSharedMessageReceivedHooks } from "./message-received-hooks.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
+import { readReplyInputLane } from "./reply-source-binding.types.js";
 import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 import { resolveDispatchConversationBinding } from "./session-conversation-binding.js";
 import {
@@ -376,6 +377,10 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   };
   const releaseInboundDedupeIfClaimed = () => inboundDedupeClaim.release?.();
   if (lifecycle && inboundDedupeClaim.status === "claimed") {
+    const lane = readReplyInputLane(lifecycle);
+    if (lane) {
+      lane.releaseDedupe = inboundDedupeClaim.release;
+    }
     const onAdopted = lifecycle.onAdopted;
     lifecycle.onAdopted = async () => {
       await onAdopted();

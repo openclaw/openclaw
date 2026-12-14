@@ -16,6 +16,7 @@ import {
   releaseReplyInputLane,
   retireUnadoptedReplySource,
 } from "./reply-source-binding.js";
+import { bindReplyInputLane } from "./reply-source-binding.types.js";
 
 const preparation = vi.hoisted(() => ({
   hold: undefined as (() => Promise<void>) | undefined,
@@ -94,7 +95,10 @@ it("settles the session read without releasing input after the aggregate fails",
   aggregateRead.mockRejectedValueOnce(failure);
   const turnAdoptionLifecycle = {
     onAdopted: () => {},
-    releaseInputLane: () => events.push("release"),
+    ...bindReplyInputLane(
+      () => events.push("release"),
+      () => false,
+    ),
   };
   await expect(getSdkReply(sdkMessage(), { turnAdoptionLifecycle }, cfg)).rejects.toBe(failure);
   expect(events).toEqual(["settled"]);
@@ -110,7 +114,10 @@ it("cancels a direct SDK cost report after input release", async () => {
       abortSignal: controller.signal,
       turnAdoptionLifecycle: {
         onAdopted: () => {},
-        releaseInputLane: () => controller.abort(reason),
+        ...bindReplyInputLane(
+          () => controller.abort(reason),
+          () => false,
+        ),
       },
     },
     cfg,

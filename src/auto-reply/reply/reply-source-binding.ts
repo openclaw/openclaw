@@ -22,7 +22,11 @@ import type { MsgContext } from "../templating.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
-import { replySource, type ReplySourceBinding } from "./reply-source-binding.types.js";
+import {
+  readReplyInputLane,
+  replySource,
+  type ReplySourceBinding,
+} from "./reply-source-binding.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 
 const sourcePreparationRetry = Symbol("openclaw.replySourcePreparationRetry");
@@ -74,7 +78,7 @@ export function releaseReplyInputLane(options: InternalGetReplyOptions | undefin
   if (input) {
     releaseSessionControllerSourceTurn(input);
   }
-  options?.turnAdoptionLifecycle?.releaseInputLane?.();
+  readReplyInputLane(options?.turnAdoptionLifecycle)?.release();
 }
 
 export async function prepareReplySourceInput(

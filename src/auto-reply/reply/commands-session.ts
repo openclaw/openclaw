@@ -56,6 +56,7 @@ import {
 import { parseSendPolicyCommandBody } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
 import { resolveConversationBindingContextFromAcpCommand } from "./conversation-binding-input.js";
+import { readReplyInputLane } from "./reply-source-binding.types.js";
 import { stripInboundMetadata } from "./strip-inbound-meta.js";
 
 const SESSION_COMMAND_PREFIX = "/session";
@@ -227,9 +228,10 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
         params.opts,
       );
       const lifecycle = params.opts?.turnAdoptionLifecycle;
+      const lane = readReplyInputLane(lifecycle);
       return sessionCommandReply(
-        lifecycle?.releaseInputLane
-          ? setReplyPayloadMetadata({ text }, { onFinalDeliveryQueued: lifecycle.onAdopted })
+        lifecycle && lane
+          ? setReplyPayloadMetadata({ text }, { queuedInput: { adopt: lifecycle.onAdopted, lane } })
           : text,
       );
     }

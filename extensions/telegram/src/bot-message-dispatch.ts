@@ -1,4 +1,5 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
   formatMediaPlaceholderText,
   isChannelPartialDeliveryError,
@@ -387,6 +388,11 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
+  const retry = readReplyInputLane(turnAdoptionLifecycle)?.retry;
+  if (retry) {
+    finalizeStatusInBackground("cancelled", "input retry");
+    return { kind: "failed-retryable", error: retry.error };
+  }
   const deliveryError = turn.dispatchError ?? turn.finalDeliveryError;
   if (
     restartResumeSaved ||

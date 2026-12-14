@@ -14,6 +14,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
 import type { CommandOwnerAssertion } from "./command-owner-authority.js";
 import type { BlockReplySource } from "./reply/block-reply-source.types.js";
+import type { ReplyInputLane } from "./reply/reply-source-binding.types.js";
 
 export type {
   ReplyMediaAttachment,
@@ -262,7 +263,7 @@ export type ReplyPayloadMetadata = {
   commandReply?: true;
   inlineCommandReply?: true;
   contextFreeCommand?: true;
-  onFinalDeliveryQueued?: () => void | Promise<void>;
+  queuedInput?: { adopt: () => void | Promise<void>; lane: ReplyInputLane };
   onFinalDeliverySuccess?: () => void;
   assistantTranscriptIdempotencyKey?: string;
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;

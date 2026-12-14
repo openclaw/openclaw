@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { readReplyInputLane } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -1594,8 +1595,9 @@ describe("createTelegramBot", () => {
     const queued = createDeferred<void>();
     replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       const turn = opts?.turnAdoptionLifecycle;
-      if (turn?.releaseInputLane) {
-        turn.releaseInputLane();
+      const lane = readReplyInputLane(turn);
+      if (turn && lane) {
+        lane.release();
         await queued.promise;
         await turn.onAdopted();
       }

@@ -518,13 +518,6 @@ when initialization must finish before the child runs.
       abort signal through `turnAdoptionLifecycle.abortSignal` to release outstanding custody,
       including queued turns. A plain `abortSignal` detaches when a user turn queues.
 
-      `turnAdoptionLifecycle.releaseInputLane` is internal to the bundled Telegram
-      integration. Third-party channels should leave it unset. It lets later input
-      proceed once `/usage cost` captures the session. The original input remains
-      cancellable and recoverable until the delivery queue saves and claims the
-      text reply. At that point the queue awaits `onAdopted` before sending and
-      owns any retry. Releasing the input lane does not acknowledge delivery.
-
       `replyOptions.onFollowupQueueDisposition` reports terminal queue-cap rejection
       (`queue-cap` or `queue-cap-new`) and eviction (`queue-cap-old`) for the original
       source. These messages will not run, so channels should finalize their status

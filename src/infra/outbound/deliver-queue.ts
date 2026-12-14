@@ -581,9 +581,21 @@ async function runOutboundDeliveryWithQueue(
         );
       }
       if (queued?.created && payloads.length === 1 && payloads[0]) {
-        const adopt = getReplyPayloadMetadata(payloads[0])?.onFinalDeliveryQueued;
-        if (adopt) {
-          await adopt();
+        const input = getReplyPayloadMetadata(payloads[0])?.queuedInput;
+        if (input) {
+          try {
+            await input.adopt();
+          } catch (error) {
+            if (!input.lane.isAdopted()) {
+              const release = await queueOwner?.retireUnsent();
+              if (release) {
+                input.lane.releaseDedupe?.();
+                input.lane.retry = { error };
+                await release();
+              }
+            }
+            throw error;
+          }
         }
       }
       const outcomes: OutboundPayloadDeliveryOutcome[] = [];

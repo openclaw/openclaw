@@ -7,6 +7,7 @@ import { persistPendingFinalDeliveryMarker } from "../../agents/pending-final-de
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { clearPendingFinalDeliveryAfterSuccess } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
 import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pending-final-delivery.js";
+import type { ReplyInputLane } from "../../auto-reply/reply/reply-source-binding.types.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TelegramAccountConfig } from "../../config/types.telegram.js";
@@ -156,13 +157,36 @@ describe("final delivery after plugin replacement", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each([false, true])(
+    "keeps one replay owner when input adoption fails (saved=%s)",
+    async (saved) => {
+      const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
+      const releaseDedupe = vi.fn();
+      const lane: ReplyInputLane = { release: vi.fn(), isAdopted: () => saved, releaseDedupe };
+      const error = new Error("input completion failed");
+      setReplyPayloadMetadata(request.payload, {
+        queuedInput: { lane, adopt: vi.fn().mockRejectedValue(error) },
+      });
+      await expect(deliver(true)).resolves.toMatchObject({
+        status: "failed",
+        error: { message: expect.stringContaining("input completion failed") },
+      });
+      expect(sendText).not.toHaveBeenCalled();
+      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(saved ? 1 : 0);
+      expect(releaseDedupe).toHaveBeenCalledTimes(saved ? 0 : 1);
+      expect(lane.retry).toEqual(saved ? undefined : { error });
+    },
+  );
+
   it("keeps the final caller pending until saved rich text is recovered", async () => {
     const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
     request.payload = { text: "**Saved final** with [a link](https://example.com)" };
     const adopted = vi.fn(async () => {
       expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(1);
     });
-    setReplyPayloadMetadata(request.payload, { onFinalDeliveryQueued: adopted });
+    setReplyPayloadMetadata(request.payload, {
+      queuedInput: { adopt: adopted, lane: { release: vi.fn(), isAdopted: () => true } },
+    });
     const retryStarted = createDeferred();
     const retryResult = createDeferred<{ messageId: string }>();
     sendText

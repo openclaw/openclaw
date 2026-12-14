@@ -1,4 +1,7 @@
-import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
+import {
+  bindReplyInputLane,
+  recordChannelActivity,
+} from "openclaw/plugin-sdk/channel-activity-runtime";
 import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
@@ -324,7 +327,7 @@ export const createTelegramMessageProcessor = (
         const result = await runTelegramDispatch({
           admission: "exclusive",
           abortSignal: turnAbortSignal,
-          releaseInputLane: turnContext.onTurnDeferred,
+          ...bindReplyInputLane(turnContext.onTurnDeferred, () => adopted),
           onAdopted: async () => {
             if (adopted) {
               return;
