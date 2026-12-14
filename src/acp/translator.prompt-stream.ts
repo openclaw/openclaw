@@ -32,7 +32,7 @@ import {
   type AcpPendingPrompt,
   type AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
-import type { GatewayChatContentBlock } from "./translator.replay.js";
+import { requestChatHistory, type GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
@@ -140,7 +140,7 @@ export class AcpTranslatorPromptStream {
       const previous = pending.textLengthBeforeTool;
       const missingTools = new Map(pending.toolCalls);
       const readSnapshot = (resume: boolean) =>
-        this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
+        requestChatHistory<{ inFlightRun?: InFlightRunSnapshot }>(this.gateway, {
           sessionKey: pending.sessionKey,
           ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
           limit: 1,
@@ -341,12 +341,18 @@ export class AcpTranslatorPromptStream {
       const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         if (payload.message === undefined) {
-          const steerTargetRunId = await this.emitCommittedReplyRemainder(pending);
+          const { steerTargetRunId, unavailable } = await this.emitCommittedReplyRemainder(pending);
           if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
             return;
           }
           if (steerTargetRunId) {
             void this.followSteerTarget(pending, steerTargetRunId);
+            return;
+          }
+          if (unavailable) {
+            await this.finishPrompt(pending.sessionId, pending, "end_turn", {
+              interruption: `Full reply recovery unavailable (${unavailable}). Check the session history.`,
+            });
             return;
           }
         }
@@ -878,7 +884,9 @@ export class AcpTranslatorPromptStream {
       scope: { sessionKey: pending.sessionKey },
       result: noReply && recoverTools ? { ...result, terminalReply: undefined } : result,
       request: (method, params, requestSignal) =>
-        this.gateway.request(method, params, { signal: requestSignal }),
+        method === "chat.history"
+          ? requestChatHistory(this.gateway, params, requestSignal)
+          : this.gateway.request(method, params, { signal: requestSignal }),
       signal,
       onMessage: recoverTools
         ? (message) => {
@@ -979,10 +987,10 @@ export class AcpTranslatorPromptStream {
 
   private async emitCommittedReplyRemainder(
     pending: AcpPendingPrompt,
-  ): Promise<string | undefined> {
+  ): Promise<{ steerTargetRunId?: string; unavailable?: string }> {
     const reply = await this.readCommittedReply(pending);
-    if (reply.steerTargetRunId) {
-      return reply.steerTargetRunId;
+    if (reply.steerTargetRunId || reply.unavailable === "history-request-failed") {
+      return reply;
     }
     const fullText = reply.outputText?.trimEnd() ?? "";
     const sent = await this.resolveSentReplyText(pending, fullText);
@@ -991,11 +999,11 @@ export class AcpTranslatorPromptStream {
       !fullText.startsWith(sent) ||
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending
     ) {
-      return undefined;
+      return {};
     }
     pending.sentText = fullText;
     await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
-    return undefined;
+    return {};
   }
 
   private async followSteerTarget(pending: AcpPendingPrompt, runId: string): Promise<void> {

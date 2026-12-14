@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { expectOversizedPromptRejected } from "./translator.bridge-test-helpers.js";
 import {
@@ -247,6 +248,47 @@ describe("acp final chat snapshots", () => {
       "session-1:[OpenClaw interruption] Full reply recovery unavailable (wait-failed). Check the session history.",
     ]);
   });
+
+  const runChangedRefusal = () =>
+    new GatewayClientRequestError({
+      code: "UNAVAILABLE",
+      message: "session run changed while reading history; reload the conversation",
+      retryable: true,
+      retryAfterMs: 1,
+    });
+
+  it.each([
+    [1, ["session-1:Steered answer"]],
+    [
+      2,
+      [
+        "session-1:[OpenClaw interruption] Full reply recovery unavailable (history-request-failed). Check the session history.",
+      ],
+    ],
+  ])(
+    "honors the Gateway's retryable history refusal once (%i refusals)",
+    async (refusals, chunks) => {
+      const messages: Record<string, unknown>[] = [];
+      let refused = 0;
+      const { chat, active, sessionUpdate } = createPromptScenario({
+        request: (method, params) => {
+          if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
+            if (refused < refusals) {
+              refused++;
+              throw runChangedRefusal();
+            }
+            return { sessionId: "session-id", messages };
+          }
+          return method === "agent.wait" ? { status: "ok" } : {};
+        },
+      });
+      const { result, runId } = await active();
+      messages.push(steeredUserRow(runId), consumingAnswer("Steered answer"));
+      await chat(runId);
+      await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(textChunks(sessionUpdate)).toEqual(chunks);
+    },
+  );
 
   it("ends visibly when a follow started by reconnect recovery fails its wait", async () => {
     const messages: Record<string, unknown>[] = [];
