@@ -38,4 +38,31 @@ describe("mergeMatrixReplyDeliveryResults", () => {
       ["$evt2", 1],
     ]);
   });
+
+  it("normalizes repeated part indexes in a single aggregate result", () => {
+    const merged = mergeMatrixReplyDeliveryResults([
+      {
+        visibleReplySent: true,
+        content: "answer",
+        messageIds: ["$evt1", "$evt2", "$evt3"],
+        receipt: {
+          platformMessageIds: ["$evt1", "$evt2", "$evt3"],
+          parts: ["$evt1", "$evt2", "$evt3"].map((platformMessageId) => ({
+            platformMessageId,
+            kind: "text" as const,
+            index: 0,
+            threadId: "$thread",
+          })),
+          threadId: "$thread",
+          sentAt: 123,
+        },
+      },
+    ]);
+    expect(merged.messageIds).toEqual(["$evt1", "$evt2", "$evt3"]);
+    expect(merged.receipt?.parts.map((part) => [part.platformMessageId, part.index])).toEqual([
+      ["$evt1", 0],
+      ["$evt2", 1],
+      ["$evt3", 2],
+    ]);
+  });
 });

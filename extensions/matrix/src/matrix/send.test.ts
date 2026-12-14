@@ -35,6 +35,7 @@ import {
   makeEncryptedMediaClient,
   registerMatrixMediaTests,
 } from "./send.test-support.js";
+import { MatrixMissingAttachmentError } from "./send/missing-attachment.js";
 
 const loadOutboundMediaFromUrlMock = vi.hoisted(() => vi.fn());
 const loadConfigMock = vi.fn(() => ({}));
@@ -547,6 +548,7 @@ describe("sendMessageMatrix missing attachment file", () => {
   it("sends the text with a notice and reports partial delivery on attachment 404", async () => {
     const { mediaUrl } = missingFile();
     await expect(send("Answer", { mediaUrl, replyToId: "$reply" })).rejects.toMatchObject({
+      cause: expect.any(MatrixMissingAttachmentError),
       sentBeforeError: true,
       deliveryResult: { messageIds: ["evt1"] },
     });

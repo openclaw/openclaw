@@ -82,17 +82,12 @@ function planTarget(deliveryIdentity = identity()) {
   };
 }
 
-function persistEvents(
-  plannedEvents: ReturnType<typeof events>,
-  target = planTarget(),
-  partialDelivery?: "missing-attachment",
-) {
+function persistEvents(plannedEvents: ReturnType<typeof events>, target = planTarget()) {
   const transactionId = plannedEvents[0]!.transactionId;
   return persistMatrixDeliveryPlan({
     ...target,
     events: plannedEvents,
     dispatch: dispatch(target.roomId, transactionId),
-    ...(partialDelivery ? { partialDelivery } : {}),
   });
 }
 
@@ -103,31 +98,17 @@ async function persist(
     partCount?: number;
     scope?: string;
     body?: string;
-    bodies?: string[];
-    partialDelivery?: "missing-attachment";
-    receiptKind?: "text" | "media" | "voice";
   } = {},
 ) {
   const deliveryIdentity = identity(params.queueId, params.partIndex, params.partCount);
-  const plannedEvents = createMatrixPlannedEvents({
-    identity: deliveryIdentity,
-    events: (params.bodies ?? [params.body ?? "durable hello"]).map((body) => ({
-      receiptKind: params.receiptKind ?? ("text" as const),
-      content: { msgtype: "m.text", body },
-    })),
-    ...(params.partialDelivery ? { transactionVariant: "missing-attachment" } : {}),
+  const plannedEvents = events(deliveryIdentity, params.body);
+  return await persistEvents(plannedEvents, {
+    ...planTarget(deliveryIdentity),
+    transactionScopeId: params.scope ?? "scope-1",
   });
-  return await persistEvents(
-    plannedEvents,
-    {
-      ...planTarget(deliveryIdentity),
-      transactionScopeId: params.scope ?? "scope-1",
-    },
-    params.partialDelivery,
-  );
 }
 
-function reconciliationContext(queueId = "queue-1", partCount = 1) {
+function reconciliationContext(queueId = "queue-1") {
   return {
     cfg: {},
     queueId,
@@ -135,25 +116,13 @@ function reconciliationContext(queueId = "queue-1", partCount = 1) {
     to: "room:!room:example.org",
     accountId: "default",
     enqueuedAt: 1,
-    payloads: [
-      {
-        text: "durable hello",
-        ...(partCount > 1
-          ? {
-              mediaUrls: Array.from(
-                { length: partCount },
-                (_, index) => `https://example.org/${index}.pdf`,
-              ),
-            }
-          : {}),
-      },
-    ],
+    payloads: [{ text: "durable hello" }],
     retryCount: 0,
   } as const;
 }
 
-function deliveryPlanStore() {
-  return getMatrixRuntime().state.openBlobStore<Record<string, never>>({
+async function replaceStoredPlan(queueId: string, bytes: Uint8Array) {
+  const store = getMatrixRuntime().state.openBlobStore<Record<string, never>>({
     namespace: "outbound-delivery-plans",
     maxEntries: 10_000,
     maxBytesPerEntry: 8 * 1024 * 1024,
@@ -161,23 +130,7 @@ function deliveryPlanStore() {
     overflowPolicy: "reject-new",
     defaultTtlMs: 24 * 60 * 60 * 1000,
   });
-}
-
-async function replaceStoredPlan(queueId: string, bytes: Uint8Array) {
-  await deliveryPlanStore().register(
-    `${createHash("sha256").update(queueId).digest("hex")}.0`,
-    bytes,
-    {},
-  );
-}
-
-async function seedPlan(plan: Awaited<ReturnType<typeof persist>>) {
-  await deliveryPlanStore().register(
-    `${createHash("sha256").update(plan.queueId).digest("hex")}.${plan.partIndex}`,
-    new TextEncoder().encode(JSON.stringify(plan)),
-    {},
-  );
-  return plan;
+  await store.register(`${createHash("sha256").update(queueId).digest("hex")}.0`, bytes, {});
 }
 
 function expectUnresolved(queueId: string, error: string, retryable = false) {
@@ -325,226 +278,6 @@ it("fails closed without provider I/O when any expected part plan is missing", a
   await expectUnresolved("queue-incomplete", "incomplete event plan");
   expect(client.sendMessage).not.toHaveBeenCalled();
   await expect(loadMatrixDeliveryPlan(planTarget(incompleteIdentity))).resolves.toBeNull();
-});
-
-it("replays a terminal missing-attachment fallback without the unattempted parts", async () => {
-  const plan = await seedPlan(
-    await persist({
-      queueId: "queue-terminal-fallback",
-      partIndex: 0,
-      partCount: 2,
-      bodies: ["a".repeat(80), "b".repeat(80), "[File not found.]"],
-      partialDelivery: "missing-attachment",
-    }),
-  );
-
-  const result = await reconcileMatrixUnknownSend(
-    reconciliationContext("queue-terminal-fallback", 2),
-  );
-  expect(result).toMatchObject({ status: "unresolved", retryable: false });
-  expect(result.status === "unresolved" ? result.error : "").toContain(
-    "attachment was not delivered",
-  );
-  expect(client.sendMessage.mock.calls.map((call) => call[2])).toEqual(
-    plan.events.map((event) => event.transactionId),
-  );
-  for (const event of plan.events) {
-    expect(result.status === "unresolved" ? result.error : "").toContain(`$${event.transactionId}`);
-  }
-});
-
-it("does not write a partial-delivery plan in this build", async () => {
-  const plan = await persist({
-    queueId: "queue-writer-held",
-    partIndex: 0,
-    partCount: 2,
-    bodies: ["answer", "[File not found.]"],
-    partialDelivery: "missing-attachment",
-  });
-
-  expect(plan.partialDelivery).toBe("missing-attachment");
-  expect(plan.events).toHaveLength(2);
-  await expect(
-    loadMatrixDeliveryPlan(planTarget(identity("queue-writer-held", 0, 2))),
-  ).resolves.toBeNull();
-});
-
-it("replays a stored partial plan with later working parts and settles partial", async () => {
-  const fallback = await seedPlan(
-    await persist({
-      queueId: "queue-mixed-fallback",
-      partIndex: 0,
-      partCount: 2,
-      bodies: ["answer", "[File not found.]"],
-      partialDelivery: "missing-attachment",
-    }),
-  );
-  const working = await persist({
-    queueId: "queue-mixed-fallback",
-    partIndex: 1,
-    partCount: 2,
-    body: "report.pdf",
-    receiptKind: "media",
-  });
-
-  const loaded = await loadMatrixDeliveryPlan(planTarget(identity("queue-mixed-fallback", 0, 2)));
-  expect(loaded).toEqual(fallback);
-  const result = await reconcileMatrixUnknownSend(reconciliationContext("queue-mixed-fallback", 2));
-  expect(result).toMatchObject({ status: "unresolved", retryable: false });
-  expect(client.sendMessage.mock.calls.map((call) => call[2])).toEqual([
-    ...fallback.events.map((event) => event.transactionId),
-    ...working.events.map((event) => event.transactionId),
-  ]);
-  for (const event of [...fallback.events, ...working.events]) {
-    expect(result.status === "unresolved" ? result.error : "").toContain(`$${event.transactionId}`);
-  }
-});
-
-it("loads a stored partial plan without rewriting it", async () => {
-  const plan = await persist({
-    queueId: "queue-reader-no-write",
-    partIndex: 0,
-    partCount: 1,
-    bodies: ["answer", "[File not found.]"],
-    partialDelivery: "missing-attachment",
-  });
-  await seedPlan(plan);
-  const key = `${createHash("sha256").update(plan.queueId).digest("hex")}.0`;
-  const before = await deliveryPlanStore().lookup(key);
-
-  await expect(
-    loadMatrixDeliveryPlan(planTarget(identity("queue-reader-no-write", 0, 1))),
-  ).resolves.toEqual(plan);
-  const after = await deliveryPlanStore().lookup(key);
-  expect(after?.bytes).toEqual(before?.bytes);
-});
-
-it("replays a partial prefix after a later part falls back", async () => {
-  const first = await persist({
-    queueId: "queue-middle-fallback",
-    partIndex: 0,
-    partCount: 3,
-    body: "first attachment caption",
-    receiptKind: "media",
-  });
-  const fallback = await seedPlan(
-    await persist({
-      queueId: "queue-middle-fallback",
-      partIndex: 1,
-      partCount: 3,
-      bodies: ["answer", "[File not found.]"],
-      partialDelivery: "missing-attachment",
-    }),
-  );
-
-  const result = await reconcileMatrixUnknownSend(
-    reconciliationContext("queue-middle-fallback", 3),
-  );
-  expect(result).toMatchObject({ status: "unresolved", retryable: false });
-  expect(client.sendMessage.mock.calls.map((call) => call[2])).toEqual([
-    ...first.events.map((event) => event.transactionId),
-    ...fallback.events.map((event) => event.transactionId),
-  ]);
-});
-
-it("fails closed on a draft event-level partial marker", async () => {
-  const plan = await persist({
-    queueId: "queue-draft-marker",
-    partIndex: 0,
-    partCount: 1,
-    bodies: ["answer"],
-    partialDelivery: "missing-attachment",
-  });
-  const draft = {
-    ...plan,
-    partialDelivery: undefined,
-    events: plan.events.map((event) =>
-      Object.assign({}, event, { partialDelivery: "missing-attachment" }),
-    ),
-  };
-  await replaceStoredPlan("queue-draft-marker", new TextEncoder().encode(JSON.stringify(draft)));
-
-  await expectUnresolved("queue-draft-marker", "plan is invalid");
-  expect(client.sendMessage).not.toHaveBeenCalled();
-});
-
-it("fails closed when stored part counts disagree", async () => {
-  await seedPlan(
-    await persist({
-      queueId: "queue-count-mismatch",
-      partIndex: 0,
-      partCount: 2,
-      partialDelivery: "missing-attachment",
-    }),
-  );
-  await persist({ queueId: "queue-count-mismatch", partIndex: 1, partCount: 3 });
-
-  await expect(
-    reconcileMatrixUnknownSend(reconciliationContext("queue-count-mismatch", 3)),
-  ).resolves.toMatchObject({
-    status: "unresolved",
-    error: expect.stringContaining("incomplete event plan"),
-  });
-  expect(client.sendMessage).not.toHaveBeenCalled();
-});
-
-it("rejects a shortened part count without a terminal fallback", async () => {
-  const plan = await persist({ queueId: "queue-shrunk", partIndex: 0, partCount: 1 });
-  await expect(
-    persistEvents(plan.events, planTarget(identity("queue-shrunk", 0, 2))),
-  ).rejects.toThrow("no longer matches the prepared event batch");
-});
-
-it("fails closed when recovery expects more parts than the stored plan count", async () => {
-  await persist({ queueId: "queue-short-recovery", partIndex: 0, partCount: 1 });
-
-  await expect(
-    reconcileMatrixUnknownSend({
-      ...reconciliationContext("queue-short-recovery"),
-      payloads: [
-        {
-          text: "caption",
-          mediaUrls: ["https://example.org/a.pdf", "https://example.org/b.pdf"],
-        },
-      ],
-    }),
-  ).resolves.toMatchObject({ status: "unresolved", retryable: false });
-  expect(client.sendMessage).not.toHaveBeenCalled();
-});
-
-it("fails closed when an attachment part contains no media event", async () => {
-  await persist({ queueId: "queue-text-attachment", partIndex: 0, partCount: 2, body: "caption" });
-  await persist({
-    queueId: "queue-text-attachment",
-    partIndex: 1,
-    partCount: 2,
-    body: "report.pdf",
-    receiptKind: "media",
-  });
-
-  await expect(
-    reconcileMatrixUnknownSend(reconciliationContext("queue-text-attachment", 2)),
-  ).resolves.toMatchObject({ status: "unresolved", retryable: false });
-  expect(client.sendMessage).not.toHaveBeenCalled();
-});
-
-it("fails closed when a missing-attachment plan is not a stored prefix", async () => {
-  await seedPlan(
-    await persist({
-      queueId: "queue-orphan-fallback",
-      partIndex: 1,
-      partCount: 2,
-      partialDelivery: "missing-attachment",
-    }),
-  );
-
-  await expect(
-    reconcileMatrixUnknownSend(reconciliationContext("queue-orphan-fallback", 2)),
-  ).resolves.toMatchObject({
-    status: "unresolved",
-    error: expect.stringContaining("incomplete event plan"),
-  });
-  expect(client.sendMessage).not.toHaveBeenCalled();
 });
 
 it("fails closed when the SDK selects a different Matrix endpoint path", async () => {

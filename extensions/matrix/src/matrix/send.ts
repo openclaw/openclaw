@@ -9,7 +9,6 @@ import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtim
 import type { CoreConfig } from "../types.js";
 import {
   createMatrixPlannedEvents,
-  isMatrixMissingAttachmentPlan,
   loadMatrixDeliveryPlan,
   persistMatrixDeliveryPlan,
   resolveMatrixDurableDeliveryIdentity,
@@ -35,12 +34,14 @@ import {
   resolveMatrixMsgType,
 } from "./send/formatting.js";
 import { prepareImageInfo, uploadMediaWithEncryption } from "./send/media.js";
+import {
+  MATRIX_MISSING_ATTACHMENT_NOTICE,
+  MatrixMissingAttachmentError,
+} from "./send/missing-attachment.js";
 import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt.js";
 import { normalizeThreadId, resolveMatrixRoomId } from "./send/targets.js";
 import {
   EventType,
-  MATRIX_MISSING_ATTACHMENT_ERROR,
-  MATRIX_MISSING_ATTACHMENT_NOTICE,
   MSC4357_LIVE_KEY,
   MsgType,
   RelationType,
@@ -208,9 +209,7 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
-      let missingAttachment =
-        opts.partialDelivery === "missing-attachment" ||
-        (storedPlan ? isMatrixMissingAttachmentPlan(storedPlan) : false);
+      let missingAttachment = opts.partialDelivery === "missing-attachment" && !storedPlan;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -343,11 +342,13 @@ export async function sendMessageMatrix(
           await prepareContent(buildTextContent(chunk, textRelation), "text", chunk);
         }
         plannedEvents = durableIdentity
-          ? createMatrixPlannedEvents({
-              identity: durableIdentity,
-              events,
-              ...(missingAttachment ? { transactionVariant: "missing-attachment" } : {}),
-            })
+          ? createMatrixPlannedEvents({ identity: durableIdentity, events }).map((event) =>
+              missingAttachment
+                ? Object.assign({}, event, {
+                    transactionId: `${event.transactionId}_missing-attachment`,
+                  })
+                : event,
+            )
           : events.map((event) => ({
               content: event.content,
               receiptKind: event.receiptKind,
@@ -369,18 +370,17 @@ export async function sendMessageMatrix(
             planned.transactionId || undefined,
             durableIdentity
               ? async (dispatch) => {
-                  await persistMatrixDeliveryPlan({
-                    identity: durableIdentity,
-                    accountId: opts.accountId,
-                    roomId,
-                    transactionScopeId: transactionScopeId!,
-                    wireEventType: dispatch.eventType,
-                    events: plannedEvents,
-                    dispatch,
-                    ...(missingAttachment
-                      ? { partialDelivery: "missing-attachment" as const }
-                      : {}),
-                  });
+                  if (!missingAttachment) {
+                    await persistMatrixDeliveryPlan({
+                      identity: durableIdentity,
+                      accountId: opts.accountId,
+                      roomId,
+                      transactionScopeId: transactionScopeId!,
+                      wireEventType: dispatch.eventType,
+                      events: plannedEvents,
+                      dispatch,
+                    });
+                  }
                   await opts.onPlatformSendDispatch?.();
                 }
               : opts.onPlatformSendDispatch,
@@ -430,9 +430,9 @@ export async function sendMessageMatrix(
       });
       if (missingAttachment) {
         if (!receipt.platformMessageIds.length) {
-          throw new Error(MATRIX_MISSING_ATTACHMENT_ERROR);
+          throw new MatrixMissingAttachmentError();
         }
-        throw createChannelPartialDeliveryError(new Error(MATRIX_MISSING_ATTACHMENT_ERROR), {
+        throw createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
           messageIds: receipt.platformMessageIds,
           threadId: receipt.threadId,
           receipt,

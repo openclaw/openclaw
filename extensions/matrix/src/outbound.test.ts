@@ -2,6 +2,7 @@ import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-i
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chunkTextForOutbound, type OpenClawConfig } from "../runtime-api.js";
+import { MatrixMissingAttachmentError } from "./matrix/send/missing-attachment.js";
 
 const mocks = vi.hoisted(() => ({
   sendMessageMatrix: vi.fn(),
@@ -357,16 +358,13 @@ describe("matrixOutbound cfg threading", () => {
     );
     mocks.sendMessageMatrix
       .mockRejectedValueOnce(
-        createChannelPartialDeliveryError(
-          new Error("File not found. Send a working link or attach the file directly."),
-          {
-            messageIds: ["$answer", "$notice"],
-            threadId: "$thread",
-            receipt: fallback.receipt,
-            content: fallback.content,
-            visibleReplySent: true,
-          },
-        ),
+        createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          messageIds: ["$answer", "$notice"],
+          threadId: "$thread",
+          receipt: fallback.receipt,
+          content: fallback.content,
+          visibleReplySent: true,
+        }),
       )
       .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media"]));
 
@@ -413,16 +411,13 @@ describe("matrixOutbound cfg threading", () => {
       .mockResolvedValueOnce(senderResult("caption", ["$image", "media", "$reply"]))
       .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
       .mockRejectedValueOnce(
-        createChannelPartialDeliveryError(
-          new Error("File not found. Send a working link or attach the file directly."),
-          {
-            messageIds: ["$notice"],
-            threadId: "$thread",
-            receipt: senderResult("[File not found.]", ["$notice", "text"]).receipt,
-            content: "[File not found. Send a working link or attach the file directly.]",
-            visibleReplySent: true,
-          },
-        ),
+        createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          messageIds: ["$notice"],
+          threadId: "$thread",
+          receipt: senderResult("[File not found.]", ["$notice", "text"]).receipt,
+          content: "[File not found. Send a working link or attach the file directly.]",
+          visibleReplySent: true,
+        }),
       )
       .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media"]));
 
@@ -474,15 +469,12 @@ describe("matrixOutbound cfg threading", () => {
     );
     mocks.sendMessageMatrix
       .mockRejectedValueOnce(
-        createChannelPartialDeliveryError(
-          new Error("File not found. Send a working link or attach the file directly."),
-          {
-            messageIds: ["$answer", "$notice"],
-            receipt: fallback.receipt,
-            content: fallback.content,
-            visibleReplySent: true,
-          },
-        ),
+        createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          messageIds: ["$answer", "$notice"],
+          receipt: fallback.receipt,
+          content: fallback.content,
+          visibleReplySent: true,
+        }),
       )
       .mockRejectedValueOnce(failure);
 
@@ -577,15 +569,12 @@ describe("matrixOutbound cfg threading", () => {
       .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
       .mockResolvedValueOnce(senderResult("a.pdf", ["$a", "media"]))
       .mockRejectedValueOnce(
-        createChannelPartialDeliveryError(
-          new Error("File not found. Send a working link or attach the file directly."),
-          {
-            messageIds: ["$notice"],
-            receipt: senderResult("[File not found.]", ["$notice", "text"]).receipt,
-            content: "[File not found. Send a working link or attach the file directly.]",
-            visibleReplySent: true,
-          },
-        ),
+        createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          messageIds: ["$notice"],
+          receipt: senderResult("[File not found.]", ["$notice", "text"]).receipt,
+          content: "[File not found. Send a working link or attach the file directly.]",
+          visibleReplySent: true,
+        }),
       )
       .mockResolvedValueOnce(senderResult("b.pdf", ["$b", "media"]));
 
@@ -612,15 +601,12 @@ describe("matrixOutbound cfg threading", () => {
       .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
       .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media"]))
       .mockRejectedValueOnce(
-        createChannelPartialDeliveryError(
-          new Error("File not found. Send a working link or attach the file directly."),
-          {
-            messageIds: ["$notice"],
-            receipt: senderResult("[File not found.]", ["$notice", "text"]).receipt,
-            content: "[File not found. Send a working link or attach the file directly.]",
-            visibleReplySent: true,
-          },
-        ),
+        createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          messageIds: ["$notice"],
+          receipt: senderResult("[File not found.]", ["$notice", "text"]).receipt,
+          content: "[File not found. Send a working link or attach the file directly.]",
+          visibleReplySent: true,
+        }),
       );
 
     const error = await sendPayload(
