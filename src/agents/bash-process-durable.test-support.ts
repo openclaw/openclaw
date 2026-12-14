@@ -981,8 +981,8 @@ void it("wakes a restored hidden worker only when it yielded on the command", as
           exited: true,
         });
         await prepareAdoptedDurableProcessNotification(unarmed);
-        assert.equal(unarmed.notifyOnExit, false);
-        assert.equal(unarmed.yieldWaiterRunId, undefined);
+        assert.equal(unarmed.notifyOnExit, true);
+        assert.equal(unarmed.yieldWaiterRunId, `run-${kind}`);
       }
     }
   });

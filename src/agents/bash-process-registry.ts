@@ -148,7 +148,8 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
-const pendingYieldWakes = new Set<ProcessSession>();
+const yieldWaiters = new Map<string, Set<ProcessSession>>();
+const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
@@ -263,8 +264,31 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
+function releaseYieldWaiter(session: ProcessSession) {
+  const runId = session.yieldWaiterRunId;
+  if (!runId) {
+    return;
+  }
+  const waiters = yieldWaiters.get(runId);
+  waiters?.delete(session);
+  if (!waiters?.size) {
+    yieldWaiters.delete(runId);
+  }
+  delete session.yieldWaiterRunId;
+}
+
+export function hasYieldWaiter(session: ProcessSession, runId: string) {
+  return yieldWaiters.get(runId)?.has(session) === true;
+}
+
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
-  session.yieldWaiterRunId = runId;
+  releaseYieldWaiter(session);
+  if (runId) {
+    const waiters = yieldWaiters.get(runId) ?? new Set<ProcessSession>();
+    waiters.add(session);
+    yieldWaiters.set(runId, waiters);
+    session.yieldWaiterRunId = runId;
+  }
   const rearm = session.resumesYieldedRun === false;
   if (!session.resumesYieldedRun) {
     session.resumesYieldedRun = true;
@@ -275,17 +299,11 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
 
 export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
   const writes: Promise<void>[] = [];
-  for (const session of [
-    ...Array.from(activeExecSessions.values(), (active) => active.session),
-    ...pendingYieldWakes,
-  ]) {
-    if (
-      session.yieldWaiterRunId !== runId ||
-      !matchesProcessOwner(session, { agentId, sessionKey })
-    ) {
+  for (const session of yieldWaiters.get(runId) ?? []) {
+    if (!matchesProcessOwner(session, { agentId, sessionKey })) {
       continue;
     }
-    delete session.yieldWaiterRunId;
+    releaseYieldWaiter(session);
     session.resumesYieldedRun = false;
     const write = session.durable?.setWakeRetired?.(true);
     if (write) {
@@ -561,6 +579,9 @@ export function markExited(
 
 export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
+  if (!pendingYieldWakes.has(session)) {
+    releaseYieldWaiter(session);
+  }
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
     activeExecSessions.delete(session.id);
@@ -613,6 +634,7 @@ export function beginNotifyOnExit(session: ProcessSession) {
 
 export function settleNotifyOnExit(session: ProcessSession) {
   pendingYieldWakes.delete(session);
+  releaseYieldWaiter(session);
   delete session.notifyOnExitRemoval;
 }
 
@@ -762,7 +784,7 @@ function resetProcessRegistryForTests() {
     active.settled?.resolve();
   }
   activeExecSessions.clear();
-  pendingYieldWakes.clear();
+  yieldWaiters.clear();
   observeDurableProcesses = undefined;
   stopSweeper();
 }
