@@ -309,15 +309,17 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
   await write(path.join(userDir, "clawdbot-upgraded.service"), CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  await write(path.join(home, "clawdbot/package.json"), '{"name":"clawdbot"}');
+  await fs.mkdir(path.join(home, "apps"));
+  await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");
   await writeCommand(
     "shell",
-    "/bin/sh -c 'NODE_ENV=production exec /usr/bin/openclaw --profile rescue gateway run'",
+    "/bin/sh -c 'NODE_ENV=production exec openclaw --profile rescue gateway run'\nWorkingDirectory=%h/apps",
   );
   await writeCommand(
     "shell-node",
     `/bin/sh -c 'exec /usr/bin/openclaw node run --display-name "Home Gateway"'`,
   );
-  await write(path.join(home, "apps/openclaw/package.json"), '{"name":"clawdbot"}');
   await writeCommand(
     "env",
     "/usr/bin/env NODE_ENV=production node ./openclaw/dist/entry.js gateway run\nWorkingDirectory=%h/apps",
@@ -575,6 +577,13 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
     plist("ai.openclaw.node", ["/usr/bin/openclaw", "node"], "", serviceMetadata("node")),
   );
   await write(path.join(home, "openclaw/package.json"), '{"name":"clawdbot"}');
+  await write(path.join(home, "tools/package.json"), '{"name":"clawdbot"}');
+  await writePlist("org.example.status", [
+    "node",
+    path.join(home, "tools/dist/entry.js"),
+    "gateway",
+    "status",
+  ]);
   await writePlist("com.clawdbot.gateway", [
     "/usr/bin/node",
     "--import",
