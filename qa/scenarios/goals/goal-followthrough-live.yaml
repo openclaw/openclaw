@@ -269,7 +269,10 @@ flow:
             else:
               - set: doneMarker
                 value:
-                  expr: retainedMarkers.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
+                  expr: >-
+                    retainedMarkers.find(({ message, firstDoneAt }) => firstDoneAt >= completionAt &&
+                      (message.replyToId === undefined || message.replyToId === goalStartInbound.id ||
+                        message.replyToId === continueInbound.id))
         - set: artifactDeadline
           value:
             expr: Math.min(deadlineMarker.firstDoneAt, completionAt)

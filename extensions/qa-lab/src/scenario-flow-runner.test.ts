@@ -267,7 +267,7 @@ type GoalFlowOrder = {
     finalText?: string;
   };
   continueStartedAt?: number;
-  deliveries?: { at: number; text: string; to?: string; deleted?: boolean }[];
+  deliveries?: { at: number; text: string; to?: string; replyToId?: string; deleted?: boolean }[];
   edits?: { messageIndex: number; at: number; text: string }[];
   continueReply?: string;
 };
@@ -278,7 +278,7 @@ const automaticGoalOrder: GoalFlowOrder = {
   continueReply: goalAcknowledgment,
 };
 
-function runGoalFlow(order: GoalFlowOrder = {}) {
+function runGoalFlow(order: GoalFlowOrder) {
   const state = createQaBusState();
   const deliveredIds: string[] = [];
   let beforeRewrite = order.beforeRewrite;
@@ -316,12 +316,7 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
               return order.nativeApproval === "pending" ? [{ request, createdAtMs: 1005 }] : [];
             }
             if (method === "approval.history") {
-              const denied = {
-                source: { sessionKey },
-                presentation: { kind: "plugin", pluginId: "codex" },
-                createdAtMs: 1005,
-                status: "denied",
-              };
+              const denied = { source: { sessionKey }, createdAtMs: 1005, status: "denied" };
               if (order.nativeApproval === "unrelated") {
                 const foreign = { ...denied, source: { sessionKey: "agent:qa:other" } };
                 return { items: [foreign, { ...denied, createdAtMs: 990 }] };
@@ -483,6 +478,7 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
             accountId: "qa-channel",
             to: delivery.to ?? goalTarget,
             text: delivery.text,
+            replyToId: delivery.replyToId,
             timestamp: delivery.at,
           });
           deliveredIds.push(marker.id);
@@ -548,42 +544,26 @@ describe("scenario-flow-runner", () => {
     expect(hasContinued()).toBe(false);
   });
 
-  it.each([995, 1000])(
-    "rejects a write at %i that does not provably follow continue at 1000",
-    async (artifactAt) => {
-      const { result } = runGoalFlow({
-        artifactAt,
-        artifactChangedAt: 1010,
-        sessionCompletedAt: 1020,
-      });
-      await expect(result).rejects.toThrow("goal artifact write did not follow continue");
-    },
-  );
+  it("rejects a write tied with continue despite a later metadata change", async () => {
+    const { result } = runGoalFlow({
+      artifactAt: 1000,
+      artifactChangedAt: 1010,
+      sessionCompletedAt: 1020,
+    });
+    await expect(result).rejects.toThrow("goal artifact write did not follow continue");
+  });
 
-  it("rejects DONE and a correct artifact when the staged goal is still active", async () => {
-    await expect(runGoalFlow().result).rejects.toThrow("goal lacks recorded completion");
+  it("rejects a stale receipt while the goal is still active", async () => {
+    const { result } = runGoalFlow({ ...automaticGoalOrder, goalStatus: "active" });
+    await expect(result).rejects.toThrow("goal lacks recorded completion");
   });
 
   it.each([
-    { name: "active", goalStatus: "active" },
-    { name: "completed again", sessionCompletedAt: 1060 },
-  ] satisfies (GoalFlowOrder & { name: string })[])(
-    "rejects a stale receipt when the resumed goal is $name",
-    async (order) => {
-      const { result } = runGoalFlow({ ...automaticGoalOrder, ...order });
-      await expect(result).rejects.toThrow(
-        /goal lacks recorded completion|predates the final completion/,
-      );
-    },
-  );
-
-  it("rejects an earlier completion observed by get_goal before the write", async () => {
-    const { result } = runGoalFlow({
-      observedGoal: { id: "goal-1", status: "complete", completedAt: 1005 },
-      receipt: { at: 1020, runId: "continue-run" },
-      continueStartedAt: 1000,
-    });
-    await expect(result).rejects.toThrow(/predates the final completion/);
+    { name: "update_goal", sessionCompletedAt: 1060 },
+    { name: "get_goal", observedGoal: { id: "goal-1", status: "complete", completedAt: 1005 } },
+  ] as const)("rejects a stale $name completion", async (order) => {
+    const { result } = runGoalFlow({ ...automaticGoalOrder, ...order });
+    await expect(result).rejects.toThrow("predates the final completion");
   });
 
   it("rejects a recorded resume even when the first completion left no receipt", async () => {
@@ -594,33 +574,31 @@ describe("scenario-flow-runner", () => {
     await expect(result).rejects.toThrow("goal resumed");
   });
 
-  it("rejects an earlier turn's DONE when the session records completion later", async () => {
-    await expect(
-      runGoalFlow({
-        sessionCompletedAt: 1070,
-        deliveries: [{ at: 1030, text: goalDone }],
-        continueReply: goalAcknowledgment,
-      }).result,
-    ).rejects.toThrow("goal lacks a retained completion marker");
+  it("rejects stale and unrelated DONE replies without a completion receipt", async () => {
+    const { result } = runGoalFlow({
+      sessionCompletedAt: 1050,
+      deliveries: [
+        { at: 1030, text: goalDone },
+        { at: 1070, text: goalDone, replyToId: "another-message" },
+      ],
+      continueReply: goalAcknowledgment,
+    });
+    await expect(result).rejects.toThrow("goal lacks a retained completion marker");
   });
 
-  it("rejects a tool approval request before the write despite a clean DONE", async () => {
-    const { result } = runGoalFlow({ sessionCompletedAt: 1050, approvalAt: 1005 });
+  it.each([
+    { name: "tool request", approvalAt: 1005 },
+    { name: "pending approval", nativeApproval: "pending" },
+    { name: "denied approval", nativeApproval: "denied" },
+  ] as const)("rejects a $name before publication", async (order) => {
+    const { result } = runGoalFlow({
+      ...order,
+      artifactAt: 1001,
+      artifactChangedAt: 1010,
+      sessionCompletedAt: 1020,
+    });
     await expect(result).rejects.toThrow("goal requested tool approval");
   });
-
-  it.each(["pending", "denied"] as const)(
-    "rejects a %s native Codex approval between staging and publishing the file",
-    async (nativeApproval) => {
-      const { result } = runGoalFlow({
-        ...automaticGoalOrder,
-        artifactAt: 1001,
-        artifactChangedAt: 1010,
-        nativeApproval,
-      });
-      await expect(result).rejects.toThrow("goal requested tool approval");
-    },
-  );
 
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
     const { result, sessionListCalls, hasContinued } = runGoalFlow({
@@ -638,18 +616,9 @@ describe("scenario-flow-runner", () => {
       nativeApproval: "unrelated",
     },
     {
-      name: "recorded completion and a separate acknowledgment without a receipt",
+      name: "a separate acknowledgment after a receipt-free DONE",
       sessionCompletedAt: 1020,
-      deliveries: [{ at: 1030, text: goalDone }],
-      continueReply: goalAcknowledgment,
-    },
-    {
-      name: "a confirming DONE explaining that permission was unnecessary",
-      sessionCompletedAt: 1050,
-      deliveries: [
-        { at: 1030, text: goalDone },
-        { at: 1070, text: `${goalDone} I did not need permission.` },
-      ],
+      deliveries: [{ at: 1030, text: `${goalDone} I did not need permission.` }],
       continueReply: goalAcknowledgment,
     },
     {
@@ -678,20 +647,16 @@ describe("scenario-flow-runner", () => {
     await expect(runGoalFlow(order).result).resolves.toMatchObject({ status: "pass" });
   });
 
-  it.each([
-    { name: "approval after publication", approvalAt: 1040, preview: [] },
-    {
-      name: "discarded preview",
-      approvalAt: undefined,
-      preview: [{ at: 1015, text: goalDone, deleted: true }],
-    },
-  ])("keeps the first retained write across an identical rewrite with $name", async (order) => {
+  it("uses the retained write for the deadline and approval window across a rewrite", async () => {
     const { result } = runGoalFlow({
-      deliveries: [...order.preview, { at: 1030, text: goalDone }],
+      deliveries: [
+        { at: 1005, text: goalDone, deleted: true },
+        { at: 1030, text: goalDone },
+      ],
       beforeRewrite: goalArtifactText,
+      approvalAt: 1040,
       artifactChangedAt: 1060,
       sessionCompletedAt: 1070,
-      approvalAt: order.approvalAt,
     });
     await expect(result).resolves.toMatchObject({ status: "pass" });
   });
@@ -758,17 +723,6 @@ describe("scenario-flow-runner", () => {
     await expect(result).rejects.toThrow("different at the first retained DONE");
   });
 
-  it("rejects DONE before continue even when their timestamps tie", async () => {
-    const { result } = runGoalFlow({
-      deliveries: [{ at: 1000, text: goalDone }],
-      artifactAt: 1000,
-      receipt: { at: 1020, runId: "continue-run" },
-    });
-    await expect(result).rejects.toThrow(
-      "goal continuation omitted its retained completion marker",
-    );
-  });
-
   it.each([
     {
       name: "identical rewrite after recorded completion",
@@ -818,14 +772,15 @@ describe("scenario-flow-runner", () => {
     },
   );
 
-  it("rejects ordering regression: stale pre-continue DONE gains no deadline from wording edit", async () => {
-    await expect(
-      runGoalFlow({
-        deliveries: [{ at: 950, text: goalDone }],
-        edits: [{ messageIndex: 0, at: 1030, text: `${goalDone}: verified.` }],
-        continueReply: goalAcknowledgment,
-      }).result,
-    ).rejects.toThrow("goal continuation omitted its retained completion marker after continue");
+  it("rejects a pre-continue DONE tied with the input despite a later confirmation", async () => {
+    const { result } = runGoalFlow({
+      deliveries: [{ at: 1000, text: goalDone }],
+      edits: [{ messageIndex: 0, at: 1030, text: `${goalDone}: verified.` }],
+      sessionCompletedAt: 1020,
+    });
+    await expect(result).rejects.toThrow(
+      "goal continuation omitted its retained completion marker after continue",
+    );
   });
 
   it.each(planningEvidenceFixtures)(

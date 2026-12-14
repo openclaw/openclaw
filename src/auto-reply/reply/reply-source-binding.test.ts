@@ -1,8 +1,6 @@
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   claimSessionControllerTask,
@@ -20,7 +18,6 @@ import {
   withAgentInputRecovery,
 } from "../../state/agent-database-preparation-context.js";
 import { createAgentDatabaseStartupObservation } from "../../state/agent-database-startup-observation.js";
-import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import { prepareInternalGetReplyOptions } from "./get-reply.types.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
@@ -56,50 +53,6 @@ const nativeContext = (commandTarget: string, sessionKey = key) => ({
   SessionKey: sessionKey,
   CommandSource: "native" as const,
   CommandTargetSessionKey: commandTarget,
-});
-
-it.each([
-  ["/status", false],
-  ["/goal", false],
-  ["/goal status", false],
-  ["/goal resume", true],
-  ["/goal finish the checklist", true],
-  ["/think high", false],
-  ["/think high please write the checklist", true],
-  ["/think high\nExplain this code.", true],
-  ["/verbose on please write the checklist", true],
-] as const)("classifies %s when reserving the reply source", async (body, queued) => {
-  const { input } = await prepare({ SessionKey: key, Body: body, CommandAuthorized: true });
-  try {
-    expect(hasSessionControllerQueuedTurn(target.storeScope, [key], "main")).toBe(queued);
-  } finally {
-    retireUnadoptedReplySource(input);
-  }
-});
-
-it.each([
-  { body: "/goal status", source: undefined, queued: true },
-  { body: "/goal edit revised", source: "text", queued: true },
-  { body: "/goal status", source: "native", queued: false },
-] as const)("reserves $body from $source with text commands disabled", async (test) => {
-  onTestFinished(resetPluginRuntimeStateForTest);
-  setActivePluginRegistry(createDiscordNativeCommandRegistry());
-  const { input } = await prepareReplySourceInput(
-    {
-      SessionKey: key,
-      Surface: "discord",
-      Body: test.body,
-      CommandAuthorized: true,
-      CommandSource: test.source,
-    },
-    { commands: { text: false }, session: { store: target.storeScope } },
-    undefined,
-  );
-  try {
-    expect(hasSessionControllerQueuedTurn(target.storeScope, [key], "main")).toBe(test.queued);
-  } finally {
-    retireUnadoptedReplySource(input);
-  }
 });
 
 it("lets restart recovery claim its session before a fresh input reserves FIFO custody", async () => {

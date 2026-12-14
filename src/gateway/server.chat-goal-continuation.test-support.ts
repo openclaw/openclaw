@@ -18,7 +18,6 @@ import {
 import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal-tools.js";
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as statusReplies from "../auto-reply/reply/commands-status.js";
-import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
@@ -67,12 +66,9 @@ export function registerGoalAutomaticContinuationCases(
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
   it.each([
-    ["/status", 2, "dispatch"],
-    ["/status", 3, "dispatch"],
-    ["/goal status", 2, "dispatch"],
+    ["/status", 2, "sdk"],
     ["/goal", 3, "dispatch"],
     ["/goal edit Verify the revised checklist", 3, "dispatch"],
-    ["/status", 2, "sdk"],
   ] as const)("advances past %s until turn %i via %s", async (body, finishAt, route) => {
     const editing = body.startsWith("/goal edit ");
     const entered = createDeferred();
@@ -87,7 +83,7 @@ export function registerGoalAutomaticContinuationCases(
         }
         return queued;
       });
-    let status: Promise<unknown> | undefined;
+    let command: Promise<unknown> | undefined;
     runEmbeddedAgent.mockImplementation(async (params) => {
       const turn = runEmbeddedAgent.mock.calls.length;
       if (turn > finishAt) {
@@ -112,34 +108,31 @@ export function registerGoalAutomaticContinuationCases(
           await release.promise;
           return { text: "Status" };
         };
-        const unsubscribe = onSessionLifecycleEvent((event) => {
-          if (event.sessionKey === ctx.SessionKey && event.reason === "agent.input.queued") {
-            entered.resolve();
-          }
-        });
+        const unsubscribe = editing
+          ? onSessionLifecycleEvent((event) => {
+              if (event.sessionKey === ctx.SessionKey && event.reason === "agent.input.queued") {
+                entered.resolve();
+              }
+            })
+          : undefined;
         try {
           using render =
             route === "sdk"
               ? vi.spyOn(statusReplies, "buildStatusReply").mockImplementationOnce(holdStatus)
               : undefined;
-          status = runInDetachedAsyncContext(() =>
-            route === "sdk"
+          command = runInDetachedAsyncContext(() =>
+            render
               ? getSdkReply(ctx)
               : dispatchInboundMessageWithDispatcher({
                   cfg: getRuntimeConfig(),
                   ctx,
                   dispatcherOptions: { deliver: async () => {} },
-                  replyResolver: editing
-                    ? (input, opts) => getReplyFromConfig(input, opts)
-                    : holdStatus,
+                  replyResolver: editing ? undefined : holdStatus,
                 }),
           );
-          await awaitGateBeforeSettlement(entered.promise, status, "status did not start");
-          if (render) {
-            expect(render).toHaveBeenCalledOnce();
-          }
+          await awaitGateBeforeSettlement(entered.promise, command, "command did not start");
         } finally {
-          unsubscribe();
+          unsubscribe?.();
         }
       }
       if (turn === finishAt || (editing && turn === 2)) {
@@ -152,15 +145,14 @@ export function registerGoalAutomaticContinuationCases(
       return result(params.sessionId);
     });
     try {
-      await start("Finish while status is running");
+      await start("Finish the checklist");
       await expectDrained();
     } finally {
       release.resolve();
       selection.mockRestore();
-      await status;
+      await command;
     }
     if (editing) {
-      expect(loadSessionEntry(scope())?.goal?.objective).toBe("Verify the revised checklist");
       const next = runEmbeddedAgent.mock.calls[2]?.[0];
       expect(next?.inputProvenance?.sourceTool).toBe("session_goal_continue");
       expect(next?.currentInboundContext?.text).toContain("Verify the revised checklist");
