@@ -311,13 +311,17 @@ it
     "launch-unbound",
     "launch-active",
     "launch-unavailable",
+    "publication-unbound",
+    "publication-no-command",
   ] as const)(
   "returns an inline command notice before the follow-up binding settles (%s)",
   async (binding) => {
     const lateLaunch = binding.startsWith("launch-");
+    const publicationPending = binding.startsWith("publication-");
+    const noCommand = binding === "publication-no-command";
     const silent = binding.endsWith("active");
-    const runId = "inline-followup";
-    const childSessionKey = "agent:main:subagent:inline-notice";
+    const runId = "inline-followup-" + binding;
+    const childSessionKey = "agent:main:subagent:inline-notice-" + binding;
     const storePath = await writeChildSession(fixture.stateDir, childSessionKey, runId, "revision");
     const { operation } = await admitRequesterTurnForTest(parentKey, storePath);
     const requesterTurnRunId = "inline-parent";
@@ -342,9 +346,11 @@ it
       completionTarget: "parent",
       expectsCompletionMessage: true,
     });
-    const initiallyLinkedPids = lateLaunch
-      ? undefined
-      : await startChildProcesses(childSessionKey, runId);
+    const initiallyLinkedPids = noCommand
+      ? []
+      : lateLaunch
+        ? undefined
+        : await startChildProcesses(childSessionKey, runId);
     const terminalWait = createDeferredCore();
     const lookupStarted = createDeferredCore();
     let launched = false;
@@ -376,6 +382,7 @@ it
       ? { disposition: "silent" as const }
       : { disposition: "visible" as const, text: answer };
     const startedAt = Date.now();
+    const budget = publicationPending ? 1_000 : 10_000;
     const inline = finishSessionsSendReply({
       start: { ok: true, runId, targetDisposition: "queued" },
       registryCompletion: true,
@@ -390,7 +397,7 @@ it
         targetSessionKey: childSessionKey,
         targetAgentId: "main",
         displayKey: childSessionKey,
-        replyTimeoutMs: 10_000,
+        replyTimeoutMs: budget,
       },
       targetSession: {
         agentId: "main",
@@ -402,8 +409,8 @@ it
       cfg: getRuntimeConfig(),
       requesterAgentId: "main",
       promptedAt: startedAt,
-      timeoutSeconds: 10,
-      deadlineAtMs: startedAt + 10_000,
+      timeoutSeconds: budget / 1_000,
+      deadlineAtMs: startedAt + budget,
       targetIsSubagent: true,
       isIsolatedCronRequester: false,
     });
@@ -413,6 +420,29 @@ it
         inline,
         "Reply did not wait for task end",
       );
+      if (publicationPending) {
+        if (noCommand) {
+          expect(liveInScope(childSessionKey)).toHaveLength(0);
+        }
+        const { details } = await inline;
+        expect(details).toMatchObject({ status: "ok", reply: answer });
+        const notice = JSON.stringify(details);
+        if (noCommand) {
+          expect(notice).not.toContain("Commands left behind");
+        } else {
+          expect(notice).toContain("Commands left behind");
+          expect(notice).toContain("still running");
+        }
+        expect(subagentRuns.get(runId)?.completion?.required).toBe(false);
+        lifecycle(runId, childSessionKey, { phase: "end", terminalReply });
+        completionBinding.resolve([]);
+        await fixture.settle();
+        if (!noCommand) {
+          await vi.waitFor(() => expect(pids.slice(0, 2).some(isPidAlive)).toBe(false));
+        }
+        expect(subagentRuns.get(runId)?.completion?.required).toBe(false);
+        return;
+      }
       lifecycle(runId, childSessionKey, { phase: "end", terminalReply });
       await awaitGateBeforeSettlement(
         bindingStarted.promise,

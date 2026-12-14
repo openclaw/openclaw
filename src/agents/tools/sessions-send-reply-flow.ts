@@ -397,10 +397,17 @@ export async function finishSessionsSendReply(params: {
     await startReplyFlow(true);
     return accepted();
   }
+  let acknowledgeInline: (() => Promise<void>) | undefined;
   const finishInline = async (
     response: ReturnType<typeof jsonResult>,
     reply: NonNullable<typeof result> = result,
   ) => {
+    if (acknowledgeInline) {
+      if (params.signal?.aborted) {
+        return accepted();
+      }
+      await acknowledgeInline();
+    }
     if (params.signal?.aborted && delayedDelivery.status === "pending" && !registryCompletion) {
       await startReplyFlow(true, reply);
     } else {
@@ -436,7 +443,9 @@ export async function finishSessionsSendReply(params: {
       isTerminalAgentWaitTimeout(result) ||
       (result.status === "error" && result.endedAt !== undefined))
   ) {
-    if (!replyContext.requesterSessionKey) {
+    const requesterSessionKey = replyContext.requesterSessionKey;
+    const requesterTurnRunId = params.requesterTurnRunId;
+    if (!requesterSessionKey) {
       throw new Error("Inline child result is missing its requester session.");
     }
     const { acknowledgeSubagentResultForRequesterTurn } =
@@ -444,60 +453,26 @@ export async function finishSessionsSendReply(params: {
     const { describeReadyEndedSubagentCommands, pendingDescendantReview } =
       await import("../subagents/registry/subagent-registry-execution-cleanup.js");
     const { subagentRuns } = await import("../subagents/registry/subagent-registry-memory.js");
-    const expected = subagentRuns.get(runId);
-    const { isSameSubagentRunOwner } =
-      await import("../subagents/registry/subagent-run-generation.js");
-    if (expected && expected.execution.endedAt === undefined) {
-      const { subscribeSubagentRunChanges } =
-        await import("../subagents/registry/subagent-registry-publication.js");
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          unsubscribe();
-          clearTimeout(timer);
-          params.signal?.removeEventListener("abort", finish);
-          resolve();
-        };
-        const check = () => {
-          const current = subagentRuns.get(runId);
-          if (
-            !isSameSubagentRunOwner(current, expected) ||
-            current?.execution.endedAt !== undefined
-          ) {
-            finish();
-          }
-        };
-        const unsubscribe = subscribeSubagentRunChanges("persistence", check);
-        const timer = setTimeout(finish, Math.max(0, params.deadlineAtMs - Date.now()));
-        params.signal?.addEventListener("abort", finish, { once: true });
-        if (params.signal?.aborted) {
-          finish();
-        } else {
-          check();
-        }
-      });
-    }
     const entry = subagentRuns.get(runId);
     if (
       !entry ||
-      !isSameSubagentRunOwner(entry, expected) ||
-      entry.execution.endedAt === undefined ||
-      pendingDescendantReview(entry)
+      pendingDescendantReview(entry, result.status === "ok") ||
+      params.signal?.aborted
     ) {
       return accepted();
     }
-    if (params.signal?.aborted) {
-      return accepted();
-    }
-    const commands = describeReadyEndedSubagentCommands(entry);
+    acknowledgeInline = () =>
+      acknowledgeSubagentResultForRequesterTurn({
+        runId,
+        requesterSessionKey,
+        requesterAgentId,
+        requesterTurnRunId,
+        assertCurrent: () => params.signal?.throwIfAborted(),
+      });
+    const commands = describeReadyEndedSubagentCommands(entry, result.endedAt ?? Date.now());
     if (commands) {
       commandNotice = wrapPromptDataBlock({ label: "Commands left behind", text: commands });
     }
-    await acknowledgeSubagentResultForRequesterTurn({
-      runId,
-      requesterSessionKey: replyContext.requesterSessionKey,
-      requesterAgentId,
-      requesterTurnRunId: params.requesterTurnRunId,
-    });
   }
   if (result.missingScope) {
     return finishInline(

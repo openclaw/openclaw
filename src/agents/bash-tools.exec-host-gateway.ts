@@ -936,7 +936,12 @@ export async function processGatewayAllowlist(
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
             stream: "lifecycle",
-            data: { phase, approvalId, toolCallId: params.toolCallId },
+            data: {
+              phase,
+              approvalId,
+              toolCallId: params.toolCallId,
+              ...(phase === "waiting-approval" ? { command: params.command, host: "gateway" } : {}),
+            },
           });
         }
       };
@@ -1062,6 +1067,7 @@ export async function processGatewayAllowlist(
               notifyOnExitEmptySuccess: false,
               scopeKey: params.scopeKey,
               sessionKey: params.notifySessionKey ?? params.sessionKey,
+              startedByRunId: params.runId,
               agentId: params.agentId,
               timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,

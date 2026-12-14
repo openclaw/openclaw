@@ -728,6 +728,52 @@ void it("retains an unread restored exit while an ended task drains its running 
   });
 });
 
+void it("restores a saved exit before service-manager cleanup settles", async (t) => {
+  await scenario(async (state, managerFile) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false, undefined, undefined, "printf worker");
+    const source = getSession(id)!;
+    await source.durable!.setTaskRunId!("held-cleanup-task");
+    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+    await source.durable!.observe();
+    await waitForExecSession(source);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const cleanup = systemdDurableSupervisor.cleanup.bind(systemdDurableSupervisor);
+    const hold = t.mock.method(
+      systemdDurableSupervisor,
+      "cleanup",
+      async (...args: Parameters<typeof cleanup>) => {
+        entered.resolve();
+        await release.promise;
+        return cleanup(...args);
+      },
+    );
+    const startup = initializeDurableProcesses();
+    try {
+      await entered.promise;
+      const returned = await Promise.race([startup.then(() => true), delay(750, false)]);
+      const result = getFinishedSession(id);
+      assert.ok(result?.exited && result.finalizing);
+      assert.equal(result.exitCode, 7);
+      assert.match(result.aggregated, /worker ready/);
+      assert.equal(result.startedByTaskRunId, "held-cleanup-task");
+      assert.equal(returned, true, "saved exit must not wait for service-manager cleanup");
+    } finally {
+      release.resolve();
+      await startup;
+      const restored = getFinishedSession(id);
+      if (restored) {
+        await waitForExecSession(restored);
+      }
+      hold.mock.restore();
+    }
+  });
+});
+
 void it("keeps a running durable process removed across restart", async () => {
   await scenario(async (state) => {
     await initializeDurableProcesses();

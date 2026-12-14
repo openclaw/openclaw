@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { onAgentEvent } from "../infra/agent-events.js";
@@ -129,10 +129,14 @@ const runExecProcessMock = vi.hoisted(() => vi.fn());
 const startupCancellationMocks = vi.hoisted(() => ({
   spawn: vi.fn<ProcessSupervisor["spawn"]>(),
   prepare: vi.fn<() => void>(),
+  cancel: vi.fn<ProcessSupervisor["cancel"]>(),
 }));
 
 vi.mock("../process/supervisor/index.js", () => ({
-  getProcessSupervisor: () => ({ spawn: startupCancellationMocks.spawn }),
+  getProcessSupervisor: () => ({
+    spawn: startupCancellationMocks.spawn,
+    cancel: startupCancellationMocks.cancel,
+  }),
 }));
 
 vi.mock("./shell-snapshot.js", () => ({
@@ -1393,6 +1397,90 @@ describe("processGatewayAllowlist", () => {
         await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
         await supervisor.shutdown();
         fs.rmSync(profileDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "stops a deferred approved command when its hidden follow-up ends",
+    async () => {
+      const runtime = await vi.importActual<typeof import("./bash-tools.exec-runtime.js")>(
+        "./bash-tools.exec-runtime.js",
+      );
+      const registry = await vi.importActual<typeof import("./bash-process-registry.js")>(
+        "./bash-process-registry.js",
+      );
+      const { seedSubagentRunForReadTest } =
+        await import("./subagents/registry/subagent-registry.test-helpers.js");
+      const { subagentRuns } = await import("./subagents/registry/subagent-registry-memory.js");
+      const { describeReadyEndedSubagentCommands, stopEndedSubagentProcesses } =
+        await import("./subagents/registry/subagent-registry-execution-cleanup.js");
+      const { captureRuntimeConfigAsyncReader } = await import("../config/config.js");
+      await captureRuntimeConfigAsyncReader()();
+      const runId = "deferred-approval-followup";
+      const childSessionKey = "agent:main:subagent:deferred-approval";
+      const sessionId = "deferred-approval-session";
+      const task = {
+        runId,
+        childSessionKey,
+        childAgentId: "main",
+        childSessionIdentity: { sessionId, lifecycleRevision: "deferred-approval-revision" },
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        spawnMode: "session" as const,
+      };
+      seedSubagentRunForReadTest(task);
+      const decision = createDeferredCore<"allow-once">();
+      const launched = createDeferredCore<Awaited<ReturnType<typeof runtime.runExecProcess>>>();
+      approvalDecisionMock.mockReturnValueOnce(decision.promise);
+      runExecProcessMock.mockImplementation(async (options) => {
+        const run = await runtime.runExecProcess(options);
+        launched.resolve(run);
+        return run;
+      });
+      markBackgroundedMock.mockImplementation(registry.markBackgrounded);
+      const supervisor = createProcessSupervisor();
+      startupCancellationMocks.spawn.mockImplementation(supervisor.spawn.bind(supervisor));
+      startupCancellationMocks.cancel.mockImplementation(supervisor.cancel.bind(supervisor));
+      let run: Awaited<typeof launched.promise> | undefined;
+      try {
+        await runDetached({
+          command: "/bin/sleep 60",
+          runId,
+          sessionId,
+          sessionKey: childSessionKey,
+          scopeKey: childSessionKey,
+          agentId: "main",
+          env: { PATH: "/usr/bin:/bin" },
+        });
+        await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledOnce());
+        expect(startupCancellationMocks.spawn).not.toHaveBeenCalled();
+        decision.resolve("allow-once");
+        run = await launched.promise;
+        const { session } = run;
+        const before = {
+          physical: session.startedByRunId,
+          task: session.startedByTaskRunId,
+        };
+        seedSubagentRunForReadTest({ ...task, endedAt: Date.now(), outcome: { status: "ok" } });
+        const notice = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
+        stopEndedSubagentProcesses({ runIds: [runId] });
+        const stopped = await Promise.race([
+          run.promise.then(() => session.exited),
+          delay(1_000, false),
+        ]);
+        expect({ ...before, notice: Boolean(notice), stopped }).toEqual({
+          physical: runId,
+          task: runId,
+          notice: true,
+          stopped: true,
+        });
+      } finally {
+        decision.resolve("allow-once");
+        subagentRuns.delete(runId);
+        await supervisor.shutdown();
+        await run?.promise.catch(() => undefined);
+        await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
       }
     },
   );

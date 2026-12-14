@@ -188,9 +188,10 @@ function reviewRequester(child: SubagentRunRecord) {
   return requester && subagentRuns.get(requester.runId);
 }
 
-export function pendingDescendantReview(entry: SubagentRunRecord) {
+export function pendingDescendantReview(entry: SubagentRunRecord, replyReady = false) {
   if (
-    entry.execution.outcome?.status !== "ok" ||
+    (entry.execution.outcome?.status !== "ok" &&
+      !(replyReady && entry.execution.endedAt === undefined)) ||
     entry.cleanupCompletedAt !== undefined ||
     entry.completion?.reviewedFinal ||
     entry.suppressCompletionDelivery ||
@@ -585,7 +586,10 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
   }
 }
 
-export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
+export function describeReadyEndedSubagentCommands(
+  entry: SubagentRunRecord | undefined,
+  replyEndedAt?: number,
+) {
   if (!entry) {
     return undefined;
   }
@@ -597,19 +601,25 @@ export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | un
     return undefined;
   }
   const ended = endedSubagentTask(entry);
-  return ended
-    ? describeEndedTaskCommands((session) => {
-        if (session.startedByTaskRunId !== undefined) {
-          return ended.matches(session);
-        }
-        const pendingTaskId = session.pendingSubagentTask
-          ? pendingLaunchTaskRunIds.get(session.pendingSubagentTask)
-          : undefined;
-        return pendingTaskId
-          ? belongsToTask(session, ended.taskRunId, ended.scopes, pendingTaskId)
-          : bound === false && ended.matches(session);
-      }, ended.endedAt)
-    : undefined;
+  const readyAt =
+    ended?.endedAt ?? (entry.execution.endedAt === undefined ? replyEndedAt : undefined);
+  if (readyAt === undefined || isDashboardSessionKey(entry.childSessionKey)) {
+    return undefined;
+  }
+  const taskRunId = entry.taskRunId ?? entry.runId;
+  const scopes = new Set([entry.childSessionKey]);
+  if (entry.childSessionIdentity?.sessionId) {
+    scopes.add(entry.childSessionIdentity.sessionId);
+  }
+  return describeEndedTaskCommands((session) => {
+    const pendingTaskId = session.pendingSubagentTask
+      ? pendingLaunchTaskRunIds.get(session.pendingSubagentTask)
+      : undefined;
+    if (session.startedByTaskRunId !== undefined || pendingTaskId !== undefined) {
+      return belongsToTask(session, taskRunId, scopes, session.startedByTaskRunId ?? pendingTaskId);
+    }
+    return bound === false && ended?.matches(session) === true;
+  }, readyAt);
 }
 
 export function captureSubagentRetainedWork() {

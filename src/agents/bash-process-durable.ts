@@ -359,9 +359,7 @@ export async function initializeDurableProcesses(
           session,
           outcome: await settleHostExecDescendants(session, run, outcome, []),
           notifyOnExit: async (target, status) => {
-            if (canNotify) {
-              publishRestoredResult();
-            }
+            publishRestoredResult();
             await prepareNotification();
             await maybeNotifyOnExit(target, status, false);
           },
