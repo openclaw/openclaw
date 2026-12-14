@@ -449,9 +449,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       if (route && browserRouteKey(operations.route) !== browserRouteKey(route)) {
         const controlledClient = panel.controlling ? operations.captureClient() : null;
-        if (controlledClient && options?.focusBrowserTab === false) {
-          return;
-        }
         if (controlledClient) {
           void requestBrowserOperatorControl(controlledClient, "release").catch(() => {});
         }

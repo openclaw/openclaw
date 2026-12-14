@@ -817,6 +817,26 @@ it("accepts a confirmed Playwright sign-in close without another discovery reque
   expect(state.loginRequests?.size).toBe(0);
 });
 
+it("keeps a confirmed close when handback fails during notification", async () => {
+  const { openclaw } = await labeled();
+  const { sessionKey, state, tab, enqueueSessionEvent } = await signInRequest("ABC999");
+  const accepted = Promise.withResolvers<{ ok: true }>();
+  const receipt = enqueueSessionEvent.getMockImplementation()!;
+  enqueueSessionEvent.mockImplementationOnce((...args) => ({
+    ...receipt(...args),
+    accepted: accepted.promise,
+  }));
+  const handback = finishBrowserLogin(sessionKey, "request", false);
+  await openclaw.closeTab("app");
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+  accepted.reject(new Error("notification unavailable"));
+  await expect(handback).rejects.toThrow("notification unavailable");
+  await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("ended");
+  await finishBrowserLogin(sessionKey, "request", true);
+  expect(browserLoginForTab(tab.targetId, state)).toBeUndefined();
+  expect(state.loginRequests?.size).toBe(0);
+});
+
 it("keeps the sign-in request when an HTTP close cannot be confirmed", async () => {
   const { openclaw, runtime, lookup } = await labeled();
   const { state, tab, enqueueSessionEvent } = await signInRequest("ABC999");

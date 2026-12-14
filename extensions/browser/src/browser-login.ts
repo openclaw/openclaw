@@ -215,11 +215,11 @@ export function cancelStoppedBrowserLogins(profile: string) {
 export async function closeBrowserLogin(targetId: string) {
   const requests = getOptionalBrowserStateRuntime()?.loginRequests;
   const login = browserLoginForTab(targetId);
-  if (login?.sending) {
-    return;
-  }
   if (login) {
     login.closed = true;
+    if (login.sending) {
+      return;
+    }
     try {
       await finishBrowserLogin(login.sessionKey, login.id, true);
     } catch {

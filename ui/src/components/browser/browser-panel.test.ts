@@ -165,7 +165,7 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
-  it.each(["embedded", "dock", "open", "default", "unlisted", "other profile"])(
+  it.each(["embedded", "dock", "open", "default", "unlisted", "other profile", "preferred"])(
     "keeps Release control reachable for sign-in in the %s panel",
     async (mode) => {
       stubScreenshotMedia();
@@ -218,6 +218,18 @@ describe("Browser panel", () => {
       await waitForSolid(() => expect(button("Take control")).toBeTruthy());
       button("Take control").click();
       await waitForSolid(() => expect(button("Release control")).toBeTruthy());
+      if (mode === "preferred") {
+        panel.preferredTab = {
+          tab: { ...tab, profile: "work", targetId: "raw-tab-b" },
+          revision: "2",
+        };
+        await panel.updateComplete;
+        expect(panel.activeHostedTabId).toBe("tab-a");
+        expect(held).toBe(true);
+        button("Release control").click();
+        await waitForSolid(() => expect(panel.activeHostedTabId).toBe("tab-b"));
+        return;
+      }
       if (mode === "embedded") {
         panel.presented = false;
       }

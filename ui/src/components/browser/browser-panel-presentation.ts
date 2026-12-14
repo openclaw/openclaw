@@ -15,6 +15,7 @@ import { createBrowserPanel, type BrowserPanelHost } from "./browser-panel-owner
 import { browserPanelHostedTabs } from "./browser-panel-tabs.ts";
 import { browserRequestReferencedTabs } from "./browser-session-tab-list.ts";
 import {
+  browserRouteKey,
   browserTabKey,
   readBrowserTabTarget,
   type BrowserTabSelection,
@@ -238,11 +239,15 @@ export function createBrowserPanelPresentation(
     ) {
       return false;
     }
-    consumedPreferredRevision = revision;
     const tab = readBrowserTabTarget(preferred.tab);
-    if (tab) {
-      void browser.selectTab(tab.targetId, tab, { focusBrowserTab: false });
+    if (
+      !tab ||
+      (browser.controlling && browserRouteKey(browser.operations.route) !== browserRouteKey(tab))
+    ) {
+      return false;
     }
+    consumedPreferredRevision = revision;
+    void browser.selectTab(tab.targetId, tab, { focusBrowserTab: false });
     return true;
   }
 
