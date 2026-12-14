@@ -819,16 +819,14 @@ module.exports = {
           await withinTest(sourceSettlement, signal);
           expect(source.input.phase).toBe("consumed");
           expect(source.input.mailbox.entries).not.toContain(source.input);
-          const sourceReservations = new Map<string, string>();
+          const sourceReservations = new Map<string, string | undefined>();
           const stopObservingReservations = onGatewayWorkMetricsChanged(() => {
             for (const mailbox of sessionControllerMailboxes()) {
               if (mailbox.key !== sessionKey) {
                 continue;
               }
               for (const input of mailbox.entries) {
-                if (input.protocolRunId) {
-                  sourceReservations.set(input.instance.id, input.protocolRunId);
-                }
+                sourceReservations.set(input.instance.id, input.protocolRunId);
               }
             }
           });
@@ -873,6 +871,7 @@ module.exports = {
             const reservationsForSuccessor = () =>
               [...sourceReservations.values()].filter((runId) => runId === successor.runId);
             expect(reservationsForSuccessor()).toHaveLength(1);
+            const reservedInputIdsAfterRecovery = [...sourceReservations.keys()];
             expect(successorMailbox.items).toHaveLength(0);
             const providerRequestsAfterRecovery = requests.length;
             const nativeProcessesAfterRecovery = nativeProcesses.size;
@@ -885,6 +884,7 @@ module.exports = {
               expect(nativeProcesses.size).toBe(nativeProcessesAfterRecovery);
               expect(currentMailboxes()).toHaveLength(0);
               expect(reservationsForSuccessor()).toHaveLength(1);
+              expect([...sourceReservations.keys()]).toEqual(reservedInputIdsAfterRecovery);
               expect(successorMailbox.items).toHaveLength(0);
             }
           }
