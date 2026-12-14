@@ -98,7 +98,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
         targetKind: "session",
         placement: "current",
         conversation,
-        metadata: { boundBy: params.command.senderId },
+        metadata: { boundBy: params.command.senderId, idleTimeoutMs: 0, maxAgeMs: 0 },
       });
       const lifecycle = getChannelPlugin(conversation.channel)?.conversationBindings;
       if (lifecycle?.setIdleTimeoutBySessionKeyAsync || lifecycle?.setIdleTimeoutBySessionKey) {

@@ -270,8 +270,10 @@ export function resolveSessionResetCommand(
         agentId: params.agentId,
         sessionKey: params.ctx.SessionKey,
       }) ||
-      resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: privateToggle })
-        ?.payload !== ""
+      normalizeLowercaseStringOrEmpty(
+        resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: "/private" })
+          ?.payload,
+      ) !== privateToggle.slice("/private ".length)
     ) {
       return result;
     }

@@ -240,6 +240,14 @@ it("refuses /private off without ending a session that is not private", async ()
   );
 });
 
+it("rolls the routed DM session over for a /private toggle typed with extra spaces", () => {
+  expect(resetCommand("/private  on", isolatedDms).matchedResetTriggerLower).toBe("/private on");
+  expect(resetCommand("/private   OFF ", isolatedDms).matchedResetTriggerLower).toBe(
+    "/private off",
+  );
+  expect(resetCommand("/private on now", isolatedDms).matchedResetTriggerLower).toBeUndefined();
+});
+
 it("does not roll the session over for /private from a sender with only reset permission", () => {
   expect(
     resetCommand("/private on", isolatedDms, false, undefined, {}, false).matchedResetTriggerLower,
@@ -326,6 +334,7 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
     const privateKey = records[0]!.targetSessionKey;
     expect(privateKey).toMatch(/^agent:main:private:[0-9a-f-]{36}$/);
     expect(records[0]!.conversation).toMatchObject({ channel, conversationId: "user-1" });
+    expect(records[0]!.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
     expect(lifecycle.get(privateKey)).toEqual({ idleTimeoutMs: 0, maxAgeMs: 0 });
     const privateEntry = loadSessionEntryReadOnly({ storePath, sessionKey: privateKey });
     expect(privateEntry?.privateSession).toBe(true);
