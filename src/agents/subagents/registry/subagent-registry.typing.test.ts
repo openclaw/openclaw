@@ -273,6 +273,12 @@ it.each(["adopted", "yielded"] as const)(
       vi.mocked(bindGatewayLifecycleRequest).mockReturnValue(callGateway);
       vi.mocked(onAgentEvent).mockReturnValue(() => {});
       const sends: string[] = [];
+      const sendTypingGuarded: NonNullable<ChannelHeartbeatAdapter["sendTypingGuarded"]> = async (
+        target,
+      ) => {
+        target.assertPlatformSendAuthorized?.();
+        sends.push(target.to);
+      };
       setActivePluginRegistry(
         createTestRegistry([
           {
@@ -280,12 +286,7 @@ it.each(["adopted", "yielded"] as const)(
             source: "test",
             plugin: {
               ...createChannelTestPluginBase({ id: "telegram" }),
-              heartbeat: {
-                sendTypingGuarded: async (target) => {
-                  target.assertPlatformSendAuthorized?.();
-                  sends.push(target.to);
-                },
-              },
+              heartbeat: { sendTypingGuarded },
             },
           },
         ]),
