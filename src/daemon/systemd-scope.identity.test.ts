@@ -144,14 +144,13 @@ it("keeps the selected user unit but checks its current system name before write
   const read = vi
     .spyOn(serviceFiles, "readSystemdServiceExecStart")
     .mockImplementation(async (_, options) => ({
-      environment: {
-        HOME,
-        OPENCLAW_PROFILE: "work",
-        OPENCLAW_GATEWAY_PORT: options?.systemdReadTarget?.unitName.includes("@")
-          ? undefined
-          : "19002",
-      },
-      programArguments: ["/usr/bin/node", import.meta.filename, "gateway"],
+      environment: { HOME, OPENCLAW_PROFILE: "work" },
+      programArguments: [
+        "/usr/bin/node",
+        import.meta.filename,
+        "gateway",
+        ...(options?.systemdReadTarget?.unitName.includes("@") ? [] : ["--port", "19002"]),
+      ],
       sourcePath: options?.systemdReadTarget?.unitPath,
     }));
   await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({
