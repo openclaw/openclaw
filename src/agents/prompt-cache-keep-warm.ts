@@ -24,6 +24,7 @@ import {
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
 import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -153,6 +154,8 @@ type Series = {
   copiedChat: boolean;
   /** Whether this route's next request replays these messages whole, not a switch view. */
   replaysWhole: (messages: readonly AgentMessage[]) => Promise<boolean>;
+  /** Whether the foreground history window keeps every one of these messages. */
+  windowCovers: (messages: readonly AgentMessage[]) => Promise<boolean>;
 };
 
 const TRANSCRIPT_LIMITS = {
@@ -446,13 +449,14 @@ async function readPlan(
   });
   const groupConsecutiveUserTurns =
     shouldMergeConsecutiveTurns(replayModel.api) && replayPolicy.validateAnthropicTurns;
+  const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(cfg);
   const replaysWhole = async (messages: readonly AgentMessage[]) =>
     replaysWholeHistory({
       messages: limitHistoryTurns(await replayed(messages), historyLimit, {
         groupConsecutiveUserTurns,
       }),
       route: `${route.provider}/${route.model}`,
-      maxBytes: handoffMaxBytes(contextWindow, resolveMaxActiveTranscriptBytes(cfg)),
+      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
       recorded: messages,
       now: Date.now(),
       cacheLifetimeMs: (history) =>
@@ -480,8 +484,26 @@ async function readPlan(
   // summary, unless compaction is off or a selected context engine may own it.
   // A session whose next request on this route is a bounded switch view only pings: the pings
   // warm that view, and an idle summary would read the whole history instead.
+  // The summary request reads the foreground window and the transcript byte cut, but its cut
+  // replaces all history before the kept tail, so either leaving out earlier messages only pings.
+  const windowCovers = async (messages: readonly AgentMessage[]) => {
+    const filtered = await replayed(messages);
+    const windowed = limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns });
+    return (
+      windowed.length === filtered.length &&
+      boundContextEngineAssembly(
+        { messages: windowed, estimatedTokens: 0 },
+        maxActiveTranscriptBytes,
+      ).messages.length === windowed.length
+    );
+  };
   let compaction: Series["compaction"];
-  if (summaryCandidate && !switchView) {
+  if (
+    summaryCandidate &&
+    !switchView &&
+    (await windowCovers(contextMessages)) &&
+    (sourceMessages === undefined || (await windowCovers(sourceMessages)))
+  ) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,
@@ -510,6 +532,7 @@ async function readPlan(
     interactive,
     copiedChat,
     replaysWhole,
+    windowCovers,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
@@ -631,7 +654,10 @@ type SlotOutcome =
       ok: false;
       error: unknown;
       cancelled: boolean;
-      /** The full source refused the summary: the session's requests use a switch view. */
+      /**
+       * The full source refused the summary: the session's requests use a switch view, or the
+       * history window leaves out messages its cut would replace.
+       */
       refusedOnSource?: true;
     }
   | {
@@ -653,17 +679,27 @@ async function summarizeIdleSession(params: {
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
   expiresAt: number;
-  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole">;
+  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole" | "windowCovers">;
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
-  // requests a switch view, which a whole-history summary request would not reuse.
-  if (!(await params.series.replaysWhole(manager.buildSessionContext().messages))) {
+  // requests a switch view, which a whole-history summary request would not reuse, and older
+  // turns before it can fall outside the window the summary request reads.
+  const sourceMessages = manager.buildSessionContext().messages;
+  if (!(await params.series.replaysWhole(sourceMessages))) {
     return {
       ok: false,
       error: "the history uses a switch view",
+      cancelled: true,
+      refusedOnSource: true,
+    };
+  }
+  if (!(await params.series.windowCovers(sourceMessages))) {
+    return {
+      ok: false,
+      error: "the history window leaves out messages the summary would replace",
       cancelled: true,
       refusedOnSource: true,
     };

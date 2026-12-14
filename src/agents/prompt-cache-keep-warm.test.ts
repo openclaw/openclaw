@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
@@ -1632,6 +1633,40 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       slot: "ping",
     },
+    // The summary request reads only the history window, and its cut would replace the
+    // earlier turns the window left out, so the session pings instead.
+    {
+      name: "a large group session whose history window leaves out earlier turns",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 1,
+      slot: "ping",
+    },
+    {
+      name: "a large group session whose history window covers its history",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 50,
+      slot: "summary",
+    },
+    // The DM's per-peer window, resolved as the foreground reads it, leaves out another
+    // model's answer that the summary's cut would replace.
+    {
+      name: "a large DM whose per-peer history window excludes another model's answer",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      routePeer: "direct:peer",
+      slot: "ping",
+    },
+    // The final transcript byte cut leaves out earlier messages the summary would replace.
+    {
+      name: "byte limit below a large session's history",
+      promptTokens: 160_000,
+      pings: 2,
+      maxBytes: 4_000,
+      slot: "ping",
+    },
     // A warm return replays the whole history, so the idle summary stays eligible.
     {
       name: "a large session that returned warm from another model",
@@ -1750,7 +1785,12 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
       const replyTs = 1_700_000_000_000;
-      const sessionKey = "agent:main:dashboard:slot-session";
+      const sessionKey =
+        "historyLimit" in row
+          ? "agent:main:telegram:group:slot-group"
+          : "routePeer" in row
+            ? "agent:main:telegram:direct:direct:peer"
+            : "agent:main:dashboard:slot-session";
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
@@ -1913,7 +1953,23 @@ describe("keep-warm eligibility", () => {
               },
             },
           },
+          ...("historyLimit" in row
+            ? { channels: { telegram: { historyLimit: row.historyLimit } } }
+            : {}),
+          ...("routePeer" in row
+            ? {
+                channels: {
+                  telegram: { dmHistoryLimit: 50, dms: { [row.routePeer]: { historyLimit: 1 } } },
+                },
+              }
+            : {}),
         });
+        if ("routePeer" in row) {
+          vi.spyOn(
+            conversationRegistry,
+            "resolveCurrentSessionPrimaryConversation",
+          ).mockResolvedValue({ routeContext: { peerId: row.routePeer } } as never);
+        }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
         const lateAt = replyTs + 3 * 3_600_000;

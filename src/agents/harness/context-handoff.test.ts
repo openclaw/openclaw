@@ -53,6 +53,18 @@ it("pins summary, goal and latest turns, fills newest first and names the newest
   );
 });
 
+it("drops pointer ids instead of overrunning a tiny allowance, keeping a usable lookup", () => {
+  const items = Array.from({ length: 12 }, (_, index) =>
+    item(`message-id-${index}`, index % 2 ? "assistant" : "user", "w".repeat(200)),
+  );
+  const selection = selectHandoff({ items, maxBytes: 420, pointer });
+  expect(selection.values).toEqual([]);
+  expect(selection.pointer).not.toContain("message-id-");
+  expect(selection.pointer).not.toContain("<id>");
+  expect(selection.pointer).toContain("sessions_history({");
+  expect(Buffer.byteLength(selection.pointer!) + 1).toBeLessThanOrEqual(420);
+});
+
 it("stubs a long tool-result body and keeps short ones", () => {
   const long = { role: "toolResult", content: [{ type: "text", text: "z".repeat(4_001) }] };
   expect(stubHandoffToolResult(long, "e-9", true).content).toEqual([
