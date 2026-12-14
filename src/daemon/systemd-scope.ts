@@ -455,7 +455,7 @@ async function systemdUnitsShareInstallation(
   assertCurrent();
   const selected = await systemdInstallationIdentity(env);
   assertCurrent();
-  let port: number | null | undefined;
+  let port: number | null = null;
   for (const target of [system, user]) {
     assertCurrent();
     const remaining = deadline === undefined ? undefined : deadline - now();
@@ -480,7 +480,7 @@ async function systemdUnitsShareInstallation(
     await inspectSystemdGatewayCommandLayout(command);
     assertCurrent();
     const commandPort = systemdGatewayCommandPort(command);
-    if (port !== undefined && port !== commandPort) {
+    if (port !== null && commandPort !== null && port !== commandPort) {
       return false;
     }
     port = commandPort;
