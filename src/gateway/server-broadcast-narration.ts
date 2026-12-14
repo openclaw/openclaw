@@ -182,7 +182,18 @@ export function createGatewayNarrationDelivery(params: {
 
   return {
     isNarration,
-    prepareToolPayload: (event: string, payload: unknown) => {
+    prepareNarrationPayload: (event: string, payload: unknown) => {
+      if (
+        event === "agent" &&
+        isPlainEventPayload(payload) &&
+        payload.stream === "lifecycle" &&
+        isPlainEventPayload(payload.data) &&
+        payload.data.phase === "waiting-approval" &&
+        Object.hasOwn(payload.data, "command")
+      ) {
+        const { command: _command, ...data } = payload.data;
+        return () => ({ ...payload, data });
+      }
       if (
         (event !== "agent" && event !== "session.tool") ||
         !isPlainEventPayload(payload) ||
