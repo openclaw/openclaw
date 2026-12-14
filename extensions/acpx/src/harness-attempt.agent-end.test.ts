@@ -2296,7 +2296,10 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     );
   });
 
-  it("keeps fitting recent turns beside the summary when the notice cannot fit", async () => {
+  it.each([
+    ["a small summary", "SUMMARY-OF-EARLIER-WORK"],
+    ["a summary too large to keep", `SUMMARY ${"s".repeat(50_000)}`],
+  ])("keeps fitting recent turns instead of the notice with %s", async (_, summary) => {
     const fixed = await fixedPromptBytes();
     const turn = "\n\n[User]: Use B";
     const notice = "\n\n[Earlier conversation omitted to fit the prompt limit]";
@@ -2308,7 +2311,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
           type: "compaction",
           id: "missed-0",
           firstKeptEntryId: "missed-1",
-          summary: "SUMMARY-OF-EARLIER-WORK",
+          summary,
           tokensBefore: 100,
           timestamp: new Date(2).toISOString(),
         },
@@ -2319,7 +2322,6 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + room);
       const text = sent();
       if (
-        text.includes("SUMMARY-OF-EARLIER-WORK") &&
         text.includes("[Assistant]: OK") &&
         Buffer.byteLength(text.replace(notice, "")) + Buffer.byteLength(turn) <= fixed + room
       ) {
