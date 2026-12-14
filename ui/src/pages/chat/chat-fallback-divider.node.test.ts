@@ -210,6 +210,58 @@ describe("model fallback transcript dividers", () => {
         item.kind === "notice" || item.kind === "divider" ? [item] : [],
       );
 
+    it.each([
+      {
+        change: "omitted count",
+        omitted: 2,
+        reason: "empty_response",
+        description: "Reason: empty response",
+      },
+      {
+        change: "fallback reason",
+        omitted: 1,
+        reason: "rate_limit",
+        description: "Reason: rate limit",
+      },
+      { change: "removed fallback reason", omitted: 1, reason: undefined, description: undefined },
+    ])("updates cached handoff notices for $change", ({ change, omitted, reason, description }) => {
+      const input = (omitted: number, reason: string | undefined) => {
+        const switchNotice = fallback(4000, "fixture/b", "fixture/c");
+        return {
+          paneId: `context-handoff-${change}`,
+          messages: [
+            userTurn(1000),
+            reply("c", 3000, { previousModel: "fixture/b", omitted }),
+            {
+              ...switchNotice,
+              openclawDeliveryMirror: { ...switchNotice.openclawDeliveryMirror, reason },
+            },
+          ],
+        };
+      };
+      const project = (props: ReturnType<typeof input>) => {
+        const notices = buildItems(props).flatMap((item) =>
+          item.kind === "notice" && item.handoffDetail ? [item] : [],
+        );
+        expect(notices).toHaveLength(1);
+        return notices[0]!;
+      };
+      const original = project(input(1, "empty_response"));
+      const nextInput = input(omitted, reason);
+      const next = project(nextInput);
+      expect(next.key).toBe(original.key);
+      expect(next).not.toBe(original);
+      expect(next.handoffDetail).toBe(
+        `Earlier messages omitted: ${omitted} · Full history still saved`,
+      );
+      expect(next.description).toBe(description);
+      expect(project(nextInput)).toBe(next);
+      expect(original).toMatchObject({
+        handoffDetail: "Earlier messages omitted: 1 · Full history still saved",
+        description: "Reason: empty response",
+      });
+    });
+
     it("labels the change into the model whose request was served a recorded view", () => {
       const detail = (omitted: number) =>
         `Earlier messages omitted: ${omitted} · Full history still saved`;

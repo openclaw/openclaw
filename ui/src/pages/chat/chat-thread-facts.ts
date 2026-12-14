@@ -102,6 +102,8 @@ export const CHAT_ITEM_FIELDS = {
   notice: [
     "text",
     "label",
+    "handoffDetail",
+    "description",
     "handoffBoundary",
     "activityBoundary",
     "startsTurn",
