@@ -46,6 +46,7 @@ function isAccessDenied(error: unknown): boolean {
 
 export function createSessionActivity(notify: () => void) {
   let currentResult: SessionsListResult | undefined;
+  let resolvedPersonId: string | undefined;
   let currentError: string | undefined;
   let forbidden = false;
   let runningLimit: { total: number } | undefined;
@@ -128,6 +129,7 @@ export function createSessionActivity(notify: () => void) {
     currentClient = null;
     currentQueryKey = undefined;
     currentResult = undefined;
+    resolvedPersonId = undefined;
     runningLimit = undefined;
     runningExtras = new Set();
     runningUnavailable = false;
@@ -293,7 +295,7 @@ export function createSessionActivity(notify: () => void) {
       basePath,
       filters.personId ? personLabel(filters.personId, presence) : undefined,
     );
-    const currentId = currentResult?.involvingProfileId ?? currentFilters?.personId;
+    const currentId = resolvedPersonId ?? currentFilters?.personId;
     if (filters.personId && filters.personId === currentId) {
       location.pathname = activityPersonFromPath(current.pathname, basePath)
         ? current.pathname
@@ -374,6 +376,7 @@ export function createSessionActivity(notify: () => void) {
     runningOnly = false;
     eventRefresh.absorb();
     currentResult = undefined;
+    resolvedPersonId = undefined;
     historyRows.reset();
     resetSummaries();
     currentError = formatUiError(error);
@@ -441,6 +444,9 @@ export function createSessionActivity(notify: () => void) {
       resetQuery();
       notify();
       return Promise.resolve();
+    }
+    if (currentClient !== client || currentFilters?.personId !== filters.personId) {
+      resolvedPersonId = undefined;
     }
     const request = {
       source: "activity",
@@ -548,6 +554,7 @@ export function createSessionActivity(notify: () => void) {
         if (!result || !current()) {
           return;
         }
+        resolvedPersonId = result.involvingProfileId;
         historySettled = true;
         runningOnly = false;
         const listed = new Set(result.sessions.map(activityRowIdentity));
@@ -683,6 +690,9 @@ export function createSessionActivity(notify: () => void) {
   return {
     get read() {
       return read;
+    },
+    get resolvedPersonId() {
+      return resolvedPersonId;
     },
     get result() {
       return currentResult;
