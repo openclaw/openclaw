@@ -563,6 +563,7 @@ void it("reports a restored finished follow-up without trying to cancel it", asy
     const written = await findRecord(id);
     assert.equal(written?.result?.exitCode, 7);
     assert.equal(written?.startedByTaskRunId, taskRunId);
+    assert.equal(source.terminalStatus, "completed");
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
 
@@ -588,7 +589,7 @@ void it("reports a restored finished follow-up without trying to cancel it", asy
       assert.deepEqual(restored?.result, written?.result);
       assert.equal(restored?.cancellationRequested, undefined);
       assert.equal(adopted.cancellationRequested, undefined);
-      assert.equal(adopted.terminalStatus, "failed");
+      assert.equal(adopted.terminalStatus, source.terminalStatus);
       assert.equal(adopted.exitCode, 7);
       assert.match(adopted.aggregated, /worker ready/);
       const notice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));

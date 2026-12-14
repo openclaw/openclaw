@@ -431,7 +431,7 @@ it
       );
       expect(tracked).not.toHaveLength(0);
       if (lateLaunch) {
-        expect(tracked.every((process) => !!process.pendingSubagentTask)).toBe(true);
+        expect(tracked.every((process) => process.pendingSubagentTask !== undefined)).toBe(true);
         expect(tracked.every((process) => process.startedByTaskRunId === undefined)).toBe(true);
       }
       expect(tracked.every((process) => !process.cancellationRequested)).toBe(true);
