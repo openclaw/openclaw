@@ -417,7 +417,8 @@ it("edits the requester’s personal automations from any conversation without b
       { enabled: true, name: legacy.name, payload: legacy.payload },
     ]) {
       await expect(enable(legacy, patch)).rejects.toMatchObject({
-        details: { code: "automation-edit-sign-in" },
+        message: expect.stringMatching(/ask the automation.s owner to enable it/i),
+        details: { code: "automation-owner-enable-required" },
       });
       expect(await cronService.readJob(legacy.id)).toEqual(legacy);
       expect(await fixture.read()).toEqual(before);

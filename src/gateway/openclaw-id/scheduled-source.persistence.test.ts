@@ -1248,13 +1248,13 @@ it("pauses an unpinned job after the default agent changes without renewing its 
         }),
       ).rejects.toThrow(/definition or conversation changed/);
       await update({ enabled: false });
-      expect(await cron.readJob(job.id)).toMatchObject({
-        enabled: false,
-        operatorSource: job.operatorSource,
-      });
+      const paused = await cron.readJob(job.id);
+      expect(paused).toMatchObject({ enabled: false, operatorSource: job.operatorSource });
       await expect(update({ enabled: true })).rejects.toMatchObject({
-        details: { code: "automation-edit-sign-in" },
+        message: expect.stringMatching(/another agent.*original agent/i),
+        details: { code: "automation-agent-mismatch" },
       });
+      expect(await cron.readJob(job.id)).toEqual(paused);
       await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(/another agent/);
     } finally {
       cron.stop();

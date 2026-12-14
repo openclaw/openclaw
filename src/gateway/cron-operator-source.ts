@@ -117,7 +117,8 @@ export async function assertCronOperatorSourceCanResume(
       const cause = error instanceof CronOperatorSourceError ? error.cause : error;
       if (
         cause instanceof OperatorRefusalError &&
-        cause.refusal === "automation-host-sandbox-required"
+        (cause.refusal === "automation-host-sandbox-required" ||
+          cause.refusal === "automation-agent-mismatch")
       ) {
         throw operatorRefusalTypeError(cause.refusal, "change this automation");
       }
@@ -172,13 +173,19 @@ async function restoreCronOperatorSourceForOperation(
         );
       }
       const policy = current?.scheduledToolPolicy;
-      if (
+      const definitionChanged =
         context.resolveGatewayContext?.() !== context ||
         !current ||
-        current.operatorSource?.executionRevision !==
-          resolveCronOperatorExecutionRevision(current) ||
-        tryResolveCronJobEffectiveAgentId(current, context.cron.getDefaultAgentId()) !==
-          source.agentId ||
+        current.operatorSource?.executionRevision !== resolveCronOperatorExecutionRevision(current);
+      const agentId = definitionChanged
+        ? undefined
+        : tryResolveCronJobEffectiveAgentId(current, context.cron.getDefaultAgentId());
+      if (operation === "resume" && agentId && agentId !== source.agentId) {
+        throw new OperatorRefusalError("automation-agent-mismatch");
+      }
+      if (
+        definitionChanged ||
+        agentId !== source.agentId ||
         (target && target.agentId !== source.agentId) ||
         (source.kind !== "gateway" &&
           ((current.payload.kind !== "agentTurn" && !source.snapshot.openclawIdPrincipal) ||

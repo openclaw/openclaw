@@ -84,6 +84,16 @@ it("explains refused Resume and Save actions without exposing request syntax or 
   expect(dom.attribute(page, ".callout.danger a", "href")).toBe(
     "https://docs.openclaw.ai/automation/cron-jobs/payloads#command-payloads",
   );
+  for (const [code, remedy] of [
+    ["automation-agent-mismatch", /another agent.*original agent/i],
+    ["automation-owner-enable-required", /ask the automation.s owner to enable it/i],
+  ] as const) {
+    details = { code };
+    dom.click(page, toggle);
+    await harness.waitForCronPage(() => expect(dom.text(page, ".callout.danger")).toMatch(remedy));
+    expect(dom.text(page, ".callout.danger")).not.toMatch(/cron.update|sign-in|device/i);
+    expect(page.querySelector(".callout.danger a")).toBeNull();
+  }
   details = undefined;
   dom.click(page, toggle);
   await harness.waitForCronPage(() =>

@@ -18,6 +18,9 @@ const enCron = {
       "The automation remains paused because its sign-in cannot be confirmed; choose Edit with the account and device that authorized it, or follow the recovery steps for another device.",
     editSignInRequired:
       "The automation was not changed because its sign-in cannot be confirmed; choose Edit with the account and device that authorized it, or follow the recovery steps for another device.",
+    agentMismatch:
+      "This automation was set up for another agent. Choose the original agent in Edit, or ask an administrator for help.",
+    ownerEnableRequired: "Ask the automation’s owner to enable it.",
     hostSandboxRequired:
       "This command runs on the computer running OpenClaw, but your role requires a sandbox. Create an automation that asks an agent to work in a sandboxed session instead.",
     changedOnGateway:

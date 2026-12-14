@@ -503,7 +503,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (!takingOwnership && currentJob.ownerProfileId === nextJob.ownerProfileId) {
         if (dashboard && controlOnly && legacyActivation && !requiresStreamExec) {
           if (currentJob.ownerProfileId && !isHumanCronJobOwner(client, currentJob)) {
-            throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+            throw operatorRefusalTypeError(
+              "automation-owner-enable-required",
+              "enable this automation",
+            );
           }
         } else if (
           !authenticatedSave &&

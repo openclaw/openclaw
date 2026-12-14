@@ -125,6 +125,14 @@ const refusalCauses = {
     why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
     nextStep: "Open it on the Automations page and enable it again while signed in.",
   },
+  "automation-agent-mismatch": {
+    why: "This automation was set up for another agent.",
+    nextStep: "Choose the original agent in Edit, or ask an administrator for help.",
+  },
+  "automation-owner-enable-required": {
+    why: "It belongs to someone else.",
+    nextStep: "Ask the automation’s owner to enable it.",
+  },
   "automation-edit-sign-in": {
     why: "I can’t confirm the sign-in used to run this automation.",
     nextStep:

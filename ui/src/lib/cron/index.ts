@@ -503,25 +503,33 @@ async function updateCronJobDefinition(
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : null;
     const canReport = operation === "toggle" || ownsEditor();
-    if (details?.code === "automation-host-sandbox-required" && canReport) {
-      reportFeedback(
-        t("cron.hostSandboxRequired"),
-        "cronError",
-        "https://docs.openclaw.ai/automation/cron-jobs/payloads#command-payloads",
-      );
-      return false;
-    }
-    if (details?.code === "automation-edit-sign-in" && canReport) {
-      reportFeedback(
-        t(
-          operation === "toggle" && patch.enabled === true
-            ? "cron.resumeSignInRequired"
-            : "cron.editSignInRequired",
-        ),
-        "cronError",
-        "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
-      );
-      return false;
+    if (canReport) {
+      switch (details?.code) {
+        case "automation-agent-mismatch":
+          reportFeedback(t("cron.agentMismatch"));
+          return false;
+        case "automation-owner-enable-required":
+          reportFeedback(t("cron.ownerEnableRequired"));
+          return false;
+        case "automation-host-sandbox-required":
+          reportFeedback(
+            t("cron.hostSandboxRequired"),
+            "cronError",
+            "https://docs.openclaw.ai/automation/cron-jobs/payloads#command-payloads",
+          );
+          return false;
+        case "automation-edit-sign-in":
+          reportFeedback(
+            t(
+              operation === "toggle" && patch.enabled === true
+                ? "cron.resumeSignInRequired"
+                : "cron.editSignInRequired",
+            ),
+            "cronError",
+            "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
+          );
+          return false;
+      }
     }
     if (
       details?.code === "CRON_JOB_CHANGED" &&

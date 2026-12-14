@@ -145,7 +145,10 @@ export function respondInvalidCronParams(
       `invalid ${method} params: ${formatErrorMessage(reason)}`,
       {
         details:
-          code === "automation-edit-sign-in" || code === "automation-host-sandbox-required"
+          code === "automation-edit-sign-in" ||
+          code === "automation-host-sandbox-required" ||
+          code === "automation-agent-mismatch" ||
+          code === "automation-owner-enable-required"
             ? { code }
             : undefined,
       },

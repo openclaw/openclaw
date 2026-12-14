@@ -58,6 +58,10 @@ const SENTENCES = {
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-requester-source-required":
     "I did not start this request. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
+  "automation-agent-mismatch":
+    "I did not start this request. This automation was set up for another agent. Choose the original agent in Edit, or ask an administrator for help.",
+  "automation-owner-enable-required":
+    "I did not start this request. It belongs to someone else. Ask the automation’s owner to enable it.",
   "automation-edit-sign-in":
     "I did not start this request. I can’t confirm the sign-in used to run this automation. Use the original device connection and authorizing account, then choose Edit on the Automations page. On a replacement or reapproved device, review and change what runs before saving to authorize it again. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-edit-chat-unrecorded":
