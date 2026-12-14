@@ -293,7 +293,7 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
             owner &&
             (owner.spawnMode !== "session" ||
               !canInspectEndedTask(owner) ||
-              (await recordedCompletionBinding(owner)) === false);
+              (await recordedCompletionBinding(owner)) !== true);
           const taskRunId = canAttach ? confirmedTask : undefined;
           if (taskRunId) {
             await session.durable?.setTaskRunId?.(taskRunId).catch((error: unknown) => {
