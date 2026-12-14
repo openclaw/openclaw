@@ -92,7 +92,7 @@ describe("OpenClaw ID People invalidations", () => {
       redeem: (redemption, sender) => h.claw.authority.redeem(redemption, sender),
       redeemNode: (redemption) => h.claw.authority.redeemNode(redemption),
     });
-    await requested;
+    expect((await requested).payload).toEqual({});
     const admitted = h.next();
     await h.service.submitStatement(
       "tunnel",
@@ -110,7 +110,7 @@ describe("OpenClaw ID People invalidations", () => {
     h.clients.add(member);
     expect(await connected).toEqual({
       event: "openclawId.people.changed",
-      payload: {},
+      payload: { activityOnly: true },
       ids: ["local", "owner"],
     });
     const lan = client("lan");
@@ -123,7 +123,11 @@ describe("OpenClaw ID People invalidations", () => {
     await readerAdded;
     const run = h.next();
     notifyGatewayWorkMetricsChanged();
-    expect((await run).ids).toEqual(["local", "owner"]);
+    expect(await run).toEqual({
+      event: "openclawId.people.changed",
+      payload: { activityOnly: true },
+      ids: ["local", "owner"],
+    });
     const disconnected = h.next();
     h.clients.delete(member);
     expect((await disconnected).ids).toEqual(["local", "owner"]);

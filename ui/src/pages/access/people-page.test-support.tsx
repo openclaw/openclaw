@@ -125,7 +125,8 @@ export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
     controller,
     subscribers,
     events,
-    emit: () => events.get("openclawId.people.changed")?.forEach((listener) => listener({})),
+    emit: (payload: unknown = {}) =>
+      events.get("openclawId.people.changed")?.forEach((listener) => listener(payload)),
     connect: (connected: boolean) => {
       connection.connected = connected;
       subscribers.forEach((listener) => listener());

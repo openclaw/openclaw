@@ -279,8 +279,12 @@ it("keeps the saved Access invitation across live changes and reconnect without 
   expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
   expect(authority).toHaveLength(4);
   expect(authority.filter((call) => call.action === "register_invite")).toHaveLength(1);
+  emit({ activityOnly: true });
+  flush();
+  expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
   for (const invalidate of [
     emit,
+    () => emit({ activityOnly: "true" }),
     () => {
       connect(false);
       connect(true);
@@ -288,6 +292,7 @@ it("keeps the saved Access invitation across live changes and reconnect without 
   ]) {
     failRefresh = true;
     invalidate();
+    emit({ activityOnly: true });
     flush();
     expect(button(container, "Copy link")).toBeUndefined();
     await vi.waitFor(() => expect(button(container, "Update list")).toBeDefined());

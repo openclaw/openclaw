@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AccessHost } from "./access-host.ts";
 
 export function observePeople(
@@ -43,11 +44,15 @@ export function observePeople(
     return request;
   };
 
-  const stopEvents = host.onEvent("openclawId.people.changed", () => {
+  const stopEvents = host.onEvent("openclawId.people.changed", (payload) => {
     if (disposed || !connected || host.signal.aborted) {
       return;
     }
-    if (onInvalidate) {
+    const activityOnly = isRecord(payload) && payload.activityOnly === true;
+    if (activityOnly && timer !== undefined) {
+      return;
+    }
+    if (!activityOnly && onInvalidate) {
       generation += 1;
       onInvalidate();
     }

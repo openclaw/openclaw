@@ -157,8 +157,12 @@ For connection setup, see [OpenClaw ID nodes](/gateway/remote#openclaw-id-nodes-
   `verificationCode`, `peerKey`, `requestedAt`, and `decideBy`. Proof keys are
   never returned. Tunnel membership uses the field names `nodes` and
   `node_invites`.
-- Refetch this view on the existing keyless `openclawId.people.changed` event.
-  Receiving an event or opening the view must not submit an approval.
+- Refetch this view on the keyless `openclawId.people.changed` event. The optional
+  `activityOnly: true` hint means only connection or work activity changed. Keep
+  a verified invitation link available during that refresh. Without the hint,
+  including an empty payload from an older Gateway, hide the link until a fresh
+  read confirms it is still open. Receiving an event or opening the view must
+  not submit an approval.
 
 ## CLI workflow (headless friendly)
 

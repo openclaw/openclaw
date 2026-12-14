@@ -713,8 +713,13 @@ describe("Access page", () => {
     flush();
     expect(reads()).toBe(2);
     expect(harness.container.textContent).not.toContain(member.email);
+    harness.emit();
+    await vi.advanceTimersByTimeAsync(200);
+    harness.emit({ activityOnly: true });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(reads()).toBe(3);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads()).toBe(2);
+    expect(reads()).toBe(3);
   });
 
   it("retains one trailing read for invalidation during an in-flight response", async () => {
