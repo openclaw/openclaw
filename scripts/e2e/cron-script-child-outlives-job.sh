@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -22,7 +22,7 @@ trap cleanup EXIT
 OPENCLAW_GATEWAY_PORT="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
 export OPENCLAW_GATEWAY_PORT
 
-# The permissive exec policy is confined to this throwaway, loopback Gateway.
+
 umask 077
 mkdir -p "$OPENCLAW_STATE_DIR" "$HOME/workspace"
 node --input-type=module <<'NODE'

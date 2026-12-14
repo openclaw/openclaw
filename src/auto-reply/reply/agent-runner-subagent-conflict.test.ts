@@ -1,4 +1,3 @@
-// Preserve registry fixture setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../../agents/subagents/registry/subagent-control.test-support.js";
 import path from "node:path";
@@ -66,7 +65,6 @@ it("settles a reply visibly when the reactivation cohort changes before replacem
   vi.spyOn(persistence, "mutateSubagentRuns").mockImplementation(async (ids, plan, options) => {
     if (ids.includes("reply-followup") && !changedCohort) {
       changedCohort = true;
-      // A concurrent publisher extends the frozen batch after replacement selected its rows.
       await mutate(["completed-task"], (rows) => ({
         value: undefined,
         postimages: new Map([

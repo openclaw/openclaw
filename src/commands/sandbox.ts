@@ -47,8 +47,6 @@ export async function sandboxListCommand(
   },
   runtime: RuntimeEnv,
 ): Promise<void> {
-  // A failing backend/registry probe must surface, not render as an empty
-  // list that reads as "no sandboxes".
   const containers = opts.browser ? [] : await listSandboxContainers();
   const browsers = opts.browser ? await listSandboxBrowsers() : [];
 

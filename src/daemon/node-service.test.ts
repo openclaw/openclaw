@@ -43,7 +43,6 @@ async function withNodeHome(platform: "linux" | "darwin", run: (home: string) =>
     XDG_CONFIG_HOME: undefined,
   });
   await withEnvAsync(env, async () => {
-    // Create private stores on the real host before selecting the native adapter.
     await withDaemonRuntimePinMigration(process.env, () => undefined);
     await withMockedPlatform(platform, () => run(home));
   });
@@ -88,7 +87,6 @@ it("preserves a legacy Gateway definition at a profile's node service name", asy
 });
 
 it("stages and reads separate node definitions for two profiles beside the default", async () => {
-  // Keep real plist/env-file reads; Linux hosts do not provide native plutil.
   vi.spyOn(exec, "runExec").mockImplementation(async (file, args, options) => {
     if (file !== "/usr/bin/plutil" || typeof options !== "object" || !options.input) {
       throw new Error(`Unexpected native command: ${file}`);
@@ -111,7 +109,6 @@ it("stages and reads separate node definitions for two profiles beside the defau
       const file = path.join(home, "Library", "LaunchAgents", `${label}.plist`);
       const plist = await fs.readFile(file, "utf8");
       expect(plist).toContain(`<string>${label}</string>`);
-      // launchd supervisor logs share ~/Library/Logs/openclaw, so each profile needs its own file.
       const log = profile ? `node-${profile}.log` : "node.log";
       expect(plist).toContain(`Library/Logs/openclaw/${log}</string>`);
       const command = await service.readCommand({ ...process.env, OPENCLAW_PROFILE: profile });

@@ -14,7 +14,6 @@ type InternalToolRepeatPolicy = {
 };
 const toolRepeatPolicyByAgent = new WeakMap<object, InternalToolRepeatPolicy>();
 
-/** Host policy: `tools.loopDetection.enabled: false` disables the repeat guard for one Agent. */
 export function setInternalToolRepeatPolicy(agent: object, policy: InternalToolRepeatPolicy): void {
   toolRepeatPolicyByAgent.set(agent, policy);
 }
@@ -29,7 +28,6 @@ export type InternalBeforeRequestHook = (
 
 const beforeRequestByOwner = new WeakMap<object, InternalBeforeRequestHook>();
 
-/** Adopt already committed host messages before any initial or continuation request. */
 export function setInternalBeforeRequest(
   owner: object,
   hook: InternalBeforeRequestHook | undefined,
@@ -50,7 +48,6 @@ type InternalToolTurnCompletionHook = NonNullable<AgentLoopConfig["completesTool
 const toolTurnCompletionByAgent = new WeakMap<object, InternalToolTurnCompletionHook>();
 const toolTurnInputScopeByHook = new WeakMap<InternalToolTurnCompletionHook, object>();
 
-/** Keep the accepted input identity across same-input Agent.continue() calls. */
 export function getInternalToolTurnInputScope(hook: InternalToolTurnCompletionHook): object {
   let scope = toolTurnInputScopeByHook.get(hook);
   if (!scope) {
@@ -60,7 +57,6 @@ export function getInternalToolTurnInputScope(hook: InternalToolTurnCompletionHo
   return scope;
 }
 
-/** Queueing, cancellation and context-only updates do not commit a new input. */
 export function commitInternalToolTurnInput(
   hook: InternalToolTurnCompletionHook | undefined,
 ): void {
@@ -78,6 +74,7 @@ const syncSteeringGetterByCallback = new WeakMap<
 
 export type InternalSteeringQueueObserver = {
   peek: () => readonly AgentMessage[];
+  hasPendingInput?: () => boolean;
   drainContext?: () => AgentMessage[];
   reserve: (messages: readonly AgentMessage[]) => () => void;
   onChange?: () => void;
@@ -121,7 +118,6 @@ const toolResultContentSourceByValue = new WeakMap<
   ObservedToolResultContentSource | "clean"
 >();
 
-/** Copy present private state without clearing a target's existing slot. */
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
   const value = slots.get(source);
   if (value) {
@@ -146,7 +142,6 @@ export function getInternalToolTurnCompletion(
   return toolTurnCompletionByAgent.get(agent);
 }
 
-/** Attach Agent-owned synchronous draining to the exact public async callback identity. */
 export function attachInternalSyncSteeringGetter(
   callback: InternalSteeringGetter,
   syncGetter: InternalSyncSteeringGetter,
@@ -157,7 +152,6 @@ export function attachInternalSyncSteeringGetter(
   return callback;
 }
 
-/** Wrapping a getter must retain observation of its exact underlying queue. */
 export function attachInternalSteeringQueueObserver(
   callback: InternalSteeringGetter,
   observer: InternalSteeringQueueObserver | undefined,
@@ -179,7 +173,6 @@ export function getInternalSyncSteeringGetter(
   return syncSteeringGetterByCallback.get(callback);
 }
 
-/** Attach OpenClaw-owned two-phase execution without changing the public AgentTool shape. */
 export function attachInternalToolExecutionPreparer<T extends object>(
   tool: T,
   preparer: InternalToolExecutionPreparer,
@@ -194,13 +187,11 @@ export function getInternalToolExecutionPreparer(
   return toolExecutionPreparerByTool.get(tool);
 }
 
-/** Preserve private execution ownership when an adapter replaces a tool object. */
 export function copyInternalToolExecutionPreparer<T extends object>(source: object, target: T): T {
   copyInternalSlot(toolExecutionPreparerByTool, source, target);
   return target;
 }
 
-/** Keep a destructive tool-side commit behind the result persistence boundary. */
 export function attachInternalToolResultAcknowledgement<T extends object>(
   value: T,
   acknowledge: InternalToolResultAcknowledgement,
@@ -225,12 +216,6 @@ export function getInternalToolResultProvenance(value: object): object | undefin
   return toolResultProvenanceByValue.get(value);
 }
 
-/**
- * Mark one result or thrown error as carrying content from a nested call whose
- * tool declares a result content source. Dispatchers such as Tool Search and
- * Code Mode use this because their own static declaration cannot describe each
- * call; finalization combines it with the executed tool's declaration.
- */
 export function attachInternalToolResultContentSource<T extends object>(
   value: T,
   source: ObservedToolResultContentSource | "clean",
@@ -253,7 +238,6 @@ export function isKnownCleanToolResult(message: object): boolean {
   return toolResultContentSourceByValue.get(message) === "clean";
 }
 
-/** Carry private commit ownership through result transforms and message construction. */
 export function copyInternalToolResultState<T extends object>(source: object, target: T): T {
   copyInternalSlot(toolResultAcknowledgementByValue, source, target);
   copyInternalSlot(toolResultProvenanceByValue, source, target);
@@ -261,7 +245,6 @@ export function copyInternalToolResultState<T extends object>(source: object, ta
   return target;
 }
 
-/** Commit one tool result after its owning message has attached. */
 export function acknowledgeInternalToolResult(value: object): void {
   const acknowledge = toolResultAcknowledgementByValue.get(value);
   if (!acknowledge) {

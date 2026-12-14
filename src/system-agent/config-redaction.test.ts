@@ -530,6 +530,50 @@ describe("configuration approval evidence", () => {
     });
   });
 
+  it("shows all active environment selectors while hiding sensitive template text", () => {
+    const cases = [
+      ["prefix-${SYNTHETIC_A}", "${SYNTHETIC_A}"],
+      ["prefix-${SYNTHETIC_B}", "${SYNTHETIC_B}"],
+      ["${SYNTHETIC_A:-synthetic-fallback}", "${SYNTHETIC_A:-<redacted>}"],
+      [
+        "prefix-${_SYNTHETIC_A}/${SYNTHETIC_B:-synthetic-fallback}-$${ESCAPED}",
+        "${_SYNTHETIC_A}, ${SYNTHETIC_B:-<redacted>}",
+      ],
+      ["${OUTER:-${INNER}}", "${INNER}"],
+    ] as const;
+    for (const [value, references] of cases) {
+      expect(configSet("models.providers.openai.apiKey", value)).toEqual({
+        description: `set config models.providers.openai.apiKey to ${JSON.stringify(`<redacted; environment references: ${references}>`)}`,
+      });
+    }
+    expect(configSet("models.providers.openai.apiKey", "$${ESCAPED:-synthetic-fallback}")).toEqual({
+      description: 'set config models.providers.openai.apiKey to "<redacted>"',
+    });
+  });
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "retains environment selectors in redacted %s argv and URLs",
+    (root) => {
+      const argv = configSet(`${root}.servers.docs.args`, [
+        "--token",
+        "prefix-${SYNTHETIC_A:-synthetic-fallback}",
+        "--password=${SYNTHETIC_B}",
+      ]);
+      const url = configSet(
+        `${root}.servers.docs.url`,
+        "https://example.test/v1?token=${SYNTHETIC_A:-synthetic-fallback}",
+      );
+      for (const review of [argv, url]) {
+        expect(review).toHaveProperty("description");
+        expect(JSON.stringify(review)).toContain("${SYNTHETIC_A:-<redacted>}");
+        expect(JSON.stringify(review)).not.toContain("synthetic-fallback");
+      }
+      expect(JSON.stringify(argv)).toContain("SYNTHETIC_B");
+      expect(JSON.stringify(argv)).toContain("--password=");
+      expect(JSON.stringify(url)).toContain("example.test");
+    },
+  );
+
   it.each([
     "gateway.auth.token",
     "gateway.remote.token",
@@ -692,9 +736,18 @@ describe("isSystemAgentSensitiveConfigPathEmbedding", () => {
     String.raw`hooks.entries.work.token\=prod`,
     'talk.providers.openai["token=prod"]',
     "hooks.mappings[0].agentId",
+    "env.vars.EXAMPLE_NAME",
+    "env.vars.EXAMPLE_API_KEY",
   ])("preserves schema-valid dynamic path %s", (path) => {
     expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(false);
   });
+
+  it.each(['env.vars["EXAMPLE_NAME=secret"]', "env.vars[EXAMPLE_NAME=ACTUAL_SECRET_VALUE]"])(
+    "rejects assignment embedded in an env record key %s",
+    (path) => {
+      expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(true);
+    },
+  );
 
   it.each([
     "channels.missing.opaque.abcDEF123",
@@ -717,6 +770,7 @@ describe("isSystemAgentSensitiveConfigPathEmbedding", () => {
     'session.identityLinks["token=prod"]',
     'channels.modelByChannel["token=prod"].chat',
     'channels.telegram.groups["prod.guild"].topics["token=prod"].groupPolicy',
+    "env.vars.EXAMPLE_NAME",
   ])("preserves schema-valid path %s", (path) => {
     expect(redactSystemAgentConfigPath(path)).toBe(path);
   });

@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-/** Synthetic files only; preparation finishes before the Gateway is launched. */
 export async function prepareHeapRigSandboxWorkspaces(config, large, worktrees) {
   const skills = Array.from({ length: 135 }, (_, index) => `synthetic-sandbox-${index}`);
   config.agents.defaults.skills = skills;

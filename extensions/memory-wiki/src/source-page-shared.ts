@@ -74,8 +74,6 @@ export async function writeImportedSourcePage(params: {
     return { pagePath: params.pagePath, changed: false, created: false };
   }
 
-  // Source metadata checks stay outside vault activation. This boundary keeps
-  // unchanged import polls from validating and rereading every retained page.
   await params.prepareWrite?.();
   const vault = await fsRoot(params.vaultRoot);
   const pageStat = await readWikiPageStat(vault, params.pagePath);

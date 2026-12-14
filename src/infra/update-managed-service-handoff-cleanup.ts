@@ -1,4 +1,3 @@
-// Owns cleanup of transient handoff files and released legacy process claims.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,11 +11,9 @@ import type { ManagedHandoffLease } from "./update-managed-service-handoff-lease
 type DiscoveredRepairFacts = ManagedHandoffRepairFacts & {
   windowsUserSid?: string;
   drivers?: ManagedHandoffLease["helper"][];
-  /** Other lease keys retired with this handoff. */
   installationRoots?: string[];
 };
 
-/** v1 shipped in 2026.8.2. This proves cleanup eligibility, never v2 authority. */
 export function canCleanupLegacyManagedHandoff(
   payload: string,
   processState: (identity: { pid: number; startIdentity: string }) => "live" | "dead" | "unknown",
@@ -33,7 +30,6 @@ export function canCleanupLegacyManagedHandoff(
     Number.isSafeInteger(Number(value.startIdentity)) &&
     Number(value.startIdentity) >= 0 &&
     String(Number(value.startIdentity)) === value.startIdentity &&
-    // The recorded process may be the updater runner, not the surviving helper.
     processState({ pid: value.pid, startIdentity: value.startIdentity }) === "dead"
   );
 }
@@ -64,7 +60,6 @@ export async function inspectManagedHandoffRepairFacts(
     );
   }
   const { inspectOtherOpenClawProcesses } = await import("./openclaw-process-census.js");
-  // Candidate and child roots are this run's own; installation and service roots are shared.
   const sharedRoots = [...new Set([previous.key, ...(discovered.installationRoots ?? [])])].filter(
     (key) => !key.includes("/.openclaw-update-child-"),
   );
@@ -105,7 +100,6 @@ export async function readManagedHandoffRepairFacts(
   let timeoutMs = 0;
   const roots = new Set([await fs.realpath(os.tmpdir())]);
   if (process.platform === "darwin") {
-    // A Gateway-started handoff lives under the service TMPDIR, not this CLI's.
     const { resolveServiceTmpDir } = await import("../daemon/service-tmp-dir.js");
     const serviceRoot = await fs
       .realpath(resolveServiceTmpDir(env, "darwin"))
@@ -187,7 +181,6 @@ export async function readManagedHandoffRepairFacts(
   }));
   for (const run of runs) {
     if (
-      // Child leases are owned by their run; adoption drops a dead updater from the drivers.
       run.runId === lease.owner ||
       recordedUpdateRunDrivers(run).some((driver) =>
         owners.some((owner) => sameUpdateRunDriver(driver, owner)),
@@ -226,7 +219,6 @@ export async function readManagedHandoffRepairFacts(
       outcome === "succeeded" ||
       (original.status === "rolled-back" &&
         isVerifiedUpdateRollback({ recovery: original.verification.recovery ?? undefined }));
-    // Steps can be newer than the merged outcome; a package step alone omits config restoration.
     if (
       outcome === "failed" ||
       rollback.some((step) => step.status === "failed" || step.status === "in_progress") ||
@@ -235,7 +227,6 @@ export async function readManagedHandoffRepairFacts(
       const { loadUpdateRecovery } = await import("./update-run-recovery.js");
       const { isUpdateRecoveryPending } = await import("./update-run-recovery-schema.js");
       const recovery = loadUpdateRecovery(runId, { env });
-      // A settled native receipt supersedes stale history; aborted preparation does not.
       if (!recovery?.terminal || isUpdateRecoveryPending(recovery)) {
         throw new Error(
           `Update ${runId} retains an unverified rollback of its installation or configuration. Keep its artifacts, inspect openclaw update status --json, and complete the recorded restoration before retrying openclaw update repair.`,

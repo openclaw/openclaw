@@ -20,6 +20,7 @@ import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   needsCronTimerMaintenance,
+  recomputeSingleJobForMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
 import { update } from "./ops-mutations.js";
@@ -111,6 +112,37 @@ function restartFailure() {
   } as const;
 }
 
+it("preserves a deferred one-shot restart retry through schedule maintenance", () => {
+  const { state, job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt - 1_000).toISOString() },
+    state: { consecutiveErrors: 0 },
+  });
+  apply(restartFailure());
+  const slot = job.state.nextRunAtMs!;
+  expect(slot).toBeGreaterThan(startedAt);
+  const nowMs = slot + 1;
+  const retryAtMs = nowMs + 120_000;
+  job.state.admissionDeferred = {
+    reason: "Waiting after restart",
+    sinceMs: nowMs,
+    attempts: 1,
+    retryAtMs,
+  };
+  job.state.startupCatchupAtMs = undefined;
+  expect(needsCronTimerMaintenance(job, nowMs)).toBe(false);
+  expect(
+    recomputeSingleJobForMaintenance(
+      state,
+      job,
+      { nowMs, recomputeExpired: true, deferredNotifications },
+      { reservations: new Map(), isJobActive: () => false },
+    ),
+  ).toBe(false);
+  expect(job.state.nextRunAtMs).toBe(slot);
+  expect(isRunnableJob({ job, nowMs: retryAtMs - 1 })).toBe(false);
+  expect(isRunnableJob({ job, nowMs: retryAtMs })).toBe(true);
+});
+
 const operatorSource: RestartRecoveryOperatorSource = {
   version: 1,
   agentId: "main",
@@ -194,7 +226,6 @@ it.each([
     });
     expect(job.state.autoDisabled).toBeUndefined();
     expect(job.state.failureAlertIncident).toBeUndefined();
-    // Interrupted runs retain error scheduling, including its minimum backoff.
     const nextRunAtMs = startedAt + (priorErrors === 0 ? (restart ? 30_001 : 60_000) : 3_600_001);
     expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
     expect(needsCronTimerMaintenance(job, startedAt + 60_000)).toBe(false);
@@ -204,6 +235,34 @@ it.each([
     expect(deferredNotifications).toEqual([]);
   },
 );
+
+it("caps restart recovery independently for each recurring slot, including provider backoff", () => {
+  const everyMs = 3_600_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "every", everyMs, anchorMs: startedAt },
+  });
+  for (const slot of [startedAt, startedAt + everyMs]) {
+    apply({ ...restartFailure(), startedAt: slot, endedAt: slot + 1 });
+    const retry = slot + 30_001;
+    expect(job.state.nextRunAtMs).toBe(retry);
+    let attempt = retry;
+    if (slot === startedAt) {
+      apply({
+        status: "error",
+        error: "429 rate limit exceeded",
+        startedAt: retry,
+        endedAt: retry + 1,
+      });
+      const backoff = job.state.nextRunAtMs;
+      expect(backoff).toBeGreaterThan(retry);
+      expect(backoff).toBeLessThan(slot + everyMs);
+      attempt = backoff! + 5_000;
+      job.state.nextRunAtMs = attempt;
+    }
+    apply({ ...restartFailure(), startedAt: attempt, endedAt: attempt + 1 });
+    expect(job.state.nextRunAtMs).toBe(slot + everyMs);
+  }
+});
 
 it("holds a legacy two-second restart retry until the error backoff expires", () => {
   const { job, apply } = outcomeFixture(startedAt);
@@ -284,7 +343,6 @@ it("preserves every cadence after a transient recurring retry succeeds", () => {
   expect(job.state.nextRunAtMs).toBe(scheduledAt + everyTwelveHoursMs);
 });
 
-// Production: hourly and weekday jobs retried a provider limit with a 6-day reset every slot.
 it.each([
   ["every", { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt }],
   ["cron", { kind: "cron", expr: "0 6,10,14,18 * * 1-5", tz: "UTC" }],
@@ -302,15 +360,12 @@ it.each([
   });
   expect(job.enabled).toBe(true);
   expect(job.state.nextRunAtMs).toBe(computeJobNextRunAtMs(job, resetAt - 1));
-  // An on-slot time that schedule maintenance keeps, not an off-slot floor it would rewrite.
   for (const nowMs of [startedAt + 10 * 60_000, startedAt + 2 * 60 * 60_000]) {
     expect(needsCronTimerMaintenance(job, nowMs)).toBe(false);
   }
-  // A days-long wait does not hold the failure alert for a quick retry.
   expect(deferredNotifications.map((notice) => notice.kind)).toContain("failure-alert");
 });
 
-// Production: an every-minute job stayed three days out after a forced run succeeded.
 it.each([
   ["every", { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt }],
   ["cron", { kind: "cron", expr: "0 6,10,14,18 * * 1-5", tz: "UTC" }],
@@ -383,8 +438,6 @@ it("moves a quick retry to a reset just past its backoff instead of the next dai
   expect(job.state.nextRunAtMs).toBe(resetAt);
 });
 
-// Each execution adapter rebuilds the outcome, and schedule maintenance runs after it; the
-// reset must survive both into the store.
 it.each([
   { path: "isolated", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 + 30 * 60_000 },
   { path: "session-target", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 },
@@ -421,7 +474,6 @@ it.each([
     const state = createCronServiceState({
       storePath: store.storePath,
       nowMs: () => now,
-      // Each job kind calls only its own execution adapter.
       runIsolatedAgentJob: run,
       runSessionEvent: run,
     });
@@ -794,7 +846,6 @@ it("pauses a parent-linked job once when its parent conversation is gone", () =>
   expect(job.enabled).toBe(false);
   expect(job.state.nextRunAtMs).toBeUndefined();
   expect(deferredNotifications).toEqual([pauseNotice]);
-  // A second settled outcome for the already-paused job sends nothing new.
   apply(parentPause());
   expect(deferredNotifications).toHaveLength(1);
 });
@@ -863,7 +914,6 @@ it("tells an unrouted job's agent session once per sign-in outage and keeps it s
       startedAt: startedAt + at,
       endedAt: startedAt + at + 10,
     });
-  // Another failure before the sign-out does not hide the outage.
   fail(0, "timeout");
   for (const at of [60_000, 120_000, 180_000]) {
     fail(at, "auth");
@@ -875,7 +925,6 @@ it("tells an unrouted job's agent session once per sign-in outage and keeps it s
   expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain(
     "It stays scheduled and runs again by itself once an account is signed in.",
   );
-  // A new outage after a successful run is news again.
   apply({ status: "ok", startedAt: startedAt + 240_000, endedAt: startedAt + 240_010 });
   fail(300_000, "auth");
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);

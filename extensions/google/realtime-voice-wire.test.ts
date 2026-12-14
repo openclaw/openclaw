@@ -19,7 +19,6 @@ const TOOLS: RealtimeVoiceTool[] = [
   },
 ];
 
-// Only the remote peer is replaced. The plugin and the pinned SDK build both requests.
 async function listenForGoogle() {
   const posts: { method?: string; url?: string; body: string }[] = [];
   const upgrades: string[] = [];
@@ -33,7 +32,6 @@ async function listenForGoogle() {
   });
   const sockets = new WebSocketServer({ server, maxPayload: 64 * 1024 });
   sockets.on("connection", (ws, req) => {
-    // The SDK may include a doubled leading slash before the service path.
     upgrades.push((req.url ?? "").replace(/\?.*$/, "").replace(/^\/+/, ""));
     ws.addEventListener(
       "message",
@@ -101,7 +99,6 @@ describe.each(["relay", "browser token"] as const)("Google Live %s wire setup", 
       websocketUrl: `wss://generativelanguage.googleapis.com/${BIDI}Constrained`,
     });
     if (model === TRANSLATE) {
-      // Constraints with no fieldMask lock the entire setup; [] would lock only populated fields.
       expect(token).not.toHaveProperty("fieldMask");
       const setup = { model: `models/${model}` };
       expect([

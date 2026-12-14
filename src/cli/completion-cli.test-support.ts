@@ -220,7 +220,6 @@ function decodePowerShellCompletionResponse(encoded: string): PowerShellCompleti
   return { version: 1, id: response.id, ok: false, error: response.error };
 }
 
-/** One live PowerShell process per test file; cases remain sequential and state-isolated. */
 export class PowerShellCompletionRunner {
   private child: ChildProcessWithoutNullStreams | undefined;
   private closing = false;
@@ -281,7 +280,6 @@ export class PowerShellCompletionRunner {
           );
         }),
       ]);
-      // Cleanup must preserve the failure that already rejected queued completions.
       if (this.failure) {
         throw this.failure;
       }
@@ -364,7 +362,6 @@ export class PowerShellCompletionRunner {
     });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    // Readline cannot expose an incomplete READY frame. Retain only a bounded startup tail.
     let startupStdout: ReturnType<typeof createBoundedChildOutput> | undefined =
       createBoundedChildOutput(4096);
     const captureStartupStdout = (chunk: string) => startupStdout?.append(chunk);
@@ -392,7 +389,6 @@ export class PowerShellCompletionRunner {
         child.stdout.removeListener("data", captureStartupStdout);
         startupStdout = undefined;
       };
-      // Before READY there are no pending requests; poisoning alone would strand the queue.
       const fail = (reason: unknown) => {
         const error = reason instanceof Error ? reason : new Error(String(reason));
         finishStartup();

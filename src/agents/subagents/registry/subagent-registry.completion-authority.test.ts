@@ -561,7 +561,6 @@ describe("registered completion source custody", () => {
           { syntheticScopeMode: "exact" },
         ),
       );
-      // No ambient spawning operator survives into a requester settle wake.
       await inGateway({ ...source }, async () => {
         for (const deliver of [
           ...(scenario === "completed System parent"

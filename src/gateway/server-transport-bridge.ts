@@ -2,7 +2,6 @@ import type { createGatewayHttpTransport } from "./server-runtime-state.js";
 
 export type GatewayHttpTransport = Awaited<ReturnType<typeof createGatewayHttpTransport>>;
 
-/** Late-bound transport facts consumed by the socket-free Gateway kernel. */
 export function createGatewayTransportBridge() {
   let current: GatewayHttpTransport | undefined;
 

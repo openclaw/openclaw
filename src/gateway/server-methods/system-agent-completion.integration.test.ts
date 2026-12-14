@@ -21,6 +21,8 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import type { OpenClawConfig } from "../../config/types.js";
 import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { prepareExecApprovalPresentation } from "../../infra/approval-presentation.js";
+import { buildPendingApprovalView } from "../../infra/approval-view-model.js";
+import { buildForwardedSystemAgentPendingPayload } from "../../infra/exec-approval-forwarder.messages.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { SecretInput, SecretRef } from "../../secrets/ref-contract.js";
@@ -152,7 +154,6 @@ const edgeAuthChanges: Record<string, EdgeAuthChange> = {
   },
 };
 
-// Exact config commands use the real tool, dispatch, human approval and persistent writer.
 it.for([
   ...["mcp", "node", "policy"].flatMap((root) =>
     ["env", "store", "template", "nested-env"].map((kind) => `whole-argv ${root} ${kind}`),
@@ -281,6 +282,8 @@ it.for([
   "denied long text",
   "mixed config",
   "node-host mixed config",
+  "mixed template config",
+  "node-host mixed template config",
   "indexed args",
   "node-host indexed args",
   "malformed args",
@@ -310,1206 +313,1204 @@ it.for([
   ...Object.keys(edgeAuthChanges),
   ...Object.keys(referenceChanges),
 ])("preserves approval and completion ownership for a %s change", async (scenario, test) => {
-  await withEnvAsync({ OCF_663_SYNTHETIC_ARGV_REF: "synthetic-not-an-array" }, () =>
-    withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
-      const config: OpenClawConfig = {
-        agents: {
-          defaults: {
-            model: "openai/gpt-5.5",
-            models: { "openai/gpt-5.5": { agentRuntime: { id: "openclaw" } } },
-          },
-        },
-        tools: { profile: "full", allow: ["openclaw"], openclaw: { autoApproveChanges: false } },
-      };
-      const reference = Object.hasOwn(referenceChanges, scenario)
-        ? referenceChanges[scenario]
-        : undefined;
-      const edgeAuth = Object.hasOwn(edgeAuthChanges, scenario)
-        ? edgeAuthChanges[scenario]
-        : undefined;
-      const pathIdentity = scenario.startsWith("path-identity ");
-      const pathKind = pathIdentity ? scenario.split(" ")[1] : undefined;
-      const pathSecret = "opaque-read-identity";
-      const pathUnset = pathKind?.startsWith("unset-") ?? false;
-      const pathHiddenUnset = pathKind === "unset-allow" || pathKind === "unset-deny";
-      const pathDenied = pathKind?.endsWith("deny") ?? false;
-      const pathProtectedRead = pathKind?.endsWith("opaque") || pathKind?.endsWith("provider");
-      const pathTarget = pathUnset
-        ? pathHiddenUnset
-          ? "secrets.providers.vault"
-          : "mcp.servers.docs.env.SAFE_LABEL"
-        : pathKind?.endsWith("opaque")
-          ? `gateway.auth.token[${JSON.stringify(pathSecret)}]`
-          : pathKind?.endsWith("provider")
-            ? `secrets.providers.${pathSecret}`
-            : "gateway.port";
-      const pathCommand = pathUnset
-        ? `config unset ${pathTarget}`
-        : pathKind === "schema-root"
-          ? "config schema ."
-          : `${pathKind?.startsWith("schema-") ? "config schema" : "config get"} ${pathTarget}`;
-      const shapeCase = scenario.startsWith("shape ");
-      const structuredCase = scenario.startsWith("structured ") || shapeCase;
-      const [, structuredRoot, structuredKind] = structuredCase ? scenario.split(" ") : [];
-      const structuredString = structuredRoot === "string" || structuredRoot === "union";
-      const structuredInvalid =
-        structuredCase &&
-        !structuredString &&
-        (shapeCase
-          ? structuredKind !== "valid"
-          : !["object", "comments"].includes(structuredKind ?? ""));
-      const structuredDenied = structuredKind === "denied";
-      const structuredSecret = "synthetic-structured-value-secret";
-      const structuredPath =
-        shapeCase && structuredKind === "nested"
-          ? structuredRoot === "policy"
-            ? "security.installPolicy"
-            : `${structuredRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers`
-          : structuredRoot === "string"
-            ? "messages.responsePrefix"
-            : structuredRoot === "union"
-              ? "messages.usageTemplate"
-              : structuredRoot === "policy"
-                ? "security.installPolicy.exec"
-                : `${structuredRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs`;
-      const rawCase = scenario.startsWith("raw-");
-      const [rawFamily, rawRoot, rawKind] = rawCase ? scenario.split(" ") : [];
-      const rawJson = rawFamily === "raw-json5";
-      const rawSpace = rawFamily === "raw-env";
-      const rawUnset = rawFamily === "raw-unset";
-      const rawDenied = rawKind === "denied";
-      const rawSpaceSafe = rawSpace && rawKind === "safe";
-      const rawDirect = rawSpace && (rawKind?.endsWith("direct") ?? false);
-      const rawIndexedUnset = rawUnset && (rawKind === "indexed" || rawDenied);
-      const rawBase =
-        rawRoot === "policy"
-          ? "security.installPolicy.exec"
-          : `${rawRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs`;
-      const rawJsonSecret = "synthetic-overwritten-json5-secret";
-      const rawSpaceSecret = "synthetic-whitespace-env-secret";
-      const rawUnsetSecret = "synthetic-unset-argv-secret";
-      const rawInitialArgs = ["--token", rawUnsetSecret, "--verbose"];
-      const rawEnvName = rawSpaceSafe
-        ? "SAFE_LABEL"
-        : `API_KEY${rawKind?.startsWith("space-") ? " " : "\t"}${rawSpaceSecret}`;
-      const rawEnv = { [rawEnvName]: "visible-label" };
-      const rawSafeServer = { enabled: false, command: "/usr/bin/true", args: ["--verbose"] };
-      const rawChange = rawCase
-        ? {
-            path: rawJson
-              ? rawBase
-              : rawSpace
-                ? `${rawBase}${rawDirect ? `.env[${JSON.stringify(rawEnvName)}]` : rawSpaceSafe || rawKind?.endsWith("map") ? ".env" : ""}`
-                : `${rawBase}${rawKind === "unrelated" ? ".env.SAFE_LABEL" : rawIndexedUnset ? ".args[0]" : ".args"}`,
-            value: rawJson
-              ? rawSafeServer
-              : rawSpace
-                ? rawDirect
-                  ? "visible-label"
-                  : rawSpaceSafe || rawKind?.endsWith("map")
-                    ? rawEnv
-                    : { enabled: false, command: "/usr/bin/true", env: rawEnv }
-                : ["--verbose"],
-          }
-        : undefined;
-      const rawJsonText =
-        rawKind === "comments"
-          ? '{/* ordinary JSON5 */ enabled:false, command:"/usr/bin/true", args:["--verbose"],}'
-          : `{enabled:false, command:"/usr/bin/true", args:["--token",${JSON.stringify(rawJsonSecret)}], args:["--verbose"]}`;
-      const colonEnv = scenario.startsWith("colon-env ");
-      const colonDenied = scenario.endsWith(" denied");
-      const colonSafe = scenario.endsWith(" safe-colon");
-      const colonSecret = "synthetic-colon-env-secret";
-      const colonName = colonSafe ? "TRACE:LABEL" : `API_KEY: ${colonSecret}`;
-      const colonRoot = scenario.startsWith("colon-env node") ? "nodeHost.mcp" : "mcp";
-      const colonMap = { [colonName]: "visible-label" };
-      const colonChange = colonEnv
-        ? {
-            path: `${colonRoot}.servers.docs${scenario.endsWith(" direct") || colonSafe ? `.env[${JSON.stringify(colonName)}]` : scenario.endsWith(" map") ? ".env" : ""}`,
-            value:
-              scenario.endsWith(" direct") || colonSafe
-                ? "visible-label"
-                : scenario.endsWith(" map")
-                  ? colonMap
-                  : { enabled: false, command: "/usr/bin/true", env: colonMap },
-          }
-        : undefined;
-      if (colonEnv) {
-        const mcp = {
-          servers: {
-            docs: { enabled: false, command: "/usr/bin/true", env: { ORIGINAL: "unchanged" } },
-          },
-        };
-        if (colonRoot === "nodeHost.mcp") {
-          config.nodeHost = { mcp };
-        } else {
-          config.mcp = mcp;
-        }
-      }
-      const typedEnv = scenario.startsWith("typed-env ");
-      const envDenied = scenario === "typed-env denied";
-      const envSafe = scenario === "typed-env safe";
-      const envSecret = "synthetic-inline-env-credential";
-      const envValues = { API_KEY: envSecret, SAFE_LABEL: "visible-label" };
-      const envChange = typedEnv
-        ? {
-            path:
-              scenario === "typed-env direct"
-                ? "skills.entries.weather.env.API_KEY"
-                : envSafe
-                  ? "skills.entries.weather.env.SAFE_LABEL"
-                  : scenario === "typed-env map"
-                    ? "skills.entries.weather.env"
-                    : "skills.entries.weather",
-            value:
-              scenario === "typed-env direct"
-                ? envSecret
-                : envSafe
-                  ? "visible-label"
-                  : scenario === "typed-env map"
-                    ? envValues
-                    : { enabled: false, env: envValues },
-          }
-        : undefined;
-      if (typedEnv) {
-        config.skills = {
-          entries: {
-            weather: {
-              enabled: false,
-              env: { API_KEY: "synthetic-original-env", SAFE_LABEL: "original-label" },
+  await withEnvAsync(
+    {
+      OCF_663_SYNTHETIC_ARGV_REF: "synthetic-not-an-array",
+      OCF_SYNTHETIC_REVIEW_A: "synthetic-env-value-a",
+      OCF_SYNTHETIC_REVIEW_B: "synthetic-env-value-b",
+    },
+    () =>
+      withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
+        const config: OpenClawConfig = {
+          agents: {
+            defaults: {
+              model: "openai/gpt-5.5",
+              models: { "openai/gpt-5.5": { agentRuntime: { id: "openclaw" } } },
             },
           },
+          tools: { profile: "full", allow: ["openclaw"], openclaw: { autoApproveChanges: false } },
         };
-      }
-      const richPath = scenario.startsWith("rich-path ");
-      const declaredField = scenario.startsWith("declared-field ");
-      const richKey = "syntheticopaquecredential";
-      const richValue = { [richKey]: "visible-value" };
-      const modelValue = {
-        id: "synthetic-model",
-        name: "Synthetic model",
-        reasoning: false,
-        input: ["text" as const],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        maxTokens: 1234,
-      };
-      const providerValue = {
-        baseUrl: "https://example.invalid/v1",
-        api: "openai-completions" as const,
-        maxTokens: 4321,
-        models: [modelValue],
-      };
-      const urlShape = scenario.startsWith("url-shape ");
-      const [, urlOwner, urlKind] = urlShape ? scenario.split(" ") : [];
-      const urlMalformed = urlKind === "array" || urlKind === "object";
-      const urlDenied = urlKind === "denied";
-      const urlSecret = "synthetic-url-value-secret";
-      const urlCredential = `https://user:${urlSecret}@example.test/v1`;
-      const urlSafe = "https://example.test/visible-route";
-      const urlOriginal = "https://example.test/original";
-      const urlChange = urlShape
-        ? {
-            path:
-              urlOwner === "provider"
-                ? "models.providers.synthetic.baseUrl"
-                : `${urlOwner === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs.url`,
-            value:
-              urlKind === "array"
-                ? [urlCredential]
-                : urlKind === "object"
-                  ? { endpoint: urlCredential }
-                  : urlKind === "safe"
-                    ? urlSafe
-                    : urlCredential,
-          }
-        : undefined;
-      if (urlShape) {
-        if (urlOwner === "provider") {
-          config.models = { providers: { synthetic: { ...providerValue, baseUrl: urlOriginal } } };
-        } else {
-          const mcp = { servers: { docs: { enabled: false, url: urlOriginal } } };
-          if (urlOwner === "node") {
+        const reference = Object.hasOwn(referenceChanges, scenario)
+          ? referenceChanges[scenario]
+          : undefined;
+        const edgeAuth = Object.hasOwn(edgeAuthChanges, scenario)
+          ? edgeAuthChanges[scenario]
+          : undefined;
+        const pathIdentity = scenario.startsWith("path-identity ");
+        const pathKind = pathIdentity ? scenario.split(" ")[1] : undefined;
+        const pathSecret = "opaque-read-identity";
+        const pathUnset = pathKind?.startsWith("unset-") ?? false;
+        const pathHiddenUnset = pathKind === "unset-allow" || pathKind === "unset-deny";
+        const pathDenied = pathKind?.endsWith("deny") ?? false;
+        const pathProtectedRead = pathKind?.endsWith("opaque") || pathKind?.endsWith("provider");
+        const pathTarget = pathUnset
+          ? pathHiddenUnset
+            ? "secrets.providers.vault"
+            : "mcp.servers.docs.env.SAFE_LABEL"
+          : pathKind?.endsWith("opaque")
+            ? `gateway.auth.token[${JSON.stringify(pathSecret)}]`
+            : pathKind?.endsWith("provider")
+              ? `secrets.providers.${pathSecret}`
+              : "gateway.port";
+        const pathCommand = pathUnset
+          ? `config unset ${pathTarget}`
+          : pathKind === "schema-root"
+            ? "config schema ."
+            : `${pathKind?.startsWith("schema-") ? "config schema" : "config get"} ${pathTarget}`;
+        const shapeCase = scenario.startsWith("shape ");
+        const structuredCase = scenario.startsWith("structured ") || shapeCase;
+        const [, structuredRoot, structuredKind] = structuredCase ? scenario.split(" ") : [];
+        const structuredString = structuredRoot === "string" || structuredRoot === "union";
+        const structuredInvalid =
+          structuredCase &&
+          !structuredString &&
+          (shapeCase
+            ? structuredKind !== "valid"
+            : !["object", "comments"].includes(structuredKind ?? ""));
+        const structuredDenied = structuredKind === "denied";
+        const structuredSecret = "synthetic-structured-value-secret";
+        const structuredPath =
+          shapeCase && structuredKind === "nested"
+            ? structuredRoot === "policy"
+              ? "security.installPolicy"
+              : `${structuredRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers`
+            : structuredRoot === "string"
+              ? "messages.responsePrefix"
+              : structuredRoot === "union"
+                ? "messages.usageTemplate"
+                : structuredRoot === "policy"
+                  ? "security.installPolicy.exec"
+                  : `${structuredRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs`;
+        const rawCase = scenario.startsWith("raw-");
+        const [rawFamily, rawRoot, rawKind] = rawCase ? scenario.split(" ") : [];
+        const rawJson = rawFamily === "raw-json5";
+        const rawSpace = rawFamily === "raw-env";
+        const rawUnset = rawFamily === "raw-unset";
+        const rawDenied = rawKind === "denied";
+        const rawSpaceSafe = rawSpace && rawKind === "safe";
+        const rawDirect = rawSpace && (rawKind?.endsWith("direct") ?? false);
+        const rawIndexedUnset = rawUnset && (rawKind === "indexed" || rawDenied);
+        const rawBase =
+          rawRoot === "policy"
+            ? "security.installPolicy.exec"
+            : `${rawRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs`;
+        const rawJsonSecret = "synthetic-overwritten-json5-secret";
+        const rawSpaceSecret = "synthetic-whitespace-env-secret";
+        const rawUnsetSecret = "synthetic-unset-argv-secret";
+        const rawInitialArgs = ["--token", rawUnsetSecret, "--verbose"];
+        const rawEnvName = rawSpaceSafe
+          ? "SAFE_LABEL"
+          : `API_KEY${rawKind?.startsWith("space-") ? " " : "\t"}${rawSpaceSecret}`;
+        const rawEnv = { [rawEnvName]: "visible-label" };
+        const rawSafeServer = { enabled: false, command: "/usr/bin/true", args: ["--verbose"] };
+        const rawChange = rawCase
+          ? {
+              path: rawJson
+                ? rawBase
+                : rawSpace
+                  ? `${rawBase}${rawDirect ? `.env[${JSON.stringify(rawEnvName)}]` : rawSpaceSafe || rawKind?.endsWith("map") ? ".env" : ""}`
+                  : `${rawBase}${rawKind === "unrelated" ? ".env.SAFE_LABEL" : rawIndexedUnset ? ".args[0]" : ".args"}`,
+              value: rawJson
+                ? rawSafeServer
+                : rawSpace
+                  ? rawDirect
+                    ? "visible-label"
+                    : rawSpaceSafe || rawKind?.endsWith("map")
+                      ? rawEnv
+                      : { enabled: false, command: "/usr/bin/true", env: rawEnv }
+                  : ["--verbose"],
+            }
+          : undefined;
+        const rawJsonText =
+          rawKind === "comments"
+            ? '{/* ordinary JSON5 */ enabled:false, command:"/usr/bin/true", args:["--verbose"],}'
+            : `{enabled:false, command:"/usr/bin/true", args:["--token",${JSON.stringify(rawJsonSecret)}], args:["--verbose"]}`;
+        const colonEnv = scenario.startsWith("colon-env ");
+        const colonDenied = scenario.endsWith(" denied");
+        const colonSafe = scenario.endsWith(" safe-colon");
+        const colonSecret = "synthetic-colon-env-secret";
+        const colonName = colonSafe ? "TRACE:LABEL" : `API_KEY: ${colonSecret}`;
+        const colonRoot = scenario.startsWith("colon-env node") ? "nodeHost.mcp" : "mcp";
+        const colonMap = { [colonName]: "visible-label" };
+        const colonChange = colonEnv
+          ? {
+              path: `${colonRoot}.servers.docs${scenario.endsWith(" direct") || colonSafe ? `.env[${JSON.stringify(colonName)}]` : scenario.endsWith(" map") ? ".env" : ""}`,
+              value:
+                scenario.endsWith(" direct") || colonSafe
+                  ? "visible-label"
+                  : scenario.endsWith(" map")
+                    ? colonMap
+                    : { enabled: false, command: "/usr/bin/true", env: colonMap },
+            }
+          : undefined;
+        if (colonEnv) {
+          const mcp = {
+            servers: {
+              docs: { enabled: false, command: "/usr/bin/true", env: { ORIGINAL: "unchanged" } },
+            },
+          };
+          if (colonRoot === "nodeHost.mcp") {
             config.nodeHost = { mcp };
           } else {
             config.mcp = mcp;
           }
         }
-      }
-      const richChange = richPath
-        ? {
-            path:
-              scenario === "rich-path direct"
-                ? `gateway.auth.token[${JSON.stringify(richKey)}]`
-                : scenario === "rich-path auth"
-                  ? "gateway.auth"
-                  : "gateway",
-            value:
-              scenario === "rich-path direct"
-                ? "visible-value"
-                : scenario === "rich-path auth"
-                  ? { token: richValue }
-                  : { auth: { token: richValue } },
-          }
-        : declaredField
+        const typedEnv = scenario.startsWith("typed-env ");
+        const envDenied = scenario === "typed-env denied";
+        const envSafe = scenario === "typed-env safe";
+        const envSecret = "synthetic-inline-env-credential";
+        const envValues = { API_KEY: envSecret, SAFE_LABEL: "visible-label" };
+        const envChange = typedEnv
           ? {
               path:
-                scenario === "declared-field model"
-                  ? "models.providers.synthetic.models[0]"
-                  : scenario === "declared-field model-scalar"
-                    ? "models.providers.synthetic.models[0].maxTokens"
-                    : scenario === "declared-field provider-scalar"
-                      ? "models.providers.synthetic.maxTokens"
-                      : "models.providers.synthetic",
+                scenario === "typed-env direct"
+                  ? "skills.entries.weather.env.API_KEY"
+                  : envSafe
+                    ? "skills.entries.weather.env.SAFE_LABEL"
+                    : scenario === "typed-env map"
+                      ? "skills.entries.weather.env"
+                      : "skills.entries.weather",
               value:
-                scenario === "declared-field model"
-                  ? modelValue
-                  : scenario === "declared-field model-scalar"
-                    ? 1234
-                    : scenario === "declared-field provider-scalar"
-                      ? 4321
-                      : providerValue,
+                scenario === "typed-env direct"
+                  ? envSecret
+                  : envSafe
+                    ? "visible-label"
+                    : scenario === "typed-env map"
+                      ? envValues
+                      : { enabled: false, env: envValues },
             }
           : undefined;
-      if (richPath) {
-        config.gateway = { auth: { mode: "none" } };
-      }
-      if (declaredField) {
-        config.models = {
-          providers: {
-            synthetic: {
-              ...providerValue,
-              maxTokens: 1000,
-              models: [{ ...modelValue, maxTokens: 1000 }],
-            },
-          },
-        };
-      }
-      const pathEmbedding = scenario.startsWith("path-embedding ");
-      const pathDirect = scenario === "path-embedding direct";
-      const pathOuter = scenario === "path-embedding gateway";
-      const embeddedPathKey = "token=synthetic-path-credential";
-      const embeddedPath = pathDirect
-        ? `gateway.auth[${JSON.stringify(embeddedPathKey)}]`
-        : pathOuter
-          ? "gateway"
-          : "gateway.auth";
-      const embeddedValue = pathDirect
-        ? "visible-value"
-        : pathOuter
-          ? { auth: { [embeddedPathKey]: "visible-value" } }
-          : { [embeddedPathKey]: "visible-value" };
-      if (pathEmbedding) {
-        config.gateway = { auth: { mode: "none" } };
-      }
-      const wholeArgv = scenario.startsWith("whole-argv ");
-      const [, wholeRoot, wholeKind] = wholeArgv ? scenario.split(" ") : [];
-      const wholeNested = wholeKind === "nested-env";
-      const wholeRef = {
-        source: wholeKind === "store" ? "store" : "env",
-        provider: "default",
-        id: "OCF_663_SYNTHETIC_ARGV_REF",
-      };
-      const wholeRootPath =
-        wholeRoot === "policy"
-          ? "security.installPolicy.exec"
-          : `${wholeRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs`;
-      const wholePath = wholeRootPath + (wholeNested ? "" : ".args");
-      const scalarArgv = scenario.endsWith("malformed scalar argv");
-      const policyScenario = scenario.startsWith("install-policy ") || wholeRoot === "policy";
-      const policyCommand = `${fixture.workspaceDir}/synthetic-disabled-install-policy.sh`;
-      const policyMarker = `${policyCommand}.invoked`;
-      const policyArgs = ["--token", "synthetic-policy-secret", "COMPLETE_POLICY_END"];
-      const policyExec = {
-        source: "exec" as const,
-        command: policyCommand,
-        args: policyArgs,
-        env: { TOKEN: "synthetic-hidden-value" },
-      };
-      const wholeValue = wholeNested
-        ? {
-            ...(wholeRoot === "policy" ? policyExec : { enabled: false, command: "/usr/bin/true" }),
-            args: wholeRef,
-          }
-        : wholeKind === "template"
-          ? "${OCF_663_SYNTHETIC_ARGV_REF}"
-          : wholeRef;
-      const policyInvalid = scenario === "install-policy invalid argv";
-      const policyScalar = scenario === "install-policy scalar argv";
-      const policyNested = scenario === "install-policy nested exec";
-      const policyChange = policyScenario
-        ? {
-            path: `security.installPolicy.exec${policyNested ? "" : policyScalar ? ".args[1]" : ".args"}`,
-            value: scalarArgv
-              ? "--token=synthetic-scalar-secret"
-              : policyNested
-                ? policyExec
-                : policyScalar
-                  ? "synthetic-policy-secret"
-                  : policyInvalid
-                    ? ["--token", "synthetic-policy-secret", null]
-                    : policyArgs,
-            unavailable: scalarArgv || policyInvalid || policyScalar,
-            denied: scenario === "install-policy denied argv",
-          }
-        : undefined;
-      if (policyChange) {
-        await fs.writeFile(policyCommand, '#!/bin/sh\n: > "$0.invoked"\nexit 0\n', { mode: 0o700 });
-        config.security = {
-          installPolicy: {
-            enabled: false,
-            exec: { ...policyExec, args: ["--token", "synthetic-policy-original"] },
-          },
-        };
-      }
-      if (rawCase) {
-        const initial = {
-          enabled: false,
-          command: "/usr/bin/true",
-          args: rawInitialArgs,
-          env: { SAFE_LABEL: "present" },
-        };
-        if (rawRoot === "policy") {
-          await fs.writeFile(policyCommand, '#!/bin/sh\n: > "$0.invoked"\nexit 0\n', {
-            mode: 0o700,
-          });
-          config.security = {
-            installPolicy: {
-              enabled: false,
-              exec: {
-                source: "exec",
-                command: policyCommand,
-                args: rawInitialArgs,
-                env: { SAFE_LABEL: "present" },
+        if (typedEnv) {
+          config.skills = {
+            entries: {
+              weather: {
+                enabled: false,
+                env: { API_KEY: "synthetic-original-env", SAFE_LABEL: "original-label" },
               },
             },
           };
-        } else if (rawRoot === "node") {
-          config.nodeHost = { mcp: { servers: { docs: initial } } };
-        } else {
-          config.mcp = { servers: { docs: initial } };
         }
-      }
-      const structuredValue = structuredString
-        ? "{ordinary plain string"
-        : {
-            ...(structuredRoot === "policy" ? { source: "exec" as const } : { enabled: false }),
-            command: structuredRoot === "policy" ? policyCommand : "/usr/bin/true",
-            args: ["--verbose"],
+        const richPath = scenario.startsWith("rich-path ");
+        const declaredField = scenario.startsWith("declared-field ");
+        const richKey = "syntheticopaquecredential";
+        const richValue = { [richKey]: "visible-value" };
+        const modelValue = {
+          id: "synthetic-model",
+          name: "Synthetic model",
+          reasoning: false,
+          input: ["text" as const],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          maxTokens: 1234,
+        };
+        const providerValue = {
+          baseUrl: "https://example.invalid/v1",
+          api: "openai-completions" as const,
+          maxTokens: 4321,
+          models: [modelValue],
+        };
+        const urlShape = scenario.startsWith("url-shape ");
+        const [, urlOwner, urlKind] = urlShape ? scenario.split(" ") : [];
+        const urlMalformed = urlKind === "array" || urlKind === "object";
+        const urlDenied = urlKind === "denied";
+        const urlSecret = "synthetic-url-value-secret";
+        const urlCredential = `https://user:${urlSecret}@example.test/v1`;
+        const urlSafe = "https://example.test/visible-route";
+        const urlOriginal = "https://example.test/original";
+        const urlChange = urlShape
+          ? {
+              path:
+                urlOwner === "provider"
+                  ? "models.providers.synthetic.baseUrl"
+                  : `${urlOwner === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs.url`,
+              value:
+                urlKind === "array"
+                  ? [urlCredential]
+                  : urlKind === "object"
+                    ? { endpoint: urlCredential }
+                    : urlKind === "safe"
+                      ? urlSafe
+                      : urlCredential,
+            }
+          : undefined;
+        if (urlShape) {
+          if (urlOwner === "provider") {
+            config.models = {
+              providers: { synthetic: { ...providerValue, baseUrl: urlOriginal } },
+            };
+          } else {
+            const mcp = { servers: { docs: { enabled: false, url: urlOriginal } } };
+            if (urlOwner === "node") {
+              config.nodeHost = { mcp };
+            } else {
+              config.mcp = mcp;
+            }
+          }
+        }
+        const richChange = richPath
+          ? {
+              path:
+                scenario === "rich-path direct"
+                  ? `gateway.auth.token[${JSON.stringify(richKey)}]`
+                  : scenario === "rich-path auth"
+                    ? "gateway.auth"
+                    : "gateway",
+              value:
+                scenario === "rich-path direct"
+                  ? "visible-value"
+                  : scenario === "rich-path auth"
+                    ? { token: richValue }
+                    : { auth: { token: richValue } },
+            }
+          : declaredField
+            ? {
+                path:
+                  scenario === "declared-field model"
+                    ? "models.providers.synthetic.models[0]"
+                    : scenario === "declared-field model-scalar"
+                      ? "models.providers.synthetic.models[0].maxTokens"
+                      : scenario === "declared-field provider-scalar"
+                        ? "models.providers.synthetic.maxTokens"
+                        : "models.providers.synthetic",
+                value:
+                  scenario === "declared-field model"
+                    ? modelValue
+                    : scenario === "declared-field model-scalar"
+                      ? 1234
+                      : scenario === "declared-field provider-scalar"
+                        ? 4321
+                        : providerValue,
+              }
+            : undefined;
+        if (richPath) {
+          config.gateway = { auth: { mode: "none" } };
+        }
+        if (declaredField) {
+          config.models = {
+            providers: {
+              synthetic: {
+                ...providerValue,
+                maxTokens: 1000,
+                models: [{ ...modelValue, maxTokens: 1000 }],
+              },
+            },
           };
-      const shapeServer = {
-        ...(structuredRoot === "policy" ? { source: "exec" as const } : { enabled: false }),
-        command: structuredRoot === "policy" ? policyCommand : "/usr/bin/true",
-        args: ["--token", structuredSecret],
-      };
-      const shapeValue =
-        structuredKind === "nested"
-          ? structuredRoot === "policy"
-            ? { enabled: false, exec: [shapeServer] }
-            : { docs: [shapeServer] }
-          : [shapeServer];
-      const structuredRaw =
-        shapeCase && structuredInvalid
-          ? JSON.stringify(shapeValue)
-          : structuredInvalid
-            ? structuredKind === "bracket"
-              ? `[{env:{API_KEY:${JSON.stringify(structuredSecret)}}}`
-              : `{enabled:false,args:["--token",${JSON.stringify(structuredSecret)}]`
-            : structuredString
-              ? "{ordinary plain string"
-              : structuredKind === "comments"
-                ? `/* ordinary JSON5 */ ${JSON.stringify(structuredValue)}`
-                : JSON.stringify(structuredValue);
-      if (structuredCase && !structuredString) {
-        const initial = { enabled: false, command: "/usr/bin/true", args: ["--original"] };
-        if (structuredRoot === "policy") {
+        }
+        const pathEmbedding = scenario.startsWith("path-embedding ");
+        const pathDirect = scenario === "path-embedding direct";
+        const pathOuter = scenario === "path-embedding gateway";
+        const embeddedPathKey = "token=synthetic-path-credential";
+        const embeddedPath = pathDirect
+          ? `gateway.auth[${JSON.stringify(embeddedPathKey)}]`
+          : pathOuter
+            ? "gateway"
+            : "gateway.auth";
+        const embeddedValue = pathDirect
+          ? "visible-value"
+          : pathOuter
+            ? { auth: { [embeddedPathKey]: "visible-value" } }
+            : { [embeddedPathKey]: "visible-value" };
+        if (pathEmbedding) {
+          config.gateway = { auth: { mode: "none" } };
+        }
+        const wholeArgv = scenario.startsWith("whole-argv ");
+        const [, wholeRoot, wholeKind] = wholeArgv ? scenario.split(" ") : [];
+        const wholeNested = wholeKind === "nested-env";
+        const wholeRef = {
+          source: wholeKind === "store" ? "store" : "env",
+          provider: "default",
+          id: "OCF_663_SYNTHETIC_ARGV_REF",
+        };
+        const wholeRootPath =
+          wholeRoot === "policy"
+            ? "security.installPolicy.exec"
+            : `${wholeRoot === "node" ? "nodeHost.mcp" : "mcp"}.servers.docs`;
+        const wholePath = wholeRootPath + (wholeNested ? "" : ".args");
+        const scalarArgv = scenario.endsWith("malformed scalar argv");
+        const policyScenario = scenario.startsWith("install-policy ") || wholeRoot === "policy";
+        const policyCommand = `${fixture.workspaceDir}/synthetic-disabled-install-policy.sh`;
+        const policyMarker = `${policyCommand}.invoked`;
+        const policyArgs = ["--token", "synthetic-policy-secret", "COMPLETE_POLICY_END"];
+        const policyExec = {
+          source: "exec" as const,
+          command: policyCommand,
+          args: policyArgs,
+          env: { TOKEN: "synthetic-hidden-value" },
+        };
+        const wholeValue = wholeNested
+          ? {
+              ...(wholeRoot === "policy"
+                ? policyExec
+                : { enabled: false, command: "/usr/bin/true" }),
+              args: wholeRef,
+            }
+          : wholeKind === "template"
+            ? "${OCF_663_SYNTHETIC_ARGV_REF}"
+            : wholeRef;
+        const policyInvalid = scenario === "install-policy invalid argv";
+        const policyScalar = scenario === "install-policy scalar argv";
+        const policyNested = scenario === "install-policy nested exec";
+        const policyChange = policyScenario
+          ? {
+              path: `security.installPolicy.exec${policyNested ? "" : policyScalar ? ".args[1]" : ".args"}`,
+              value: scalarArgv
+                ? "--token=synthetic-scalar-secret"
+                : policyNested
+                  ? policyExec
+                  : policyScalar
+                    ? "synthetic-policy-secret"
+                    : policyInvalid
+                      ? ["--token", "synthetic-policy-secret", null]
+                      : policyArgs,
+              unavailable: scalarArgv || policyInvalid || policyScalar,
+              denied: scenario === "install-policy denied argv",
+            }
+          : undefined;
+        if (policyChange) {
           await fs.writeFile(policyCommand, '#!/bin/sh\n: > "$0.invoked"\nexit 0\n', {
             mode: 0o700,
           });
           config.security = {
             installPolicy: {
               enabled: false,
-              exec: { source: "exec", command: policyCommand, args: ["--original"] },
+              exec: { ...policyExec, args: ["--token", "synthetic-policy-original"] },
             },
           };
-        } else if (structuredRoot === "node") {
-          config.nodeHost = { mcp: { servers: { docs: initial } } };
-        } else {
-          config.mcp = { servers: { docs: initial } };
         }
-      }
-      if (pathIdentity) {
-        config.gateway = { port: 18789, auth: { mode: "none", token: "synthetic-host-token" } };
-        config.secrets = {
-          providers: {
-            vault: { source: "env", allowlist: [] },
-            [pathSecret]: { source: "env", allowlist: [] },
-          },
+        if (rawCase) {
+          const initial = {
+            enabled: false,
+            command: "/usr/bin/true",
+            args: rawInitialArgs,
+            env: { SAFE_LABEL: "present" },
+          };
+          if (rawRoot === "policy") {
+            await fs.writeFile(policyCommand, '#!/bin/sh\n: > "$0.invoked"\nexit 0\n', {
+              mode: 0o700,
+            });
+            config.security = {
+              installPolicy: {
+                enabled: false,
+                exec: {
+                  source: "exec",
+                  command: policyCommand,
+                  args: rawInitialArgs,
+                  env: { SAFE_LABEL: "present" },
+                },
+              },
+            };
+          } else if (rawRoot === "node") {
+            config.nodeHost = { mcp: { servers: { docs: initial } } };
+          } else {
+            config.mcp = { servers: { docs: initial } };
+          }
+        }
+        const structuredValue = structuredString
+          ? "{ordinary plain string"
+          : {
+              ...(structuredRoot === "policy" ? { source: "exec" as const } : { enabled: false }),
+              command: structuredRoot === "policy" ? policyCommand : "/usr/bin/true",
+              args: ["--verbose"],
+            };
+        const shapeServer = {
+          ...(structuredRoot === "policy" ? { source: "exec" as const } : { enabled: false }),
+          command: structuredRoot === "policy" ? policyCommand : "/usr/bin/true",
+          args: ["--token", structuredSecret],
         };
-        config.mcp = {
-          servers: {
-            docs: { enabled: false, command: "/usr/bin/true", env: { SAFE_LABEL: "present" } },
-          },
-        };
-      }
-      const longText = scenario.endsWith("long text");
-      const denied = scenario === "denied long text";
-      if (reference) {
-        const command = `${fixture.workspaceDir}/synthetic-secret-provider.sh`;
-        await fs.writeFile(command, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-        config.gateway =
-          reference.root === "gateway.auth.token"
-            ? { auth: { token: reference.initial } }
-            : { remote: { token: reference.initial } };
-        config.secrets = {
-          providers: {
-            mounted: { source: "file", path: "/synthetic/never-read.json" },
-            "mounted-other": { source: "file", path: "/synthetic/other-never-read.json" },
-            single: { source: "file", path: "/synthetic/single-never-read", mode: "singleValue" },
-            vault: { source: "exec", command },
-            default: { source: "exec", command },
-          },
-        };
-      }
-      const indexed = scenario.endsWith("indexed args");
-      const malformed = scenario.includes("malformed");
-      const directArgs = scenario.endsWith("malformed args") || scalarArgv;
-      const embeddedKey = scenario.includes("embedded");
-      const keyContainer = scenario.includes("header") ? "headers" : "env";
-      const directContainer = embeddedKey && scenario.endsWith("container");
-      const colonKey = scenario.includes("colon");
-      const keyName = colonKey
-        ? "Authorization: Bearer synthetic-key-secret"
-        : "Authorization=synthetic-key-secret";
-      const keyValue = { [keyName]: "synthetic-key-value" };
-      const nodeHost = scenario.startsWith("node-host") || wholeRoot === "node";
-      const originalArgument = "synthetic-original-credential";
-      if (indexed || malformed || embeddedKey || (wholeArgv && wholeRoot !== "policy")) {
-        const mcp = {
-          servers: {
-            [scalarArgv || wholeArgv ? "docs" : "secrets-docs"]: {
-              enabled: false,
-              command: "/usr/bin/true",
-              args: ["--token", originalArgument],
+        const shapeValue =
+          structuredKind === "nested"
+            ? structuredRoot === "policy"
+              ? { enabled: false, exec: [shapeServer] }
+              : { docs: [shapeServer] }
+            : [shapeServer];
+        const structuredRaw =
+          shapeCase && structuredInvalid
+            ? JSON.stringify(shapeValue)
+            : structuredInvalid
+              ? structuredKind === "bracket"
+                ? `[{env:{API_KEY:${JSON.stringify(structuredSecret)}}}`
+                : `{enabled:false,args:["--token",${JSON.stringify(structuredSecret)}]`
+              : structuredString
+                ? "{ordinary plain string"
+                : structuredKind === "comments"
+                  ? `/* ordinary JSON5 */ ${JSON.stringify(structuredValue)}`
+                  : JSON.stringify(structuredValue);
+        if (structuredCase && !structuredString) {
+          const initial = { enabled: false, command: "/usr/bin/true", args: ["--original"] };
+          if (structuredRoot === "policy") {
+            await fs.writeFile(policyCommand, '#!/bin/sh\n: > "$0.invoked"\nexit 0\n', {
+              mode: 0o700,
+            });
+            config.security = {
+              installPolicy: {
+                enabled: false,
+                exec: { source: "exec", command: policyCommand, args: ["--original"] },
+              },
+            };
+          } else if (structuredRoot === "node") {
+            config.nodeHost = { mcp: { servers: { docs: initial } } };
+          } else {
+            config.mcp = { servers: { docs: initial } };
+          }
+        }
+        if (pathIdentity) {
+          config.gateway = { port: 18789, auth: { mode: "none", token: "synthetic-host-token" } };
+          config.secrets = {
+            providers: {
+              vault: { source: "env", allowlist: [] },
+              [pathSecret]: { source: "env", allowlist: [] },
             },
-          },
-        };
-        if (nodeHost) {
-          config.nodeHost = { mcp };
-        } else {
-          config.mcp = mcp;
+          };
+          config.mcp = {
+            servers: {
+              docs: { enabled: false, command: "/usr/bin/true", env: { SAFE_LABEL: "present" } },
+            },
+          };
         }
-      }
-      await fixture.writeConfig(config);
-      setRuntimeConfigSnapshot(config);
-      const sessionKey = "agent:main:approved-result";
-      const sessionId = "approved-result-caller";
-      replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
-      const operator = createTestOperatorAuthority({
-        profileId: GATEWAY_OWNER_PROFILE_ID,
-        scopes: ["operator.admin"],
-      });
-      const admission = prepareSystemAgentRunAdmission(
-        config,
-        "approved-result-run",
-        "main",
-        "approved-result-test",
-        undefined,
-        operator,
-      );
-      const manager = createTestApprovalManager<SystemAgentApprovalRequestPayload>(test, {
-        approvalKind: "system-agent",
-        resolveAllowedDecisions: (request) => request.allowedDecisions,
-        validateAgentRuntimeDelegatedAuthority: validateAgentRunDelegatedAuthority,
-      });
-      const metadata = createSystemAgentPluginMetadataTestSnapshot(config);
-      await metadata.run(async () => {
-        const snapshot = await readConfigFileSnapshot();
-        const inference = await createSystemAgentVerifiedInferenceTestFixture(config, snapshot);
-        const engine = new SystemAgentChatEngine({
-          surface: "gateway",
-          operatorApprovalOnly: true,
-          verifiedInference: inference.binding,
+        const longText = scenario.endsWith("long text");
+        const mixedTemplate = scenario.endsWith("mixed template config");
+        const denied = scenario === "denied long text";
+        if (reference) {
+          const command = `${fixture.workspaceDir}/synthetic-secret-provider.sh`;
+          await fs.writeFile(command, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+          config.gateway =
+            reference.root === "gateway.auth.token"
+              ? { auth: { token: reference.initial } }
+              : { remote: { token: reference.initial } };
+          config.secrets = {
+            providers: {
+              mounted: { source: "file", path: "/synthetic/never-read.json" },
+              "mounted-other": { source: "file", path: "/synthetic/other-never-read.json" },
+              single: { source: "file", path: "/synthetic/single-never-read", mode: "singleValue" },
+              vault: { source: "exec", command },
+              default: { source: "exec", command },
+            },
+          };
+        }
+        const indexed = scenario.endsWith("indexed args");
+        const malformed = scenario.includes("malformed");
+        const directArgs = scenario.endsWith("malformed args") || scalarArgv;
+        const embeddedKey = scenario.includes("embedded");
+        const keyContainer = scenario.includes("header") ? "headers" : "env";
+        const directContainer = embeddedKey && scenario.endsWith("container");
+        const colonKey = scenario.includes("colon");
+        const keyName = colonKey
+          ? "Authorization: Bearer synthetic-key-secret"
+          : "Authorization=synthetic-key-secret";
+        const keyValue = { [keyName]: "synthetic-key-value" };
+        const nodeHost = scenario.startsWith("node-host") || wholeRoot === "node";
+        const originalArgument = "synthetic-original-credential";
+        if (indexed || malformed || embeddedKey || (wholeArgv && wholeRoot !== "policy")) {
+          const mcp = {
+            servers: {
+              [scalarArgv || wholeArgv ? "docs" : "secrets-docs"]: {
+                enabled: false,
+                command: "/usr/bin/true",
+                args: ["--token", originalArgument],
+              },
+            },
+          };
+          if (nodeHost) {
+            config.nodeHost = { mcp };
+          } else {
+            config.mcp = mcp;
+          }
+        }
+        await fixture.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+        const sessionKey = "agent:main:approved-result";
+        const sessionId = "approved-result-caller";
+        replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
+        const operator = createTestOperatorAuthority({
+          profileId: GATEWAY_OWNER_PROFILE_ID,
+          scopes: ["operator.admin"],
         });
-        const context = createContext(
-          [
-            [
-              "openclaw.chat",
-              "operator.admin",
-              "system-agent",
-              systemAgentHandlers["openclaw.chat"]!,
-            ],
-          ],
-          () => config,
+        const admission = prepareSystemAgentRunAdmission(
+          config,
+          "approved-result-run",
+          "main",
+          "approved-result-test",
+          undefined,
+          operator,
         );
-        context.resolveGatewayContext = () => context;
-        context.systemAgentSessions = new Map([
-          [
-            "approved-result",
-            {
-              engine,
-              welcome: "Welcome",
-              lastUsedAt: 1,
-              ownerKey: JSON.stringify(["main", sessionKey]),
-            },
-          ],
-        ]);
-        context.systemAgentApprovalManager = manager;
-        context.hasExecApprovalClients = () => true;
-        const requested = createDeferred();
-        let applied = false;
-        context.broadcast = (event, payload) => {
-          if (event === "openclaw.approval.requested") {
-            requested.resolve();
-          }
-          if (
-            event === "openclaw.approval.resolved" &&
-            expect.objectContaining({ applicationStatus: "applied" }).asymmetricMatch(payload)
-          ) {
-            applied = true;
-            // The approval owner has applied the change, but the waiting RPC has not resumed yet.
-            admission.close();
-          }
-        };
-        try {
-          await withPluginRuntimeGatewayContextResolver(
-            () => context,
-            async () => {
-              const caller = createAdmittedGatewayToolCallerIdentity({
-                admittedRunContext: await admission.admit("embedded"),
-                agentId: "main",
-                sessionKey,
-              });
-              await withGatewayToolCallerIdentity(caller, async () => {
-                const tools = await createOpenClawCodingToolsInternalAsync({
-                  config,
+        const manager = createTestApprovalManager<SystemAgentApprovalRequestPayload>(test, {
+          approvalKind: "system-agent",
+          resolveAllowedDecisions: (request) => request.allowedDecisions,
+          validateAgentRuntimeDelegatedAuthority: validateAgentRunDelegatedAuthority,
+        });
+        const metadata = createSystemAgentPluginMetadataTestSnapshot(config);
+        await metadata.run(async () => {
+          const snapshot = await readConfigFileSnapshot();
+          const inference = await createSystemAgentVerifiedInferenceTestFixture(config, snapshot);
+          const engine = new SystemAgentChatEngine({
+            surface: "gateway",
+            operatorApprovalOnly: true,
+            verifiedInference: inference.binding,
+          });
+          const context = createContext(
+            [
+              [
+                "openclaw.chat",
+                "operator.admin",
+                "system-agent",
+                systemAgentHandlers["openclaw.chat"]!,
+              ],
+            ],
+            () => config,
+          );
+          context.resolveGatewayContext = () => context;
+          context.systemAgentSessions = new Map([
+            [
+              "approved-result",
+              {
+                engine,
+                welcome: "Welcome",
+                lastUsedAt: 1,
+                ownerKey: JSON.stringify(["main", sessionKey]),
+              },
+            ],
+          ]);
+          context.systemAgentApprovalManager = manager;
+          context.hasExecApprovalClients = () => true;
+          const requested = createDeferred();
+          let applied = false;
+          context.broadcast = (event, payload) => {
+            if (event === "openclaw.approval.requested") {
+              requested.resolve();
+            }
+            if (
+              event === "openclaw.approval.resolved" &&
+              expect.objectContaining({ applicationStatus: "applied" }).asymmetricMatch(payload)
+            ) {
+              applied = true;
+              admission.close();
+            }
+          };
+          try {
+            await withPluginRuntimeGatewayContextResolver(
+              () => context,
+              async () => {
+                const caller = createAdmittedGatewayToolCallerIdentity({
+                  admittedRunContext: await admission.admit("embedded"),
                   agentId: "main",
                   sessionKey,
-                  sessionId,
-                  workspaceDir: fixture.workspaceDir,
-                  senderIsOwner: true,
-                  pluginExecutionAuthority: operator,
-                  toolConstructionPlan: {
-                    includeBaseCodingTools: false,
-                    includeShellTools: false,
-                    includeChannelTools: false,
-                    includeOpenClawTools: true,
-                    includePluginTools: false,
-                  },
                 });
-                const tool = tools.find((entry) => entry.name === "openclaw");
-                assert(tool);
-                const configPath = pathIdentity
-                  ? pathTarget
-                  : structuredCase
-                    ? structuredPath
-                    : rawChange
-                      ? rawChange.path
-                      : urlChange
-                        ? urlChange.path
-                        : colonChange
-                          ? colonChange.path
-                          : envChange
-                            ? envChange.path
-                            : richChange
-                              ? richChange.path
-                              : pathEmbedding
-                                ? embeddedPath
-                                : wholeArgv
-                                  ? wholePath
-                                  : policyChange
-                                    ? policyChange.path
-                                    : edgeAuth
-                                      ? edgeAuth.path
-                                      : reference
-                                        ? `${reference.root}${reference.field ? `.${reference.field}` : ""}`
-                                        : longText
-                                          ? "messages.responsePrefix"
-                                          : `${nodeHost ? "nodeHost.mcp" : "mcp"}.servers.${scalarArgv ? "docs" : "secrets-docs"}${indexed ? ".args[1]" : directArgs ? ".args" : directContainer ? `.${keyContainer}` : ""}`;
-                const value = structuredCase
-                  ? structuredValue
-                  : rawChange
-                    ? rawChange.value
-                    : urlChange
-                      ? urlChange.value
-                      : colonChange
-                        ? colonChange.value
-                        : envChange
-                          ? envChange.value
-                          : richChange
-                            ? richChange.value
-                            : pathEmbedding
-                              ? embeddedValue
-                              : wholeArgv
-                                ? wholeValue
-                                : policyChange
-                                  ? policyChange.value
-                                  : scalarArgv
-                                    ? "--token=synthetic-scalar-secret"
-                                    : edgeAuth
-                                      ? edgeAuth.value
-                                      : embeddedKey
-                                        ? directContainer
-                                          ? keyValue
-                                          : {
-                                              enabled: false,
-                                              command: "/usr/bin/true",
-                                              [keyContainer]: keyValue,
-                                            }
+                await withGatewayToolCallerIdentity(caller, async () => {
+                  const tools = await createOpenClawCodingToolsInternalAsync({
+                    config,
+                    agentId: "main",
+                    sessionKey,
+                    sessionId,
+                    workspaceDir: fixture.workspaceDir,
+                    senderIsOwner: true,
+                    pluginExecutionAuthority: operator,
+                    toolConstructionPlan: {
+                      includeBaseCodingTools: false,
+                      includeShellTools: false,
+                      includeChannelTools: false,
+                      includeOpenClawTools: true,
+                      includePluginTools: false,
+                    },
+                  });
+                  const tool = tools.find((entry) => entry.name === "openclaw");
+                  assert(tool);
+                  const configPath = pathIdentity
+                    ? pathTarget
+                    : structuredCase
+                      ? structuredPath
+                      : rawChange
+                        ? rawChange.path
+                        : urlChange
+                          ? urlChange.path
+                          : colonChange
+                            ? colonChange.path
+                            : envChange
+                              ? envChange.path
+                              : richChange
+                                ? richChange.path
+                                : pathEmbedding
+                                  ? embeddedPath
+                                  : wholeArgv
+                                    ? wholePath
+                                    : policyChange
+                                      ? policyChange.path
+                                      : edgeAuth
+                                        ? edgeAuth.path
                                         : reference
-                                          ? reference.value
+                                          ? `${reference.root}${reference.field ? `.${reference.field}` : ""}`
                                           : longText
-                                            ? "x".repeat(650) + "\u202E_COMPLETE_PROPOSAL_END"
-                                            : directArgs
-                                              ? ["--token", "synthetic-argv-secret", null]
-                                              : indexed
-                                                ? "synthetic-argv-secret"
-                                                : {
-                                                    enabled: false,
-                                                    command: "/usr/bin/true",
-                                                    args: malformed
-                                                      ? ["--token", "synthetic-argv-secret", null]
-                                                      : [
-                                                          "--token",
-                                                          "synthetic-argv-secret",
-                                                          "COMPLETE_COMMAND_END",
-                                                        ],
-                                                    env: { TOKEN: "synthetic-hidden-value" },
-                                                  };
-                const readValue = async () =>
-                  getAtPath(
-                    JSON.parse(await fs.readFile(fixture.configPath, "utf8")),
-                    parseConfigSetPath(configPath),
-                  ).value;
-                const originalValue = getAtPath(config, parseConfigSetPath(configPath)).value;
-                const rawReadArgs = async () =>
-                  getAtPath(
-                    JSON.parse(await fs.readFile(fixture.configPath, "utf8")),
-                    parseConfigSetPath(`${rawBase}.args`),
-                  ).value;
-                const command = pathIdentity
-                  ? pathCommand
-                  : structuredCase
-                    ? `config set ${configPath} ${structuredRaw}`
-                    : rawJson
-                      ? `config set ${configPath} ${rawJsonText}`
-                      : rawUnset && rawKind !== "replacement"
-                        ? `config unset ${configPath}`
-                        : wholeArgv && (wholeKind === "env" || wholeKind === "store")
-                          ? `config set-ref ${configPath} ${wholeKind} OCF_663_SYNTHETIC_ARGV_REF`
-                          : `config set ${configPath} ${JSON.stringify(value)}`;
-                const proposalHash = hashSystemAgentOperation(parseSystemAgentOperation(command));
-                const pending = tool.execute("approve-config-change", {
-                  message: command,
-                  sessionId: "approved-result",
-                });
-                try {
-                  if (pathIdentity && !pathUnset) {
-                    const result = await withinTest(pending, test.signal);
-                    expect(await manager.listPendingRecords()).toEqual([]);
-                    expect(applied).toBe(false);
-                    expect(await readValue()).toEqual(originalValue);
-                    if (pathProtectedRead) {
-                      expect(JSON.stringify(result)).not.toContain(pathSecret);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(pathSecret);
-                      expect(JSON.stringify(result)).toContain("<redacted path>");
-                    } else {
-                      expect(JSON.stringify(result)).toContain(
-                        pathKind === "schema-root" ? "Schema for ." : pathTarget,
-                      );
-                    }
-                    console.log(JSON.stringify({ scenario, readReply: result.details }));
-                    return;
-                  }
-                  if (
-                    pathHiddenUnset ||
-                    structuredInvalid ||
-                    (rawSpace && !rawSpaceSafe) ||
-                    rawIndexedUnset ||
-                    urlMalformed ||
-                    colonEnv ||
-                    richPath ||
-                    pathEmbedding ||
-                    wholeArgv ||
-                    indexed ||
-                    malformed ||
-                    embeddedKey ||
-                    edgeAuth?.unavailable ||
-                    policyChange?.unavailable ||
-                    reference?.unavailable
-                  ) {
-                    const result = await withinTest(
-                      awaitGateBeforeSettlement(
-                        pending,
-                        requested.promise,
-                        "incomplete sensitive identity must be declined before an approval is published",
-                      ),
-                      test.signal,
-                    );
-                    expect(result.details).toMatchObject({
-                      reply: expect.stringContaining(
-                        rawDirect ||
-                          pathDirect ||
-                          scenario === "edge-auth pasted bracket" ||
-                          (colonEnv && (scenario.endsWith(" direct") || colonSafe))
-                          ? "Invalid config path. Check its quoting or escaping"
-                          : rawIndexedUnset || pathHiddenUnset
-                            ? "openclaw config unset locally"
-                            : "openclaw config set locally",
-                      ),
-                    });
-                    expect(JSON.stringify(result)).not.toContain("synthetic-argv-secret");
-                    expect(JSON.stringify(result)).not.toContain("synthetic-key-secret");
-                    expect(JSON.stringify(result)).not.toContain("synthetic-edge-secret");
-                    expect(JSON.stringify(result)).not.toContain("synthetic-space-secret");
-                    expect(JSON.stringify(result)).not.toContain("synthetic-policy-secret");
-                    if (richPath) {
-                      expect(JSON.stringify(result)).not.toContain(richKey);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(richKey);
-                    }
-                    if (pathEmbedding) {
-                      expect(JSON.stringify(result)).not.toContain("synthetic-path-credential");
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(
-                        "synthetic-path-credential",
-                      );
-                    }
-                    if (scalarArgv) {
-                      expect(JSON.stringify(result)).not.toContain("synthetic-scalar-secret");
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(
-                        "synthetic-scalar-secret",
-                      );
-                    }
-                    if (reference) {
-                      expect(JSON.stringify(result)).not.toContain(reference.initial.id);
-                      if (reference.field === "id" || typeof reference.value === "object") {
-                        expect(JSON.stringify(result)).not.toContain(
-                          typeof reference.value === "object"
-                            ? reference.value.id
-                            : reference.value,
+                                            ? "messages.responsePrefix"
+                                            : `${nodeHost ? "nodeHost.mcp" : "mcp"}.servers.${scalarArgv ? "docs" : "secrets-docs"}${indexed ? ".args[1]" : directArgs ? ".args" : directContainer ? `.${keyContainer}` : ""}`;
+                  const value = structuredCase
+                    ? structuredValue
+                    : rawChange
+                      ? rawChange.value
+                      : urlChange
+                        ? urlChange.value
+                        : colonChange
+                          ? colonChange.value
+                          : envChange
+                            ? envChange.value
+                            : richChange
+                              ? richChange.value
+                              : pathEmbedding
+                                ? embeddedValue
+                                : wholeArgv
+                                  ? wholeValue
+                                  : policyChange
+                                    ? policyChange.value
+                                    : scalarArgv
+                                      ? "--token=synthetic-scalar-secret"
+                                      : edgeAuth
+                                        ? edgeAuth.value
+                                        : embeddedKey
+                                          ? directContainer
+                                            ? keyValue
+                                            : {
+                                                enabled: false,
+                                                command: "/usr/bin/true",
+                                                [keyContainer]: keyValue,
+                                              }
+                                          : reference
+                                            ? reference.value
+                                            : longText
+                                              ? "x".repeat(650) + "\u202E_COMPLETE_PROPOSAL_END"
+                                              : directArgs
+                                                ? ["--token", "synthetic-argv-secret", null]
+                                                : indexed
+                                                  ? "synthetic-argv-secret"
+                                                  : {
+                                                      enabled: false,
+                                                      command: "/usr/bin/true",
+                                                      args: malformed
+                                                        ? ["--token", "synthetic-argv-secret", null]
+                                                        : [
+                                                            "--token",
+                                                            mixedTemplate
+                                                              ? "${OCF_SYNTHETIC_REVIEW_A:-synthetic-fallback}"
+                                                              : "synthetic-argv-secret",
+                                                            "COMPLETE_COMMAND_END",
+                                                          ],
+                                                      env: {
+                                                        TOKEN: mixedTemplate
+                                                          ? "prefix-${OCF_SYNTHETIC_REVIEW_B}"
+                                                          : "synthetic-hidden-value",
+                                                      },
+                                                    };
+                  const readValue = async () =>
+                    getAtPath(
+                      JSON.parse(await fs.readFile(fixture.configPath, "utf8")),
+                      parseConfigSetPath(configPath),
+                    ).value;
+                  const originalValue = getAtPath(config, parseConfigSetPath(configPath)).value;
+                  const rawReadArgs = async () =>
+                    getAtPath(
+                      JSON.parse(await fs.readFile(fixture.configPath, "utf8")),
+                      parseConfigSetPath(`${rawBase}.args`),
+                    ).value;
+                  const command = pathIdentity
+                    ? pathCommand
+                    : structuredCase
+                      ? `config set ${configPath} ${structuredRaw}`
+                      : rawJson
+                        ? `config set ${configPath} ${rawJsonText}`
+                        : rawUnset && rawKind !== "replacement"
+                          ? `config unset ${configPath}`
+                          : wholeArgv && (wholeKind === "env" || wholeKind === "store")
+                            ? `config set-ref ${configPath} ${wholeKind} OCF_663_SYNTHETIC_ARGV_REF`
+                            : `config set ${configPath} ${JSON.stringify(value)}`;
+                  const proposalHash = hashSystemAgentOperation(parseSystemAgentOperation(command));
+                  const pending = tool.execute("approve-config-change", {
+                    message: command,
+                    sessionId: "approved-result",
+                  });
+                  try {
+                    if (pathIdentity && !pathUnset) {
+                      const result = await withinTest(pending, test.signal);
+                      expect(await manager.listPendingRecords()).toEqual([]);
+                      expect(applied).toBe(false);
+                      expect(await readValue()).toEqual(originalValue);
+                      if (pathProtectedRead) {
+                        expect(JSON.stringify(result)).not.toContain(pathSecret);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(pathSecret);
+                        expect(JSON.stringify(result)).toContain("<redacted path>");
+                      } else {
+                        expect(JSON.stringify(result)).toContain(
+                          pathKind === "schema-root" ? "Schema for ." : pathTarget,
                         );
                       }
+                      return;
                     }
-                    if (pathHiddenUnset) {
-                      expect(JSON.stringify(result)).not.toContain(pathTarget);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(pathTarget);
-                    }
-                    if (structuredInvalid) {
-                      expect(JSON.stringify(result)).not.toContain(structuredSecret);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(
-                        structuredSecret,
+                    if (
+                      pathHiddenUnset ||
+                      structuredInvalid ||
+                      (rawSpace && !rawSpaceSafe) ||
+                      rawIndexedUnset ||
+                      urlMalformed ||
+                      colonEnv ||
+                      richPath ||
+                      pathEmbedding ||
+                      wholeArgv ||
+                      indexed ||
+                      malformed ||
+                      embeddedKey ||
+                      edgeAuth?.unavailable ||
+                      policyChange?.unavailable ||
+                      reference?.unavailable
+                    ) {
+                      const result = await withinTest(
+                        awaitGateBeforeSettlement(
+                          pending,
+                          requested.promise,
+                          "incomplete sensitive identity must be declined before an approval is published",
+                        ),
+                        test.signal,
                       );
-                    }
-                    if (rawSpace || rawIndexedUnset) {
-                      expect(JSON.stringify(result)).not.toContain(rawSpaceSecret);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(rawSpaceSecret);
-                      if (rawIndexedUnset) {
-                        expect(await rawReadArgs()).toEqual(rawInitialArgs);
+                      expect(result.details).toMatchObject({
+                        reply: expect.stringContaining(
+                          rawDirect ||
+                            pathDirect ||
+                            scenario === "edge-auth pasted bracket" ||
+                            (colonEnv && (scenario.endsWith(" direct") || colonSafe))
+                            ? "Invalid config path. Check its quoting or escaping"
+                            : rawIndexedUnset || pathHiddenUnset
+                              ? "openclaw config unset locally"
+                              : "openclaw config set locally",
+                        ),
+                      });
+                      expect(JSON.stringify(result)).not.toContain("synthetic-argv-secret");
+                      expect(JSON.stringify(result)).not.toContain("synthetic-key-secret");
+                      expect(JSON.stringify(result)).not.toContain("synthetic-edge-secret");
+                      expect(JSON.stringify(result)).not.toContain("synthetic-space-secret");
+                      expect(JSON.stringify(result)).not.toContain("synthetic-policy-secret");
+                      if (richPath) {
+                        expect(JSON.stringify(result)).not.toContain(richKey);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(richKey);
                       }
-                    }
-                    if (urlMalformed) {
-                      expect(JSON.stringify(result)).not.toContain(urlSecret);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(urlSecret);
-                    }
-                    if (colonEnv) {
-                      expect(JSON.stringify(result)).not.toContain(colonSecret);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(colonSecret);
-                    }
-                    expect(await manager.listPendingRecords()).toEqual([]);
-                    expect(applied).toBe(false);
-                    expect(await readValue()).toEqual(originalValue);
-                    if (pathHiddenUnset && !pathDenied) {
-                      await runConfigUnset({ path: configPath });
-                      expect(await readValue()).toBeUndefined();
-                      console.log(
-                        JSON.stringify({
-                          scenario,
-                          delegatedDeclined: true,
-                          ordinaryWriterRemoved: true,
-                        }),
-                      );
-                    }
-                    if (structuredInvalid) {
-                      let writerError: string | undefined;
-                      try {
-                        await runConfigSet({
-                          path: configPath,
-                          value: structuredRaw,
-                          cliOptions: {},
-                          throwOnError: true,
-                        });
-                      } catch (error) {
-                        writerError = String(error);
+                      if (pathEmbedding) {
+                        expect(JSON.stringify(result)).not.toContain("synthetic-path-credential");
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(
+                          "synthetic-path-credential",
+                        );
                       }
-                      console.log(
-                        JSON.stringify({ scenario, delegatedDeclined: true, writerError }),
-                      );
-                      expect(writerError).toBeDefined();
+                      if (scalarArgv) {
+                        expect(JSON.stringify(result)).not.toContain("synthetic-scalar-secret");
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(
+                          "synthetic-scalar-secret",
+                        );
+                      }
+                      if (reference) {
+                        expect(JSON.stringify(result)).not.toContain(reference.initial.id);
+                        if (reference.field === "id" || typeof reference.value === "object") {
+                          expect(JSON.stringify(result)).not.toContain(
+                            typeof reference.value === "object"
+                              ? reference.value.id
+                              : reference.value,
+                          );
+                        }
+                      }
+                      if (pathHiddenUnset) {
+                        expect(JSON.stringify(result)).not.toContain(pathTarget);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(pathTarget);
+                      }
+                      if (structuredInvalid) {
+                        expect(JSON.stringify(result)).not.toContain(structuredSecret);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(
+                          structuredSecret,
+                        );
+                      }
+                      if (rawSpace || rawIndexedUnset) {
+                        expect(JSON.stringify(result)).not.toContain(rawSpaceSecret);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(
+                          rawSpaceSecret,
+                        );
+                        if (rawIndexedUnset) {
+                          expect(await rawReadArgs()).toEqual(rawInitialArgs);
+                        }
+                      }
+                      if (urlMalformed) {
+                        expect(JSON.stringify(result)).not.toContain(urlSecret);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(urlSecret);
+                      }
+                      if (colonEnv) {
+                        expect(JSON.stringify(result)).not.toContain(colonSecret);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(colonSecret);
+                      }
+                      expect(await manager.listPendingRecords()).toEqual([]);
+                      expect(applied).toBe(false);
                       expect(await readValue()).toEqual(originalValue);
-                    }
-                    if (urlMalformed) {
-                      let writerError: string | undefined;
-                      try {
+                      if (pathHiddenUnset && !pathDenied) {
+                        await runConfigUnset({ path: configPath });
+                        expect(await readValue()).toBeUndefined();
+                      }
+                      if (structuredInvalid) {
+                        let writerError: string | undefined;
+                        try {
+                          await runConfigSet({
+                            path: configPath,
+                            value: structuredRaw,
+                            cliOptions: {},
+                            throwOnError: true,
+                          });
+                        } catch (error) {
+                          writerError = String(error);
+                        }
+                        expect(writerError).toBeDefined();
+                        expect(await readValue()).toEqual(originalValue);
+                      }
+                      if (urlMalformed) {
+                        let writerError: string | undefined;
+                        try {
+                          await runConfigSet({
+                            path: configPath,
+                            value: JSON.stringify(value),
+                            cliOptions: {},
+                            throwOnError: true,
+                          });
+                        } catch (error) {
+                          writerError = String(error);
+                        }
+                        expect(writerError).toBeDefined();
+                        expect(await readValue()).toEqual(originalValue);
+                      }
+                      if (rawSpace) {
                         await runConfigSet({
                           path: configPath,
                           value: JSON.stringify(value),
                           cliOptions: {},
                           throwOnError: true,
                         });
-                      } catch (error) {
-                        writerError = String(error);
+                        expect(await readValue()).toEqual(value);
                       }
-                      console.log(
-                        JSON.stringify({ scenario, delegatedDeclined: true, writerError }),
-                      );
-                      expect(writerError).toBeDefined();
-                      expect(await readValue()).toEqual(originalValue);
+                      if (colonEnv) {
+                        await runConfigSet({
+                          path: configPath,
+                          value: JSON.stringify(value),
+                          cliOptions: {},
+                          throwOnError: true,
+                        });
+                        expect(await readValue()).toEqual(value);
+                      }
+                      return;
                     }
-                    if (rawSpace) {
-                      await runConfigSet({
-                        path: configPath,
-                        value: JSON.stringify(value),
-                        cliOptions: {},
-                        throwOnError: true,
-                      });
-                      expect(await readValue()).toEqual(value);
+                    await withinTest(
+                      awaitGateBeforeSettlement(
+                        requested.promise,
+                        pending,
+                        "human approval was not requested",
+                      ),
+                      test.signal,
+                    );
+                    const [record] = await manager.listPendingRecords();
+                    assert(record);
+                    if (longText) {
+                      expect(record.request.description).toContain(JSON.stringify(value));
+                    }
+                    expect(record.request.description).not.toContain("synthetic-argv-secret");
+                    expect(record.request.proposalHash).toBe(proposalHash);
+                    const respond = vi.fn();
+                    await systemAgentApprovalHandlers["openclaw.approval.list"]!({
+                      req: { type: "req", id: "review", method: "openclaw.approval.list" },
+                      params: {},
+                      respond,
+                      client: createOperatorClient({
+                        profileId: GATEWAY_OWNER_PROFILE_ID,
+                        scopes: ["operator.admin"],
+                      }),
+                      context,
+                      isWebchatConnect: () => false,
+                    });
+                    const evidence = respond.mock.calls[0]?.[1] as Array<{
+                      id: string;
+                      request: SystemAgentApprovalRequestPayload;
+                    }>;
+                    expect(evidence[0]?.id).toBe(record.id);
+                    expect(evidence[0]?.request.proposalHash).toBe(proposalHash);
+                    expect(evidence[0]?.request.description).toBe(record.request.description);
+                    const requestEvent = {
+                      approvalKind: "system-agent" as const,
+                      id: record.id,
+                      request: record.request,
+                      createdAtMs: record.createdAtMs,
+                      expiresAtMs: record.expiresAtMs,
+                    };
+                    expect(buildPendingApprovalView(requestEvent)).toMatchObject({
+                      operationSummary: record.request.description,
+                      actions: [
+                        expect.objectContaining({ decision: "allow-once" }),
+                        expect.objectContaining({ decision: "deny" }),
+                      ],
+                    });
+                    expect(
+                      buildForwardedSystemAgentPendingPayload({
+                        cfg: config,
+                        request: requestEvent,
+                        target: { channel: "telegram", to: "synthetic-reviewer" },
+                        nowMs: record.createdAtMs,
+                      }).text,
+                    ).toContain(record.request.description);
+                    if (mixedTemplate) {
+                      expect(record.request.description).toContain(
+                        "${OCF_SYNTHETIC_REVIEW_A:-<redacted>}",
+                      );
+                      expect(record.request.description).toContain("${OCF_SYNTHETIC_REVIEW_B}");
+                      expect(record.request.description).not.toContain("synthetic-fallback");
+                      expect(record.request.description).not.toContain("synthetic-env-value");
+                      expect(JSON.stringify(engine.historySince(0))).not.toContain(
+                        "OCF_SYNTHETIC_REVIEW",
+                      );
+                    }
+                    if (pathIdentity) {
+                      if (pathHiddenUnset) {
+                        expect(record.request.description).toContain(
+                          "remove config <redacted path>",
+                        );
+                        expect(evidence[0]?.request.description).not.toContain(pathTarget);
+                      } else {
+                        expect(evidence[0]?.request.description).toContain(pathTarget);
+                      }
+                      await manager.resolve(
+                        record.id,
+                        pathDenied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!pathDenied);
+                      expect(await readValue()).toEqual(pathDenied ? originalValue : undefined);
+                      return;
+                    }
+                    if (structuredCase) {
+                      if (structuredInvalid) {
+                        expect(record.request.description).toContain(structuredSecret);
+                        expect(JSON.stringify(engine.historySince(0))).toContain(structuredSecret);
+                        expect(evidence[0]?.request.description).toContain(structuredSecret);
+                      }
+                      await manager.resolve(
+                        record.id,
+                        structuredDenied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(
+                        !structuredDenied && !structuredInvalid,
+                      );
+                      expect(await readValue()).toEqual(
+                        structuredDenied || structuredInvalid ? originalValue : value,
+                      );
+                      return;
+                    }
+                    if (rawCase) {
+                      if (rawJson && rawKind !== "comments") {
+                        expect(record.request.description).not.toContain(rawJsonSecret);
+                        expect(JSON.stringify(engine.historySince(0))).not.toContain(rawJsonSecret);
+                        expect(evidence[0]?.request.description).not.toContain(rawJsonSecret);
+                      }
+                      if (rawSpace && !rawSpaceSafe) {
+                        expect(record.request.description.includes(rawSpaceSecret)).toBe(rawDirect);
+                        expect(
+                          JSON.stringify(engine.historySince(0)).includes(rawSpaceSecret),
+                        ).toBe(rawDirect);
+                        expect(evidence[0]?.request.description).toContain(rawSpaceSecret);
+                      }
+                      await manager.resolve(
+                        record.id,
+                        rawDenied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!rawDenied);
+                      if (rawUnset) {
+                        if (rawIndexedUnset) {
+                          expect(await rawReadArgs()).toEqual(
+                            rawDenied ? rawInitialArgs : [rawUnsetSecret, "--verbose"],
+                          );
+                        } else {
+                          expect(await readValue()).toEqual(
+                            rawKind === "replacement" ? value : undefined,
+                          );
+                        }
+                      } else {
+                        expect(await readValue()).toEqual(rawDenied ? originalValue : value);
+                      }
+                      return;
+                    }
+                    if (urlShape) {
+                      expect(record.request.description).not.toContain(urlSecret);
+                      expect(JSON.stringify(engine.historySince(0))).not.toContain(urlSecret);
+                      expect(evidence[0]?.request.description).not.toContain(urlSecret);
+                      expect(evidence[0]?.request.description).toContain("example.test");
+                      await manager.resolve(
+                        record.id,
+                        urlDenied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!urlDenied);
+                      expect(await readValue()).toEqual(urlDenied ? originalValue : value);
+                      return;
                     }
                     if (colonEnv) {
-                      await runConfigSet({
-                        path: configPath,
-                        value: JSON.stringify(value),
-                        cliOptions: {},
-                        throwOnError: true,
-                      });
-                      expect(await readValue()).toEqual(value);
-                      console.log(
-                        JSON.stringify({
-                          scenario,
-                          delegatedDeclined: true,
-                          ordinaryWriterApplied: true,
-                        }),
-                      );
-                    }
-                    return;
-                  }
-                  await withinTest(
-                    awaitGateBeforeSettlement(
-                      requested.promise,
-                      pending,
-                      "human approval was not requested",
-                    ),
-                    test.signal,
-                  );
-                  const [record] = await manager.listPendingRecords();
-                  assert(record);
-                  if (longText) {
-                    expect(record.request.description).toContain(JSON.stringify(value));
-                  } else {
-                    expect(record.request.description).not.toContain("COMPLETE_COMMAND_END");
-                  }
-                  expect(record.request.description).not.toContain("synthetic-argv-secret");
-                  expect(record.request.proposalHash).toBe(proposalHash);
-                  const respond = vi.fn();
-                  await systemAgentApprovalHandlers["openclaw.approval.list"]!({
-                    req: { type: "req", id: "review", method: "openclaw.approval.list" },
-                    params: {},
-                    respond,
-                    client: createOperatorClient({
-                      profileId: GATEWAY_OWNER_PROFILE_ID,
-                      scopes: ["operator.admin"],
-                    }),
-                    context,
-                    isWebchatConnect: () => false,
-                  });
-                  const evidence = respond.mock.calls[0]?.[1] as Array<{
-                    id: string;
-                    request: SystemAgentApprovalRequestPayload;
-                  }>;
-                  expect(evidence[0]?.id).toBe(record.id);
-                  expect(evidence[0]?.request.proposalHash).toBe(proposalHash);
-                  if (pathIdentity) {
-                    if (pathHiddenUnset) {
-                      expect(record.request.description).toContain("remove config <redacted path>");
-                      expect(evidence[0]?.request.description).not.toContain(pathTarget);
-                    } else {
-                      expect(evidence[0]?.request.description).toContain(pathTarget);
-                    }
-                    await manager.resolve(
-                      record.id,
-                      pathDenied ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    console.log(
-                      JSON.stringify({
-                        scenario,
-                        writerApplied: applied,
-                        writerReply: result.details,
-                      }),
-                    );
-                    expect(applied, JSON.stringify(result)).toBe(!pathDenied);
-                    expect(await readValue()).toEqual(pathDenied ? originalValue : undefined);
-                    return;
-                  }
-                  if (structuredCase) {
-                    if (structuredInvalid) {
-                      expect(record.request.description).toContain(structuredSecret);
-                      expect(JSON.stringify(engine.historySince(0))).toContain(structuredSecret);
-                      expect(evidence[0]?.request.description).toContain(structuredSecret);
-                    }
-                    await manager.resolve(
-                      record.id,
-                      structuredDenied ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    console.log(
-                      JSON.stringify({
-                        scenario,
-                        writerApplied: applied,
-                        writerReply: result.details,
-                      }),
-                    );
-                    expect(applied, JSON.stringify(result)).toBe(
-                      !structuredDenied && !structuredInvalid,
-                    );
-                    expect(await readValue()).toEqual(
-                      structuredDenied || structuredInvalid ? originalValue : value,
-                    );
-                    return;
-                  }
-                  if (rawCase) {
-                    if (rawJson && rawKind !== "comments") {
-                      expect(record.request.description).not.toContain(rawJsonSecret);
-                      expect(JSON.stringify(engine.historySince(0))).not.toContain(rawJsonSecret);
-                      expect(evidence[0]?.request.description).not.toContain(rawJsonSecret);
-                    }
-                    if (rawSpace && !rawSpaceSafe) {
-                      expect(record.request.description.includes(rawSpaceSecret)).toBe(rawDirect);
-                      expect(JSON.stringify(engine.historySince(0)).includes(rawSpaceSecret)).toBe(
-                        rawDirect,
-                      );
-                      expect(evidence[0]?.request.description).toContain(rawSpaceSecret);
-                    }
-                    await manager.resolve(
-                      record.id,
-                      rawDenied ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    console.log(
-                      JSON.stringify({
-                        scenario,
-                        writerApplied: applied,
-                        writerReply: result.details,
-                        resultingArgs: rawUnset ? await rawReadArgs() : undefined,
-                      }),
-                    );
-                    expect(applied, JSON.stringify(result)).toBe(!rawDenied);
-                    if (rawUnset) {
-                      if (rawIndexedUnset) {
-                        expect(await rawReadArgs()).toEqual(
-                          rawDenied ? rawInitialArgs : [rawUnsetSecret, "--verbose"],
-                        );
-                      } else {
-                        expect(await readValue()).toEqual(
-                          rawKind === "replacement" ? value : undefined,
-                        );
+                      if (!colonSafe) {
+                        if (scenario.endsWith(" direct")) {
+                          expect(record.request.description).toContain(colonSecret);
+                          expect(JSON.stringify(engine.historySince(0))).toContain(colonSecret);
+                        } else {
+                          expect(record.request.description).not.toContain(colonSecret);
+                          expect(JSON.stringify(engine.historySince(0))).not.toContain(colonSecret);
+                        }
+                        expect(evidence[0]?.request.description).toContain(colonSecret);
                       }
-                    } else {
-                      expect(await readValue()).toEqual(rawDenied ? originalValue : value);
+                      await manager.resolve(
+                        record.id,
+                        colonDenied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!colonDenied);
+                      expect(await readValue()).toEqual(colonDenied ? originalValue : value);
+                      return;
                     }
-                    return;
-                  }
-                  if (urlShape) {
-                    expect(record.request.description).not.toContain(urlSecret);
-                    expect(JSON.stringify(engine.historySince(0))).not.toContain(urlSecret);
-                    expect(evidence[0]?.request.description).not.toContain(urlSecret);
-                    expect(evidence[0]?.request.description).toContain("example.test");
-                    await manager.resolve(
-                      record.id,
-                      urlDenied ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    console.log(
-                      JSON.stringify({
-                        scenario,
-                        writerApplied: applied,
-                        writerReply: result.details,
-                      }),
-                    );
-                    expect(applied, JSON.stringify(result)).toBe(!urlDenied);
-                    expect(await readValue()).toEqual(urlDenied ? originalValue : value);
-                    return;
-                  }
-                  if (colonEnv) {
-                    if (!colonSafe) {
-                      if (scenario.endsWith(" direct")) {
-                        expect(record.request.description).toContain(colonSecret);
-                        expect(JSON.stringify(engine.historySince(0))).toContain(colonSecret);
-                      } else {
-                        expect(record.request.description).not.toContain(colonSecret);
-                        expect(JSON.stringify(engine.historySince(0))).not.toContain(colonSecret);
-                      }
-                      expect(evidence[0]?.request.description).toContain(colonSecret);
+                    if (typedEnv) {
+                      expect(record.request.description).not.toContain(envSecret);
+                      expect(JSON.stringify(engine.historySince(0))).not.toContain(envSecret);
+                      expect(evidence[0]?.request.description).not.toContain(envSecret);
+                      expect(evidence[0]?.request.description).toContain(
+                        envSafe ? "visible-label" : "API_KEY",
+                      );
+                      await manager.resolve(
+                        record.id,
+                        envDenied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!envDenied);
+                      expect(await readValue()).toEqual(envDenied ? originalValue : value);
+                      return;
                     }
-                    await manager.resolve(
-                      record.id,
-                      colonDenied ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    console.log(
-                      JSON.stringify({
-                        scenario,
-                        writerApplied: applied,
-                        writerReply: result.details,
-                      }),
-                    );
-                    expect(applied, JSON.stringify(result)).toBe(!colonDenied);
-                    expect(await readValue()).toEqual(colonDenied ? originalValue : value);
-                    return;
-                  }
-                  if (typedEnv) {
-                    expect(record.request.description).not.toContain(envSecret);
-                    expect(JSON.stringify(engine.historySince(0))).not.toContain(envSecret);
-                    expect(evidence[0]?.request.description).not.toContain(envSecret);
+                    if (declaredField) {
+                      expect(evidence[0]?.request.description).toContain(
+                        String(
+                          scenario.endsWith("model-scalar")
+                            ? 1234
+                            : scenario.endsWith("provider-scalar")
+                              ? 4321
+                              : "maxTokens",
+                        ),
+                      );
+                      const deny = scenario === "declared-field denied";
+                      await manager.resolve(
+                        record.id,
+                        deny ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!deny);
+                      expect(await readValue()).toEqual(deny ? originalValue : value);
+                      return;
+                    }
+                    if (policyChange) {
+                      expect(record.request.description).not.toContain("synthetic-policy-secret");
+                      expect(evidence[0]?.request.description).not.toContain(
+                        "synthetic-policy-secret",
+                      );
+                      expect(evidence[0]?.request.description).not.toContain(
+                        "synthetic-hidden-value",
+                      );
+                      expect(evidence[0]?.request.description).toContain("COMPLETE_POLICY_END");
+                      await manager.resolve(
+                        record.id,
+                        policyChange.denied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!policyChange.denied);
+                      expect(await readValue()).toEqual(
+                        policyChange.denied ? originalValue : value,
+                      );
+                      return;
+                    }
+                    if (edgeAuth) {
+                      expect(evidence[0]?.request.description).not.toContain(
+                        "synthetic-edge-value",
+                      );
+                      expect(evidence[0]?.request.description).toContain("X-Trace-Id");
+                      await manager.resolve(
+                        record.id,
+                        edgeAuth.denied ? "deny" : "allow-once",
+                        "human-operator",
+                      );
+                      const result = await pending;
+                      expect(applied, JSON.stringify(result)).toBe(!edgeAuth.denied);
+                      expect(await readValue()).toEqual(edgeAuth.denied ? originalValue : value);
+                      return;
+                    }
                     expect(evidence[0]?.request.description).toContain(
-                      envSafe ? "visible-label" : "API_KEY",
-                    );
-                    await manager.resolve(
-                      record.id,
-                      envDenied ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    console.log(
-                      JSON.stringify({
-                        scenario,
-                        writerApplied: applied,
-                        writerReply: result.details,
-                      }),
-                    );
-                    expect(applied, JSON.stringify(result)).toBe(!envDenied);
-                    expect(await readValue()).toEqual(envDenied ? originalValue : value);
-                    return;
-                  }
-                  if (declaredField) {
-                    expect(evidence[0]?.request.description).toContain(
-                      String(
-                        scenario.endsWith("model-scalar")
-                          ? 1234
-                          : scenario.endsWith("provider-scalar")
-                            ? 4321
-                            : "maxTokens",
-                      ),
-                    );
-                    const deny = scenario === "declared-field denied";
-                    await manager.resolve(
-                      record.id,
-                      deny ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    expect(applied, JSON.stringify(result)).toBe(!deny);
-                    expect(await readValue()).toEqual(deny ? originalValue : value);
-                    return;
-                  }
-                  if (policyChange) {
-                    expect(record.request.description).not.toContain("synthetic-policy-secret");
-                    expect(evidence[0]?.request.description).not.toContain(
-                      "synthetic-policy-secret",
+                      reference
+                        ? JSON.stringify(value)
+                        : longText
+                          ? "COMPLETE_PROPOSAL_END"
+                          : "COMPLETE_COMMAND_END",
                     );
                     expect(evidence[0]?.request.description).not.toContain(
                       "synthetic-hidden-value",
                     );
-                    expect(evidence[0]?.request.description).toContain("COMPLETE_POLICY_END");
+                    expect(evidence[0]?.request.description).not.toContain("synthetic-argv-secret");
+                    const presentation = prepareExecApprovalPresentation(
+                      "system-agent",
+                      record.request,
+                      record.request.allowedDecisions,
+                    );
+                    if (longText) {
+                      expect(presentation).toMatchObject({
+                        kind: "system-agent",
+                        proposalHash,
+                        description: expect.stringMatching(
+                          /… \[truncated; review full request\]$/u,
+                        ),
+                      });
+                    }
+                    if (reference) {
+                      expect(await readValue()).toEqual(reference.initial);
+                    } else {
+                      expect(await readValue()).toBeUndefined();
+                    }
                     await manager.resolve(
                       record.id,
-                      policyChange.denied ? "deny" : "allow-once",
+                      denied ? "deny" : "allow-once",
                       "human-operator",
                     );
                     const result = await pending;
-                    expect(applied, JSON.stringify(result)).toBe(!policyChange.denied);
-                    expect(await readValue()).toEqual(policyChange.denied ? originalValue : value);
-                    return;
-                  }
-                  if (edgeAuth) {
-                    expect(evidence[0]?.request.description).not.toContain("synthetic-edge-value");
-                    expect(evidence[0]?.request.description).toContain("X-Trace-Id");
-                    await manager.resolve(
-                      record.id,
-                      edgeAuth.denied ? "deny" : "allow-once",
-                      "human-operator",
-                    );
-                    const result = await pending;
-                    expect(applied, JSON.stringify(result)).toBe(!edgeAuth.denied);
-                    expect(await readValue()).toEqual(edgeAuth.denied ? originalValue : value);
-                    return;
-                  }
-                  expect(evidence[0]?.request.description).toContain(
-                    reference
-                      ? JSON.stringify(value)
-                      : longText
-                        ? "COMPLETE_PROPOSAL_END"
-                        : "COMPLETE_COMMAND_END",
-                  );
-                  expect(evidence[0]?.request.description).not.toContain("synthetic-hidden-value");
-                  expect(evidence[0]?.request.description).not.toContain("synthetic-argv-secret");
-                  const presentation = prepareExecApprovalPresentation(
-                    "system-agent",
-                    record.request,
-                    record.request.allowedDecisions,
-                  );
-                  if (longText) {
-                    expect(presentation).toMatchObject({
-                      kind: "system-agent",
-                      proposalHash,
-                      description: expect.stringMatching(/… \[truncated; review full request\]$/u),
+                    if (denied) {
+                      expect(applied).toBe(false);
+                      expect(await readValue()).toBeUndefined();
+                      return;
+                    }
+                    expect(applied, JSON.stringify(result)).toBe(true);
+                    expect(await readValue()).toEqual(value);
+                    expect(result.details).toMatchObject({
+                      reply: expect.stringContaining("done: config.set"),
                     });
+                  } finally {
+                    for (const record of await manager.listPendingRecords()) {
+                      await manager.resolve(record.id, "deny", "test-cleanup");
+                    }
+                    await manager.drain();
+                    await Promise.allSettled([pending]);
+                    if (
+                      policyChange ||
+                      (rawUnset && rawRoot === "policy") ||
+                      (structuredCase && structuredRoot === "policy")
+                    ) {
+                      await expect(fs.stat(policyMarker)).rejects.toMatchObject({ code: "ENOENT" });
+                    }
                   }
-                  if (reference) {
-                    expect(await readValue()).toEqual(reference.initial);
-                  } else {
-                    expect(await readValue()).toBeUndefined();
-                  }
-                  await manager.resolve(
-                    record.id,
-                    denied ? "deny" : "allow-once",
-                    "human-operator",
-                  );
-                  const result = await pending;
-                  if (denied) {
-                    expect(applied).toBe(false);
-                    expect(await readValue()).toBeUndefined();
-                    return;
-                  }
-                  expect(applied, JSON.stringify(result)).toBe(true);
-                  expect(await readValue()).toEqual(value);
-                  expect(result.details).toMatchObject({
-                    reply: expect.stringContaining("done: config.set"),
-                  });
-                } finally {
-                  for (const record of await manager.listPendingRecords()) {
-                    await manager.resolve(record.id, "deny", "test-cleanup");
-                  }
-                  await manager.drain();
-                  await Promise.allSettled([pending]);
-                  if (
-                    policyChange ||
-                    (rawUnset && rawRoot === "policy") ||
-                    (structuredCase && structuredRoot === "policy")
-                  ) {
-                    await expect(fs.stat(policyMarker)).rejects.toMatchObject({ code: "ENOENT" });
-                  }
-                }
-              });
-            },
-          );
-        } finally {
-          admission.close();
-          await engine.dispose();
-        }
-      }, config);
-    }),
+                });
+              },
+            );
+          } finally {
+            admission.close();
+            await engine.dispose();
+          }
+        }, config);
+      }),
   );
 });

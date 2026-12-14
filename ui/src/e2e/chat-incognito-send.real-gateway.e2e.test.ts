@@ -16,8 +16,6 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-// Incognito transcripts stay in the Gateway process, so every leaf-fenced browser send
-// must classify its expected leaf without a database worker.
 let instance: OpenClawTestInstance;
 let modelTurns = 0;
 const thirdStarted = Promise.withResolvers<void>();
@@ -36,7 +34,6 @@ const suite = createControlUiE2eSuite({
               response.writeHead(404).end();
               return;
             }
-            // Background titles must neither count as turns nor satisfy reply assertions.
             if (body.includes("Generate a concise session title")) {
               writeOpenAiResponsesText(response, {
                 text: "Private conversation",
@@ -108,14 +105,12 @@ suite.define(() => {
             await page.getByRole("button", { name: "Start session", exact: true }).click();
 
             const { pane, composer, send } = chatControls(page);
-            // Live and persisted reply copies can overlap until the run settles.
             const reply = (text: string) =>
               pane
                 .locator(".chat-bubble")
                 .getByText(text, { exact: true })
                 .last()
                 .waitFor({ timeout: 60_000 });
-            // New Session admits the first message through startup with an empty-root leaf.
             const startup = await wire.waitFor((rpc) => rpc.request.method === "chat.startup");
             expect(startup.response.ok).toBe(true);
             await reply("Private reply 1.");
@@ -131,7 +126,6 @@ suite.define(() => {
             await send.click();
             await thirdStarted.promise;
             try {
-              // Keep the next input in the Gateway mailbox, not the browser's local queue.
               await evaluateControlUiContext(
                 page,
                 (ctx, key) =>

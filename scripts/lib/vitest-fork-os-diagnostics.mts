@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-/** Inspect an owned fork without depending on its event loop or IPC channel. */
 export function collectVitestForkOsDiagnostics(childPid: number): Promise<string> {
   if (!Number.isSafeInteger(childPid) || childPid <= 0) {
     return Promise.resolve("[vitest] fork OS diagnostics: invalid pid");
@@ -12,7 +11,6 @@ export function collectVitestForkOsDiagnostics(childPid: number): Promise<string
     );
   }
   return new Promise((resolve) => {
-    // A separate observer bounds synchronous procfs reads even if a target thread is stuck.
     try {
       execFile(
         process.execPath,

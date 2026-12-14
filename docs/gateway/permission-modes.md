@@ -53,13 +53,15 @@ File tools recognize aliases of the session's trusted root and working directory
 
 New sessions, including managed worktree sessions, inherit the configured global or per-agent tool/exec policy when no mode is specified. Exec and file-tool settings are independent: host `apply_patch` permits paths outside the workspace by default, consistently with unrestricted file tools. Set `tools.exec.applyPatch.workspaceOnly: true` or use a restricted session mode for containment. See [apply_patch containment](/tools/apply-patch#notes) for the file settings, session-mode precedence, and whole-agent worker defaults.
 
-For attended sessions created directly by a profiled operator, you can opt in to
-an explicit per-agent default with `agents.entries.<agentId>.newSessionPermissionMode`.
+Set `agents.entries.<agentId>.newSessionPermissionMode` to choose a default
+for new chats a signed-in operator creates directly. The same default applies
+when a [trusted agent starts a top-level chat as you](/concepts/session-tool#let-one-agent-start-sessions-as-you)
+on your direct request.
 Choose `read-only`, `guarded`, `workspace`, or `full`. A configured `full` default
 resolves to `workspace` for creators with `operator.write` but no `operator.admin`.
 Explicit request modes win; an explicit `full` request still requires current
 `operator.admin` authority. Existing sessions, forks,
-catalog sessions, delegated callers, and autonomous runs do not receive this
+catalog sessions, other delegated calls, and autonomous runs do not receive this
 creation-only default. Changing it does not alter already-created sessions.
 The New Session picker displays this caller-specific mode in its **Default** label;
 leaving Default selected lets the Gateway apply it with current authorization.
@@ -101,10 +103,13 @@ proposal; it does not implicitly save a permission mode or standing grant. If th
 proposal explicitly changes `tools.openclaw.autoApproveChanges` or a per-agent
 override, approving it saves that standing policy for future permitted changes.
 
-Configuration approvals show the authorized reviewer the complete proposed
-operation with credential values hidden. Environment and secret-store references
-keep their source, provider, and entry name visible. If an exact file or exec
-reference could itself contain credentials, OpenClaw declines that delegated
+Configuration approvals show the same complete proposed operation in the Control
+UI, CLI, and requesting chat, with credential values hidden. Environment and
+secret-store references keep their source, provider, and entry name visible.
+Environment templates also identify the variables they read, including when a
+variable is embedded in a value or has a default; sensitive literal and default
+text stays hidden. If an exact file or exec reference could itself contain
+credentials, OpenClaw declines that delegated
 change. An admin with access to the computer running OpenClaw can inspect and
 apply it through the existing [config CLI](/cli/config#config-set-modes).
 For MCP server arguments, submit the complete `args` list for delegated review.

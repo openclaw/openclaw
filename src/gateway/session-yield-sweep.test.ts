@@ -133,7 +133,6 @@ it.for([
       shape === "exec-completion" ? createDeferredCore<SessionEventOutcome>() : undefined;
     const execAccepted = createDeferredCore<{ ok: true }>();
     if (execCompletion) {
-      // Hold completion before admission, when no session-controller work exists yet.
       vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost").mockReturnValue({
         id: "synthetic-exec-completion",
         cancel: () => true,
@@ -218,7 +217,6 @@ it.for([
             delivered: false,
           });
           await execCompletion.promise;
-          // A cancelled wake withholds its owed row asynchronously; the sweep reads stored rows.
           await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false));
           await clock.advanceBy(60_000);
           expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
@@ -271,6 +269,8 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
       expect.arrayContaining([ordinary.scope.sessionKey, waiter.scope.sessionKey]),
     );
     expect(await sweep()).toEqual([]);
+    await replaceSessionEntry(ordinary.target, { ...ordinary.entry, updatedAt: 200 });
+    expect(await sweep()).toEqual([]);
     const retained = await withPluginRuntimeGatewayRequestScope(
       { context, resolveGatewayContext, isWebchatConnect: () => false },
       () =>
@@ -285,6 +285,7 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
         pendingFinalDelivery: undefined,
       });
       expect(await sweep()).toContain(waiter.scope.sessionKey);
+      await replaceSessionEntry(ordinary.target, { ...ordinary.entry, updatedAt: 300 });
       expect(await sweep()).toEqual([waiter.scope.sessionKey]);
       expect(loadExactSessionEntry(waiter.target)?.entry.status).toBeUndefined();
     } finally {

@@ -85,7 +85,7 @@ function resolveItemsSchema(schema: JsonSchemaObject, index?: number): JsonSchem
   return schema.items && typeof schema.items === "object" ? schema.items : null;
 }
 
-function resolveLookupChildSchema(
+export function resolveLookupChildSchema(
   schema: JsonSchemaObject,
   segment: string,
 ): JsonSchemaObject | null {
@@ -103,7 +103,7 @@ function resolveLookupChildSchema(
         return asSchemaObject(child);
       }
     } catch {
-      // Config validation reports malformed plugin schemas; lookup remains available.
+      continue;
     }
   }
 
@@ -251,7 +251,6 @@ function propertyNameSchemaAllows(schema: unknown, value: string): boolean {
   return true;
 }
 
-/** Classify one already-parsed path segment without losing dots inside record keys. */
 export function classifyConfigSchemaPathSegment(
   response: ConfigSchemaResponse,
   parentParts: readonly string[],
@@ -394,7 +393,6 @@ function schemaExcludesValueType(schema: JsonSchemaObject, type: string): boolea
   return schema.allOf?.some((variant) => schemaExcludesValueType(variant, type)) ?? false;
 }
 
-/** Project only shape constraints; ordinary lookup keeps its first-match help contract. */
 function resolveStructuredShapeSchema(
   schema: JsonSchemaObject,
   parts: readonly string[],
@@ -434,7 +432,7 @@ function resolveStructuredShapeSchema(
         addObjectChild(child);
       }
     } catch {
-      // Config validation owns malformed plugin patterns.
+      continue;
     }
   }
   const index = parseConfigPathArrayIndex(segment);
@@ -452,7 +450,6 @@ function resolveStructuredShapeSchema(
         : { allOf: objectConstraints };
   const arrayChild = arrayPossible ? resolveChild(resolveItemsSchema(schema, index)) : null;
   if (objectPossible && arrayPossible && (objectChild || arrayChild)) {
-    // Numeric record keys and array positions have different child contracts.
     constraints.push({ anyOf: [objectChild ?? {}, arrayChild ?? {}] });
   } else if (objectPossible && objectChild) {
     constraints.push(objectChild);
@@ -464,8 +461,6 @@ function resolveStructuredShapeSchema(
     if (!variants?.length) {
       continue;
     }
-    // An unknown branch cannot justify refusing a shape. Preserve its place
-    // in unions while combining allOf constraints conjunctively.
     const projected = variants.map(
       (variant) => resolveStructuredShapeSchema(variant, parts, depth + 1) ?? {},
     );
@@ -478,7 +473,6 @@ function resolveStructuredShapeSchema(
       : { allOf: constraints };
 }
 
-/** Reject wrong shapes only where the canonical schema requires containers. */
 export function isConfigSchemaStructuredValueMismatch(
   response: ConfigSchemaResponse,
   parts: readonly string[],
@@ -495,7 +489,6 @@ export function isConfigSchemaStructuredValueMismatch(
   );
 }
 
-/** Classify a parsed parent path without constructing UI hints or child help. */
 export function isConfigSchemaPureRecordPath(
   response: ConfigSchemaResponse,
   parts: readonly string[],
@@ -577,7 +570,6 @@ export function lookupConfigSchema(
     return null;
   }
 
-  // Parent and child lookups share path parsing only for this response.
   const hintParts = new Map<string, string[]>();
   const splitHintPath = schemaHasChildren(current)
     ? (hintPath: string): string[] => {

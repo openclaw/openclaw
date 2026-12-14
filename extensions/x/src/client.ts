@@ -56,7 +56,6 @@ export async function getXApi(accountId: string, cfg: OpenClawConfig): Promise<X
   );
   const existing = accounts.get(accountId);
   if (existing?.lineageFingerprint === lineageFingerprint) {
-    // Transport credential rotation keeps the same in-flight OAuth refresh owner.
     existing.options.clientSecret = clientSecret;
     existing.options.bearerToken = bearerToken;
     existing.options.spend = spend;
@@ -127,7 +126,6 @@ export async function getXApi(accountId: string, cfg: OpenClawConfig): Promise<X
       }
       const settle = async (replacement: TokenState) => {
         const current = await tokens.observe(accountId);
-        // Reconcile a committed write whose response was lost before attempting another write.
         if (isDeepStrictEqual(current.value, replacement)) {
           assertCurrent();
           return;
@@ -166,7 +164,6 @@ export async function getXApi(accountId: string, cfg: OpenClawConfig): Promise<X
     api: createXApiClient(options),
   };
   accounts.set(accountId, entry);
-  // Store admission validates authority synchronously, so publish the complete owner first.
   let tokens: ReturnType<typeof runtime.state.openKeyedStoreV2<TokenState>>;
   try {
     tokens = runtime.state.openKeyedStoreV2<TokenState>(

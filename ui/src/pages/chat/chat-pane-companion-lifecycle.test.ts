@@ -29,7 +29,6 @@ it.each(["reconnect", "replacement"])(
     const pending = threads.submit(current, question, () => answer.promise, "main");
     threads.setDraft(other, "other draft", "main");
     const replacing = change === "replacement";
-    // Transport rejection precedes the reconnecting snapshot, but settles on the next microtask.
     if (!replacing) {
       answer.reject(new Error("gateway closed"));
     }

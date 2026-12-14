@@ -1,4 +1,3 @@
-/** Builds the static and plugin-derived registry of secret migration targets. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { createInstalledPluginEnabledPredicate } from "../plugins/installed-plugin-index.js";
@@ -20,7 +19,6 @@ type PluginConfigTargetScope = {
 const SECRET_INPUT_SHAPE = "secret_input"; // pragma: allowlist secret
 const SIBLING_REF_SHAPE = "sibling_ref"; // pragma: allowlist secret
 
-/** Static credential fields shared by auth-profile scanning and target discovery. */
 export const AUTH_PROFILE_SECRET_FIELDS = {
   api_key: { authProfileType: "api_key", valueField: "key", refField: "keyRef" },
   token: { authProfileType: "token", valueField: "token", refField: "tokenRef" },
@@ -111,7 +109,6 @@ function listChannelSecretTargetRegistryEntries(
       const contractApi = loadChannelSecretContractApiForRecord(record, { throwOnLoadError });
       entries.push(...(contractApi?.secretTargetRegistryEntries ?? []));
     } catch (error) {
-      // Runtime can isolate unavailable owners; generated docs must never silently lose targets.
       if (throwOnLoadError) {
         throw error;
       }
@@ -141,20 +138,33 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "agents.entries.*.tools.github.app.privateKey",
     "memory.search.remote.apiKey",
     "agents.entries.*.memory.search.remote.apiKey",
+    "agents.defaults.sandbox.ssh.identityData",
+    "agents.defaults.sandbox.ssh.certificateData",
+    "agents.defaults.sandbox.ssh.knownHostsData",
+    "agents.entries.*.sandbox.ssh.identityData",
+    "agents.entries.*.sandbox.ssh.certificateData",
+    "agents.entries.*.sandbox.ssh.knownHostsData",
     "cron.webhookToken",
     "database.postgres.connection",
     "gateway.auth.token",
     "gateway.auth.password",
+    "gateway.controlUi.github.token",
+    "gateway.remote.edgeAuth.*",
     "gateway.remote.password",
     "gateway.remote.token",
+    "storage.locations.*.encryption.passphrase",
   ].map((pathPattern) => createOpenClawConfigSecretTargetEntry(pathPattern)),
-  // Command resolution targets; do not add these to migration plans, configure, or audit.
   ...[
     "memory.search.remote.headers.*",
     "agents.entries.*.memory.search.remote.headers.*",
     "tools.media.image.request.headers.*",
+    "tools.media.image.request.auth.token",
     "tools.media.models[].request.headers.*",
     "tools.media.models[].request.auth.token",
+    "tools.media.audio.request.headers.*",
+    "tools.media.audio.request.auth.token",
+    "tools.media.video.request.headers.*",
+    "tools.media.video.request.auth.token",
   ].map((pathPattern): SecretTargetRegistryEntry =>
     Object.assign(createOpenClawConfigSecretTargetEntry(pathPattern), {
       includeInPlan: false,
@@ -226,16 +236,12 @@ function loadSecretTargetRegistryFromPluginMetadata(params: {
   });
 }
 
-/** Builds secret targets from one exact manifest-registry plugin set. */
 export function buildSecretTargetRegistryFromPlugins(
   plugins: readonly PluginManifestRecord[],
   options?: {
     throwOnLoadError?: boolean;
-    /** Selected owners' manifest targets, optionally including their channel contracts. */
     pluginConfig?: PluginConfigTargetScope;
-    /** Restrict discovery to subtrees present in this config, including disabled owners. */
     config?: OpenClawConfig;
-    /** Activation captured by the metadata owner, including configless registry reads. */
     isInstalledPluginEnabled?: (pluginId: string) => boolean;
   },
 ): SecretTargetRegistryEntry[] {
@@ -266,11 +272,8 @@ export function buildSecretTargetRegistryFromPlugins(
               rootConfig: options?.config,
             }))) &&
       (!channelIds ||
-        // Shipped channel contracts may also declare their own plugin config secrets.
         pluginConfigIds?.has(record.id) ||
         (channelIds.size > 0 &&
-          // External contracts can have multiple owners and cover more than one channel.
-          // Only bundled contracts have a complete, channel-local artifact lookup.
           (record.origin !== "bundled" ||
             record.channels.some((id) => channelIds.has(id)) ||
             Object.keys(record.channelConfigs ?? {}).some((id) => channelIds.has(id)) ||
@@ -281,17 +284,11 @@ export function buildSecretTargetRegistryFromPlugins(
         Boolean(record.channelCatalogMeta?.id) ||
         Boolean(record.packageChannel?.id)),
   );
-  // Installed/workspace plugins own secret targets exactly like bundled ones.
-  // Filtering by bundled origin would hide those providers' secret targets. Entries stay
-  // manifest-scoped — web-provider contract + sensitive hint, or declared
-  // secretInput paths — so a non-bundled origin cannot widen target paths
-  // beyond its own declared contracts.
   const entries = [
     ...(options?.pluginConfig ? [] : CORE_SECRET_TARGET_REGISTRY),
     ...listPluginWebProviderSecretTargetRegistryEntries(configPlugins),
     ...listPluginConfigSecretTargetRegistryEntries(configPlugins),
     ...listChannelSecretTargetRegistryEntries(channelPlugins, options?.throwOnLoadError),
-    // Catalog fallbacks are constructed under channels, never plugin config.
     ...(options?.pluginConfig || channelIds?.size === 0
       ? []
       : listOfficialExternalChannelSecretTargetRegistryEntries()),
@@ -307,12 +304,10 @@ export function buildSecretTargetRegistryFromPlugins(
   });
 }
 
-/** Returns static core secret target registry entries without plugin-derived targets. */
 export function getCoreSecretTargetRegistry(): SecretTargetRegistryEntry[] {
   return CORE_SECRET_TARGET_REGISTRY;
 }
 
-/** Returns the full registry, configured subtrees, or selected plugin owners' targets. */
 export function getSecretTargetRegistry(params?: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -320,8 +315,6 @@ export function getSecretTargetRegistry(params?: {
   configuredOnly?: boolean;
 }): SecretTargetRegistryEntry[] {
   if (params?.config || params?.pluginConfig) {
-    // Config-scoped plugin roots and policy are not process-stable. Compile these registries per
-    // request so one config cannot poison discovery for a later config in the same process.
     return loadSecretTargetRegistryFromPluginMetadata({
       config: params.config,
       env: params.env ?? process.env,

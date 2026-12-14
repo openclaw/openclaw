@@ -72,7 +72,6 @@ it.each([
   const register = () =>
     registerDatabase(claim, {
       starting: () => {
-        // Start deletion after claim preparation but before its registration transaction.
         begin({ databasePaths: relationship === "overlapping path" ? [claim.path] : [] });
       },
     });

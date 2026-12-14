@@ -124,20 +124,15 @@ type RuntimeModelAuth = ReturnType<
   ReturnType<typeof createModelAuthAvailabilityResolver>["evaluateRuntimeModelAuth"]
 >;
 
-/** Only providers with catalog routes report `selectedRoute`; others bill by credential kind. */
 function resolveBillingRequirement(
   auth: RuntimeModelAuth,
 ): BillingRoute["requirement"] | undefined {
-  // The configured runtime decides this route even when Doctor cannot probe its credentials.
-  // Those credentials may be a subscription login or an environment key the CLI reads itself,
-  // so warnings name them as the runtime's own credentials, not as a subscription.
   if (auth.runtimeAuth?.source === "native" && !auth.selectedProfileId) {
     return "native";
   }
   if (auth.availability !== true) {
     return undefined;
   }
-  // The route owner classifies credential kinds, including AWS SDK credentials as metered.
   return resolveProviderModelRouteAuthRequirement(
     auth.selectedAuthMode,
     auth.selectedRoute?.authRequirement,
@@ -223,17 +218,17 @@ export async function collectModelBillingRoutes(params: {
   return routes;
 }
 
-/** Compare resolved billing facts; missing credentials are not evidence of a route change. */
 export async function collectModelBillingRouteMigrationWarnings(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
-  credentialChange?: { before: ModelBillingRoutes; profileId: string };
+  authStoreChange?: { before: ModelBillingRoutes; profileId?: string };
 }): Promise<string[]> {
   const authStores: AuthStores = new Map();
+  const { authStoreChange } = params;
   const options = { metadataSnapshot: params.metadataSnapshot, authStores };
   const before =
-    params.credentialChange?.before ??
+    authStoreChange?.before ??
     (await collectModelBillingRoutes({ ...options, cfg: params.before }));
   const after = await collectModelBillingRoutes({ ...options, cfg: params.after });
   const describe = (route: BillingRoute) =>
@@ -250,7 +245,7 @@ export async function collectModelBillingRouteMigrationWarnings(params: {
     if (
       current &&
       current.requirement !== previous.requirement &&
-      (!params.credentialChange || current.profileId === params.credentialChange.profileId)
+      (authStoreChange?.profileId === undefined || current.profileId === authStoreChange.profileId)
     ) {
       warnings.push(
         sanitizeDoctorNote(

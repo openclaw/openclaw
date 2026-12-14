@@ -21,7 +21,6 @@ it.each(["configured SQLite path", "default session store"] as const)(
           : configured;
       const prepare = workerResources.prepareSessionStoreCandidatesInWorker;
       let created = false;
-      // First use (cron.add, the first agent run) creates the database after discovery captured it.
       vi.spyOn(workerResources, "prepareSessionStoreCandidatesInWorker").mockImplementation(
         async (request) => {
           const result = await prepare(request);

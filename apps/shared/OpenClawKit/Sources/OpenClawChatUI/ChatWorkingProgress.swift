@@ -102,7 +102,7 @@ enum ChatWorkingIdentity {
         sessionKey: String,
         pendingRunIDs: Set<String>,
         localUserMessageIDsByRunID: [String: UUID],
-        fallbackGeneration: UInt64) -> String
+        fallbackGeneration: @autoclosure () -> UInt64) -> String
     {
         if let messageID = pendingRunIDs.compactMap({ localUserMessageIDsByRunID[$0]?.uuidString }).min() {
             return "\(sessionKey):user:\(messageID)"
@@ -110,7 +110,7 @@ enum ChatWorkingIdentity {
         if let runID = pendingRunIDs.min() {
             return "\(sessionKey):run:\(runID)"
         }
-        return "\(sessionKey):generation:\(fallbackGeneration)"
+        return "\(sessionKey):generation:\(fallbackGeneration())"
     }
 }
 

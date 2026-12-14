@@ -13,7 +13,6 @@ import {
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { startSignalObserver } from "./signal-exit-barrier.js";
 
-/** Keep animated labels inside Clack's captured erase width. */
 export function createProgressSpinner(
   options: Parameters<typeof spinner>[0] & { output: NodeJS.WriteStream },
   decorationColumns: number,
@@ -58,7 +57,6 @@ export function createProgressSpinner(
         }
         const cookedInput = process.stdin.isTTY && !process.stdin.isRaw;
         releaseSignalObserver = startSignalObserver(() => spin.start(render(message)));
-        // Clack's spinner puts stdin in raw mode and exits 0 on Ctrl+C; keep the terminal's SIGINT.
         if (cookedInput && process.stdin.isRaw) {
           process.stdin.setRawMode(false);
         }
@@ -80,7 +78,6 @@ export function createProgressSpinner(
   };
 }
 
-// Only one active progress renderer may own the terminal line at a time.
 let activeProgress = 0;
 
 type ProgressOptions = {
@@ -130,11 +127,9 @@ export function createCliProgress(options: ProgressOptions): ProgressReporter {
   const canOsc = isTty && supportsOscProgress(process.env);
   const stdinIsRaw = process.stdin.isRaw;
   const wantsSpinner = fallback === undefined || fallback === "spinner";
-  // Clack opens readline on stdin, which can consume input intended for the command.
   const allowSpinner = wantsSpinner && isTty && process.stdin.isTTY && !stdinIsRaw;
   const allowLine = isTty && fallback === "line";
   if (isTty && stdinIsRaw && wantsSpinner) {
-    // Raw stdin usually means an interactive prompt owns cursor movement.
     return noopReporter;
   }
 
@@ -225,7 +220,6 @@ export function createCliProgress(options: ProgressOptions): ProgressReporter {
   };
 
   const done = () => {
-    // A finally block may finish an already-stopped reporter; never clear a newer owner's line.
     if (finished) {
       return;
     }
@@ -250,7 +244,6 @@ export function createCliProgress(options: ProgressOptions): ProgressReporter {
   return { setLabel, setPercent, tick, done };
 }
 
-/** Run async work with a progress reporter that is always stopped in finally. */
 export async function withProgress<T>(
   options: ProgressOptions,
   work: (progress: ProgressReporter) => Promise<T>,
@@ -263,7 +256,6 @@ export async function withProgress<T>(
   }
 }
 
-/** Run async work with a progress reporter plus a completed/total update adapter. */
 export async function withProgressTotals<T>(
   options: ProgressOptions,
   work: (update: (update: ProgressTotalsUpdate) => void, progress: ProgressReporter) => Promise<T>,

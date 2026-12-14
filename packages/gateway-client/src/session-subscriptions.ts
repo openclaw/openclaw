@@ -19,7 +19,6 @@ export type GatewaySessionMessageSubscription = {
   includeApprovals?: true;
   includeLiveToolOutput?: true;
   approvalReplay?: unknown;
-  /** One-shot snapshot owned by the acquisition that requested it. */
   initialHistory?: GatewaySessionInitialHistoryResult;
 };
 
@@ -33,7 +32,6 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
-  /** A waiting view can leave before joining or upgrading the shared observer. */
   signal?: AbortSignal;
 };
 
@@ -88,13 +86,8 @@ function normalizedAgentScope(agentId: string | null): string | null {
   return normalized.ok ? normalized.value : agentId;
 }
 
-/**
- * Shared leases retain one wire observer ID. The Gateway combines independently
- * addressed observers; approval delivery upgrades the same owner.
- */
 export class GatewaySessionMessageSubscriptionCoordinator {
   readonly #client: GatewaySessionMessageRequestClient;
-  // Choose one matcher before the first lease; changing live aliases splits wire ownership.
   #keysEquivalent?: (left: string, right: string) => boolean;
   readonly #entries = new Set<SessionMessageSubscriptionEntry>();
   #retired = false;
@@ -190,15 +183,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (!existing.release) {
         entry = existing;
         if (entry.admission === "uncertain" && !entry.pending.size) {
-          // Replace the same observer with current demand after unacknowledged cleanup.
           needsAdmission = true;
           entry.plainFallback = null;
         }
         entry.requestedKeys.add(normalizedKey);
         break;
       }
-      // A final release must settle before a new owner decides whether the
-      // same wire observer can be reused or must be subscribed again.
       await existing.release.catch(() => undefined);
     }
 
@@ -208,7 +198,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         entry.ready = includeApprovals
           ? this.#startApprovalRequest(entry, waiter, true)
           : this.#requestSubscribe(entry, { waiter });
-        // Concurrent owners share this request without an unhandled side branch.
         void entry.ready.catch(() => undefined);
       }
       const result = await this.#acquireCapability(entry, waiter);
@@ -250,7 +239,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
         await this.#release(entry).catch((error: unknown) => {
           if (retainFailedCleanup && !this.#retired) {
-            // The canceled caller receives no lease. Its facade can retry once it disposes.
             const retry = () =>
               entry.admission === "uncertain" ? this.#release(entry) : Promise.resolve();
             (entry.cleanupRegistrations ??= new Set()).add(retainFailedCleanup(retry));
@@ -288,7 +276,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         ? entry.release
         : entry.release.catch(() => undefined).then(() => this.#release(entry, subscription));
     }
-    // A shared request in flight may already contain the canceled viewer's demand.
     const waitForWire = !subscription && entry.wireRequest !== null;
     const remaining = [...entry.handles].filter((handle) => handle !== subscription);
     if (
@@ -302,8 +289,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       return Promise.resolve();
     }
     if (entry.pending.size > 0 || waitForWire) {
-      // Keep the final live handle until every provisional owner commits or
-      // fails; otherwise a rejected approval upgrade or acquire orphans it.
       const tracked = Promise.allSettled([
         entry.ready,
         entry.approvalRequest?.ready,
@@ -319,8 +304,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       return tracked;
     }
 
-    // Both downgrade and unsubscribe retain the lease until acknowledged, so
-    // rejected releases remain retryable on their original owner.
     const removeEntry = remaining.length === 0;
     const request = removeEntry
       ? this.#requestMessages(entry)
@@ -336,7 +319,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         },
         (error: unknown) => {
           if (!subscription) {
-            // A canceled acquisition has no lease to retry its downgrade or unsubscribe.
             entry.admission = "uncertain";
           }
           throw error;
@@ -352,7 +334,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     return tracked;
   }
 
-  /** A reconnect retires leases without touching the next connection's observers. */
   reset(): void {
     this.#retired = true;
     for (const entry of this.#entries) {
@@ -372,9 +353,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (entry.approvalRequest?.ready === entry.ready) {
         if (!entry.plainFallback) {
           const approvalRequest = entry.ready;
-          // Approval authorization is stronger than transcript observation.
-          // A concurrent plain owner must retry without approvals if the
-          // first approval-only request is rejected by the Gateway.
           entry.plainFallback = approvalRequest.catch(async (error: unknown) => {
             if (
               this.#retired ||
@@ -406,8 +384,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     waiter: PendingSubscription,
     initial = false,
   ): Promise<SessionMessageSubscriptionResponse> {
-    // Replays describe a moment in time. Share concurrent requests, but let
-    // each later viewer retrieve the Gateway's current pending set.
     const waiters = new Set([waiter]);
     const subscribe = () => this.#requestSubscribe(entry, { replay: waiters });
     const request = initial ? subscribe() : entry.ready.then(subscribe);
@@ -436,13 +412,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const replay =
         options.replay && [...options.replay].filter((waiter) => !waiter.signal?.aborted);
       if (replay?.length === 0) {
-        // A viewer reopening before this skipped request settles needs its own replay.
         if (entry.approvalRequest?.waiters === options.replay) {
           entry.approvalRequest = null;
         }
         return { key: entry.key };
       }
-      // Replay is shared. Its optional snapshot belongs to the live caller whose query we send.
       const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
       const initialHistory = historyOwner?.initialHistory;
       const includeApprovals =
@@ -466,8 +440,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         }
       }
       const mode = hasFullOwner ? undefined : "narration";
-      // Queued capability changes sample current demand at dispatch, so one
-      // pending inline observer cannot downgrade another committed observer.
       if (
         !replay &&
         !initialHistory &&
@@ -477,7 +449,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       ) {
         return { key: entry.key };
       }
-      // A lost acknowledgment can leave stale observation until a fresh subscribe or reconnect.
       const result = await this.#requestMessages(entry, {
         mode,
         includeApprovals,
@@ -509,8 +480,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           : {}),
       };
     };
-    // Approval replay and stream-mode changes replace the same wire observer.
-    // Serializing them prevents a slow narration replay from undoing a full upgrade.
     const request = entry.wireRequest ? entry.wireRequest.then(send, send) : send();
     const tracked = request.finally(() => {
       if (entry.wireRequest === tracked) {
@@ -547,7 +516,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         includeLiveToolOutput: subscription?.includeLiveToolOutput || undefined,
         initialHistory: subscription?.initialHistory,
       },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      {
+        timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        ...(subscription?.initialHistory ? { initialHistoryResponseWindow: true } : {}),
+      },
     );
   }
 
@@ -578,8 +550,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
   #couldShareCanonicalIdentity(left: string, right: string): boolean {
     const leftBody = left.replace(/^agent:[^:]+:/i, "").toLowerCase();
     const rightBody = right.replace(/^agent:[^:]+:/i, "").toLowerCase();
-    // Main/global routing can replace its body with a configured alias. Folding
-    // opaque peer IDs only over-serializes; it never merges distinct observers.
     return (
       leftBody === rightBody ||
       leftBody === "main" ||

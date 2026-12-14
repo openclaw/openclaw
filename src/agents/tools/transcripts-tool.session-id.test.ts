@@ -67,8 +67,6 @@ it("preserves historical overlong identities and existing notes during finalizat
   const selector = `2026-07-01/${sessionId}`;
   await store.listSessionEntries();
   const { db } = openOpenClawStateDatabase(databaseOptions);
-  // Seed the pre-fix projection directly; ordinary admission normalizes these names.
-  // Nullable and defaulted columns retain their schema defaults.
   db.prepare(`INSERT INTO meeting_transcript_sessions
     (session_id, started_at, selector, session_slug, export_key, provider_id,
      source_json, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`).run(

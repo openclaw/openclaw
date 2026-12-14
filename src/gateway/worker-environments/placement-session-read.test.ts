@@ -114,7 +114,6 @@ it("retains SQL-free placement facts through bookkeeping, claims, dispatch, reti
       read.release();
     }
     expect(() => current()).toThrow("placement changed");
-    // A second release must not remove a newer reader's publication subscription.
     const replacement = await store.prepareSessionPlacement(session.sessionId);
     try {
       read.release();

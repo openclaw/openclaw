@@ -13,7 +13,6 @@ const directories = useAutoCleanupTempDirTracker((cleanup) =>
 
 describe.skipIf(process.platform === "win32")("ensureOwnerDirectory", () => {
   it("names the directory and the storage requirement when another uid owns it", () => {
-    // Shared mounts such as VirtioFS present every file as root-owned.
     const root = directories.make("openclaw-owner-dir-");
     const directory = path.join(root, "tmp", "openclaw-1001");
     const realUid = fs.statSync(root).uid;

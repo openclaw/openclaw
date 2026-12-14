@@ -18,7 +18,6 @@ export function useSyncStoreFixture(prefix: string, sdkDeadlines = false) {
     }
   });
   afterEach(async () => {
-    // SDK HTTP deadlines outlive completed requests; drain only after sync stops.
     if (sdkDeadlines) {
       await vi.runOnlyPendingTimersAsync();
     }

@@ -11,7 +11,6 @@ import type {
   CodexThreadItemsListResponse,
 } from "./app-server/protocol.js";
 
-/** Bounded native metadata prepared by projectCodexCatalogNativeThread. */
 export type CodexCatalogNativeThread = Pick<
   CodexThread,
   | "id"
@@ -38,29 +37,24 @@ export type CodexCatalogNativePage = Omit<CodexThreadListResponse, "data"> & {
 };
 
 export type CodexCatalogHome = {
-  /** Revalidate discovery before a new operation captures its source. */
   assertCurrent(): void;
   sourceHomeId: string;
   hostId: string;
   label: string;
   agentDir: string;
   appServer: CodexAppServerRuntimeOptions;
-  /** Trusted local root for rollout provenance reads; absent for remote app-server connections. */
   localSessionsRoot?: string;
   usesProcessHomeFallback: boolean;
 };
 
 export type CodexSessionCatalogSession = {
   threadId: string;
-  /** Opaque connection identity; never exposes the underlying Codex home path. */
   sourceHomeId?: string;
   sessionId?: string;
   name?: string | null;
-  /** Display-only fallback kept separate so title search never scans prompt previews. */
   fallbackName?: string;
   cwd?: string;
   status: string;
-  /** The native preview could not fit; identity and continuation were recovered. */
   catalogError?: "oversized-thread";
   activeFlags?: string[];
   createdAt?: number;
@@ -70,18 +64,14 @@ export type CodexSessionCatalogSession = {
   modelProvider?: string;
   cliVersion?: string;
   gitBranch?: string;
-  /** Existing locked OpenClaw chat already mapped to this native source thread. */
   sessionKey?: string;
   archived: boolean;
 };
 
 export type CodexSessionCatalogPage = {
   sessions: CodexSessionCatalogSession[];
-  /** Canonical node-owned home identity; absent from older read-only node pages. */
   sourceHomeId?: string;
-  /** The node's selected source must explicitly support Chat continuation. */
   canContinueCodex?: boolean;
-  /** Internal provenance filtered before this page reaches the provider catalog. */
   managedThreads?: Array<{ threadId: string; rolloutPath?: string }>;
   nextCursor?: string;
   backwardsCursor?: string;
@@ -95,7 +85,6 @@ export type CodexSessionCatalogPageParams = {
 };
 
 export type CodexSessionCatalogControl = {
-  /** Available only inside the exact physical client's pinned catalog lease. */
   forkContext?: {
     client: import("./app-server/client.js").CodexAppServerClient;
     appServer: CodexAppServerRuntimeOptions;
@@ -103,12 +92,10 @@ export type CodexSessionCatalogControl = {
     agentDir: string;
     localSessionsRoot?: string;
   };
-  /** Retire only this pinned physical client, preserving unrelated active leases. */
   retireConnection?: () => void;
   clientId?: string;
   connectionFingerprint?: string;
   withPinnedConnection<T>(run: (control: CodexSessionCatalogControl) => Promise<T>): Promise<T>;
-  /** Lifecycle hydration; listPage only reads the resident snapshot. */
   initialize(): Promise<void>;
   listPage(params: CodexSessionCatalogPageParams): Promise<CodexSessionCatalogPage>;
   requireEligibleThread(threadId: string): Promise<CodexThread>;
@@ -125,10 +112,8 @@ export type CodexSessionCatalogControl = {
 
 export type CodexSessionCatalogControlFactory = {
   hasActiveWork(this: void): boolean;
-  /** Drain node-owned state and transports while permitting the next connection. */
   disconnect(this: void): Promise<void>;
   forRequest(agentId: string, source?: CodexCatalogHome): CodexSessionCatalogControl;
-  /** Native default, with the shipped agent selector retained for explicitly configured sources. */
   forNode(agentId?: string): Promise<{
     assertCurrent(): void;
     control: CodexSessionCatalogControl;

@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
+import { isRuntimeContextCarrier } from "../../../../packages/agent-core/src/harness/messages.js";
 import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
@@ -58,7 +59,6 @@ const runtimeContextDetailsSchema = z.object({
   ),
 });
 
-/** A session keeps its model projection across replay and process restarts. */
 export function usesEscapedRuntimeContext(sessionVersion?: number): boolean {
   if (sessionVersion === undefined || sessionVersion === 3) {
     return false;
@@ -73,7 +73,6 @@ type RuntimeContextProjection =
   | AgentMessage
   | { full: AgentMessage; repeated: AgentMessage; instructions: string };
 
-// Cache both representations, never the request-dependent choice between them.
 const runtimeContextProjections = [false, true].map((escape) =>
   memoizeFrozenPlainDataProjection((message: AgentMessage): RuntimeContextProjection => {
     const systemUpdate = projectSystemUpdateMessage(message);
@@ -153,21 +152,15 @@ function projectRuntimeContextMessages(
 ): AgentMessage[] {
   const project =
     runtimeContextProjections[Number(usesEscapedRuntimeContext(options?.sessionVersion))]!;
-  // Derive the reference from this exact request window. A compaction/overflow retry or
-  // fork can keep the current carrier but drop its predecessor. The transcript stays full.
   let previous: string | undefined;
   return messages.map((message) => {
     const projected = project(message);
     if (!("role" in projected)) {
-      // Other transports can select a checkpoint or request delta *after* this boundary.
       const repeat =
         options?.supportsTurnInstructionReferences && previous === projected.instructions;
       previous = projected.instructions;
       return repeat ? projected.repeated : projected.full;
     }
-    // Local templates may flatten runtime context and ordinary input to the same role.
-    // Do not point across a quoted delimiter, operator update, or opaque content (e.g.
-    // media or a tool call). A full carrier establishes a new, unambiguous anchor.
     if (previous !== undefined) {
       const content =
         (projected.role === "user" && !projected.operatorMessage) ||
@@ -198,7 +191,6 @@ type PromptContextTransform = (
   signal?: AbortSignal,
 ) => Promise<AgentMessage[]>;
 
-// Match channel envelopes and previous boundary stamps to avoid double-stamping.
 const BOUNDARY_TIMESTAMP_ENVELOPE_RE = /^\[.*\d{4}-\d{2}-\d{2} \d{2}:\d{2}/;
 const BOUNDARY_CRON_TIME_MARKER = "Current time: ";
 
@@ -217,7 +209,6 @@ type ProjectUserMessage = (
   transcriptMessage?: AgentMessage,
 ) => AgentMessage;
 
-/** The attempt publishes one model-facing projection of each immutable history message. */
 export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy) {
   const project = (message: UserMessage, timestamp: unknown, transcriptMessage?: AgentMessage) => {
     const recorded = transcriptMessage?.role === "user" ? transcriptMessage : message;
@@ -293,6 +284,22 @@ function normalizeBoundaryMessages(
       userTranscriptMessages?.get(index),
     );
   });
+  for (let index = 1; index < rendered.length; index++) {
+    const context = rendered[index];
+    const user = rendered[index - 1];
+    if (!isRuntimeContextCarrier(context)) {
+      continue;
+    }
+    const beforeUserKey = asOptionalObjectRecord(context.details)?.beforeUserIdempotencyKey;
+    if (
+      typeof beforeUserKey === "string" &&
+      user?.role === "user" &&
+      Reflect.get(user, "idempotencyKey") === beforeUserKey
+    ) {
+      rendered[index - 1] = context;
+      rendered[index] = user;
+    }
+  }
   return projectRuntimeContextMessages(rendered, options);
 }
 
@@ -306,13 +313,11 @@ type CurrentPromptBoundaryInput = {
   currentUserTranscriptMessage?: AgentMessage;
 };
 
-/** Normalizes existing transcript messages as if the current prompt were appended last. */
 export function normalizeMessagesForCurrentPromptBoundary(
   params: CurrentPromptBoundaryInput & { messages: AgentMessage[] },
 ): AgentMessage[] {
   const { message, options } = buildCurrentPromptBoundaryInput(params);
   const normalized = normalizeMessagesForLlmBoundary([...params.messages, message], options);
-  // Boundary projection owns this array; discard the synthetic tail without copying history.
   normalized.pop();
   return normalized;
 }
@@ -376,7 +381,6 @@ function transformUserTextContent(
   return changed ? projected : content;
 }
 
-/** The model-facing text of a prompt before any recorded projection. */
 export function resolveModelPromptText(params: {
   text: string;
   transcriptPrompt: string;
@@ -392,7 +396,6 @@ export function resolveModelPromptText(params: {
     .join("\n\n");
 }
 
-/** Capture the admitted prompt once; every later request reads the same transcript field. */
 export function installModelPromptProjection(params: {
   session: {
     agent: { transformContext?: PromptContextTransform; state?: { messages: AgentMessage[] } };
@@ -487,7 +490,6 @@ export function installModelPromptProjection(params: {
         : context
           ? firstText
           : resolveModelPromptText({ ...params, text: firstText }));
-    // Inter-session input keeps its stored source-provenance envelope in current and replayed text.
     if (
       frozen === undefined &&
       text !== undefined &&
@@ -498,12 +500,7 @@ export function installModelPromptProjection(params: {
     }
     if (
       text === undefined ||
-      !(
-        frozen !== undefined ||
-        text !== firstText ||
-        // A capturing harness freezes every dispatched turn, inter-session text included.
-        recorder?.captureModelPromptProjection
-      )
+      !(frozen !== undefined || text !== firstText || recorder?.captureModelPromptProjection)
     ) {
       return undefined;
     }
@@ -520,9 +517,21 @@ export function installModelPromptProjection(params: {
                 agent.state?.messages ?? [],
                 assertCurrent,
               );
-              return projection && projection.frozen === undefined
-                ? params.recorder?.prepareModelPromptProjection?.(projection.text, assertCurrent)
-                : undefined;
+              const prepared =
+                projection && projection.frozen === undefined
+                  ? await params.recorder?.prepareModelPromptProjection?.(
+                      projection.text,
+                      assertCurrent,
+                    )
+                  : undefined;
+              const userKey = params.recorder?.getPersistedMessage?.()?.idempotencyKey;
+              if (prepared && userKey && params.carrier && "source" in params.carrier.details) {
+                params.carrier.details = {
+                  ...params.carrier.details,
+                  beforeUserIdempotencyKey: userKey,
+                };
+              }
+              return prepared;
             },
             { checkAfter: false },
           ),
@@ -538,7 +547,6 @@ export function installModelPromptProjection(params: {
           params.assertCurrent?.();
         };
         const contexts = params.getUserTranscriptContexts?.();
-        // Queued users have their own recorder, not the recorder that started this attempt.
         for (let index = -1; index < (contexts?.length ?? 0); index++) {
           const context = index >= 0 ? contexts?.[index] : undefined;
           if (
@@ -562,13 +570,11 @@ export function installModelPromptProjection(params: {
               : capture());
             assertCurrent();
             const capturedText = readModelPromptProjection(captured);
-            // Only an `external` harness's earlier dispatch leaves the turn at its transcript text.
             if (capturedText === undefined) {
               continue;
             }
             text = capturedText;
           }
-          // Replay snapshots are immutable; only replace the runtime view.
           if (targetProjection !== text) {
             const projectedTarget = {
               ...target,
@@ -599,8 +605,6 @@ export function installModelPromptProjection(params: {
   };
 }
 
-// Current text-only turns arrive as arrays; stored turns are strings. Keep their
-// provider bytes identical without collapsing attachment or multi-block turns.
 function canonicalizeTextOnlyUserContent(content: unknown): unknown {
   if (!Array.isArray(content) || content.length !== 1) {
     return content;
@@ -609,15 +613,12 @@ function canonicalizeTextOnlyUserContent(content: unknown): unknown {
   return isTextContentBlock(block) ? block.text : content;
 }
 
-// Stamp from the message's fixed timestamp so current and historical turns share
-// cache bytes. Existing channel/cron envelopes and inter-session prompts stay intact.
 function stampUserTextWithMessageTimestamp(
   text: string,
   timestamp: unknown,
   timezone: string | undefined,
   includeTimestamp: boolean | undefined,
 ): string {
-  // A resolved timezone opts the caller into stamping.
   if (
     includeTimestamp === false ||
     !timezone ||
@@ -654,9 +655,7 @@ function projectUserContent(
 ): AgentMessage {
   const { content } = message;
   const injectMediaText = !hasNonBlankUserText(content) && hasPersistedMedia(message);
-  // Preserve the first submission's metadata when this turn becomes history.
   const transformText = (raw: string): string => {
-    // Restore late-media paths only for blank media turns, never into transcript storage.
     const sourceText =
       injectMediaText && !raw.trim()
         ? (buildLateMediaAttachedProjection(message).text ?? MEDIA_ONLY_USER_TEXT)
@@ -669,7 +668,6 @@ function projectUserContent(
     );
   };
 
-  // Stamp only the first text block; preserve all later blocks verbatim.
   let processedFirstText = false;
   let nextContent = transformUserTextContent(canonicalizeTextOnlyUserContent(content), (text) => {
     const nextText = processedFirstText ? text : transformText(text);

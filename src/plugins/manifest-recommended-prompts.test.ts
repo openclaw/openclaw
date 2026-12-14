@@ -14,7 +14,6 @@ function fixture(recommendedPrompts?: unknown) {
     path.join(rootDir, "openclaw.plugin.json"),
     JSON.stringify({ id: "community-planner", configSchema: {}, recommendedPrompts }),
   );
-  // Cold metadata discovery must never execute a plugin entrypoint.
   const source = path.join(rootDir, "index.js");
   fs.writeFileSync(source, 'throw new Error("plugin runtime must not load");');
   return { rootDir, source, idHint: "community-planner", origin: "global" as const };

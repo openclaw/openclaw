@@ -1,11 +1,10 @@
-// `openclaw update`, after the update command's refusals: a client of the
-// running Gateway's `update.run`, or the same steps in-process when no Gateway answers.
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
@@ -13,7 +12,6 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
-import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -29,6 +27,7 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -49,12 +48,11 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
+import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget, resolveTargetKind } from "./target.js";
+import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
-/** Prepare, plus a trial that includes the boot migration. */
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
 const UPDATE_TIMEOUT_MESSAGE =
   "The update did not finish in time. Run `openclaw update status` to see it.";
@@ -73,7 +71,6 @@ function requireUpdateBudget(deadline: ReleaseUpdateDeadline): number {
   return remaining;
 }
 
-/** Expiry ends client work; the RPC owner still joins socket and durable-auth cleanup. */
 async function callGatewayBeforeDeadline<T>(
   deadline: ReleaseUpdateDeadline,
   request: Omit<CallGatewayOptions, "signal">,
@@ -94,7 +91,6 @@ async function callGatewayBeforeDeadline<T>(
       },
     });
   } catch (error) {
-    // A different RPC/auth failure can finish settling after our timer fires.
     if (controller.signal.aborted && isAbortError(error)) {
       throw deadline.expired;
     }
@@ -111,38 +107,35 @@ type RestartConnection = NonNullable<
 export type ReleaseUpdateOptions = {
   json: boolean;
   restart: boolean;
-  /** The installation the update command admitted. */
   runningRoot: string;
-  /** The invoking operator's environment, before selecting the managed service's state. */
   operatorEnv?: NodeJS.ProcessEnv;
-  /** Only check prepared-update options when the winner belongs to the resident. */
   firstDevSwitch?: {
     devTarget?: DevUpdateTarget;
     reapplyLocalOverrides?: boolean;
     assertOptions?: () => void;
   };
-  /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
-  /** The saved `update.channel`, used when nothing was requested. */
   storedChannel?: UpdateChannel;
   sha?: string;
-  /** Explicit package target; the current RPC has no package-target field. */
   tag?: string;
-  /** `--timeout`: one overall budget for preparing and following the run. */
+  gitTag?: string;
   timeoutMs?: number;
-  /** `--accept-capabilities`, including plugin maintenance through the running Gateway. */
   acceptCapabilities?: boolean;
   yes?: boolean;
 };
 
-/** Prepare for an admitted managed action; its native owner still activates the release. */
+function installedPackageRetry(root: string): string {
+  const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
+  return formatCliCommand(`openclaw update --tag ${quote(`file:${path.resolve(root)}`)}`);
+}
+
 export async function tryAdoptInstalledPackageForGateway(opts: {
   json: boolean;
   action: "start" | "restart";
 }): Promise<string | false | undefined> {
-  const pending = await readTrial();
-  if (pending?.phase === "pending") {
-    return pending.runId;
+  const trial = await readTrial();
+  if (trial?.phase === "pending") {
+    return trial.runId;
   }
   const runningRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (!runningRoot) {
@@ -151,6 +144,7 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
   const delegated = await delegateInstalledPackageUpdate(
     { json: opts.json, runningRoot, restart: false },
     opts.action,
+    trial?.phase === "rolled-back" ? trial.buildId : undefined,
   );
   if (!delegated) {
     return undefined;
@@ -162,7 +156,6 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
   return prepared?.phase === "pending" ? prepared.runId : undefined;
 }
 
-/** Preparation serializes one trial; its launcher-owned outcome is observed without opening state. */
 export async function waitForReleaseUpdateFailure(): Promise<string | undefined> {
   let deadline = Date.now() + TRIAL_BUDGET_MS;
   for (;;) {
@@ -174,7 +167,14 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
       return undefined;
     }
     if (trial.phase === "rolled-back") {
-      return `Update failed: ${trial.outcome?.reason ?? "new build failed to start"}`;
+      const failure = `Update failed: ${trial.outcome?.reason ?? "new build failed to start"}`;
+      if (trial.buildId) {
+        const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+        if (root && (await readBuiltGatewayBuildId(root)) === trial.buildId) {
+          return `${failure}\nRun ${installedPackageRetry(root)} to retry this build.`;
+        }
+      }
+      return failure;
     }
     if (trial.phase !== "pending" && trial.createdAt > 0) {
       deadline = Math.min(deadline, trial.createdAt + TRIAL_BUDGET_MS);
@@ -190,6 +190,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
 async function delegateInstalledPackageUpdate(
   opts: ReleaseUpdateOptions,
   action?: "start" | "restart",
+  rolledBackBuildId?: string,
 ): Promise<boolean> {
   const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
   if (!frontend) {
@@ -214,13 +215,13 @@ async function delegateInstalledPackageUpdate(
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
   if (order === -1) {
     notice(
-      `The managed Gateway is newer than this npm package. It was not downgraded. To use ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
+      `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
     );
   }
   if (sameBuild || order === -1) {
     await markForwarding(opts.runningRoot, launcher, prefix).catch((error: unknown) =>
       notice(
-        `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
+        `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
       ),
     );
   }
@@ -233,13 +234,18 @@ async function delegateInstalledPackageUpdate(
     return false;
   }
   if (installedTarget) {
+    if (rolledBackBuildId && rolledBackBuildId === frontend.buildId) {
+      notice(
+        `OpenClaw ${frontend.version} rolled back. Run ${installedPackageRetry(frontend.root)} to retry this build.`,
+      );
+      return false;
+    }
     notice(
       action
-        ? `Applying the npm-installed OpenClaw ${frontend.version} before starting the Gateway.`
-        : `Applying the npm-installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
+        ? `Applying the installed OpenClaw ${frontend.version} before starting the Gateway.`
+        : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
-  // Profile/state selection already ran. The resident owns VERSION, before and trial.previous.
   const argv = [
     process.execPath,
     launcher,
@@ -275,7 +281,6 @@ async function delegateInstalledPackageUpdate(
   return true;
 }
 
-/** Root owns the package, never the state of a system unit's User=. */
 export async function tryRunSystemServicePackageUpdate(
   opts: UpdateCommandOptions,
 ): Promise<boolean> {
@@ -311,12 +316,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
-  // A kind switch, explicit artifact and first dev switch use the existing local preparer.
   const switchingToPackage =
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch || switchingToPackage);
+  const prepareLocally = Boolean(
+    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage,
+  );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -327,11 +333,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     ) {
       throw error;
     }
-    // A local update.run can identify its own argv; preparation rechecks under its lock.
   }
   const { channel } = opts;
-  if (!opts.yes && !opts.firstDevSwitch) {
-    const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
+  let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
+  const installStatus = () =>
+    (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
+  if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
+    const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
         kind: "package",
@@ -367,11 +375,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  // The protocol names the tracked upstream with the commit; the install status already reads it.
-  const upstreamRef = opts.sha
-    ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
-    : undefined;
-  if (opts.sha && !upstreamRef) {
+  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
+  if (needsUpstream && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );
@@ -388,10 +394,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch) {
+  if (!opts.firstDevSwitch && !opts.gitTag) {
     await saveChannel();
   }
-  // --no-restart prepares in this process; the release starts at the Gateway's next start.
   let request =
     opts.restart && !prepareLocally ? await requestGatewayUpdate(target, opts, deadline) : null;
   let record: UpdateRunRecord | undefined;
@@ -401,20 +406,18 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     let restartConnection: RestartConnection | null | undefined;
     const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, async () => {
+      : await updateWithoutGateway(opts, deadline, installStatus, async () => {
           if (opts.restart) {
-            // Capture configuration and auth while the original schema is still readable.
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
           }
           await saveChannel();
         });
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
+      channelWritten ||= Boolean(opts.gitTag && channel);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
-          // Publication already succeeded; its pending trial remains valid for the
-          // launcher's next start even when this client's restart budget expires.
           if (error === deadline.expired) {
             return null;
           }
@@ -425,13 +428,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
         record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
-        // The local preparer recorded admission; the Gateway follow-up carries only wire fields.
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
       }
     }
-    // A later consent failure does not undo a successful core update.
     if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
       await writeUpdateChannel(opts.storedChannel);
     }
@@ -441,11 +442,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       opts.acceptCapabilities &&
       (record?.status === "succeeded" || record?.status === "skipped")
     ) {
-      // Shipped Gateways reject unknown fields. Update once with the old request, then
-      // apply consent through the now-new Gateway's existing already-current/plugin path.
       const retry = await requestGatewayUpdate(target, opts, deadline, record);
       if (retry) {
-        // Consent starts another run; failed observation must not report the old ID.
         request = retry;
         record = await followRun(retry.runId, retry.connection, opts.json, deadline);
       }
@@ -458,7 +456,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     defaultRuntime.writeJson(
       record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
     );
-  } else if (!record || (record.status === "running" && !isPendingActivation(record))) {
+  } else if (
+    !record ||
+    (record.status === "running" && !isPendingActivation(record)) ||
+    (opts.gitTag && record.reason === "timeout")
+  ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
     const overrideWarning = record.steps.find(
@@ -467,8 +469,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     if (overrideWarning) {
       defaultRuntime.error(overrideWarning);
     }
-    // Nothing starts a prepared release on its own when no Gateway service is installed.
-    // An inspection that fails or cannot tell keeps the existing wording.
     const service =
       followedActivation || expiredBeforeRestart
         ? undefined
@@ -534,19 +534,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   process.exitCode =
-    record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
+    record?.status === "succeeded" ||
+    (record?.status === "skipped" && record.reason !== "downgrade-confirmation-required") ||
+    isPendingActivation(record)
       ? 0
       : 1;
-}
-
-function writeUpdateChannel(channel: UpdateChannel | undefined) {
-  return mutateConfigFileWithRetry({
-    base: "source",
-    afterWrite: { mode: "auto" },
-    mutate: (next) => {
-      next.update = { ...next.update, channel };
-    },
-  });
 }
 
 async function requestLocalGatewayRestart(
@@ -585,7 +577,6 @@ async function requestGatewayUpdate(
   deadline: ReleaseUpdateDeadline,
   consentRetry?: UpdateRunRecord,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
-  // The first update may have succeeded; expiry here must still surface unconfirmed consent.
   const requestDeadline = consentRetry
     ? {
         ...deadline,
@@ -595,8 +586,6 @@ async function requestGatewayUpdate(
       }
     : deadline;
   requireUpdateBudget(requestDeadline);
-  // Only the local Gateway serves this checkout; a remote or overridden target would update
-  // another installation, so this checkout prepares its release here instead.
   const connection = await prepareLocalGatewayRestartConnection();
   if (!connection) {
     if (consentRetry) {
@@ -664,7 +653,6 @@ async function requestGatewayUpdate(
   }
 }
 
-/** The Gateway restarts during a run; until the deadline, its unavailability is expected. */
 async function followRun(
   runId: string,
   connection: RestartConnection,
@@ -688,7 +676,6 @@ async function followRun(
       if (error === deadline.expired) {
         break;
       }
-      // A draining or starting Gateway refuses with a retryable UNAVAILABLE error, not a closed socket.
       const restarting =
         isGatewayTransportError(error) ||
         (error instanceof GatewayClientRequestError &&
@@ -720,6 +707,7 @@ async function followRun(
 async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
+  installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   beforeFirstSwitch: () => Promise<void>,
 ) {
   requireUpdateBudget(deadline);
@@ -727,17 +715,20 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
-  const { runId } = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+  const pin = opts.gitTag ?? localGitCommit(opts);
+  const { runId } = await createUpdateRunAsync({
+    trigger: "cli",
+    before: pin ? {} : { version: VERSION },
+  });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
   }
-  // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
   const channel =
     opts.channel ??
     opts.storedChannel ??
     resolveEffectiveUpdateChannel({
       currentVersion: VERSION,
-      ...(await resolveStartupInstallStatus(false, new AbortController().signal)).status,
+      ...(await installStatus()).status,
     }).channel;
   const outcome = await prepareUpdate({
     runId,
@@ -748,13 +739,21 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
+    gitPin: pin
+      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+      : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }
-  if (opts.tag && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
+  if (
+    (opts.tag || opts.gitTag) &&
+    opts.restart &&
+    outcome.status === "current" &&
+    outcome.pluginsChanged
+  ) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(

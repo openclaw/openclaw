@@ -1,4 +1,3 @@
-// Config secret integration tests cover final-candidate validation and provider execution.
 import fs from "node:fs";
 import path from "node:path";
 import JSON5 from "json5";
@@ -10,7 +9,6 @@ import {
   useConfigCliIntegrationHarness,
 } from "./config-cli.integration.test-harness.js";
 
-// Register the harness metadata mock before loading the real config and command modules.
 const configRuntime = await import("../config/config.js");
 const { runConfigSet, runConfigUnset } = await import("./config-cli.js");
 const {

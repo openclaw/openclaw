@@ -28,7 +28,6 @@ export function registerSessionsSendMaterializationTests(
         }
         return request.method === "agent" ? { runId: "run-ensure-main", acceptedAt: 1 } : {};
       });
-      // No callGateway override: exercise trusted in-process materialization.
       const tool = h.createTool({
         inheritedToolPolicySource: source,
         agentSessionKey: "agent:main:dashboard:req-provenance",

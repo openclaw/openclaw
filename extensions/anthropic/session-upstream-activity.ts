@@ -42,9 +42,6 @@ export async function linkContinued(params: {
     }
     const items = params.history ?? (await params.readRemote());
     const newest = items[0];
-    // A UUID-less newest item cannot anchor a baseline distinguishable from an empty
-    // thread, which would later replay pre-adoption history as new activity. Decline
-    // the link; empty history (no newest) still baselines safely as null.
     if (newest && !newest.uuid) {
       return { sessionKey };
     }
@@ -57,7 +54,6 @@ export async function linkContinued(params: {
       },
     };
   } catch {
-    // Liveness metadata is optional; continuation success must survive baseline failure.
     return { sessionKey };
   }
 }
@@ -177,9 +173,7 @@ export async function checkClaudeUpstreamActivity(
       if (activity) {
         activities.push(activity);
       }
-    } catch {
-      // One missing transcript must not suppress healthy sessions in the provider batch.
-    }
+    } catch {}
   }
   return activities;
 }

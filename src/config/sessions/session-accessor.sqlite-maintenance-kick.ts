@@ -93,7 +93,6 @@ const MAINTENANCE_WRITE_QUIET_MS = 1_000;
 const MAX_MAINTENANCE_REJECTIONS = 3;
 const MAX_AUTOMATIC_CAP_ENTRIES = 64;
 
-/** Coalesce automatic logical maintenance outside ordinary entry-write latency. */
 export function kickSessionEntryMaintenanceAfterWrite(
   params: SessionEntryMaintenanceRequest,
 ): void {
@@ -124,7 +123,6 @@ export function kickSessionEntryMaintenanceAfterWrite(
       canDeferMaintenance(fact, maintenance, owner.noCandidates) &&
       Date.now() < Math.min(fact.next.at, fact.recheckAt)
     ) {
-      // Acknowledged activity cannot require a scan before this conservative deadline.
       owner.activeSessionKeys.clear();
       const nextAt = Math.min(fact.next.at, fact.recheckAt);
       if (nextAt - Date.now() < (owner.timerDeadlineMonotonicMs ?? Infinity) - performance.now()) {
@@ -249,7 +247,6 @@ export function kickSessionEntryMaintenanceAfterWrite(
     created.generation += 1;
     created.rejections = 0;
     if (!created.running) {
-      // Replace an age deadline, but keep an already coalesced quiet-window retry.
       if (created.retryDelayMs === undefined) {
         clearTimeout(created.timer);
         created.timer = undefined;
@@ -369,7 +366,6 @@ function isMaintenanceOwnerCurrent(owner: SessionEntryMaintenanceOwner): boolean
     owner.assertCurrent();
     return true;
   } catch {
-    // Retired admission or a replaced pathname cannot authorize discretionary maintenance.
     return false;
   }
 }
@@ -384,7 +380,6 @@ function retireMaintenanceOwner(databasePath: string, owner: SessionEntryMainten
     maintenanceByStore.delete(owner.key);
   }
   releaseSessionEntryMaintenanceExecution(databasePath, owner);
-  // Keep close custody through finalization, including gaps between Worker requests.
   owner.retirement = (async () => {
     await owner.active;
     await owner.release;
@@ -407,7 +402,6 @@ function scheduleImmediateMaintenance(
   owner.retryDelayMs = undefined;
   owner.timerDeadlineMonotonicMs = undefined;
   owner.running = true;
-  // Database maintenance outlives the writer's turn and carries its own admission.
   owner.immediate = runInDetachedAsyncContext(() =>
     setImmediate(() => {
       owner.immediate = undefined;
@@ -421,7 +415,6 @@ function scheduleMaintenanceAt(
   owner: SessionEntryMaintenanceOwner,
   nextAt: number,
 ): void {
-  // Bound relative delays: Node clamps overflowed timeouts to 1 ms.
   const delayMs = Math.max(1, Math.min(SESSION_ENTRY_MAINTENANCE_INTERVAL_MS, nextAt - Date.now()));
   clearTimeout(owner.timer);
   owner.retryDelayMs = undefined;
@@ -439,7 +432,6 @@ function scheduleMaintenanceAfterWriteQuiet(
 ): void {
   owner.running = false;
   if (owner.timer) {
-    // Coalesce writes without letting sustained activity postpone this retry indefinitely.
     return;
   }
   owner.retryDelayMs = MAINTENANCE_WRITE_QUIET_MS * 2 ** Math.max(0, owner.rejections - 1);
@@ -455,12 +447,10 @@ function startPendingMaintenance(databasePath: string, owner: SessionEntryMainte
   owner.retryDelayMs = undefined;
   owner.running = true;
   owner.timerDeadlineMonotonicMs = undefined;
-  // Publish the join before a pass can synchronously retire itself.
   owner.active = Promise.resolve().then(async () => {
     if (!isMaintenanceOwnerCurrent(owner)) {
       return retireMaintenanceOwner(databasePath, owner);
     }
-    // Keep command cleanup custody while automatic work uses the runtime worker path.
     const run = () =>
       owner.runInRuntimeGeneration(() => runPendingMaintenance(databasePath, owner));
     await (owner.maintenanceResource ? owner.maintenanceResource.runWorker(run) : run());
@@ -527,7 +517,6 @@ async function runPendingMaintenance(
       owner.activeSessionKeys.forEach((key) => activeSessionKeys.add(key));
       return { activeSessionKeys: [...activeSessionKeys], preservation: capturePreservation() };
     };
-    // A running pass keeps its captured policy; configuration changes apply to the next pass.
     const operation: Extract<SqliteSessionReclamationPlan, { kind: "maintenance-plan" }> & {
       input: { activeSessionKeys: string[] };
     } = {
@@ -545,7 +534,6 @@ async function runPendingMaintenance(
     };
     let noFinalization = true;
     let verifiedNextAt: number | undefined;
-    // Physical close can retire the owner while archive finalization settles.
     while (isCurrent()) {
       operation.input.ageContinuation =
         restartSessionMaintenanceAgeScan(operation.input.ageContinuation, owner.ageChanges) ??
@@ -577,12 +565,10 @@ async function runPendingMaintenance(
         retainedExecution: owner.execution,
         readCustody: owner.readCustody,
         assertCommitAllowed: assertInputsCurrent,
-        // Consume the committed worker proof under FIFO; later observers retain invalidation ownership.
         onWorkerResult: consumePlanning,
         assertMaintenanceCommitAllowed(plans, retained) {
           assertInputsCurrent();
           try {
-            // A late kick can protect an ancestor; the next writer refresh resolves that ancestry.
             if ([...owner.activeSessionKeys].some((key) => !activeSessionKeys.has(key))) {
               throw new SqliteReclamationInputsChangedError(
                 "SQLite maintenance active keys changed",
@@ -599,14 +585,12 @@ async function runPendingMaintenance(
           }
         },
         refreshMaintenanceProtection: () => {
-          // Preparation can yield to foreground writes; commit checks only affected protection.
           assertInputsCurrent();
           return captureProtection();
         },
         plan: operation,
       });
       if (!planningConsumed) {
-        // Doctor/native execution has no worker publication; its generation guard stays conservative.
         consumePlanning(result);
       }
 
@@ -636,7 +620,6 @@ async function runPendingMaintenance(
         plan.ageContinuation ??
         restartSessionMaintenanceAgeScan(operation.input.ageContinuation, owner.ageChanges);
       if (ageContinuation) {
-        // Protected or malformed rows still advance the scan. Every page releases FIFO.
         Object.assign(operation.input, { ageContinuation }, captureProtection());
         continue;
       }
@@ -647,11 +630,9 @@ async function runPendingMaintenance(
       ) {
         break;
       }
-      // Each settled operation releases FIFO; finish this cap even below its high-water trigger.
       operation.input.forceMaintenance = true;
       Object.assign(operation.input, captureProtection());
     }
-    // A deadline-probe retry cannot restore a completed pass's write protection.
     activeSessionKeys.clear();
     if (isCurrent() && owner.generation === generation) {
       nextMaintenanceAt = verifiedNextAt;
@@ -682,7 +663,6 @@ async function runPendingMaintenance(
     }
     owner.rejections = 0;
     if (noFinalization && !owner.ageFact && isCurrent()) {
-      // Unknown writes invalidate age facts; their due deadline must retain the quiet window.
       scheduleMaintenanceAfterWriteQuiet(databasePath, owner);
       return;
     }
@@ -696,7 +676,6 @@ async function runPendingMaintenance(
         })) &&
       isCurrent()
     ) {
-      // An age-only read can omit the count; reconsider released write protection once.
       scheduleMaintenanceAfterWriteQuiet(databasePath, owner);
       return;
     }
@@ -725,7 +704,6 @@ async function runPendingMaintenance(
       }
       return;
     }
-    // Retirement can refuse new admission or cancel a retained request; independent failures stay visible.
     if (
       !isGatewayRestartDrainError(error) &&
       !(planningChanged && getGatewayRestartDrainSignal().aborted) &&
@@ -741,7 +719,6 @@ async function runPendingMaintenance(
     preservation?.dispose();
     releaseSessionEntryMaintenanceExecution(databasePath, owner);
   }
-  // Writes during finalization also coalesce behind the next quiet window.
   if (!isCurrent()) {
     return retireMaintenanceOwner(databasePath, owner);
   }

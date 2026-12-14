@@ -1097,6 +1097,7 @@ jobs:
             /test/vitest/
             /config/ci-adaptive-markdown.json
             /config/ci-test-timings.json
+            /cli-root-options.mjs
             /node-runtime-env.mjs
             /node-version.mjs
             /runtime-process-scripts.generated.mjs
@@ -1135,10 +1136,13 @@ jobs:
           if [[ "$RELEASE_GATE" == "true" ]]; then
             [[ "$PULL_REQUEST_NUMBER" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST_NUMBER" \
-              --jq '{state,head:.head.sha,branch:.head.ref,repository:.head.repo.full_name,author:.user.login,base:.base.ref,baseRepository:.base.repo.full_name}' > "$RUNNER_TEMP/qualification-pr.json"
+              --jq '{state,head:.head.sha,branch:.head.ref,repository:.head.repo.full_name,author:.user.login,base:.base.ref,baseRepository:.base.repo.full_name,fullUi:any(.labels[]?; .name == "ci:full")}' > "$RUNNER_TEMP/qualification-pr.json"
             jq -e --arg sha "$TARGET_REF" --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
               '.state == "open" and .head == $sha and .branch == $branch and .repository == $repo and .baseRepository == $repo and .base == "main"' "$RUNNER_TEMP/qualification-pr.json"
             source_author="$(jq -r .author "$RUNNER_TEMP/qualification-pr.json")"
+            if [[ "$CI_SHAPE" == "default" ]]; then
+              printf 'full_ui=%s\n' "$(jq -r .fullUi "$RUNNER_TEMP/qualification-pr.json")" >> "$GITHUB_OUTPUT"
+            fi
           else
             [[ "$RELEASE_GATE" == "false" && -z "$PULL_REQUEST_NUMBER" && "$CI_SHAPE" == "main" && "$VALIDATION_TIER" == "main" ]]
             [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REF_NAME" == "main" ]]
@@ -1548,7 +1552,7 @@ jobs:
           OPENCLAW_CI_HOSTED_HEALTHY: ${{ steps.hosted_health.outputs.healthy }}
           OPENCLAW_CI_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           OPENCLAW_CI_PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
-          OPENCLAW_CI_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+          OPENCLAW_CI_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') || steps.qualification_dispatch.outputs.full_ui == 'true' }}
         run: |
           manifest_node_args=()
           if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] &&
@@ -1798,6 +1802,7 @@ jobs:
       - name: Setup ripgrep for differential guards
         id: guard_ripgrep
         if: ${{ !cancelled() && steps.guard_setup.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.OPENCLAW_CI_ON_PUSH != 'true' }}
+        timeout-minutes: 10
         uses: ./.ci-harness/.github/actions/setup-ripgrep
 
       - name: Check main push ratchets and protocol additions
@@ -1907,6 +1912,7 @@ jobs:
       - name: Install Playwright Chromium for public-build browser tests
         id: browser_chromium
         if: ${{ !cancelled() && needs.preflight.outputs.reuse_browser_extension_build == 'true' && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') }}
+        timeout-minutes: 15
         uses: ./.ci-harness/.github/actions/setup-playwright-chromium
         with:
           cache-mode: *cache_mode
@@ -2520,6 +2526,7 @@ jobs:
       - &install_playwright_chromium
         name: Install Playwright Chromium
         id: ui_chromium
+        timeout-minutes: 15
         uses: ./.ci-harness/.github/actions/setup-playwright-chromium
         with:
           cache-mode: *cache_mode
@@ -2607,6 +2614,7 @@ jobs:
         ui/src/e2e/logs-scroll.e2e.test.ts
         ui/src/e2e/chat-history-reading-stability.e2e.test.ts
         ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts
+        ui/src/e2e/chat-reading-position.e2e.test.ts
         ui/src/e2e/chat-loading-animation-retention.e2e.test.ts
       OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT: ${{ needs.preflight.outputs.reuse_browser_extension_build == 'true' && needs.preflight.outputs.run_ui_e2e == 'true' && needs.preflight.outputs.compatibility_target != 'true' && '1' || '0' }}
     strategy:
@@ -2913,6 +2921,13 @@ jobs:
           )"
             export OPENCLAW_VITEST_INCLUDE_FILE
           fi
+          # The selected video fixture and the Gateway both use the system media tools.
+          video_suite=ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts
+          if [[ -f "$video_suite" ]] && { [[ -z "${OPENCLAW_VITEST_INCLUDE_FILE:-}" ]] || grep -Fq "\"$video_suite\"" "$OPENCLAW_VITEST_INCLUDE_FILE"; } &&
+             { ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; }; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           config=test/vitest/vitest.ui-e2e-prebuilt.config.ts
           # Old frozen targets retain their own serial config and complete test list.
           # A present config's readiness failure must fail this invocation.
@@ -3124,6 +3139,7 @@ jobs:
 
       - name: Install ripgrep for baseline ratchets
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         uses: ./.ci-harness/.github/actions/setup-ripgrep
 
       - name: Run baseline ratchets
@@ -3814,6 +3830,7 @@ jobs:
 
       - name: Install ripgrep for native grep tests
         if: matrix.requires_ripgrep == true && runner.os == 'Linux'
+        timeout-minutes: 10
         uses: ./.ci-harness/.github/actions/setup-ripgrep
 
       - name: Install strace for the Code Mode thread test
@@ -4265,6 +4282,9 @@ jobs:
                 run_check test-temp-creations node scripts/report-test-temp-creations.mjs --base "$CHECKOUT_BASE_SHA" --head HEAD --no-merge-base
               fi
               run_check dependency-patches pnpm deps:patches:check
+              if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
+                time run_check database-first-legacy-stores pnpm check:database-first-legacy-stores --base "$CHECKOUT_BASE_SHA"
+              fi
               run_check webhook-body-read pnpm lint:webhook:no-low-level-body-read
               run_check pairing-store-group pnpm lint:auth:no-pairing-store-group
               run_check pairing-account-scope pnpm lint:auth:pairing-account-scope
@@ -5219,7 +5239,7 @@ jobs:
       matrix:
         phase: [tests]
     runs-on: *hosted_xcode_runner
-    timeout-minutes: &macos_swift_timeout_minutes ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
+    timeout-minutes: &macos_swift_timeout_minutes ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || (matrix.phase == 'tests' && needs.preflight.outputs.compatibility_target != 'true' && 40 || 30) }}
     env:
       NATIVE_RUNTIME_ARTIFACT_ID: ${{ needs.build-artifacts.outputs.native_runtime_artifact_id }}
       BUNDLED_RECOVERY_RUNTIME: ${{ needs.build-artifacts.outputs.bundled_recovery_runtime }}

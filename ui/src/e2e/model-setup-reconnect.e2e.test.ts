@@ -1,4 +1,3 @@
-// Browser proof that model setup reloads after a same-client Gateway reconnect.
 import { Compile } from "typebox/compile";
 import { expect, it } from "vitest";
 import { ConnectParamsSchema } from "../../../packages/gateway-protocol/src/schema.js";
@@ -151,8 +150,6 @@ suite.define(() => {
         await gateway.deferNext("config.get");
         await apiKey.fill("accepted-test-key");
         await page.getByRole("button", { name: "Connect & verify" }).click();
-        // The activation response has arrived, but its refresh has not. A
-        // restart here must retain the confirmed model without reactivating it.
         await pollRequestCount(gateway, "config.get").toBeGreaterThan(initialRefreshes);
         await gateway.setMethodResponse(rpc.detect, detection(modelRef));
         let destination = page;
@@ -263,8 +260,6 @@ suite.define(() => {
         if (entry !== "clicked candidate") {
           await page.locator("[data-models-login-discover]").click();
         }
-        // Preparation refreshes once before its separate activation. Hold the
-        // activation response so only that mutation's refresh is interrupted.
         let refreshes = (await gateway.getRequests("config.get")).length;
         if (entry === "prepared model") {
           await gateway.deferNext(rpc.activate);

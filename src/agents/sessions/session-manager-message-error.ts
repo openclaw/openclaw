@@ -2,7 +2,6 @@ import type { SessionTranscriptContextVersion } from "../../config/sessions/sess
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 
-/** Retain the durable outcome when its caller can no longer publish it. */
 export class SessionTranscriptMessageCommittedError extends Error {
   readonly committedTarget: SessionTranscriptTargetBinding;
 

@@ -30,8 +30,6 @@ export function createChatPageDropIndicator(
   const [indicator, setIndicator] = createSignal<DropIndicator | null>(null);
   let entered: EventTarget | null = null;
 
-  // Admit the composer in capture before a native/rich field inserts text/plain;
-  // pane splitting stays in bubble so nested widgets can claim their own drops.
   function drag(event: DragEvent, capture = false) {
     const transfer = event.dataTransfer;
     if (!transfer || !sessionDragActive(transfer)) {
@@ -80,7 +78,6 @@ export function createChatPageDropIndicator(
   }
 
   function appendReference(input: HTMLTextAreaElement, key: string, transfer: DataTransfer) {
-    // Append the address, never the transcript. Reading it still uses normal session-tool access.
     const end = input.value.length;
     const title = readSessionDragTitle(transfer);
     const reference = title ? formatComposerSessionLink(title, key, options.basePath()) : key;
@@ -101,7 +98,6 @@ export function createChatPageDropIndicator(
   }
 
   function preview(target: DropIndicator) {
-    // The page shares the layout frame with the chat. The newest target wins.
     scheduleLayout(setIndicator, () => () => {
       if (host.isConnected && (target.composer || options.sessionSplitAvailable())) {
         setIndicator(target);
@@ -121,8 +117,6 @@ export function createChatPageDropIndicator(
       listen(host, "dragover", composerDrag, true),
       listen(host, "drop", composerDrag, true),
       listen(host, "dragover", drag),
-      // Native dragging enters the next child before leaving the old one. Safari 26.2
-      // omits relatedTarget, so only a leave from the last entered target ends the preview.
       listen(
         host,
         "dragenter",

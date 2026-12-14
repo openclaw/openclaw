@@ -1,4 +1,3 @@
-// Covers canonical config schema defaults, validation, and sensitive redaction.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -185,7 +184,6 @@ describe("config schema", () => {
     for (const server of [
       { url: mcpUrl, oauth: { ...oauth, authProfileId: "docs:mcp" } },
       { command: "docs-mcp", oauth },
-      // URL plus command resolves stdio and would strand the server silently.
       { url: mcpUrl, command: "docs-mcp", oauth },
       { url: mcpUrl, transport: "stdio", oauth },
     ]) {
@@ -204,7 +202,6 @@ describe("config schema", () => {
     ]) {
       expect(accepts({ gateway: { publicOrigin } })).toBe(true);
     }
-    // Built via URL so no credential-shaped literal lands in source (secret scanners).
     const userinfoOrigin = new URL("https://gateway.example.com");
     userinfoOrigin.username = "operator";
     for (const publicOrigin of [
@@ -364,36 +361,38 @@ describe("config schema", () => {
   });
 
   it.each([
-    { policy: { security: "full", ask: "off" }, hint: 'Replace security/ask with mode="full"' },
-    { policy: { security: "full", ask: "on-miss" }, hint: "no exact mode equivalent" },
-    { policy: { ask: "off" }, hint: "legacy policy is incomplete" },
-  ])("rejects mixed exec policy with accurate repair guidance: $policy", ({ policy, hint }) => {
-    for (const scope of ["root", "agent"]) {
-      const exec = { mode: "auto", ...policy };
-      const result = OpenClawSchema.safeParse(
-        scope === "root"
-          ? { tools: { exec } }
-          : { agents: { entries: { worker: { tools: { exec } } } } },
-      );
-      expect(result.success).toBe(false);
-      expect(result.error?.issues).toEqual([
-        expect.objectContaining({
-          path:
-            scope === "root"
-              ? ["tools", "exec", "mode"]
-              : ["agents", "entries", "worker", "tools", "exec", "mode"],
-          message: expect.stringContaining(hint),
-        }),
-      ]);
-      const message = result.error?.issues[0]?.message;
-      expect(message).toContain("same exec object");
-      expect(message).toContain("deploy script, template, or patch at this scope");
-      expect(message).toContain('run "openclaw doctor --fix"');
-      if (!hint.startsWith("Replace")) {
-        expect(message).not.toContain("the equivalent of");
+    { policy: { security: "full", ask: "off" }, mode: "ask" },
+    { policy: { security: "full", ask: "on-miss" }, mode: "allowlist" },
+    { policy: { ask: "off" }, mode: "auto" },
+    { policy: { security: "full" }, mode: "deny" },
+  ])(
+    "rejects mixed exec policy while preserving requested mode=$mode: $policy",
+    ({ policy, mode }) => {
+      for (const scope of ["root", "agent"]) {
+        const exec = { mode, ...policy };
+        const result = OpenClawSchema.safeParse(
+          scope === "root"
+            ? { tools: { exec } }
+            : { agents: { entries: { worker: { tools: { exec } } } } },
+        );
+        expect(result.success).toBe(false);
+        expect(result.error?.issues).toEqual([
+          expect.objectContaining({
+            path:
+              scope === "root"
+                ? ["tools", "exec", "mode"]
+                : ["agents", "entries", "worker", "tools", "exec", "mode"],
+            message: expect.stringContaining(`Remove security/ask and keep mode="${mode}"`),
+          }),
+        ]);
+        const message = result.error?.issues[0]?.message;
+        expect(message).toContain("same exec object");
+        expect(message).toContain("deploy script, template, or patch at this scope");
+        expect(message).toContain('run "openclaw doctor --fix"');
+        expect(message).not.toContain('mode="full"');
       }
-    }
-  });
+    },
+  );
 
   it("validates Tool Search selector fields and requires a nonempty selector", () => {
     for (const key of ["include", "exclude"]) {

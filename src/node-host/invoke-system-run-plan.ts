@@ -1,4 +1,3 @@
-/** Builds and revalidates system.run approval plans for cwd and executable paths. */
 import {
   normalizeNullableString,
   readNonBlankString,
@@ -81,8 +80,6 @@ export function buildSystemRunPrepareCoverageEnv(params: {
   });
   return {
     ok: true,
-    // Prepared coverage is durable approval evidence, so keep this in parity
-    // with the env passed to `system.run` policy and execution.
     env: sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
   };
 }
@@ -110,8 +107,6 @@ export async function hardenApprovedExecutionPaths(params: {
     };
   }
 
-  // Capture an omitted cwd once on the execution host. Approval, persistence,
-  // revalidation, and process launch must all bind the same directory identity.
   const canonicalCwd = await captureApprovedCwdSnapshot(params.cwd ?? process.cwd());
   if (!canonicalCwd.ok) {
     return canonicalCwd;
@@ -129,8 +124,6 @@ export async function hardenApprovedExecutionPaths(params: {
     params.shellCommand !== null ||
     (resolution?.wrapperChain?.length ?? 0) !== 0
   ) {
-    // Wrapper argv must stay intact: replacing its effective executable can shift
-    // positional arguments and run a different command than the approved one.
     return hardened;
   }
 
@@ -178,9 +171,7 @@ export async function buildSystemRunApprovalPlan(
     };
   }
   let cwd = readNonBlankString(params.cwd);
-  // Node-host cwd preserves whitespace; see resolveExecWorkdir.
   if (!bindApproval) {
-    // Ordinary execution follows aliases once; approval binding keeps its stricter path checks.
     try {
       cwd = await realpathForExec(cwd ?? process.cwd());
     } catch {

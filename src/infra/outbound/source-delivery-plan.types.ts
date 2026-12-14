@@ -1,7 +1,5 @@
-/** Source-delivery policy and recorded outcome, independent of channel discovery. */
 import type { SourceReplyDeliveryMode } from "../../auto-reply/source-reply-delivery-mode.types.js";
 
-/** Owner responsible for making source delivery visible to the user. */
 type SourceVisibleDeliveryOwner =
   | "automatic_source"
   | "message_tool"
@@ -9,7 +7,6 @@ type SourceVisibleDeliveryOwner =
   | "direct_fallback"
   | "none";
 
-/** Reason code explaining why source delivery policy took this shape. */
 type SourceDeliveryPlanReason =
   | "config"
   | "room_event"
@@ -19,7 +16,6 @@ type SourceDeliveryPlanReason =
   | "media_completion"
   | "subagent_completion";
 
-/** Configured or inferred destination source delivery must satisfy. */
 export type SourceDeliveryTarget = {
   channel?: string;
   to?: string;
@@ -27,7 +23,6 @@ export type SourceDeliveryTarget = {
   threadId?: string | number;
 };
 
-/** Message-tool destination observed during a run. */
 export type SourceDeliveryMessageToolTarget = {
   tool?: string;
   provider?: string;
@@ -40,14 +35,12 @@ export type SourceDeliveryMessageToolTarget = {
   mediaUrls?: string[];
 };
 
-/** Visible message-tool delivery with target verification state. */
 export type SourceDeliveryVisibleDelivery = {
   via: "message_tool";
   target: SourceDeliveryMessageToolTarget;
   verifiedTarget: boolean;
 };
 
-/** Resolved source-delivery satisfaction result after a run. */
 export type SourceDeliveryOutcome = {
   visibleDeliveries: SourceDeliveryVisibleDelivery[];
   verifiedMessageToolDelivery: boolean;
@@ -55,7 +48,6 @@ export type SourceDeliveryOutcome = {
   unverifiedMessageToolDelivery: boolean;
 };
 
-/** Policy contract that decides message-tool ownership and fallback delivery. */
 export type SourceDeliveryPlan = {
   owner: SourceVisibleDeliveryOwner;
   reason: SourceDeliveryPlanReason;
@@ -67,7 +59,6 @@ export type SourceDeliveryPlan = {
     force: boolean;
     requireExplicitTarget: boolean;
     requireExplicitTargetEvidence: boolean;
-    /** Whether a delivered source send that omits `final` ends the run's turn. */
     finalByDefault: boolean;
   };
   fallback: {

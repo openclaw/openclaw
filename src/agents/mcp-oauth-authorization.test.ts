@@ -78,7 +78,6 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
     expect((await retain(resources)).authorizationId).toBe(original.authorizationId);
     await withMcpOAuthProviderForTest({ identity }, async (provider) => {
       await provider.saveTokens({ ...tokens, access_token: "fixture-refreshed" });
-      // Verification inside an existing flow cannot reacquire its own lease.
       const insideFlow = await capture();
       expect(insideFlow.authorizationId).toBe(original.authorizationId);
       insideFlow.dispose();
@@ -97,7 +96,6 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
     await original.revalidate();
     expect(original.assertCurrent).not.toThrow();
     expect(await recordRejected(tokens.access_token)).toBe(false);
-    // The canonical writer's CAS also leaves stale challenges inert.
     await expect(
       mutate({
         kind: "authorizationChallenge",
@@ -116,7 +114,6 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
     await withMcpOAuthProviderForTest(
       { identity, replaceAuthorization: true },
       async (replacement) => {
-        // Even identical credentials for the same native requester are a new login.
         await replacement.saveTokens(tokens);
       },
     );
@@ -135,7 +132,6 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
     expect(disposed.assertCurrent).toThrow(retired);
     sql.expectIdle();
     await closeOpenClawStateDatabaseAsync();
-    // Explicit test teardown checkpoints the old host database; capture itself must stay worker-only.
     sql.clear();
     expect(afterLogout.assertCurrent).toThrow(retired);
     const reopened = await retain(resources);
@@ -191,7 +187,6 @@ it("fences before the actual commit grant and restores authority only after a kn
 
 it("reads foreign credential changes and refuses pending or uncertain owner facts", async () => {
   await withOpenClawTestState({ label: "mcp-oauth-authority-foreign" }, async () => {
-    // Test-only native writes stand in for another process: no host publication is emitted.
     seedGrant("fixture-foreign-original");
     using resources = new DisposableStack();
     const retained = await retain(resources);
@@ -215,7 +210,6 @@ it("reads foreign credential changes and refuses pending or uncertain owner fact
     expect(current.assertCurrent).toThrow(unavailable);
     await expect(current.revalidate()).rejects.toThrow(unavailable);
     await expect(capture()).rejects.toThrow(unavailable);
-    // A later known refresh cannot certify an earlier unknown native outcome.
     writer.fence()(true, { authorizationId: current.authorizationId });
     expect(current.assertCurrent).toThrow(unavailable);
   });

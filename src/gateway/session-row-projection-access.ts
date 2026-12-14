@@ -14,7 +14,6 @@ const projections = resolveGlobalSingleton(
     >(),
 );
 
-/** Context copies retain the original instance binding; the runtime owns disposal. */
 export function bindSessionRowProjection<T extends object>(
   context: T,
   read: () => SessionRowProjection | undefined,

@@ -29,11 +29,8 @@ import {
 export type CiTimingRun = {
   id: number;
   createdAt: string;
-  /** Failed workflows and selected PR plans never prove absent keys disappeared. */
   completeInventory: boolean;
-  /** The workflow/job SHA identifies the PR head, while tests run its merge-ref. */
   pullRequestMergeRef?: boolean;
-  /** Historical file durations cannot reprice a changed UI test. */
   changedUiFiles?: string[];
   logs: (
     | { kind: "uiE2e" | "repoE2e"; text: string }
@@ -55,7 +52,6 @@ type ParentGenerationSample = {
 };
 
 function normalizeTimingLog(text: string): string {
-  // Quoted child output remains nested; only gh's outer job/step columns are removed.
   return stripVTControlCharacters(text).replace(
     /^(?!\d{4}-\d\d-\d\dT[\d:.]+Z(?:\s|$))[^\t\r\n]+\t[^\t\r\n]+\t(?=\d{4}-\d\d-\d\dT[\d:.]+Z(?:\s|$))/gmu,
     "",
@@ -88,9 +84,6 @@ function splitRuntimeTimingLogs(
   if (policy !== "bun-all" && policy !== "dual-all") {
     return [{ text, prefix: "" }];
   }
-  // A Bun policy envelope includes its native Bun and named Node companions.
-  // Dual validation reuses its full Node pass for named Node-only files, so its
-  // partial Bun pass cannot supply a complete bun-all observation.
   const collapse = (includeNode: boolean, includeBun: boolean): string => {
     const spans = new Map<
       string,
@@ -136,8 +129,6 @@ function splitRuntimeTimingLogs(
       })
       .join("\n");
   };
-  // A split leg is not the historical serial envelope. Only dual-all
-  // has a full Node pass that can reuse the original Node costs.
   if (owner) {
     const prefix = owner === "node" && policy === "dual-all" ? "" : `${policy}:${owner}:`;
     return [{ text: collapse(owner === "node", owner === "bun"), prefix, runtime: owner }];
@@ -176,7 +167,6 @@ function readRuntimeTimingGroups(text: string): RuntimeTimingGroup[] {
       }
       return value ? JSON.parse(value) : undefined;
     };
-    // Singleton matrix rows use the same executor without a packed group descriptor.
     const groups: unknown[] =
       encoded.size === 1
         ? decodeNodeTestGroups([...encoded][0]!)
@@ -222,7 +212,6 @@ function readRuntimeTimingGroups(text: string): RuntimeTimingGroup[] {
     });
     return validGroups.length === groups.length ? validGroups : [];
   } catch {
-    // Historical/malformed descriptors cannot supply a placement identity.
     return [];
   }
 }
@@ -332,7 +321,6 @@ function readWorkerResources(text: string) {
 
 function isQualifiedBoatTimingLog(text: string): boolean {
   const resources = readWorkerResources(text);
-  // Only the observed xlarge cohort is qualified; a label alone proves no capacity.
   return (
     resources?.logicalCpuCount === 16 &&
     resources.requestedPlans === 1 &&
@@ -360,19 +348,14 @@ function readE2eLog(text: string, samples: Samples, overhead?: number[]) {
     }
     const summary = /\bDuration\s+([\d.]+)(m?s)(?:\s|$)/u.exec(line);
     if (summary && files.size > 0) {
-      // Commit complete native file times, including suite hooks, once per invocation.
       for (const [name, duration] of files) {
         recordSample(samples, name, duration);
       }
-      // V5 prints phase percentages, not absolute times. File durations include
-      // suite hooks; historical v4 logs retain their explicit aggregate test time.
       const legacyTests = /\btests\s+([\d.]+)(m?s)(?:[,\s)]|$)/u.exec(line);
       const testsSeconds = legacyTests
         ? seconds(legacyTests[1]!, legacyTests[2]!)
         : [...files.values()].reduce((total, duration) => total + duration, 0);
       const value = (seconds(summary[1]!, summary[2]!) - testsSeconds) / files.size;
-      // Vitest sums test time across workers, so wall-minus-tests measures
-      // per-file overhead only for serial invocations.
       if (overhead && !hasParallelFiles && Number.isFinite(value)) {
         overhead.push(value);
       }
@@ -583,7 +566,6 @@ function readPackedReleaseLog(text: string, labels: string[], samples: Samples) 
         return;
       }
       if (key === owner) {
-        // Dual validation starts with one full Node run.
         if (group.node) {
           return;
         }
@@ -613,8 +595,6 @@ function readPackedReleaseLog(text: string, labels: string[], samples: Samples) 
   ) {
     return;
   }
-  // The completion receipt accounts for every invocation. Include all selected
-  // Bun runs and the gaps between runtimes in one complete serial group wall.
   for (const [key, group] of groups) {
     recordSample(samples, `dual-all:${key}`, (group.end - group.start!) / 1000);
   }
@@ -713,12 +693,8 @@ function readCompactLog(
     }
     const started = starts.get(key);
     if (exitCode === "0" && started !== undefined && !ambiguousStarts.has(key)) {
-      // Preserve the workload as executed. Packed plans may be serial or
-      // concurrent, and admission must use the wrapper span it actually ran.
       const matches = descriptors.filter((group) => (group.timing_key ?? group.shard_name) === key);
       const group = matches.length === 1 ? matches[0] : undefined;
-      // Runtime subsets inherit the envelope's worker pin, but their files
-      // cannot supply a full-envelope runtime placement observation.
       const workerMatches = descriptors.filter(
         (entry) =>
           (entry.timing_key ?? entry.shard_name) === key.replace(/^(?:bun|node-subset):/u, ""),
@@ -760,7 +736,6 @@ function readCompactLog(
         (typeof workerCeiling === "number" &&
           namedWorkers.some((match) => Number(match[1]) !== workerCeiling))
       ) {
-        // A fallback or incomplete receipt cannot refresh the requested worker identity.
         workerCeiling = null;
       }
       const extensionGroup = group?.shard_name.startsWith("changed-extensions-config") === true;
@@ -828,8 +803,6 @@ function readCompactLog(
         ) {
           exactKey = createExtensionTestTimingKey(group.configs[0]!, selectedFiles, env);
         } else if (workerCeiling === 2 && key.endsWith("#file-parallel-2")) {
-          // PR descriptors prove this selected inventory, never an unsplit family total.
-          // Eight-worker command placement rewrites the name after its selector is made.
           exactKey = createCompactSplitTimingGeneration({
             configs: group.configs,
             env,
@@ -901,7 +874,6 @@ function readCompactLog(
           observed.add(workerCeiling === null ? "ambiguous" : (workerCeiling ?? "unspecified"));
           workerCeilings[profile].set(identity, observed);
         }
-        // An unsplit PR key does not prove that its full owner inventory ran.
         recordSample(samples[profile], measuredKey, (Date.parse(timestamp) - started) / 1000);
       }
       if (
@@ -934,7 +906,6 @@ function readCompactLog(
   }
 }
 
-/** Bind direct children to the executor's declared target/config pairs and complete job receipt. */
 function readDirectTargetInputs(text: string): Map<string, string> | undefined {
   try {
     const targets: unknown = JSON.parse(
@@ -985,7 +956,6 @@ function readDirectTargetInputs(text: string): Map<string, string> | undefined {
     ) {
       return undefined;
     }
-    // Count raw invocations before runtime folding removes or combines their markers.
     const active = new Map<string, number>();
     const seen = new Set<string>();
     const completed = new Set<string>();
@@ -1183,14 +1153,9 @@ function readToolingLog(text: string, samples: Samples, workerCeilings?: WorkerC
             Number.isFinite(singletonSeconds) &&
             singletonSeconds > 0
           ) {
-            // A complete one-file invocation includes startup and suite hooks;
-            // concurrent case sums and duplicate reporters can overstate its wall.
-            // Native file time wins; older logs can use an unambiguous summary.
             files.set(singletonFile, singletonSeconds);
           }
           for (const [file, duration] of files) {
-            // Tooling fixtures print nested reporters. Only this shard's
-            // declared inventory can supply measurements for its real files.
             if (invocation.declaredFiles.has(file)) {
               if (workerCeilings) {
                 const ceilings = workerCeilings.get(file) ?? new Set();
@@ -1240,8 +1205,6 @@ function readToolingLog(text: string, samples: Samples, workerCeilings?: WorkerC
         );
       }
     }
-    // Nested reporters can print their own summaries inside this shard's output.
-    // Count those too, but only an unwrapped native header qualifies the wall.
     if (/\bTest Files\b/u.test(row[2]!)) {
       invocation.fileSummaryCount += 1;
       invocation.singletonSummary = /^Test Files\s+1 passed\s+\(1\)\s*$/u.test(row[2]!);
@@ -1279,8 +1242,6 @@ function recordCompleteParentSamples(
       continue;
     }
     observedParents.add(parsed.parentShardName);
-    // A selected PR subset can share the reduced full inventory's parent name.
-    // Its exact child key is evidence; completeness of that subset is not.
     if (
       !foldParents ||
       /^(?:(?:bun-all|dual-all):)?extension-test:/u.test(parsed.parentShardName)
@@ -1308,9 +1269,6 @@ function recordCompleteParentSamples(
     if (parts.size !== expected) {
       continue;
     }
-    // Inventory-specific child keys expire when files move. Retain the full
-    // measured cost at its parent so the next inventory has a measured floor.
-    // One run/profile supplies one sample, even after retries or repartitioning.
     const direct = samples.get(parent);
     samples.set(parent, [Math.max(total, direct ? median(direct) : 0)]);
   }
@@ -1577,7 +1535,6 @@ export function refitTestTimings(
         recordSample(runtimeSamples[profile], identity, median(values));
       }
     }
-    // Retries or duplicate reporter lines in one run must not satisfy the two-run minimum.
     for (const profile of [
       "uiE2e",
       "repoE2e",
@@ -1588,7 +1545,6 @@ export function refitTestTimings(
       "toolingGithub",
       "toolingBoat",
     ] as const) {
-      // Missing or unparseable profile logs are not evidence that its keys disappeared.
       if (current[profile].size > 0) {
         contributingRuns[profile].add(run.id);
         pruningNamespaces[profile].set(
@@ -1610,8 +1566,6 @@ export function refitTestTimings(
   for (const profile of CI_TIMING_PROFILES) {
     for (const [key, ceilings] of workerCeilings[profile]) {
       if (ceilings.size > 1 || ceilings.has("ambiguous")) {
-        // Historical keys can omit inherited job caps. Do not average unlike
-        // execution policies or turn rejected evidence into a pruning signal.
         samples[profile].delete(key);
         observedParents[profile].add(key);
         rejectedWorkerKeys[profile].push(key);
@@ -1708,8 +1662,6 @@ export function refitTestTimings(
     source: options.seedTooling
       ? `tooling seed from successful pull_request CI merge-ref runs: ${runIds.join(", ")}; retained other timings: ${previous?.source ?? "none"}`
       : `median of successful timing jobs from ${runIds.length} CI and release-check runs: ${runIds.join(", ")}${pullRequestRunIds.length > 0 ? `; pull_request merge-ref runs: ${[...new Set(pullRequestRunIds)].toSorted((a, b) => a - b).join(", ")}` : ""}`,
-    // PR plans may select only part of tooling. Absence is not evidence that
-    // a file disappeared; preserve unobserved measurements across those windows.
     toolingFileSeconds: {
       boat: refitMap(
         samples.toolingBoat,
