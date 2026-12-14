@@ -74,7 +74,7 @@ describePosix("explicit dependency cache retirement", () => {
       key: selected,
       kind: "dependency-cache-retirement",
     });
-    expect(prCacheEntries(f.cache).sort()).toEqual([selected, other]);
+    expect(prCacheEntries(f.cache).toSorted()).toEqual([selected, other]);
     const path = join(f.home, "retirement.json");
     writeFileSync(path, plan.stdout);
     const sha = createHash("sha256").update(plan.stdout).digest("hex");
@@ -83,7 +83,7 @@ describePosix("explicit dependency cache retirement", () => {
     if (!completeProcessCensus(f)) {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("process-census-unavailable");
-      expect(prCacheEntries(f.cache).sort()).toEqual([selected, other]);
+      expect(prCacheEntries(f.cache).toSorted()).toEqual([selected, other]);
       return;
     }
     expect(result.status, result.stderr).toBe(0);
@@ -96,7 +96,7 @@ describePosix("explicit dependency cache retirement", () => {
     const replay = operatorRetirement(f, ...args);
     expect(replay.status).not.toBe(0);
     expect(replay.stderr).toContain("preimage changed");
-    expect(prCacheEntries(f.cache).sort()).toEqual([selected, other]);
+    expect(prCacheEntries(f.cache).toSorted()).toEqual([selected, other]);
   });
 
   it("refuses a sealed plan if a hold is acquired afterward", () => {
