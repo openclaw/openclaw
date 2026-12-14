@@ -2110,6 +2110,7 @@ describe("agent event handler", () => {
     const pairing = createDeferred();
     let delayed = false;
     const runtime = createGatewayNodeSessionRuntime({
+      captureNodeSessionRead: () => () => true,
       broadcast: vi.fn(),
       resolveCurrentPairingState: async () => {
         if (delayed) {
