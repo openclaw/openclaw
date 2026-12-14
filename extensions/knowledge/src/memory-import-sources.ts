@@ -286,14 +286,13 @@ export function acceptedMemoryRows(
       Date.parse(parts[3]!),
       parts[2]!,
     );
-    if (original.path !== `artifacts/${row.requestId}/memory.txt`) {
+    if (
+      original.path !== `artifacts/${row.requestId}/memory.txt` ||
+      row.requestId !== plan.members[index]
+    ) {
       return undefined;
     }
-    if (row.requestId === plan.members[index]) {
-      rows.push(row);
-    } else if (digest(record.body) === original.sha256) {
-      return undefined;
-    }
+    rows.push(row);
   }
   return rows;
 }
@@ -446,6 +445,7 @@ async function publishPage(
   signal?: AbortSignal,
 ) {
   const values: ClaimInput[] = [];
+  const versions = new Map<LanceDbMemorySource, string>();
   let bytes = 0,
     originalBytes = 0;
   let fingerprint: string | undefined;
@@ -454,24 +454,26 @@ async function publishPage(
       return;
     }
     signal?.throwIfAborted();
-    const completed = rows.filter((row) =>
-      values.some((value) => value.requestId === row.requestId),
-    );
+
     const receipts = await runtime.client.call("createClaims", access, {
       values,
       actor: "agent",
-      memoryImportRows: completed.map((row) => ({
-        requestId: row.requestId,
-        path: row.path,
-        sha256: row.sha256,
+      memoryImportRows: Array.from(versions, ([{ requestId, path: rowPath, sha256 }, last]) => ({
+        requestId,
+        path: rowPath,
+        sha256,
+        partial: last !== requestId,
       })),
     });
     if (receipts.length !== values.length || receipts.some((r) => r.state !== "published")) {
       throw new Error("Knowledge could not finish saving the selected memories.");
     }
-    for (const row of completed) {
-      await record(row, false);
+    for (const [row, last] of versions) {
+      if (last === row.requestId) {
+        await record(row, false);
+      }
     }
+    versions.clear();
     values.length = 0;
     bytes = 0;
     originalBytes = 0;
@@ -517,6 +519,7 @@ async function publishPage(
           await flush();
           originalBytes = size;
         }
+        versions.set(row, requestId);
         values.push(claim);
         bytes += n;
       }
@@ -556,9 +559,15 @@ export async function importLanceDbMemories(
     () => runtime.client.call("resumeMemoryImport", access),
     { signal },
   );
-  const recovered = new Set(resumed.map((row) => row.requestId));
+  const recovered = new Set<string>();
+  const unfinished = new Set<string>();
   for (const row of resumed) {
-    await record(row, false);
+    if (row.partial) {
+      unfinished.add(row.requestId);
+    } else {
+      recovered.add(row.requestId);
+      await record(row, false);
+    }
   }
   let cursor: string | undefined;
   for (;;) {
@@ -576,10 +585,16 @@ export async function importLanceDbMemories(
         { signal },
       );
     }
+    for (const row of fresh) {
+      unfinished.delete(row.requestId);
+    }
     cursor = page.nextCursor;
     if (cursor === undefined) {
       break;
     }
+  }
+  if (unfinished.size) {
+    return { completed: [], saved, alreadyKnown, lanceDbStatus: "failed" as const };
   }
   return { completed: ["lancedb"], saved, alreadyKnown };
 }

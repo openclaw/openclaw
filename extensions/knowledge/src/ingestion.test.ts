@@ -531,10 +531,12 @@ function literalClaim(
   };
 }
 
-it.each(["deleted", "edited", "unavailable", "legacy", "unrelated"] as const)(
+it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "partial"] as const)(
   "resumes an accepted memory group when the latest row is %s",
   async (change) => {
     const f = await batchFixture();
+    const unrelated = change === "unrelated" || change === "excerpt";
+    const partial = change === "partial";
     const entries = ["one", "two"].map((id) => ({
       id,
       text: "Morgan attended the review.",
@@ -548,16 +550,17 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated"] as const)(
         path: `lancedb:${id}`,
         sha256: hash,
         requestId: publicationRequestId(JSON.stringify(key)),
+        partial,
       };
     });
     const claims = [];
     for (const source of sources) {
-      const requestId = change === "unrelated" ? randomUUID() : source.requestId;
+      const requestId = unrelated || partial ? randomUUID() : source.requestId;
       const text = entries[0]!.text;
       const attribution = `${source.path} (fact, saved 1970-01-01T00:00:01.234Z)`;
       const attachment = await f.service.attach(
         {
-          requestId,
+          requestId: change === "unrelated" ? requestId : source.requestId,
           filename: "memory.txt",
           attribution,
           mediaType: "text/plain",
@@ -568,7 +571,12 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated"] as const)(
         f.owner,
       );
       claims.push({
-        ...literalClaim(f, text, attribution, text),
+        ...literalClaim(
+          f,
+          text,
+          attribution,
+          change === "excerpt" || partial ? "Morgan attended" : text,
+        ),
         requestId,
         evidence: [attachment.evidence!],
       });
@@ -578,7 +586,7 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated"] as const)(
         throw new Error("interrupted");
       }
     });
-    const recorded = change === "legacy" || change === "unrelated" ? undefined : sources;
+    const recorded = change === "legacy" || unrelated ? undefined : sources;
     await expect(interrupted.createClaims(claims, f.access(), "agent", recorded)).rejects.toThrow(
       "interrupted",
     );
@@ -587,16 +595,39 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated"] as const)(
     if (change === "edited") {
       current[1] = { ...entries[1]!, text: "Morgan changed the meeting." };
     }
-    const read = vi.fn().mockResolvedValue({ entries: current });
+    const read = vi.fn().mockResolvedValue({ entries: partial ? [] : current });
     if (change === "unavailable") {
       read.mockRejectedValueOnce(new Error("Reader unavailable"));
     }
+    const observe = vi.fn<(progress: { expectsLanceDb?: boolean }) => void>();
     f.owner.tool.toolBindings = {
       knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
+      knowledge_memory_import_progress: observe,
+      knowledge_memory_import_expects_lancedb: false,
       knowledge_memory_import_lancedb: { read },
     };
+    Object.assign(f.api.runtime.state, {
+      openKeyedStoreV2: () => ({ lookupMany: async () => [] }),
+    });
+    const check = async () => {
+      await f.service.memory_import_progress({ operation: "check", files: [] }, f.owner);
+      return observe.mock.lastCall?.[0].expectsLanceDb;
+    };
+    if (change === "unavailable") {
+      expect(await check()).toBe(true);
+      expect(read).not.toHaveBeenCalled();
+    }
     const run = () => f.service.memory_import_progress({ operation: "import_lancedb" }, f.owner);
-    if (change === "unrelated") {
+    if (partial) {
+      await expect(run()).resolves.toMatchObject({
+        completed: [],
+        saved: 0,
+        lanceDbStatus: "failed",
+      });
+      expect((await f.service.records_detail({}, f.owner)).total).toBe(2);
+      return;
+    }
+    if (unrelated) {
       await expect(run()).rejects.toThrow(/publication pending/);
       expect(interrupted.mutation(f.access(), claims[0]!.requestId).receipt?.state).toBe(
         "accepted",
@@ -615,6 +646,9 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated"] as const)(
       expect((await f.service.mutation({ requestId }, f.owner)).receipt?.state).toBe("published");
     }
     await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: current.length });
+    if (change === "unavailable") {
+      expect(await check()).toBe(false);
+    }
     expect((await f.service.records_detail({}, f.owner)).total).toBe(saved);
   },
 );

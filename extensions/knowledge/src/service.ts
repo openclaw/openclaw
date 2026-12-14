@@ -381,7 +381,7 @@ export function createKnowledgeService(
           tool.sandbox?.workspaceDir ??
           (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const selection = tool.toolBindings?.knowledge_scribe;
-        const savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
+        let savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
         if (input.operation === "import_lancedb") {
           if (!hasMemorySourceSelection(selection) || !selection.sources.includes("lancedb")) {
             throw new Error("Saved memories were not selected for this import.");
@@ -505,6 +505,10 @@ export function createKnowledgeService(
                   ...counts,
                   ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                 };
+              }
+              if (!savedMemories && tool.toolBindings?.knowledge_memory_import_lancedb) {
+                const history = await runtime.client.call("history", access, { limit: 1 });
+                savedMemories = history.mutations[0]?.state === "accepted";
               }
               const files: Array<{ path: string; sha256?: string }> = [];
               if (requestedFiles) {

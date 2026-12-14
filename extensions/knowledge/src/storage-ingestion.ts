@@ -274,7 +274,7 @@ export class StorageIngestion extends StorageLifecycle {
       );
       prepared.claims = fresh.map(({ input, intent }) => ({ request: input.requestId, intent }));
       prepared.memoryImportRows = memoryImportRows?.filter(
-        ({ requestId }) => claims.has(requestId) && !saved.has(requestId),
+        ({ requestId, partial }) => partial || (claims.has(requestId) && !saved.has(requestId)),
       );
       const first = fresh[0]!;
       if (

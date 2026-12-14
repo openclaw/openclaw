@@ -26,7 +26,7 @@ export type DuplicateRememberPlan = {
   rememberPlan: PlannedItem[];
 };
 export type Plan = {
-  memoryImportRows?: { requestId: string; path: string; sha256: string }[];
+  memoryImportRows?: { requestId: string; path: string; sha256: string; partial?: boolean }[];
   originals?: Record<string, string>;
   descriptors?: Record<string, string>;
   activity?: ActivityOrigin;
