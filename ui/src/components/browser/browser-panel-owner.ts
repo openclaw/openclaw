@@ -219,14 +219,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async refreshAll(): Promise<void> {
+    async refreshAll(recovery: TabClose | null = panel.closeRecovery): Promise<void> {
       native.presentation.update();
       const client = operations.captureClient();
       if (!client) {
         return;
       }
       const invocation = operations.beginSnapshot(client);
-      const recovery = panel.closeRecovery;
       const closes = recovery ? [...pendingCloses, recovery] : pendingCloses;
       if (!actionError) {
         panel.setState("errorText", null);
@@ -324,7 +323,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const current = () => operations.isLive(epoch, client);
       try {
         if (!passive) {
-          panel.setState("errorText", null);
+          if (!close || !panel.closeRecovery) {
+            panel.setState("errorText", null);
+          }
           pendingCloses = close ? [...pendingCloses, close] : [];
         }
         await action(client);
@@ -603,6 +604,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (native.tabs.some((tab) => tab.id === targetId)) {
         return (await native.send({ type: "close", tabId: targetId })) && canDismissAfterClose();
       }
+      const recovery = panel.closeRecovery;
       const close = { confirmed: false, offerStart: false };
       const closeRemoteTab = async (client: BrowserRequestClient) => {
         const epoch = operations.epoch;
@@ -611,7 +613,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         operations.forgetNavigation(client, targetId);
         if (!operations.isLive(epoch, client)) {
           if (operations.isLive(operations.epoch, client)) {
-            await panel.refreshAll();
+            await panel.refreshAll(recovery);
           }
           return;
         }
@@ -624,6 +626,14 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         );
         if (!operations.isLive(epoch, client)) {
           return;
+        }
+        if (
+          snapshot === "accepted" &&
+          panel.running &&
+          recovery &&
+          panel.closeRecovery === recovery
+        ) {
+          panel.setState("errorText", null);
         }
         const active = panel.activeTargetId;
         const missing =

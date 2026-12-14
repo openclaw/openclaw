@@ -463,12 +463,32 @@ describe("Browser panel streaming", () => {
     expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
   });
 
-  it.each([false, true])(
-    "keeps a remote close pending across a native close (successor: %s)",
-    async (successor) => {
+  it("keeps an unconfirmed close when the last sibling closes but its list fails", async () => {
+    const lists = [both, remaining];
+    const { controller } = setupFailedClose(({ path }) => {
+      if (path !== "/tabs") {
+        return undefined;
+      }
+      const tabs = lists.shift();
+      if (!tabs) {
+        throw new Error("Offline");
+      }
+      return tabs;
+    });
+    await start(controller);
+    const pending = controller.closeTab("tab-b");
+    await controller.refreshAll();
+    await pending;
+    expect(await controller.closeTab("tab-a")).toBe(false);
+    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+  });
+
+  it.each(["last tab", "successor", "popup"])(
+    "keeps a remote close pending through native tab changes (%s)",
+    async (change) => {
       const bridge = fakeNativeBrowser([
         nativeTab("mac-one"),
-        ...(successor ? [nativeTab("mac-two")] : []),
+        ...(change === "successor" ? [nativeTab("mac-two")] : []),
       ]);
       bridge.postMessage.mockResolvedValue({ ok: true });
       const closing = createDeferred();
@@ -481,10 +501,20 @@ describe("Browser panel streaming", () => {
         await controller.refreshAll();
         const pending = controller.closeTab("tab-a");
         await controller.refreshAll();
-        const dismiss = await controller.closeTab("mac-one");
+        if (change === "popup") {
+          vi.spyOn(controller.native.presentation, "presentedTabId", "get").mockReturnValue(
+            "mac-one",
+          );
+          bridge.publish([
+            nativeTab("mac-one"),
+            { ...nativeTab("popup"), openedBy: "native", openerTabId: "mac-one" },
+          ]);
+          expect(controller.activeTargetId).toBe("popup");
+        } else {
+          expect(await controller.closeTab("mac-one")).toBe(false);
+        }
         closing.reject(new Error("Unconfirmed"));
         await pending;
-        expect(dismiss).toBe(false);
         expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
       } finally {
         detach?.();

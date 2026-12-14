@@ -380,7 +380,7 @@ export function createBrowserPanelNative(controller: BrowserPanelNativeHost) {
           }
         }
         if (popupScopes.get(tab.id) === presentation.scope) {
-          void controller.selectTab(tab.id);
+          void controller.selectTab(tab.id, undefined, { passive: true });
         }
       }
     }
