@@ -126,11 +126,11 @@ describe("queued chat input withdrawal", () => {
     { storage: "memory", method: "chat.abort" },
     { storage: "durable", method: "sessions.abort" },
   ] as const)(
-    "$method retains the explicit user Stop fact with unconsumed input ($storage)",
+    "$method saves cancelled input before acknowledging Stop with dispatch held ($storage)",
     async ({ storage, method }) => {
       await using fixture = await startInput(storage);
       const { context, scope, active, runId } = fixture;
-      active.input.abortSignal.addEventListener("abort", fixture.releaseDispatch, { once: true });
+      expect(isRpcSourceQueued(active)).toBe(true);
       const params = {
         ...(method === "chat.abort"
           ? { sessionKey: scope.sessionKey, runId }
@@ -152,8 +152,7 @@ describe("queued chat input withdrawal", () => {
       expect(respond.mock.calls[0]?.[1]).toMatchObject(
         method === "chat.abort" ? { aborted: true } : { status: "aborted" },
       );
-      await fixture.finishDispatch();
-      await fixture.recorder.waitForPendingInputSettlement?.();
+      expect(active.input.abortSignal.aborted).toBe(true);
       const page = await readChatPendingInputs(scope, { limit: 1, maxChars: 1000 });
       expect(page.items).toMatchObject([
         {

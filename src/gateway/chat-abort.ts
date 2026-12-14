@@ -47,6 +47,7 @@ import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
   isRpcSourceExecuting,
+  isRpcSourceWaitingForTurn,
   isRpcSourceRegistered,
   listRpcSourceEntries,
   registerRpcSource,
@@ -401,6 +402,10 @@ export function abortChatRunById(
   const identity = getRpcSourceIdentity(active);
   const { sessionKey } = identity;
   const executionStarted = isRpcSourceExecuting(active);
+  const cancelQueuedInput =
+    (stopReason === "rpc" || stopReason === "stop") && isRpcSourceWaitingForTurn(active)
+      ? active.adapter.cancelQueuedInput
+      : undefined;
   const terminal = params.preserveTerminal
     ? undefined
     : reserveAgentTerminalEvent({
@@ -485,6 +490,11 @@ export function abortChatRunById(
   }
   if (active.adapter.agentRunDelegatedAuthority) {
     releaseAgentRunDelegatedAuthority(active.adapter.agentRunDelegatedAuthority);
+  }
+  if (cancelQueuedInput) {
+    const cancellation = cancelQueuedInput();
+    active.adapter.queuedInputCancellation = cancellation;
+    trackSessionControllerSourceWork(active.input, cancellation);
   }
   markChatAbortTerminalOutcome(active);
   params.onAbortCommitted?.();

@@ -37,6 +37,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -211,6 +212,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     isEnqueued: queuedFollowup.isEnqueued,
     isTerminal: queuedFollowup.isTerminal,
   };
+  const pendingInput = getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.pendingInput();
+  if (pendingInput?.state === "queued") {
+    admission.sourceRef.adapter.cancelQueuedInput = () =>
+      settleUserTurnPendingInput(userTurnRecorder, activeRunAbort.controller.signal);
+  }
   const dispatchErrorLifecycle = createChatSendDispatchErrorLifecycle({
     admission,
     hasObservedSideEffects: () =>
@@ -224,7 +230,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     persistUserTurnTranscript: persistGatewayUserTurnTranscript,
     session,
     userTurnRecorder,
-    pendingInput: getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.pendingInput(),
+    pendingInput,
     isReplyDispatchRun: () => replyDispatchRun !== undefined,
   });
   const retryDispatch = createAcceptedChatSendRetry({
