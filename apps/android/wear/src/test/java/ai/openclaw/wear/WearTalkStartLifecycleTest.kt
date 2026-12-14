@@ -1,6 +1,7 @@
 package ai.openclaw.wear
 
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import android.Manifest
 import android.content.Intent
 import android.media.AudioRecord
@@ -108,6 +109,31 @@ class WearTalkStartLifecycleTest {
       } finally {
         reply?.resume(WearRealtimeTalkSnapshot(attemptId = attemptId))
         idle()
+        client.shutdown()
+      }
+    }
+
+  @Test
+  fun refusedStartKeepsThePhoneRecoveryVisibleWithoutStartingCapture() =
+    withActivity { controller, vm ->
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val reason = "Stop Talk on your phone."
+      val fixture =
+        WearTalkTestFixture(controller.get(), client) {
+          throw WearProxyException("action_rejected", reason)
+        }
+      fixture.rpcReply.complete(Unit)
+      try {
+        vm.startRealtimeTalk()
+        idle()
+
+        assertTrue("the request reached the phone", fixture.rpcEntered.isCompleted)
+        assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+        assertEquals(reason, vm.state.value.realtimeTalk.statusText)
+        assertFalse(vm.state.value.talkBusy)
+        assertEquals(0, CountingTalkStartAudioRecord.starts)
+        assertEquals(1, fixture.channelCloses.get())
+      } finally {
         client.shutdown()
       }
     }
