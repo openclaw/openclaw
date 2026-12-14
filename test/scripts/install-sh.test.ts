@@ -3718,6 +3718,25 @@ CLI
       cmp saved-trial "$prefix/releases/.trial"
       sed 's/selected-build/stale-build/' saved-trial > "$prefix/releases/.trial"
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
+      rm "$prefix/openclaw" "$prefix/releases/.trial"
+      mv "$release/src/infra" current-infra
+      mkdir "$release/src/infra"
+      echo 'export const gitReleaseSlot = prefix => prefix + "/lib/node_modules/openclaw";' > "$release/src/infra/git-release-paths.ts"
+      cat > "$release/src/infra/git-release-launcher.ts" <<'WRITER'
+import fs from "node:fs";
+export function writeGitReleaseLauncher(prefix) {
+  const file = prefix + "/openclaw-launcher.mjs";
+  fs.writeFileSync(file, 'import "./lib/node_modules/openclaw/dist/index.js";');
+  return file;
+}
+WRITER
+      (cd "$project"; node --import tsx/esm --input-type=module -e 'import(process.argv[1]).then(m => m.writeGitReleaseLauncher(process.argv[2]))' "$release/src/infra/git-release-launcher.ts" "$prefix")
+      prepare_stopped_git_gateway node "$PWD/linked" || echo "refused nested selected"
+      printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
+      prepare_stopped_git_gateway node "$PWD/linked" || echo "refused nested pending"
+      rm -r "$release/src/infra"
+      mv current-infra "$release/src/infra"
+      ln -s "$release" "$prefix/openclaw"
       git -C source worktree move "$release" "$prefix/releases/previous/openclaw"
       release="$prefix/releases/previous/openclaw"
       slot="$prefix/openclaw"
@@ -3763,6 +3782,7 @@ CLI
       test ! -e prepared
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toMatch(/refused nested selected|refused nested pending/);
     expect(result.stdout).not.toContain("accepted absent launcher");
     expect(result.stdout).not.toMatch(/accepted stale slot|accepted broken selected launcher/);
     expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);

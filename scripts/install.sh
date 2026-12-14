@@ -4105,7 +4105,7 @@ prepare_stopped_git_gateway() {
                 if (fs.realpathSync(servingSlot()) !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
             }
             const { pathToFileURL } = await import("node:url");
-            async function matchesLauncher(file, writer) {
+            async function matchingWriterRoot(file, writer) {
                 const { tmpdir } = await import("node:os");
                 const saved = fs.readFileSync(entry);
                 for (const root of [owner, checkout]) {
@@ -4115,7 +4115,7 @@ prepare_stopped_git_gateway() {
                     if (!module[writer]) continue;
                     const dir = fs.mkdtempSync(path.join(tmpdir(), "openclaw-launcher-"));
                     try {
-                        if (saved.equals(fs.readFileSync(await module[writer](dir)))) return true;
+                        if (saved.equals(fs.readFileSync(await module[writer](dir)))) return root;
                     } finally {
                         fs.rmSync(dir, {recursive:true, force:true});
                     }
@@ -4240,19 +4240,30 @@ prepare_stopped_git_gateway() {
             const trial = read(path.join(prefix, "releases/.trial"));
             const pending = trial?.phase === "pending" || (!trial?.phase && trial?.pending);
             checkSelection();
-            const legacy = () => matchesLauncher("src/infra/git-release-launcher.ts", "writeGitReleaseLauncher");
-            if (!trial?.phase && trial?.pending) {
-                if (!await legacy()) throw new Error("The saved Gateway launcher cannot activate this older pending update.");
-                if (path.resolve(prefix, fs.readlinkSync(slot)) !== path.resolve(prefix, trial.previous)) {
+            let launchSlot = slot;
+            const deferred = !trial?.phase && trial?.pending;
+            const source = path.join(owner, "src/update/launcher.ts");
+            async function managedLauncher() {
+                const verify = fs.existsSync(source) && (await import(pathToFileURL(source))).isManagedReleaseLauncher;
+                return verify ? verify(fs.realpathSync(entry), env) : matchingWriterRoot("src/update/launcher.ts", "writeLauncher");
+            }
+            if (deferred || !await managedLauncher()) {
+                const root = trial?.phase !== "pending" && await matchingWriterRoot("src/infra/git-release-launcher.ts", "writeGitReleaseLauncher");
+                if (!root) throw new Error(deferred
+                    ? "The saved Gateway launcher cannot activate this older pending update."
+                    : "Could not verify the saved Gateway launcher.");
+                const { gitReleaseSlot } = await import(pathToFileURL(path.join(root, "src/infra/git-release-paths.ts")));
+                launchSlot = gitReleaseSlot(prefix);
+                if (fs.realpathSync(launchSlot) !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
+            }
+            const base = path.dirname(launchSlot);
+            if (deferred) {
+                const link = fs.readlinkSync(launchSlot);
+                if (launchSlot === slot ? path.resolve(base, link) !== path.resolve(base, trial.previous) : link !== trial.previous) {
                     throw new Error("The saved Gateway release changed. Check the service and retry.");
                 }
-            } else {
-                const source = path.join(owner, "src/update/launcher.ts");
-                const verify = fs.existsSync(source) && (await import(pathToFileURL(source))).isManagedReleaseLauncher;
-                const managed = verify ? await verify(fs.realpathSync(entry), env) : await matchesLauncher("src/update/launcher.ts", "writeLauncher");
-                if (!managed && (pending || !await legacy())) throw new Error("Could not verify the saved Gateway launcher.");
             }
-            const start = pending ? path.resolve(prefix, trial.target) : slot;
+            const start = pending ? path.resolve(base, trial.target) : launchSlot;
             if (!fs.statSync(path.join(start, "dist/index.js"), {throwIfNoEntry:false})?.isFile() ||
                 build(start)?.commit !== revision) {
                 throw new Error("The saved Gateway launcher cannot start the requested build. Check its release directory and retry.");
