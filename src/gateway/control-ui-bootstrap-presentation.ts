@@ -3,7 +3,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import type { ControlUiBootstrapConfig } from "./control-ui-bootstrap-contract.js";
 
-/** Public presentation settings of the Gateway serving the UI, never model permissions. */
 export function resolveControlUiBootstrapPresentation(config: OpenClawConfig | undefined) {
   const configReadOnly = resolveIsConfigReadOnly();
   return {

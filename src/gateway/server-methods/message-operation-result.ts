@@ -17,7 +17,6 @@ import { formatForLog } from "../ws-log.js";
 import type { GatewayInflightResult } from "./inflight.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** The live adapter owns the mutation; apply it to the initiating input before RPC serializes the result. */
 export function captureProgressPostMutation(runId: string | undefined, action: string) {
   if (!runId || (action !== "edit" && action !== "delete")) {
     return undefined;
@@ -84,7 +83,6 @@ export function createGatewayInflightFailure(
   },
   isAuthorized: () => boolean,
 ): GatewayInflightResult {
-  // Preserve ingress-policy errors only when delivery has no accepted effect or queue custody.
   const unsentError =
     params.err instanceof OutboundDeliveryError &&
     !params.err.sentBeforeError &&
@@ -114,11 +112,6 @@ export function createGatewayInflightFailure(
       result: { ok: false, error: authorizationError.error },
     });
   }
-  // A channel partial-delivery error carries the receipt of the part that was
-  // already delivered (e.g. a caption sent before the media upload failed).
-  // Preserve it on the structured error and mark the result non-retryable so
-  // the agent does not resend an already-visible message; `String(err)` alone
-  // would drop the receipt and invite a duplicate delivery on retry.
   const partialDelivery = isChannelPartialDeliveryError(params.err)
     ? params.err.deliveryResult
     : undefined;
@@ -165,10 +158,7 @@ export function scheduleDeliveredSourceReplyTranscriptMirror(params: {
   context: GatewayRequestContext;
   mirror: Parameters<typeof mirrorDeliveredSourceReplyToTranscript>[0];
 }): Promise<void> {
-  // Missing session keys serialize together so global mirrors preserve delivery order.
   const queueKey = params.mirror.sessionKey?.trim() || "__global__";
-  // Queue per session so current-conversation source replies are visible before
-  // a following turn can read the transcript.
   return sourceReplyTranscriptMirrorQueue.enqueue(queueKey, async () => {
     try {
       const mirrored = await mirrorDeliveredSourceReplyToTranscript(params.mirror);

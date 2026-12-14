@@ -72,7 +72,6 @@ describe("resolveLogicalVisibleModelCatalog", () => {
         sourceUrl: resolveRemoteCatalogUrl({}),
         generatedAt: 1,
         revision: "fixture",
-        // "gone" is no longer served by alpha; beta recommends nothing.
         recommendations: { alpha: ["a-3", "gone", "a-1"] },
         providers: {},
         pricing: {},
@@ -297,8 +296,6 @@ describe("resolveLogicalVisibleModelCatalog", () => {
         },
       },
     } as OpenClawConfig;
-    // This unit test covers configured-row retention, not runtime plugin
-    // discovery. Keep fake provider refs on the deterministic static path.
     const policy = createModelVisibilityPolicy({
       cfg,
       catalog,
@@ -316,7 +313,6 @@ describe("resolveLogicalVisibleModelCatalog", () => {
       policy,
     });
 
-    // Aliases and per-model params are metadata; only selected models are pinned.
     expect(result.map((entry) => entry.id).toSorted()).toEqual(["primary"]);
   });
 

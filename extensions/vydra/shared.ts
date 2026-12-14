@@ -144,7 +144,6 @@ export async function downloadVydraAsset(params: {
     defaultTimeoutMs: timeoutMs,
   });
   const policy = params.requestPolicy;
-  // Never send provider credentials to cross-origin result URLs.
   const headers =
     URL.parse(params.url)?.origin === policy.headerOrigin ? policy.headers : undefined;
   const ssrfPolicy = policy.allowPrivateNetwork
@@ -193,7 +192,6 @@ export async function downloadVydraAsset(params: {
       fileName: `${params.kind}-1.${extension}`,
     };
   } catch (error) {
-    // The request timer can fire before wall-clock time reaches the operation deadline.
     if (error instanceof Error && error.name === "TimeoutError") {
       throw createProviderOperationTimeoutError(deadline);
     }

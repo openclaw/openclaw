@@ -52,7 +52,6 @@ async function fixture(
   interruptible: boolean,
   signal: AbortSignal,
   fallback: boolean,
-  // Hold a model request instead of a tool, so no tool is running while the steer waits.
   modelRequest = false,
 ) {
   const cfg = rolePolicyConfig();
@@ -400,7 +399,6 @@ it("rechecks the requesting writer after preparing a fallback retry", async ({ s
     current = false;
     release.resolve();
     await rejected;
-    // The admitted steer ended the wait itself; the stale writer's Send now added nothing.
     expect(f.interruption).not.toHaveBeenCalled();
     expect((await f.page()).items[0]).toMatchObject({ state: "queued", queued: true });
   });

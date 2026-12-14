@@ -1,25 +1,3 @@
-/**
- * Harness/CLI authority-copy owner probe (synthetic state; no external provider).
- * OPENCLAW_STATE_DIR="$PWD/.local/authority-measure/state" \
- * OPENCLAW_HOME="$PWD/.local/authority-measure/home" \
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/harness-tool-authority-measure.ts \
- *   --iterations 3000 --mode timing|allocation|promotion --output <file.json>
- * Optional --owner <absolute module path> selects the owner to measure.
- * --baseline <module path> --pairs 5 runs counterbalanced pairs in one process;
- * output files receive pair/arm suffixes. Both owners warm up before every pass.
- * --boundary harness|cli selects the real wrapper. Baseline modules must retain
- * their relative imports (for example a temporary adjacent copy from the base).
- * 205-property attempt/internal inputs match the dispatch literal's breadth; 40 synthetic plugin
- * configs and 64 concurrent retained owners model a busy shared Gateway's input shape.
- * Each wrapper prepares and binds authority, retains it across an async turn,
- * then closes. The harness uses an empty policy-session scope to exclude storage
- * reads while retaining a routed requester. Run five counterbalanced pairs.
- * Compare timing without heap sampling; allocation includes minor- and major-collected
- * samples; promotion excludes minor-collected samples. Sampling is an estimate,
- * not V8's exact promoted-byte counter. No forced GC inside the measured workload.
- * For exact promotion/scavenge totals, add --trace-gc-nvp in a separate timing pass;
- * sum promoted= and gc=s events between each measurement's start/end markers.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -161,7 +139,6 @@ const cliAttempt: RunCliAgentParams = {
   timeoutMs: attempt.timeoutMs,
   admittedRunContext,
 };
-// Runtime attempts include optional fields even when absent; model their property cost.
 for (const params of [attempt, internal, cliAttempt]) {
   for (let index = Object.keys(params).length; index < 205; index++) {
     Reflect.set(params, `unrelatedAttemptField${index}`, undefined);

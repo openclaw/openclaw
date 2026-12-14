@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
 
 set -euo pipefail
 
-# Convert only absolute native paths; drive-relative CLI overrides must still fail.
+
 shell_path() {
   case "${OSTYPE}:$1" in
     msys*:[a-zA-Z]:[\\/]*|cygwin*:[a-zA-Z]:[\\/]*|msys*:\\\\*|cygwin*:\\\\*) cygpath -u "$1" ;;
@@ -28,8 +28,8 @@ mode="${1:-}"
 script_dir="$(cd "$(dirname "$(shell_path "${BASH_SOURCE[0]}")")" && pwd)"
 repo_root="$(cd "${script_dir}/.." && pwd)"
 invocation_root="$(pwd)"
-# Release workflows run trusted tooling from the candidate checkout. tsx would
-# otherwise resolve tooling workspace imports through the candidate's tsconfig paths.
+
+
 export TSX_TSCONFIG_PATH="${repo_root}/tsconfig.json"
 
 if [[ "${mode}" != "--dry-run" && "${mode}" != "--publish" && "${mode}" != "--pack" &&
@@ -207,8 +207,8 @@ if [[ "${packed_mode}" == "false" ]]; then
   if [[ -n "${metadata_root}" ]]; then
     metadata_args=(--clawhub-metadata "${metadata_root}/${package_dir}")
   fi
-  # Bash 3.2 treats an empty array as unset under nounset; metadata is optional.
-  # Preserve Bash's executable/shebang contract across the native Node wrapper.
+
+
   CLAWHUB_WORKDIR="${clawhub_workdir}" \
     OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT="${invocation_root}" \
     node "${repo_root}/scripts/lib/plugin-npm-package-manifest.mjs" --run "${package_dir}" ${metadata_args[@]+"${metadata_args[@]}"} -- \
@@ -442,8 +442,8 @@ for attempt in $(seq 1 "${publish_attempts}"); do
   if [[ "${publish_status}" == "0" ]]; then
     exit 0
   fi
-  # Timeouts stay retryable: replaying verified identical bytes against an
-  # immutable version can at worst fail as a conflict, never publish different bytes.
+
+
   if [[ "${publish_status}" != "124" && "${publish_status}" != "137" ]] &&
     ! grep -Eqi "rate limit|too many requests|\\b(408|425|429|5[0-9]{2})\\b|ECONNRESET|ETIMEDOUT|fetch failed|socket hang up|network error|temporarily unavailable" "${publish_log}"; then
     exit 1
@@ -453,8 +453,8 @@ for attempt in $(seq 1 "${publish_attempts}"); do
     exit 1
   fi
   if [[ "${attempt}" -lt "${publish_attempts}" ]]; then
-    # Both npm 0.23.3 and the source CLI render Retry-After as "retry in Ns".
-    # Old curl transports may lose headers; use exponential backoff in that case.
+
+
     server_delay="$(node --input-type=module - "${publish_log}" <<'NODE'
 import { readFileSync } from "node:fs";
 const output = readFileSync(process.argv[2], "utf8");

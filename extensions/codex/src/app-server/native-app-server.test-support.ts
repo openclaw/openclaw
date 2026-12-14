@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { resolveManagedCodexNativeCommand } from "./managed-binary.js";
 
-/** The caller owns the canonical temporary root and joins children before removing it. */
 export async function createCodexNativeTestState(root: string) {
   const home = path.join(root, "home");
   const codexHome = path.join(home, ".codex");
@@ -20,7 +19,6 @@ export async function createCodexNativeTestState(root: string) {
     throw new Error("Install the pinned @openai/codex platform package before native tests.");
   }
   const proxy = "http://127.0.0.1:9";
-  // Both native proofs use a child-only allowlist, never the operator's environment.
   const env: NodeJS.ProcessEnv = {
     PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
     ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),

@@ -225,7 +225,6 @@ patchedDependencies:
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
-  minizlib@3.1.0: 9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c
   playwright-core@1.64.1: eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
   tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
@@ -329,8 +328,8 @@ importers:
         specifier: 1.12.0
         version: 1.12.0(patch_hash=f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44)
       clawpdf:
-        specifier: 0.3.2
-        version: 0.3.2
+        specifier: 0.3.4
+        version: 0.3.4
       commander:
         specifier: 15.1.0
         version: 15.1.0
@@ -425,8 +424,8 @@ importers:
         specifier: 2.1.0
         version: 2.1.0
       rastermill:
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.4.2
+        version: 0.4.2
       semver:
         specifier: 7.8.6
         version: 7.8.6
@@ -1093,8 +1092,8 @@ importers:
         specifier: 0.37.0
         version: 0.37.0
       rastermill:
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.4.2
+        version: 0.4.2
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1238,8 +1237,8 @@ importers:
         specifier: 0.38.60
         version: 0.38.60
       libopus-wasm:
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.1
+        version: 0.5.1
       mdast-util-from-markdown:
         specifier: 2.1.0
         version: 2.1.0(supports-color@10.2.2)
@@ -1266,8 +1265,8 @@ importers:
   extensions/document-extract:
     dependencies:
       clawpdf:
-        specifier: 0.3.2
-        version: 0.3.2
+        specifier: 0.3.4
+        version: 0.3.4
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -2114,8 +2113,8 @@ importers:
         specifier: 6.2.18
         version: 6.2.18
       libopus-wasm:
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.1
+        version: 0.5.1
       werift:
         specifier: 0.25.2
         version: 0.25.2(supports-color@10.2.2)
@@ -7661,8 +7660,8 @@ packages:
   cjs-module-lexer@2.3.0:
     resolution: {integrity: sha512-lmNyBzi6iYiqyrExTctfmjd8tInx+dHu9PBomTfH5RXS53c27JMFJgzNv5TyAnm3PgGf+MLy0+Ws41/HlVxdKQ==}
 
-  clawpdf@0.3.2:
-    resolution: {integrity: sha512-1JudW0rZ5B7O2E9+cgnU5F4As7K6HZ3/s/3CHUXm5uG0+965uPOk11gvhmprpwXGJaRXhrmywZ1WWc5a+GZ7TQ==}
+  clawpdf@0.3.4:
+    resolution: {integrity: sha512-iWp4G/Ebq1AkMbr/7T+38nLhtBYkvDPkJZHO25NPIEYKo/VeAXV2zm71W+G+7uZlpjjXg8K7iYq5mPkZrNrjYg==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -8928,8 +8927,8 @@ packages:
     resolution: {integrity: sha512-2mbKYlwUP2mWys7kUE0MBHNdOndOe++8TIdmGXtt/hMYWSgbjHkSIXyC4jCpVSc/sAox3GSxWn1dSmyiQimLNA==}
     engines: {node: '>=20.0.0'}
 
-  libopus-wasm@0.4.1:
-    resolution: {integrity: sha512-dt2u6KyBe1IONzZA2Q9TXQbmLsZ6l1vLqgt4n9XC/sE70BegLgwC/hcbZp41aJgURAqalYdnPg0wGSI2IwHyvA==}
+  libopus-wasm@0.5.1:
+    resolution: {integrity: sha512-DmyPyqLm5Ziv7jr7lP5rKwNOKqhcXXpCYpJ9IhQTjZqfyyzd4VM0A7iaaeMF7jRv+Ok0+cMnKwGxnpYbDBslBg==}
     engines: {node: '>=22'}
 
   libphonenumber-js@1.13.17:
@@ -10098,8 +10097,8 @@ packages:
     resolution: {integrity: sha512-hek2mFQpPuI4E1BBKrSto+BU3e3x4xuarsbiwr3+lf7p44juvFMV0XFWQAP3xUyqXA4RrXLIoaSUGbSt056ZMw==}
     engines: {node: '>= 0.6'}
 
-  rastermill@0.4.1:
-    resolution: {integrity: sha512-ixFdm2fsn2RNHVfeJSmeQrfmBhYydtHIfPXRc54ewIm988w9Oq9hG2i7uCtqIFJlMt+y6HD8NmzuiLW8nKVzIQ==}
+  rastermill@0.4.2:
+    resolution: {integrity: sha512-c1GYEIdBrZFRcXTIIOktQZcYDXPjbTTOfAP9+Vmw89ROm2f2xTr2NumKZn7Scg9e+J2Q92POfVniPLH/xtgGUw==}
     engines: {node: '>=22'}
 
   raw-body@3.0.2:
@@ -15636,7 +15635,7 @@ snapshots:
 
   cjs-module-lexer@2.3.0: {}
 
-  clawpdf@0.3.2: {}
+  clawpdf@0.3.4: {}
 
   cliui@6.0.0:
     dependencies:
@@ -17083,7 +17082,7 @@ snapshots:
       libbase64: 1.4.1
       libqp: 3.0.2
 
-  libopus-wasm@0.4.1: {}
+  libopus-wasm@0.5.1: {}
 
   libphonenumber-js@1.13.17: {}
 
@@ -17748,7 +17747,7 @@ snapshots:
     dependencies:
       minipass: 7.1.3
       minipass-sized: 2.0.0
-      minizlib: 3.1.0(patch_hash=9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c)
+      minizlib: 3.1.0
     optionalDependencies:
       iconv-lite: 0.7.3
 
@@ -17770,7 +17769,7 @@ snapshots:
 
   minipass@7.1.3: {}
 
-  minizlib@3.1.0(patch_hash=9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c):
+  minizlib@3.1.0:
     dependencies:
       minipass: 7.1.3
 
@@ -18349,7 +18348,7 @@ snapshots:
 
   range-parser@1.3.0: {}
 
-  rastermill@0.4.1:
+  rastermill@0.4.2:
     dependencies:
       '@silvia-odwyer/photon-node': 0.3.4
 

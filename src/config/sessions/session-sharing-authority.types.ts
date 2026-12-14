@@ -7,7 +7,6 @@ export type SessionSharingExpectedEntry = Pick<
   "sessionId" | "createdActor" | "visibility" | "incognito"
 >;
 
-/** Only the authenticated human-input owner prepares this effect; transcript metadata is not authority. */
 export type SessionMentionInvitation = {
   addedBy: string;
   expectedEntry: SessionSharingExpectedEntry;

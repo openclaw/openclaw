@@ -217,7 +217,6 @@ it("refuses tool execution when its memory session closes during the before-tool
 });
 
 describe("WebSocket tools.invoke waits for Gateway startup", () => {
-  // Plugins register before_tool_call policies during startup; a tool must not run before then.
   it.each([
     { caller: "operator socket", admittedRun: false },
     { caller: "tool inside an admitted run", admittedRun: true },
@@ -251,7 +250,6 @@ describe("WebSocket tools.invoke waits for Gateway startup", () => {
         : dispatch());
       const response = await awaitResponseFrame("startup-tool");
       if (admittedRun) {
-        // Work admitted before startup finished keeps using its tools.
         expect(response).toMatchObject({ ok: true, payload: { ok: true } });
         expect(runtime.execute).toHaveBeenCalledOnce();
       } else {
@@ -558,7 +556,6 @@ it.each([
       {
         name: "session_status",
         parameters: { type: "object", properties: {} },
-        // The browser tool's node relay names the scope it needs; only its caller can hold it.
         execute: async () => {
           await callGatewayTool(
             "node.invoke",
@@ -584,7 +581,6 @@ it.each([
       createOperatorWsClient({ scopes }),
     );
     expect(await awaitResponseFrame("tool-relay")).toMatchObject({ ok: true });
-    // An admitted relay fails later, at this fixture's empty node registry.
     expect(relay).toHaveBeenCalledExactlyOnceWith(
       refused
         ? expect.stringContaining("missing scope: operator.admin")

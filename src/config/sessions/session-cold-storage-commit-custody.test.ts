@@ -51,7 +51,6 @@ it.each(["restore alias", "delta alias", "maintenance replacement"] as const)(
           bytes: fs.readFileSync(path.join(directory, name)),
         }));
       expect(files.length).toBeGreaterThan(0);
-      // Closing the seeded stores checkpoints the replacement before its file is copied.
       await closeOpenClawAgentDatabasesAsync();
       const replacementBytes = fs.readFileSync(replacementPath);
       if (operation !== "maintenance replacement") {

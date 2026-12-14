@@ -4,7 +4,6 @@ const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com"
 const YOUTUBE_EMBED_HOSTS = new Set(["youtube-nocookie.com", "www.youtube-nocookie.com"]);
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/u;
 
-/** Resolves supported video links into fixed YouTube player and image origins. */
 export function parseYouTubeVideoUrl(raw: string | undefined) {
   if (!raw) {
     return undefined;

@@ -1,5 +1,3 @@
-// sessions_send tests cover tool-driven agent-to-agent delivery, transcript
-// updates, gateway auth, plugin routing, and emitted agent events.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -200,7 +198,6 @@ beforeAll(async () => {
     getGatewayContextResolver(expectDefined(getGatewayLifecycleRuntime(), "Gateway runtime")),
     "Gateway context resolver",
   );
-  // Prepare real handlers before RPC deadlines; cold module loading is fixture setup.
   await import("./server-methods/chat.js");
   await import("./server-methods/sessions-create.js");
   await import("./server-methods/tools-invoke.js");
@@ -218,7 +215,6 @@ beforeEach(async () => {
   await prepareGatewayReplyRuntimeForTest();
 });
 
-// Detached replies retain their selected store until the owner has settled.
 afterEach(
   async () => {
     await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS * 3);
@@ -276,7 +272,6 @@ it("returns reply when lifecycle ends before agent.wait", async () => {
   }).catch((error: unknown) => {
     throw new Error(`sessions_send history read failed: ${String(error)}`, { cause: error });
   });
-  // Observe both receiving and persisted body failures before ending the case.
   expect.soft(firstCall?.message?.split("\n").slice(-2).join("\n")).toBe(body);
   expect.soft(history.messages).toContainEqual(
     expect.objectContaining({
@@ -481,7 +476,6 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
         expect(loadSession(child)?.sessionId).not.toBe(originalSessionId);
       }
     }
-    // Seed only lineage; sessions.create above owns the plugin marker under test.
     await patchSessionEntryCore(
       { agentId: "main", sessionKey: child, storePath: testState.sessionStorePath },
       () => ({
@@ -494,7 +488,6 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
     expect(target.pluginOwnerId).toBe(targetOwner);
     mockLifecycleReply(target.sessionId, "finished", true);
     const notices: string[] = [];
-    // Only the final notice transport is synthetic; real admission owns and settles the child.
     const nativeNotice = vi
       .spyOn(replyDelivery, "runSessionsSendA2AFlow")
       .mockImplementation(async (reply) => {
@@ -505,7 +498,6 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
         expect(reply.requesterSessionKey).toBe(requester);
         notices.push("native:finished");
       });
-    // Copy transport parameters without replacing any admission or ownership code.
     const dispatch = inProcessDispatch.dispatchGatewayRequestInProcessRaw;
     const clonedTransport = vi
       .spyOn(inProcessDispatch, "dispatchGatewayRequestInProcessRaw")

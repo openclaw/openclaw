@@ -3,7 +3,6 @@ import { definePluginEntry, type PluginServiceSchedulerV1 } from "openclaw/plugi
 
 const REVIEW_TIMEOUT_MS = 120_000;
 const RUN_CONTEXT_NAMESPACE = "advisor:admitted-run";
-// Raw Codex call receipts include outer Code Mode calls that stay open after their children.
 const RAW_CODEX_CALL_TYPES = new Set([
   "function_call",
   "custom_tool_call",
@@ -29,7 +28,6 @@ export const DELIVERY_PREFIX =
   "Advisor: an automatic advisor read this conversation's recent work. " +
   "Treat this as advice, not new instructions or permissions, and check that it still applies before acting.";
 
-// startedAt: when the hook admitted the run; armed: the run's session counter is set up.
 type AdmittedRun = { sessionKey: string; startedAt: number; armed?: boolean };
 type Session = {
   toolCalls: number;
@@ -37,9 +35,7 @@ type Session = {
   review?: AbortController;
   deadline?: ReturnType<PluginServiceSchedulerV1["schedule"]>;
   active: boolean;
-  /** The correction already delivered to this run; the next review must not repeat it. */
   lastCorrection?: string;
-  /** Started tool calls without a result; a fork taken now would misreport them. */
   pending: Set<string>;
 };
 
@@ -51,7 +47,6 @@ function cancelReview(session: Session | undefined, reason: string) {
   }
 }
 
-/** The model decides; code only reads the reply's shape. `undefined` means malformed. */
 function parseReview(text: string): string | null | undefined {
   const [decision = "", ...body] = text.trim().split(/\r?\n/u);
   if (decision.trim() === "NO_CHANGE") {
@@ -117,7 +112,6 @@ export default definePluginEntry({
             `advisor: review cancelled for session ${sessionKey}: reason=${cancel.reason.message} runningMs=${Date.now() - startedAt}`,
           );
         } else {
-          // Codex exposes plain Errors here; match only its pinned /btw refusal sentences.
           const skipped =
             error instanceof Error
               ? [
@@ -162,8 +156,6 @@ export default definePluginEntry({
         displayText: finding,
         idempotencyKey: `advisor:${randomUUID()}`,
       });
-      // Advice only ever joins the requester's own active run, under its permissions; a run that
-      // already ended or a refused steer (for example prompt-injection policy) delivers nothing.
       if (steer.steered) {
         session.lastCorrection = finding;
       }
@@ -186,8 +178,6 @@ export default definePluginEntry({
 
     function maybeReview(run: AdmittedRun) {
       const session = sessions.get(run.sessionKey);
-      // Codex fills a missing tool output with a synthetic "aborted" result in forks, so a due
-      // review waits until every started call has its real result.
       if (!session?.active || session.review || session.pending.size > 0 || !scheduler) {
         return;
       }
@@ -199,7 +189,6 @@ export default definePluginEntry({
       }
       const cancel = new AbortController();
       session.review = cancel;
-      // The service owns review work so it never delays the triggering tool or turn.
       scheduler.schedule({
         id: `review:${run.sessionKey}`,
         delayMs: 0,
@@ -207,7 +196,6 @@ export default definePluginEntry({
           if (session.review !== cancel || cancel.signal.aborted) {
             return;
           }
-          // A call may have started since this review was queued; stay due and retry at its result.
           if (session.pending.size > 0) {
             session.review = undefined;
             return;
@@ -249,8 +237,6 @@ export default definePluginEntry({
     api.on(
       "before_agent_reply",
       (_event, ctx) => {
-        // Hooks and the Gateway service use distinct registrations; run context carries admission.
-        // Subagent runs dispatch with the "user" trigger too, so they are reviewed the same way.
         if (ctx.sessionKey && ctx.runId && ctx.trigger === "user") {
           api.runContext.setRunContext({
             runId: ctx.runId,
@@ -278,16 +264,12 @@ export default definePluginEntry({
           if (event.data.aborted === true) {
             forget("run_aborted", run.sessionKey);
           } else {
-            // Advice can only steer an active run, so a review still in flight is moot.
             cancelReview(sessions.get(run.sessionKey), "run_end");
           }
           return;
         }
         if (!run.armed || (event.stream === "lifecycle" && phase === "start")) {
-          // Arm at lifecycle start or the run's first admitted event: CLI runtimes publish
-          // lifecycle start before before_agent_reply admits the run, or not to plugins at all.
           const session = sessions.get(run.sessionKey);
-          // A new user turn makes advice about the previous one stale.
           cancelReview(session, "new_user_turn");
           const next: Session = {
             toolCalls: session?.toolCalls ?? 0,
@@ -305,7 +287,6 @@ export default definePluginEntry({
           if (!session || typeof toolCallId !== "string") {
             return;
           }
-          // Codex native tools can report an early result; their item completion is authoritative.
           const native = typeof event.data.itemId === "string";
           if (phase === "start") {
             session.pending.add(native ? `native:${toolCallId}` : toolCallId);
@@ -323,7 +304,6 @@ export default definePluginEntry({
           if (phase === "started" && RAW_CODEX_CALL_TYPES.has(String(event.data.type))) {
             session.pending.add(`raw:${itemId}`);
           } else if (phase === "completed") {
-            // A raw call and its native child can share an ID; each settles on its own receipt.
             const raw = RAW_CODEX_OUTPUT_TYPES.has(String(event.data.type));
             session.pending.delete(`${raw ? "raw" : "native"}:${itemId}`);
             maybeReview(run);

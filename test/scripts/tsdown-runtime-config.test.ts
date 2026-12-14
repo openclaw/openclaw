@@ -229,6 +229,10 @@ describe("tsdown config", () => {
   it.each([
     ["infra/device-identity", "src/infra/device-identity.ts"],
     [
+      "process/supervisor/service-child-windows-task-launcher",
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
+    ],
+    [
       "config/sessions/session-transcript-reconcile",
       "src/config/sessions/session-transcript-reconcile.ts",
     ],

@@ -72,7 +72,6 @@ beforeEach(() => {
   mockSystemAccountHome();
   mocks.enabled = true;
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue(nativePlatform);
-  // The service is Windows-shaped; SQLite still opens files on the real host.
   for (const name of ["resolveExistingSqliteFileUri", "resolveImmutableSqliteFileUri"] as const) {
     const resolveUri = nodeSqlite[name];
     vi.spyOn(nodeSqlite, name).mockImplementation((pathname) =>
@@ -168,7 +167,6 @@ it.each([
       }
       recovery?.beginMutation();
       expect({ running, enabled: mocks.enabled }).toEqual({ running: false, enabled: false });
-      // Candidate Doctor publishes a schema the retained updater cannot open.
       await closeStateDatabaseForTest();
       const database = new DatabaseSync(resolveOpenClawStateSqlitePath());
       database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
@@ -217,8 +215,6 @@ it.each([
           running = true;
         }
         if (compensationRefusal) {
-          // The candidate restored autostart, but another owner replaced the
-          // task before the parent can compensate the failed terminal result.
           mocks.enabled = true;
           programArguments = [
             process.execPath,
@@ -308,7 +304,6 @@ it.each([
       } finally {
         await recovery?.complete(false);
       }
-      // Windows cannot remove the fixture home while native state handles are open.
       expect(databases.filter((connection) => connection.isOpen)).toEqual([]);
     },
   );

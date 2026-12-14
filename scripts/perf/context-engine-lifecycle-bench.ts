@@ -1,22 +1,3 @@
-/**
- * Warm context-engine prompt preparation over eight synthetic sessions, each
- * with 256 messages, 40 tools, and 128 unrelated enclosing-attempt fields.
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/context-engine-lifecycle-bench.ts --iterations 2000
- * Use --owner <path> for a pinned owner source snapshot (imports resolve at the canonical owner).
- * --long-context replays ten 360-message mixed CJK/Latin/tool/image histories with
- * 40,600-character system instructions and 5,160-character pending input. --counts instruments
- * string scans separately from timing/allocation. Acceptance: identical output hashes
- * and history budgets, half the rendered-prompt scans, lower CPU, no >20% regression.
- * Run five interleaved A/B pairs plus A/A controls; this excludes durable DB/workspace I/O.
- * Alternate base/candidate timing runs; --allocations measures collected-object
- * sampling separately. This measures the lifecycle owner, not Gateway latency.
- * Add --retained --profile <path> to exclude minor-collected objects and retain
- * the raw sampling profile for owner-frame attribution (not exact promotion).
- * --runtime-carriers includes 16 hidden carriers per history to measure filtering.
- * --foreground includes fixed system/tool preparation after assembly. Compare unchanged
- * prompts and --system-addition; the latter must re-estimate the changed prompt.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

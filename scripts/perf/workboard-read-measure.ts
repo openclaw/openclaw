@@ -1,4 +1,3 @@
-// Real isolated Gateway RPCs. Prepare synthetic state separately from measured CPU scopes.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -105,7 +104,6 @@ type Phase = {
 const phases: Phase[] = [];
 let active: Phase | undefined;
 let droppedDiagnostics = 0;
-// Observe existing worker transport without adding a test seam to the persistence owner.
 function observeWorker(worker: Worker) {
   const post = worker.postMessage.bind(worker);
   worker.postMessage = (...args: Parameters<Worker["postMessage"]>) => {
@@ -287,7 +285,6 @@ try {
     await writeFile(fixturePath, JSON.stringify(fixture));
     console.log(JSON.stringify({ prepared: true, boardCount, cardsPerBoard }));
   } else {
-    // Warm both endpoints for every board; separate cold startup from unchanged polling.
     for (let board = 0; board < boardCount; board++) {
       checkBoards(await rpc(controller, "workboard.cards.list", { boardId: boardId(board) }));
     }

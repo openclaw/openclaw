@@ -28,7 +28,6 @@ const MAX_DIGEST_CHARS = 16_000;
 
 type RoundReply = GroupThreadParticipant & { text: string; replied: boolean };
 
-/** One owner reserves participant turns before launch; transports retain delivery ownership. */
 export async function runGroupThread<T>(params: {
   cfg: OpenClawConfig;
   group: ResolvedGroupThreadConfig;
@@ -100,7 +99,6 @@ export async function runGroupThread<T>(params: {
         if (shouldStop()) {
           return Promise.resolve();
         }
-        // This increment must stay synchronous, before the first awaited participant work.
         turnsStarted++;
         const name = names.get(agentId) ?? agentId;
         const siblings = previous.filter((reply) => reply.agentId !== agentId && reply.replied);

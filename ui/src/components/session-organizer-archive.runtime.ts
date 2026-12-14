@@ -15,6 +15,7 @@ import {
   resolveUiSessionRowAgentId,
   isSubagentSessionKey,
 } from "../lib/sessions/session-key.ts";
+import { isRejectedSessionMutation } from "../lib/sessions/session-mutation-operations.runtime.ts";
 import { requestSessionListParams } from "../lib/sessions/session-requests.ts";
 import { formatSessionSnoozeWakeTime } from "../lib/sessions/session-snooze.ts";
 import { showToast } from "../lib/toast.ts";
@@ -69,9 +70,18 @@ export async function promoteSession(
   host: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
+  previewSidebarRoot?: boolean,
+  onRefused?: () => void,
 ) {
   const result = await patchSession(host, session, { sidebarRoot: true }, scope, {
     sessionScope: true,
+    previewSidebarRoot,
+    handleError(error) {
+      if (previewSidebarRoot && isRejectedSessionMutation(error)) {
+        onRefused?.();
+      }
+      return false;
+    },
   });
   if (result === "completed" && host.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({ severity: "success", message: t("sessionsView.sessionMovedToTopLevel") });
@@ -83,7 +93,6 @@ type ArchiveTreeRow = {
   ancestors: readonly GatewaySessionRow[];
 };
 
-/** Snapshot the same sidebar ancestry for a single session or a whole group. */
 async function collectArchiveTree(
   roots: readonly GatewaySessionRow[],
   scope: SidebarSessionMutationScope,
@@ -108,7 +117,6 @@ async function collectArchiveTree(
     if (persistent) {
       rows.push(entry);
     }
-    // Fresh Gateway rows already carry the visible child keys. A leaf needs no list read.
     if (!row.childSessions?.length) {
       continue;
     }
@@ -121,7 +129,6 @@ async function collectArchiveTree(
       return null;
     }
     const nextAncestors = persistent ? [row, ...ancestors] : ancestors;
-    // Child lists include control relationships; archive follows sidebar navigation ancestry.
     for (const child of children) {
       if (
         areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(child) ?? row.key, row.key)
@@ -143,7 +150,6 @@ function archiveTreeTargets(
   tree: readonly ArchiveTreeRow[],
   scope: SidebarSessionMutationScope,
 ): SessionActionRow[] {
-  // Descendants settle before their ancestors, including across batch boundaries.
   return tree.toReversed().map(({ row, ancestors }) => ({
     key: row.key,
     agentId: row.agentId,
@@ -184,7 +190,6 @@ export async function archiveSessionGroupWithUndo(
     return;
   }
   const listError = t("sessionsView.archiveGroupListFailed");
-  // Use Gateway group membership, not the visible sidebar window or its filters.
   const roots = await fetchPagedSessionRows({
     list: (offset) =>
       requestSessionListParams(
@@ -251,7 +256,6 @@ export async function archiveSessionGroupWithUndo(
   }
 }
 
-/** Discover descendants only for hinted parents; leaf archives keep their existing fast path. */
 export async function confirmSessionArchive(
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
@@ -261,8 +265,6 @@ export async function confirmSessionArchive(
     return null;
   }
   if (session.hasArchiveDescendants && scope.gateway.snapshot.phase !== "connected") {
-    // Complete subtree discovery requires live reads. Offline intent targets
-    // only the selected row, with the same explicit nested-session warning.
     const options = {
       title: t("sessionsView.archiveSessionTitle"),
       message:
@@ -301,7 +303,6 @@ export async function confirmSessionArchive(
     }
     if (tree.length > 1) {
       const guardedRows = archiveTreeTargets(tree, scope);
-      // Only direct children move to the top level; deeper sessions stay under them.
       const directChildCount = tree.filter(({ ancestors }) => ancestors.length === 1).length;
       const options = {
         title: t("sessionsView.archiveSessionTitle"),
@@ -320,7 +321,6 @@ export async function confirmSessionArchive(
         groupChoicesOnMobile: true,
         signal: scope.signal,
       };
-      // The tree choice keeps its own labels; only bound conversations that end up archived pause.
       const choice = await confirmWithBoundAutomations(
         archiveAutomationRequest(guardedRows, scope),
         (notice) =>
@@ -395,7 +395,6 @@ export async function confirmRunningSessionsArchive(
       : t("sessionsView.archiveSessionCount", { count: String(sessions.length) }),
     signal: scope.signal,
   };
-  // Leaf and batch archives confirm only for active work or bound automations.
   return confirmWithBoundAutomations(
     archiveAutomationRequest(sessions, scope),
     (notice) =>
@@ -452,7 +451,6 @@ export async function archiveSessionsWithUndo(
   }
 }
 
-/** Hides confirmed rows now and archives them when their Undo window closes. */
 export function archiveConfirmedSessionsWithUndo(
   host: SessionActionHost,
   rows: readonly SessionActionRow[],
@@ -462,8 +460,6 @@ export function archiveConfirmedSessionsWithUndo(
   if (rows.length === 0 || !host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
   }
-  // The commit outlives the initiating pane; online work stays connection-scoped and
-  // offline work follows its recovery owner.
   const outcomeHost = sessionUndoHost(host, scope);
   const exit = exitFrom ? startSidebarArchiveExit(exitFrom) : undefined;
   const pending = rows.flatMap((row) => {
@@ -495,14 +491,6 @@ export function archiveConfirmedSessionsWithUndo(
   return "completed";
 }
 
-/**
- * Archive is a deferred commit. The rows are already hidden; the toast holds the
- * request until its Undo window closes, so Undo only releases local state and the
- * rows return instantly. Every other toast ending (timeout, close, replacement)
- * commits, and so does leaving the page. Accepted edge: a reconnect inside the
- * window, or a page close that loses the final request, leaves the session
- * unarchived and it simply reappears.
- */
 function holdArchiveForUndo(archive: {
   keys: readonly string[];
   commit: () => Promise<unknown>;
@@ -520,12 +508,10 @@ function holdArchiveForUndo(archive: {
       settled = true;
       unhold();
       if (!commit) {
-        // Undo can come from the session's own banner; retire the notice too.
         toast.abort();
         archive.release();
         return;
       }
-      // Keep the rows hidden until the archive confirms or fails.
       void archive.commit().catch(archive.publishError).finally(archive.release);
     },
   };
@@ -552,8 +538,6 @@ function captureSessionUndoCurrent(scope: SidebarSessionMutationScope): () => bo
   if (connection) {
     return () => scope.sessions.isConnectionScopeCurrent(connection);
   }
-  // Offline Undo follows the admitted recovery owner across reconnect, not the pane's
-  // retired confirmation epoch. The session owner still authorizes each write.
   const owner = gatewayPresentationScope(scope.gateway).key;
   return () =>
     scope.allowDeferred === true &&
@@ -565,8 +549,6 @@ function sessionUndoHost(
   host: SessionActionHost,
   scope: SidebarSessionMutationScope,
 ): SessionActionHost {
-  // The toast outlives its originating pane; captured row IDs still fence
-  // replacement conversations when its write runs.
   const isCurrent = captureSessionUndoCurrent(scope);
   return {
     pruneSidebarSessionEntry: (key) => host.pruneSidebarSessionEntry(key),
