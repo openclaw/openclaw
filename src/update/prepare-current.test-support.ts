@@ -32,6 +32,15 @@ export function registerAlreadyCurrentUpdateTests() {
       'Retained linked plugin "irc" at extensions/irc; update this plugin at its source.';
 
     it.each([
+      {
+        name: "an unchanged retry after a failed core-update reload",
+        result: pluginResult({ reloadTargets: [] }),
+        changed: true,
+        detail: undefined,
+        settles: false,
+        failedReload: true,
+        exitCode: 0,
+      },
       ...[false, true].map((activated) => ({
         name: activated
           ? "an unchanged retry after activation"
@@ -161,7 +170,10 @@ export function registerAlreadyCurrentUpdateTests() {
       try {
         openOpenClawStateDatabase({ env: process.env });
         const prior = await createUpdateRunAsync({ trigger: "cli" });
-        await finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+        await finishUpdateRunAsync(prior.runId, {
+          status: "succeeded",
+          ...("failedReload" in expected ? { after: { version: "2026.11.21" } } : {}),
+        });
         await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
         if ("activated" in expected) {
           const repair = await createUpdateRunAsync({ trigger: "cli" });

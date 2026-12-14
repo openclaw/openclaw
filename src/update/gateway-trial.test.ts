@@ -418,14 +418,26 @@ it.each(["loaded", "changed again", "registration failed"] as const)(
   },
 );
 
-it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
+it.each(["recovers", "downgrade", "still draining", "uncertain", "partial"] as const)(
   "settles plugin activation without reinstalling (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-retry-");
     const prior = await writes.createUpdateRunAsync({ trigger: "cli" });
     await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
     await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
-    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    const run = await writes.createUpdateRunAsync({
+      trigger: "cli",
+      before: { version: outcome === "downgrade" ? "2099.1.1" : "2026.1.1" },
+    });
+    const recovered = outcome === "recovers" || outcome === "downgrade";
+    if (outcome === "downgrade") {
+      await writes.recordUpdateRunStepAsync(run.runId, {
+        step: "plugins",
+        status: "completed",
+        endedAtMs: Date.now(),
+      });
+      expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toHaveLength(1);
+    }
     await writes.finishUpdateRunAsync(run.runId, {
       status: "succeeded",
       after: { version: VERSION },
@@ -470,12 +482,12 @@ it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
       steps: expect.arrayContaining([
         expect.objectContaining({
           step: "plugins",
-          status: outcome === "recovers" || outcome === "partial" ? "completed" : "failed",
+          status: recovered || outcome === "partial" ? "completed" : "failed",
         }),
       ]),
     });
     expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
-      outcome === "recovers"
+      recovered
         ? []
         : [
             expect.objectContaining({

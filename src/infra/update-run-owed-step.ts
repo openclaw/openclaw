@@ -102,13 +102,13 @@ export function hasPendingPluginActivation(runs: readonly UpdateRunRecord[]): bo
     ) {
       return false;
     }
+    const plugins = run.steps.find((step) => step.step === "plugins");
+    // A successful core switch can still leave the old plugin generation serving.
     if (
-      run.reason === "already-current" &&
       run.after.version &&
-      run.steps.some(
-        (step) =>
-          step.step === "plugins" && (step.status === "pending" || step.status === "failed"),
-      )
+      ((run.reason === "already-current" && plugins?.status === "pending") ||
+        (plugins?.status === "failed" &&
+          (run.status === "succeeded" || run.reason === "already-current")))
     ) {
       return true;
     }

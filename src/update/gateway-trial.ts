@@ -138,13 +138,19 @@ export function schedulePluginMaintenance(): void {
       }
       const { lastRun } = await getUpdateRunStatusAsync();
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
+      // A compatible downgrade may finish plugin maintenance before the release boots.
+      const preparedBeforeBoot =
+        lastRun?.status === "succeeded" &&
+        lastRun.finishedAtMs !== null &&
+        pluginStep?.endedAtMs !== undefined &&
+        pluginStep.endedAtMs <= lastRun.finishedAtMs;
       if (
         lastRun?.after?.version === VERSION &&
         (lastRun.reason !== "already-current" ||
           (lastRun.finishedAtMs !== null && lastRun.finishedAtMs <= scheduledAtMs)) &&
         (!pluginStep ||
           pluginStep.status === "in_progress" ||
-          (pluginStep.status === "pending" &&
+          ((preparedBeforeBoot || pluginStep.status === "pending") &&
             (step.status === "failed" || settlePluginConvergence))) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
