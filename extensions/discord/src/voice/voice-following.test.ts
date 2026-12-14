@@ -417,7 +417,7 @@ defineDiscordVoiceTests((h) => {
           allowedChannels: [{ guildId: "g1", channelId: "1001" }],
         }),
         undefined,
-        undefined,
+        { plugins: { enabled: false } },
         "default",
         "bot-user",
       );

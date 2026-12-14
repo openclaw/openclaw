@@ -162,7 +162,7 @@ defineDiscordVoiceTests(
           autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
         }),
         client,
-        undefined,
+        { plugins: { enabled: false } },
         "default",
         "bot-user",
       );
@@ -205,7 +205,7 @@ defineDiscordVoiceTests(
             autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
           }),
           client,
-          undefined,
+          { plugins: { enabled: false } },
           "default",
           "bot-user",
         );
@@ -241,7 +241,7 @@ defineDiscordVoiceTests(
           autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
         }),
         client,
-        undefined,
+        { plugins: { enabled: false } },
         "default",
         "bot-user",
       );
