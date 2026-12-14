@@ -446,11 +446,12 @@ async function findMarkerOwnedSystemSystemdUnit(
   env: GatewayServiceEnv,
   options: SystemdDiscoveryOptions | undefined,
   discoverCustom: boolean,
+  candidates: string[],
 ): Promise<SystemdServiceReadTarget | null> {
   const now = getServiceInspectionClock();
   const deadline =
     options?.timeoutMs && options.timeoutMs > 0 ? now() + options.timeoutMs : undefined;
-  const allowedNames = new Set(resolveInstalledSystemdServiceNameCandidates(env));
+  const allowedNames = new Set(candidates);
   const explicitUnit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
   const matchesIdentity = (label: string) =>
     systemdUnitMatchesIdentity(label, allowedNames, explicitUnit);
@@ -519,8 +520,8 @@ export async function findSystemdGatewayScope(
   scope: "user" | "system",
   options?: SystemdDiscoveryOptions,
   discoverCustom = true,
+  candidates = resolveInstalledSystemdServiceNameCandidates(env),
 ): Promise<SystemdServiceReadTarget | null> {
-  const candidates = resolveInstalledSystemdServiceNameCandidates(env);
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
   const directories = scope === "system" ? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS : [undefined];
   for (const name of names) {
@@ -557,7 +558,7 @@ export async function findSystemdGatewayScope(
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return null;
   }
-  return await findMarkerOwnedSystemSystemdUnit(env, options, discoverCustom);
+  return await findMarkerOwnedSystemSystemdUnit(env, options, discoverCustom, candidates);
 }
 
 export async function findSystemdGatewayInstallation(
@@ -575,12 +576,11 @@ export async function findSystemdGatewayInstallation(
         const system = await findSystemdGatewayScope(env, "system", options);
         return system ? { kind: "system", system } : { kind: "none" };
       }
-      const units = env.OPENCLAW_SYSTEMD_UNIT?.trim()
-        ? systemdGatewayOwnershipUnits(env, user.unitName)
-        : [undefined];
+      const units = systemdGatewayOwnershipUnits(env, user.unitName);
+      const peer = units.length > 1 ? { ...env, OPENCLAW_SYSTEMD_UNIT: undefined } : env;
       for (const unit of units) {
-        const peer = unit ? { ...env, OPENCLAW_SYSTEMD_UNIT: unit } : env;
-        const system = await findSystemdGatewayScope(peer, "system", options, false);
+        const candidates = units.length > 1 ? [unit.slice(0, -".service".length)] : undefined;
+        const system = await findSystemdGatewayScope(peer, "system", options, false, candidates);
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
           return { kind: "dueling", user, system };
         }

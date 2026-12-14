@@ -40,7 +40,7 @@ const findScope = (profile?: string, override?: string) =>
 let files: string[];
 
 function marker(name: string) {
-  findServices.mockResolvedValueOnce([
+  findServices.mockResolvedValue([
     {
       platform: "linux",
       label: `${name}.service`,
@@ -157,12 +157,14 @@ it("keeps the selected user unit but checks its current system name before write
   ]);
   files = [userPath(legacy)];
   marker(`${current}@gateway`);
-  await expect(
-    findSystemdGatewayInstallation({ HOME, OPENCLAW_PROFILE: "work" }),
-  ).resolves.toMatchObject({
-    kind: "dueling",
-    system: { unitPath: systemPath(`${current}@gateway`) },
-  });
+  for (const selector of [undefined, legacy]) {
+    await expect(
+      findSystemdGatewayInstallation({ ...env, OPENCLAW_SYSTEMD_UNIT: selector }),
+    ).resolves.toMatchObject({
+      kind: "dueling",
+      system: { unitPath: systemPath(`${current}@gateway`) },
+    });
+  }
 });
 
 const skippedUnit: SystemdServiceAccountMismatch = {
