@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -255,6 +255,72 @@ async function fixture(
 }
 
 describe("independent release child reuse", () => {
+  it("reads stable Q additions only when the parent explicitly forwards publication purpose", () => {
+    const root = tempDirs.make("reuse-purpose-");
+    const workflows = join(root, ".github", "workflows");
+    const policy = join(root, "scripts", "lib");
+    mkdirSync(workflows, { recursive: true });
+    mkdirSync(policy, { recursive: true });
+    const workflow = "openclaw-release-checks.yml";
+    writeFileSync(
+      join(workflows, workflow),
+      [
+        "on:",
+        "  workflow_dispatch:",
+        "    inputs:",
+        "      release_profile:",
+        "        type: string",
+        "        default: stable",
+        "      rerun_group:",
+        "        type: string",
+        "        default: all",
+        "      validation_purpose:",
+        "        type: string",
+        "        default: publish",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(policy, "release-qualification-coverage.json"),
+      JSON.stringify({
+        stableFullRequiredJobs: { pluginPrereleaseIndependent: ["Unsupported role"] },
+      }),
+    );
+    const gh = join(root, "gh");
+    writeFileSync(gh, "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+    for (const purpose of [undefined, "main-qualification", "publish"]) {
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          "scripts/find-reusable-release-child.mjs",
+          workflow,
+          ...(purpose ? ["-f", "validation_purpose=" + purpose] : []),
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: root + delimiter + (process.env.PATH ?? ""),
+            GH_TOKEN: "",
+            GITHUB_TOKEN: "",
+            CHILD_WORKFLOW_KIND: "release-checks",
+            CHILD_WORKFLOW_DIRECTORY: workflows,
+            PHASE: "independent",
+            TARGET_SHA: TARGET,
+            TARGET_VERSION: "2099.1.1",
+            GITHUB_REPOSITORY: REPOSITORY,
+            PARENT_WORKFLOW_SHA: TOOLING,
+            GITHUB_REF: "refs/heads/release-ci/" + TOOLING.slice(0, 12) + "-1",
+          },
+        },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr.includes("must belong to releaseChecksIndependent")).toBe(
+        purpose === "publish",
+      );
+    }
+  });
+
   it("needs an exact successful job only when Q requires beta receipt coverage", async () => {
     const data = await fixture("releaseChecksIndependent", {
       ref: TARGET,

@@ -52,7 +52,11 @@ const source = readFileSync(sourcePath, "utf8");
 let selection;
 try {
   const inputs = releaseChildDispatchInputs(source, args);
-  const purpose = inputs.validation_purpose || "publish";
+  const purpose = args.some(
+    (arg, index) => index % 2 === 1 && arg.startsWith("validation_purpose="),
+  )
+    ? inputs.validation_purpose
+    : undefined;
   const transport = process.env.GITHUB_REF ?? "";
   const eligible =
     inputs.release_profile === "beta"
