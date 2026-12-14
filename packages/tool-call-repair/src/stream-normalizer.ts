@@ -1157,11 +1157,15 @@ export async function* normalizePlainTextToolCallStreamEvents(
           );
           if (classification.kind === "trim") {
             yield* emitAll(applyCandidateTrim(pending, classification, normalized));
-          } else if (classification.kind === "stripped" && classification.text) {
+          } else if (
+            classification.kind === "false-positive" ||
+            (classification.kind === "stripped" && classification.text)
+          ) {
             const template = projectEventIndex(pending.template, normalized);
             if (template) {
               const projectedText = projectedTextForEvent(pending.template, normalized);
-              const sanitizedText = projectedText ?? classification.text;
+              const sanitizedText =
+                projectedText ?? (classification.kind === "stripped" ? classification.text : "");
               const emittedUnits = emittedTextUnits.get(eventContentIndex(pending.template)) ?? 0;
               const novelText = sanitizedText.slice(projectedText ? emittedUnits : 0);
               if (novelText) {

@@ -2202,7 +2202,7 @@ src/tui/components/chat-log.ts	1
 src/tui/embedded-backend.ts	1
 src/tui/gateway-chat.ts	1
 src/tui/tui-autocomplete.ts	1
-src/tui/tui-command-handlers.ts	5
+src/tui/tui-command-handlers.ts	3
 src/tui/tui-event-handlers.ts	1
 src/tui/tui-formatters.ts	2
 src/tui/tui-session-actions.ts	2

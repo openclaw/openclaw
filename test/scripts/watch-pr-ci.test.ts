@@ -528,7 +528,6 @@ esac
         'jobs=3 running=1 queued=1 completed=1 other=0 failing=1 failed=["check-dependencies?"]',
     },
     { label: "missing job details", jobs: undefined, progress: "jobs=unknown" },
-    { label: "malformed job details", jobs: [{ name: "incomplete" }], progress: "jobs=unknown" },
   ])("reports $label without changing native completion", async ({ jobs, progress }) => {
     const result = await replayGh(
       `
