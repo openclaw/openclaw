@@ -205,16 +205,16 @@ export async function installLaunchAgent(
       async () => false,
     );
   const bootstrap = async (
-    plistPath: string,
-    actionHint: string,
-    replacedJob?: typeof previousJob,
+    action: "install" | "restore",
     preserveAutoStart = args.preserveAutoStart,
   ) => {
+    const installing = action === "install";
+    const replacedJob = installing ? previousJob : null;
     await bootstrapLaunchAgentOrThrow({
       domain,
       serviceTarget,
-      plistPath,
-      actionHint,
+      plistPath: targetPlistPath,
+      actionHint: installing ? "openclaw gateway install --force" : "openclaw gateway start",
       retryPendingTeardown: true,
       replacement: replacedJob?.programArguments && {
         previousArguments: replacedJob.programArguments,
@@ -225,7 +225,7 @@ export async function installLaunchAgent(
       preserveAutoStart,
       preservedEnabled: enabled,
     });
-    if (startAfterBootstrap) {
+    if (startAfterBootstrap && (installing || previousJob?.state === "running")) {
       assertGatewayServiceUpdateCurrent();
       const kick = await execLaunchctl(["kickstart", serviceTarget]);
       if (kick.code !== 0) {
@@ -257,7 +257,7 @@ export async function installLaunchAgent(
       await bootoutLaunchAgent(serviceTarget);
     }
     activation = "bootstrap";
-    await bootstrap(targetPlistPath, "openclaw gateway install --force", previousJob);
+    await bootstrap("install");
     assertGatewayServiceUpdateCurrent();
     if (launcherRepair) {
       const installed = await probeLaunchAgentState(serviceTarget);
@@ -334,12 +334,7 @@ export async function installLaunchAgent(
           if (activation !== "untouched" && restoreLoaded) {
             await files.assertCurrent();
             await assertNoSystemLaunchDaemonOwnership(label);
-            await bootstrap(
-              targetPlistPath,
-              "openclaw gateway start",
-              undefined,
-              args.preserveAutoStart || restoreDisable,
-            );
+            await bootstrap("restore", args.preserveAutoStart || restoreDisable);
           }
           if (failure) {
             throw failure.error;

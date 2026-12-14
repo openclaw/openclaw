@@ -544,6 +544,14 @@ describe("launchd install", () => {
         serviceRunning: false,
         bootstrapStartsService: false,
       });
+      if (prior === "waiting") {
+        const previous = state.files.get(PLIST);
+        state.bootstrapError = "injected activation failure";
+        state.bootstrapTransient = true;
+        await expect(repairDirectGateway()).rejects.toThrow("injected activation failure");
+        expect(state.files.get(PLIST)).toBe(previous);
+        expect(state).toMatchObject({ serviceLoaded: true, serviceRunning: false });
+      }
       await repairDirectGateway();
       expect(state.serviceRunning).toBe(true);
     },
