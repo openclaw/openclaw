@@ -455,7 +455,7 @@ it.each<
   },
 );
 
-it("keeps mixed output visible when truncated stdout ends in NO_REPLY", async () => {
+it("keeps stderr visible when truncated stdout leaves only NO_REPLY", async () => {
   const result = await runNode(
     "process.stdout.write('visible output\\nNO_REPLY\\n'); process.stderr.write('boom')",
     { timeoutSeconds: 5, outputMaxBytes: 9 },
@@ -464,7 +464,8 @@ it("keeps mixed output visible when truncated stdout ends in NO_REPLY", async ()
   expect(result).toMatchObject({
     status: "ok",
     replyDisposition: "visible",
-    summary: "stdout:\nNO_REPLY\n\nstderr:\nboom",
+    summary: "boom",
+    announcementText: "boom",
     diagnostics: { entries: [expect.objectContaining({ truncated: true })] },
   });
 });
@@ -481,6 +482,7 @@ it("keeps a failed command's stderr diagnostics without interpreting reply marke
     error: "command exited with code 1",
     errorClassification: { kind: "permanent", recovery: "schedule" },
     summary: stderr,
+    announcementText: "&lt;think&gt;probe failed&lt;/think&gt;",
     diagnostics: { summary: stderr, entries: [expect.objectContaining({ exitCode: 1 })] },
   });
   expect(result.replyDisposition).toBeUndefined();

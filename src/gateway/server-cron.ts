@@ -12,7 +12,6 @@ import { listKnownSessionStoreAgentIdsAsync } from "../config/sessions/targets-r
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
-import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
@@ -380,18 +379,15 @@ export function buildGatewayCronService(params: {
     }),
     runCommandJob: async (run) => {
       const { job, abortSignal, deliveryAttemptFence } = run;
-      const result = await runCronCommandUnderSource(run, scheduledGatewayContextResolver);
-      const silent = result.replyDisposition === "silent";
-      const announcementText = silent
-        ? undefined
-        : result.status === "error"
-          ? prepareAgentRunTerminalReply({ rawText: result.summary }).text
-          : result.summary;
+      const { announcementText, ...result } = await runCronCommandUnderSource(
+        run,
+        scheduledGatewayContextResolver,
+      );
       const completion = await finalizeCronCompletionAnnouncement({
         deliveryAttemptFence,
         job,
-        text: redactCronCommandSummaryForExternalDelivery(announcementText),
-        suppressionReason: silent ? "silent" : undefined,
+        text: announcementText,
+        suppressionReason: result.replyDisposition === "silent" ? "silent" : undefined,
         diagnostics: result.diagnostics,
         runStartedAtMs: job.state.runningAtMs,
         abortSignal,
