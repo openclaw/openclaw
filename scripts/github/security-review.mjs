@@ -26,7 +26,6 @@ import { reviewSecuritySensitiveChanges } from "./security-sensitive-guard.mjs";
 const observedCiRuns = new Map();
 const ciObservationsEnv = "OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS";
 let observedCiHead;
-let forwardedCiObservations;
 
 function hasCiRunIdentity(run) {
   return (
@@ -47,7 +46,7 @@ function loadCiObservations(headSha) {
     return;
   }
   const serialized = process.env[ciObservationsEnv];
-  if (serialized !== undefined) {
+  if (serialized) {
     let state;
     try {
       state = JSON.parse(serialized);
@@ -76,33 +75,28 @@ function loadCiObservations(headSha) {
       for (const entry of state.runs) {
         observedCiRuns.set(entry.id, entry);
       }
-      forwardedCiObservations = serialized;
     }
   }
   observedCiHead = headSha;
 }
 
-async function forwardCiObservations() {
-  if (
-    process.env.OPENCLAW_SECURITY_REVIEW_MODE !== "prepare" ||
-    !process.env.GITHUB_ENV ||
-    observedCiRuns.size === 0
-  ) {
+async function writeCiObservations() {
+  if (process.env.OPENCLAW_SECURITY_REVIEW_MODE !== "prepare" || !process.env.GITHUB_OUTPUT) {
     return;
   }
-  const serialized = JSON.stringify({
-    head: observedCiHead,
-    runs: Array.from(observedCiRuns.values()),
-  });
-  if (serialized === forwardedCiObservations) {
-    return;
+  const head =
+    observedCiHead ??
+    currentReview?.pullRequest.head.sha ??
+    process.env.OPENCLAW_SECURITY_REVIEW_HEAD_SHA;
+  if (!/^[a-f0-9]{40}$/u.test(head ?? "")) {
+    throw new GitHubCiEvidenceError("Invalid CI observation head.");
   }
+  const serialized = JSON.stringify({ head, runs: Array.from(observedCiRuns.values()) });
   try {
-    await appendFile(process.env.GITHUB_ENV, `${ciObservationsEnv}=${serialized}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `ci_observations=${serialized}\n`);
   } catch (error) {
     throw new GitHubCiEvidenceError("The CI observation handoff is unavailable.", { cause: error });
   }
-  forwardedCiObservations = serialized;
 }
 
 function ciRunState(run) {
@@ -142,7 +136,7 @@ function isSkippedPrRun(run) {
   return run.event === "pull_request" && run.status === "completed" && run.conclusion === "skipped";
 }
 
-async function observeCiRun(run) {
+function observeCiRun(run) {
   const previous = run && observedCiRuns.get(run.id);
   const active = Array.from(observedCiRuns.values()).filter((observed) => !observed.skipped);
   if (
@@ -163,7 +157,6 @@ async function observeCiRun(run) {
       skipped: isSkippedPrRun(run),
     });
   }
-  await forwardCiObservations();
 }
 
 async function readCiRun(api, root, id) {
@@ -216,7 +209,7 @@ async function ciGatePassedFromChecks(api, root, run) {
       throw new Error("CI returned an unrelated gate job.");
     }
     if (job.run_attempt > run.run_attempt) {
-      await observeCiRun({
+      observeCiRun({
         id: job.run_id,
         run_number: run.run_number,
         run_attempt: job.run_attempt,
@@ -239,7 +232,6 @@ async function ciGatePassedFromChecks(api, root, run) {
 async function ciState(review) {
   const { api, owner, repo, pullRequest } = review;
   loadCiObservations(pullRequest.head.sha);
-  await forwardCiObservations();
   const completedRunId = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ID || 0);
   const completedRunNumber = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER || 0);
   const completedAttempt = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT || 0);
@@ -310,12 +302,12 @@ async function ciState(review) {
       candidate.status !== "completed" &&
       (!observed || candidate.run_attempt > observed.run_attempt)
     ) {
-      await observeCiRun(candidate);
+      observeCiRun(candidate);
     }
     const current = await readCiRun(api, root, candidate.id);
     ciRunState(current);
     assertCiRunIdentity(current, candidate);
-    await observeCiRun(current);
+    observeCiRun(current);
     if (!isSkippedPrRun(current)) {
       run = current;
       break;
@@ -329,7 +321,7 @@ async function ciState(review) {
     run = current;
   }
   assertCompletedRunObserved(run);
-  await observeCiRun(run);
+  observeCiRun(run);
   if (!run || run.status !== "completed") {
     return "pending";
   }
@@ -368,7 +360,7 @@ async function ciState(review) {
           }
         }
         if (newerAttempt > observedCiRuns.get(run.id).run_attempt) {
-          await observeCiRun({
+          observeCiRun({
             id: run.id,
             run_number: run.run_number,
             run_attempt: newerAttempt,
@@ -411,7 +403,7 @@ async function ciState(review) {
         const currentState = ciRunState(current);
         assertCiRunIdentity(current, run);
         assertCompletedRunObserved(current);
-        await observeCiRun(current);
+        observeCiRun(current);
         if (currentState === "pending") {
           return "pending";
         }
@@ -439,7 +431,7 @@ async function ciState(review) {
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, run);
     assertCompletedRunObserved(current);
-    await observeCiRun(current);
+    observeCiRun(current);
     if (currentState === "pending") {
       return "pending";
     }
@@ -598,26 +590,32 @@ async function main() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  withSecurityReviewRecovery(
-    async () => {
-      await main();
-      if (
-        process.env.OPENCLAW_SECURITY_REVIEW_MODE === "prepare" &&
-        currentReview &&
-        !currentReview.autoscrubPending &&
-        process.env.GITHUB_OUTPUT
-      ) {
-        await appendFile(process.env.GITHUB_OUTPUT, "completed=true\n");
-      }
-    },
-    {
-      checkCurrent: async () => {
-        if (currentReview) {
-          await assertGuardUnchanged(currentReview, { allowFileCountChange: true });
-        }
-      },
-    },
-  ).catch(
+  (async () => {
+    try {
+      await withSecurityReviewRecovery(
+        async () => {
+          await main();
+          if (
+            process.env.OPENCLAW_SECURITY_REVIEW_MODE === "prepare" &&
+            currentReview &&
+            !currentReview.autoscrubPending &&
+            process.env.GITHUB_OUTPUT
+          ) {
+            await appendFile(process.env.GITHUB_OUTPUT, "completed=true\n");
+          }
+        },
+        {
+          checkCurrent: async () => {
+            if (currentReview) {
+              await assertGuardUnchanged(currentReview, { allowFileCountChange: true });
+            }
+          },
+        },
+      );
+    } finally {
+      await writeCiObservations();
+    }
+  })().catch(
     /** @param {unknown} error */ async (error) => {
       if (error instanceof ObsoleteReviewError) {
         console.log(error.message);

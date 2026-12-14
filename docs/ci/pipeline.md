@@ -861,18 +861,24 @@ preparation step analyzes dependencies and completes both guards in one process
 when no lockfile cleanup is needed. A cleanup candidate still passes through the
 existing App-token/autoscrub steps and a fresh final enforcement. Only a completed
 evaluation can skip the duplicate enforcement process; errors and ineligible PRs
-leave that step active. Preparation forwards verified CI observations through one
-job-local `GITHUB_ENV` value, `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS`, so final
-enforcement cannot forget a newer run or attempt after preparation fails. The
-same trusted checkout produces and consumes this current-head handoff: it contains
+leave that step active. Preparation accumulates verified CI observations across
+retries, then writes one `ci_observations` snapshot to `GITHUB_OUTPUT` after the
+entire evaluation settles, including failure or recovery exhaustion. Final
+enforcement receives that output as `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS`, so
+it cannot forget a newer run or attempt after preparation fails. The same trusted
+checkout produces and consumes this job-local, current-head handoff: it contains
 only numeric run identities and attempt floors plus verified wholly skipped
-pull-request run facts, not API responses or approval authority. The entire value
-must validate before any observation is loaded; valid other-head observations are
-ignored, and malformed state keeps CI pending. Unchanged observations are not
-rewritten; failed handoff writes retain the in-process observations and retry
-within the existing recovery budget. CI-completion, scheduled, and command reviews
-keep their separate enforcement step and publication admission. Recovery also runs
-within the detection step, so a recovered mismatch does not leave an earlier step red.
+pull-request run facts, not API responses or approval authority. A failure before
+CI observation produces a valid empty snapshot for the scheduled review head,
+allowing fresh enforcement to recover independently. The entire value must
+validate before any observation is loaded; valid other-head observations are
+ignored. Skipped preparation supplies an empty value. If preparation ran without
+a final output, enforcement receives `unavailable` and keeps CI pending through
+the existing bounded recovery, as it does for malformed state. The final output
+write has no separate retry budget; a later event can recover a failed handoff.
+CI-completion, scheduled, and command reviews keep their separate enforcement
+step and publication admission. Recovery also runs within the detection step,
+so a recovered mismatch does not leave an earlier step red.
 A persistent mismatch fails the review and reports the expected, returned, and
 current file counts.
 

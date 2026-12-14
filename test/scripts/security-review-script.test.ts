@@ -113,7 +113,7 @@ function evaluate(
   mode = "enforce",
   deadline?: number,
   completedCi?: { id: number; number: number; attempt: number },
-  environment = "",
+  ciObservations = "",
 ) {
   const root = tempDirs.make("security-review-");
   const logPath = path.join(root, "requests.jsonl");
@@ -161,15 +161,7 @@ function evaluate(
     {
       encoding: "utf8",
       env: {
-        ...Object.fromEntries(
-          environment
-            .split("\n")
-            .filter(Boolean)
-            .map((line) => {
-              const separator = line.indexOf("=");
-              return [line.slice(0, separator), line.slice(separator + 1)];
-            }),
-        ),
+        OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS: ciObservations,
         GITHUB_TOKEN: "fixture-token",
         GH_APP_TOKEN: "fixture-members-token",
         OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN: "fixture-autoscrub-token",
@@ -301,6 +293,16 @@ describe("combined security review entry point", () => {
     expect(result.status, result.stderr).toBe(status);
     expect(result.output).not.toContain("completed=true");
     expect(result.combined).not.toContain("success");
+    const snapshot = result.output.split("\n").find((line) => line.startsWith("ci_observations="));
+    expect(snapshot).toBe(`ci_observations=${JSON.stringify({ head, runs: [] })}`);
+    const recovered = evaluate(
+      {},
+      "enforce",
+      undefined,
+      undefined,
+      snapshot!.slice("ci_observations=".length),
+    );
+    expectReview(recovered, ["pending", "success"], 0, []);
   });
 
   it("does not transfer sensitive-product maintainer authority to dependency changes", () => {
@@ -1715,12 +1717,13 @@ describe("combined security review entry point", () => {
     );
     expectReview(prepared, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
     expect(prepared.output).not.toContain("completed=true");
-    const observations = prepared.environment
+    const observations = prepared.output
       .split("\n")
-      .filter((line) => line.startsWith("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS="));
-    expect(observations).toHaveLength(2);
-    const serialized = observations.at(-1)!;
-    expect(JSON.parse(serialized.slice(serialized.indexOf("=") + 1))).toEqual({
+      .filter((line) => line.startsWith("ci_observations="));
+    expect(observations).toHaveLength(1);
+    expect(prepared.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
+    const serialized = observations[0]!.slice("ci_observations=".length);
+    expect(JSON.parse(serialized)).toEqual({
       head,
       runs: [
         { id: skippedRun.id, run_number: skippedRun.run_number, run_attempt: 1, skipped: true },
@@ -1728,7 +1731,7 @@ describe("combined security review entry point", () => {
       ],
     });
 
-    const stale = evaluate({}, "enforce", undefined, undefined, prepared.environment);
+    const stale = evaluate({}, "enforce", undefined, undefined, serialized);
     expectReview(stale, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
     expect(requestsFor(stale, jobsPath)).toHaveLength(0);
 
@@ -1740,7 +1743,7 @@ describe("combined security review entry point", () => {
       "enforce",
       undefined,
       undefined,
-      prepared.environment,
+      serialized,
     );
     expectReview(recovered, ["pending", "success"], 0, []);
     expect(requestsFor(recovered, jobsPath)).toHaveLength(0);
@@ -1749,6 +1752,7 @@ describe("combined security review entry point", () => {
   });
 
   it.each([
+    { name: "missing final preparation output", serialized: "unavailable" },
     { name: "invalid JSON", serialized: `{"head":"${head}","runs":[` },
     ...[
       {
@@ -1779,13 +1783,7 @@ describe("combined security review entry point", () => {
       }),
     })),
   ])("rejects the whole CI handoff with $name", ({ serialized }) => {
-    const result = evaluate(
-      {},
-      "enforce",
-      undefined,
-      undefined,
-      `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=${serialized}\n`,
-    );
+    const result = evaluate({}, "enforce", undefined, undefined, serialized);
     expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
     expect(result.stderr).toContain("Invalid CI observation handoff.");
     expect(requestsFor(result, runsPath)).toHaveLength(0);
@@ -1796,13 +1794,7 @@ describe("combined security review entry point", () => {
       head: "d".repeat(40),
       runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }],
     });
-    const result = evaluate(
-      {},
-      "enforce",
-      undefined,
-      undefined,
-      `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=${serialized}\n`,
-    );
+    const result = evaluate({}, "enforce", undefined, undefined, serialized);
     expectReview(result, ["pending", "success"], 0, []);
     expect(requestsFor(result, jobsPath)).toHaveLength(1);
   });
