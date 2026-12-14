@@ -87,6 +87,7 @@ export type FallbackStatus = {
 
 export type WaitingApprovalStatus = {
   runId: string;
+  observedInSnapshot?: true;
 };
 
 export type ToolStreamHost = {
