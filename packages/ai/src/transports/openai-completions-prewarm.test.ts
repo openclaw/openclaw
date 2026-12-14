@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import type { SimpleStreamOptions } from "../types.js";
+import type { Context, SimpleStreamOptions } from "../types.js";
+import { createZeroUsage } from "../usage.test-support.js";
 import {
   collectStream,
   replyContext,
@@ -13,6 +14,7 @@ async function send(
   usage: Record<string, unknown>,
   finishReason = "stop",
   compat: Record<string, unknown> = {},
+  context: Context = replyContext(),
 ) {
   let request: Record<string, unknown> = {};
   let result: Awaited<ReturnType<typeof collectStream>>["result"] | undefined;
@@ -38,7 +40,7 @@ async function send(
         compat,
       });
       ({ result } = await collectStream(
-        createOpenAICompletionsTransportStreamFn()(model, replyContext(), {
+        createOpenAICompletionsTransportStreamFn()(model, context, {
           apiKey: "test-key",
           ...options,
           streaming: false,
@@ -105,3 +107,41 @@ it.each([
     expect(result.usage).toMatchObject({ cacheWrite: 600, ...tier });
   },
 );
+
+it("keeps the cache checkpoint off the prewarm's placeholder, where the next turn reads", async () => {
+  const context: Context = {
+    systemPrompt: "system",
+    messages: [
+      { role: "user", content: "history", timestamp: 0 },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "noted" }],
+        api: "openai-completions",
+        provider: "openrouter",
+        model: "anthropic/claude-sonnet-4.6",
+        usage: createZeroUsage(),
+        stopReason: "stop",
+        timestamp: 1,
+      },
+      { role: "user", content: ".", timestamp: 2 },
+    ],
+    tools: [],
+  } as Context;
+  const marked = (request: Record<string, unknown>) =>
+    (request.messages as Array<{ role: string; content: unknown }>)
+      .filter((message) => JSON.stringify(message.content).includes("cache_control"))
+      .map((message) => message.role);
+  const anthropicCompat = { cacheControlFormat: "anthropic" };
+
+  const ordinary = await send({}, readUsage, "stop", anthropicCompat, context);
+  const prewarm = await send({ cachePrewarm: true }, readUsage, "stop", anthropicCompat, context);
+
+  expect(marked(ordinary.request).at(-1)).toBe("user");
+  expect(JSON.stringify((ordinary.request.messages as unknown[]).at(-1))).toContain(
+    "cache_control",
+  );
+  expect(JSON.stringify((prewarm.request.messages as unknown[]).at(-1))).not.toContain(
+    "cache_control",
+  );
+  expect(JSON.stringify((prewarm.request.messages as unknown[]).at(1))).toContain("cache_control");
+});

@@ -297,6 +297,11 @@ export function buildOpenAICompletionsRequest(
       !compat.cacheControlSystemOnly,
   });
   applyCompletionsReplay(convertedMessages, context, model, compat);
+  const trailing = convertedMessages.length - 1;
+  if (options?.cachePrewarm && convertedMessages[trailing]?.role === "user") {
+    // The prewarm's placeholder is never cached: the checkpoint stays where the next turn reads.
+    cacheOptOutIndexes.add(trailing);
+  }
   let messages: unknown[] = convertedMessages;
   if (managedCompat) {
     if (managedCompat.strictMessageKeys) {
