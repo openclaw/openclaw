@@ -385,6 +385,37 @@ describe("web monitor inbox delivery and dedupe", () => {
     }
   });
 
+  it.each([
+    [
+      "a forwarded voice note",
+      { audioMessage: { contextInfo: { isForwarded: true, forwardingScore: 1 } } },
+      true,
+    ],
+    [
+      "a forwarded text",
+      { extendedTextMessage: { text: "forwarded", contextInfo: { isForwarded: true } } },
+      true,
+    ],
+    [
+      "a message typed by the sender",
+      { extendedTextMessage: { text: "typed", contextInfo: {} } },
+      undefined,
+    ],
+  ])("flags %s on the delivered inbound message", async (_label, message, expected) => {
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      const upsert = dmUpsert(nextMessageId("forward-flag"));
+      upsert.messages[0].message = message as never;
+      sock.ev.emit("messages.upsert", upsert);
+      await waitForInboundWorkDrained();
+
+      expect(inboundMessage(onMessage).forwarded).toBe(expected);
+    } finally {
+      await listener.close();
+    }
+  });
+
   it("delivery coordinator delays read receipts until inbound handlers complete", async () => {
     const handlerGate = createDeferred<void>();
     const onMessage = vi.fn(async () => {
