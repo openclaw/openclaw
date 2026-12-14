@@ -2,12 +2,20 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
+import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
-import { sameToolParameters } from "./session-tool-definition.js";
+import {
+  indexSessionTools,
+  isLegacyNodeTool,
+  isUnverifiedMcpName,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+  type SessionToolDefinition,
+} from "./session-tool-definition.js";
 
 const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id"]);
 const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
@@ -169,7 +177,9 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 
 export type SessionForkPin = {
   prefix: string;
-  tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  tools: SessionToolDefinition[];
+  unresolvedToolNames?: string[];
+  reservedNodeNames?: string[];
   personalProfile?: string;
   sessionId?: string;
 };
@@ -190,29 +200,57 @@ export function listSessionForkTools(
   { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
-  const built = new Map(tools.map((tool) => [tool.name, tool]));
+  const built = indexSessionTools(tools);
+  const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
+  const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
+  const pinned = new Set(
+    pin.tools.flatMap(({ name, mcpIdentity }) => [
+      name.toLowerCase(),
+      mcpIdentity ?? name.toLowerCase(),
+    ]),
+  );
   return [
     ...pin.tools.map((definition) => {
-      const tool = built.get(definition.name);
-      if (!tool) {
+      const { name, description, parameters, mcpIdentity } = definition;
+      const tool = built.get(mcpIdentity ?? name);
+      if (
+        !tool ||
+        isLegacyNodeTool(definition) ||
+        isUnverifiedMcpName(name, mcpIdentity) ||
+        (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)
+      ) {
         return gateAgentToolExecution(
           {
-            ...definition,
-            label: definition.name,
+            name,
+            description,
+            parameters,
+            label: name,
             execute: async () => ({ content: [], details: {} }),
           },
-          `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
+          `${name} is not available in this background run. Do not retry ${name}.`,
         );
       }
-      return sameToolParameters(definition.parameters, tool.parameters)
+      return !unresolved?.has(name.toLowerCase()) && sameToolParameters(parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
-            description: definition.description,
-            parameters: definition.parameters,
+            name,
+            description,
+            parameters,
           })
-        : tool;
+        : tool.name === name
+          ? tool
+          : copyAgentToolMetadata(tool, { ...tool, name });
     }),
-    ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),
+    ...tools.filter((tool) => {
+      const name = tool.name.toLowerCase();
+      if (pinned.has(name)) {
+        return false;
+      }
+      const identity = sessionToolMcpIdentity(tool);
+      return identity === null
+        ? !unresolved?.has(name) || (!isUnverifiedMcpName(tool.name) && !nodeNames?.has(name))
+        : !pinned.has(identity) && !unresolved?.has(name);
+    }),
   ];
 }
 

@@ -1,6 +1,9 @@
 import SwiftUI
 
 extension EnvironmentValues {
+    #if os(iOS)
+    @Entry public var openClawChatPluginTile: (@MainActor (String, String) -> AnyView)?
+    #endif
     @Entry public var openClawChatIsObscured: Bool = false
     @Entry public var openClawChatWrapCodeLines: Bool = false
     @Entry public var openClawChatUsesFloatingComposer = false
@@ -11,7 +14,6 @@ extension EnvironmentValues {
     @Entry public var openClawChatInteractionsDisabled = false
     @Entry public var openClawChatDraftIdentity: AnyView?
     @Entry public var openClawChatShowsDisconnectNotice = true
-    @Entry public var openClawChatNewSessionOptionsPresented: Binding<Bool>?
     /// Pulling the transcript past its end opens this; nil turns the pull off.
     @Entry public var openClawChatEndPull: OpenClawChatEndPull?
 }

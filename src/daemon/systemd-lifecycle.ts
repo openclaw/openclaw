@@ -1,12 +1,10 @@
 import fs from "node:fs/promises";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
-import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import { formatLine } from "./output.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import type {
   GatewayServiceControlArgs,
-  GatewayServiceEnv,
   GatewayServiceManageArgs,
   GatewayServiceRestartResult,
   SystemdServiceReadTarget,
@@ -25,11 +23,7 @@ import {
   assertNoSystemGatewayOwnershipForActivation,
   findInstalledSystemdGatewayScope,
 } from "./systemd-scope.js";
-import {
-  resolveSystemdServiceName,
-  resolveSystemdUnitPath,
-  resolveSystemdUnitPathForName,
-} from "./systemd-service-files.js";
+import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
 import { activateSystemdServiceIdentity } from "./systemd-service-identity.js";
 import { readSystemdGatewayStopTimeout } from "./systemd-stop-policy.js";
 
@@ -144,69 +138,6 @@ export async function restartSystemdService(
 ): Promise<GatewayServiceRestartResult> {
   await runSystemdServiceAction(args, "restart");
   return { outcome: "completed" };
-}
-
-type LegacySystemdUnit = {
-  name: string;
-  unitPath: string;
-};
-
-async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdUnit[]> {
-  const results: LegacySystemdUnit[] = [];
-  const systemctlAvailable = await isSystemctlAvailable(env);
-  for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
-    const unitPath = resolveSystemdUnitPathForName(env, name);
-    const exists = Boolean(await fs.access(unitPath).then(() => true, ignoreMissingPath));
-    const backupExists = Boolean(
-      await fs.access(`${unitPath}.bak`).then(() => true, ignoreMissingPath),
-    );
-    let enabled = false;
-    if (systemctlAvailable) {
-      const res = await execSystemctlUser(env, ["is-enabled", `${name}.service`]);
-      enabled = res.code === 0;
-    }
-    if (exists || backupExists || enabled) {
-      results.push({ name, unitPath });
-    }
-  }
-  return results;
-}
-
-export async function uninstallLegacySystemdUnits({
-  env,
-  stdout,
-}: GatewayServiceManageArgs): Promise<LegacySystemdUnit[]> {
-  const units = await findLegacySystemdUnits(env);
-  if (units.length === 0) {
-    return units;
-  }
-
-  const systemctlAvailable = await isSystemctlAvailable(env);
-  let removedAny = false;
-  for (const unit of units) {
-    if (systemctlAvailable) {
-      await disableSystemdUserUnitForRemoval(env, `${unit.name}.service`);
-    } else {
-      stdout.write(`systemctl unavailable; removed legacy unit file only: ${unit.name}.service\n`);
-    }
-
-    try {
-      await fs.unlink(unit.unitPath);
-      removedAny = true;
-      stdout.write(`${formatLine("Removed legacy systemd service", unit.unitPath)}\n`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-      stdout.write(`Legacy systemd unit not found at ${unit.unitPath}\n`);
-    }
-    await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
-  }
-  if (systemctlAvailable && removedAny) {
-    await reloadSystemdUserManager(env);
-  }
-
-  return units;
 }
 
 type UninstallUserSystemdGatewayUnitResult = {
