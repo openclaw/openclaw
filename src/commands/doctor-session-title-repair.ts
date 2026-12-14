@@ -54,7 +54,7 @@ function readLegacySessionTitle(
     if (head.totalMessages !== totalMessages || head.events.length !== head.scannedMessages) {
       return undefined;
     }
-    let firstInput: { legacyWakeTitle?: string } | undefined;
+    let firstInput: { displayName?: string; legacyWakeTitle?: string } | undefined;
     for (const event of head.events) {
       const message = asOptionalRecord(asOptionalRecord(event.event)?.message);
       const input = projectSessionDisplayMessage(message, { view: "model-context" });
