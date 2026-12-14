@@ -22,7 +22,7 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
-it.each(["local", "history first", "unknown target", "late steer", "idle"])(
+it.each(["local", "history first", "unknown target", "late steer", "consumed first", "idle"])(
   "hands off a %s correction to its Gateway message",
   async (mode) => {
     const runId = "steer-input";
@@ -94,8 +94,10 @@ it.each(["local", "history first", "unknown target", "late steer", "idle"])(
       reduceChatSessionProjection(host, { type: "messagePersisted", message: original });
       expect(host.chatMessages).toEqual([original, ...reopened.chatMessages]);
     }
-    reconcileChatInputCustody(reopened, undefined, [{ runId, state: "pending" }]);
-    expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe("sending");
+    if (mode !== "consumed first") {
+      reconcileChatInputCustody(reopened, undefined, [{ runId, state: "pending" }]);
+      expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe("sending");
+    }
     if (mode === "late steer") {
       applyChatPendingInputs(reopened, steer);
     }

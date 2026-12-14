@@ -556,7 +556,10 @@ export function retireChatSubmissionDisplay(
     }
     if (receipt.state === "consumed") {
       const { state: _state, ...metadata } = pending;
-      submission.message = { ...submission.message, __openclaw: metadata };
+      submission.message = {
+        ...submission.message,
+        __openclaw: { ...metadata, pendingSteer: true },
+      };
     } else if (
       !receipt.cancelled &&
       !receipt.queued &&
