@@ -376,7 +376,7 @@ it.each(["removal", "public origin change", "plugin replacement with explicit sh
       reloadPlugins,
     });
     await expect(connect!("after", {})).rejects.toThrow(
-      'bundle-mcp runtime disposed for session reload-test; MCP server "calendar" was retired; retry tool discovery on the next turn',
+      'bundle-mcp runtime disposed for session reload-test; MCP sign-in action for server "calendar" is no longer valid after a configuration change; request a fresh sign-in action on the next message',
     );
     expect(startAuthorization).toHaveBeenCalledOnce();
   },

@@ -136,7 +136,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         (async (...args) => {
           if (!connectFingerprints.has(serverName)) {
             throw new Error(
-              `bundle-mcp runtime disposed for session ${params.sessionId}; MCP server "${serverName}" was retired; retry tool discovery on the next turn`,
+              `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid after a configuration change; request a fresh sign-in action on the next message`,
             );
           }
           return await execute(...args);

@@ -62,6 +62,28 @@ const BUNDLE_MCP_FAILURE_THRESHOLD = 3;
 const BUNDLE_MCP_FAILURE_COOLDOWN_MS = 60_000;
 const BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS = 5_000;
 
+export class McpRuntimeDisposedError extends Error {
+  constructor(
+    readonly serverName: string,
+    readonly sessionId: string,
+    readonly hint?: string,
+  ) {
+    super(
+      `bundle-mcp runtime disposed for session ${sessionId}; MCP server "${serverName}" was retired; ${hint ?? "retry on the next turn"}`,
+    );
+    this.name = "McpRuntimeDisposedError";
+  }
+}
+
+const withToolDiscoveryHint = (error: unknown) =>
+  error instanceof McpRuntimeDisposedError && !error.hint
+    ? new McpRuntimeDisposedError(
+        error.serverName,
+        error.sessionId,
+        "retry tool discovery on the next turn",
+      )
+    : error;
+
 export function createSessionMcpRuntime(
   params: Parameters<CreateSessionMcpRuntime>[0],
   previous = new Map<string, ServerMcpRuntime>(),
@@ -152,9 +174,7 @@ function createServerMcpRuntime(
   };
   const failIfDisposed = () => {
     if (retiredCatalog) {
-      throw new Error(
-        `bundle-mcp runtime disposed for session ${params.sessionId}; MCP server "${serverName}" was retired; retry tool discovery on the next turn`,
-      );
+      throw new McpRuntimeDisposedError(serverName, params.sessionId);
     }
   };
   const requireConnectedSession = (): BundleMcpSession => {
@@ -768,7 +788,9 @@ function createServerMcpRuntime(
       lastUsedAt = Date.now();
     },
     async callTool(requestedServer, toolName, input, options) {
-      const session = await getActiveSession(requestedServer);
+      const session = await getActiveSession(requestedServer).catch((error: unknown) => {
+        throw withToolDiscoveryHint(error);
+      });
       const validateResult = session.toolMetadata?.validatorForCall(toolName);
       const toolDefinition: Pick<Tool, "name" | "inputSchema"> = {
         name: toolName,
