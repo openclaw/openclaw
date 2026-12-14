@@ -35,11 +35,6 @@ export function readSessionsSendContent(params: Record<string, unknown>) {
     throw new ToolInputError("message required");
   }
   if (params.description === undefined) {
-    if (exceedsPreviewLength(message)) {
-      throw new ToolInputError(
-        `description is required for messages longer than ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters`,
-      );
-    }
     return { message, description: undefined };
   }
   const description = readToolStringParam(params, "description", { required: true, trim: false });
