@@ -1,3 +1,4 @@
+import { readReplyPayloadSourceOccurrence } from "../auto-reply/reply-payload.js";
 import {
   deliverBlockReply,
   hasBlockReplyDeliveryCustody,
@@ -22,7 +23,7 @@ export function createSideForkBlockDelivery(
 ) {
   const sendBlock = params.opts?.onBlockReply;
   let sentBlocks = 0;
-  const unsent: string[] = [];
+  const unsent: Array<{ text: string; source?: string }> = [];
   let chain: Promise<void> = Promise.resolve();
   const runInput: {
     onBlockReply?: (payload: { text?: string }) => Promise<void>;
@@ -36,10 +37,11 @@ export function createSideForkBlockDelivery(
             if (!text?.trim()) {
               return chain;
             }
+            const held = { text, source: readReplyPayloadSourceOccurrence(payload)?.sourceText };
             sentBlocks += 1;
             chain = chain.then(async () => {
               if (unsent.length > 0) {
-                unsent.push(text);
+                unsent.push(held);
                 return;
               }
               const receipt = await deliverBlockReply(() =>
@@ -49,7 +51,7 @@ export function createSideForkBlockDelivery(
                 return { outcome: resolveReplyDispatchErrorOutcome(error) };
               });
               if (receipt.outcome !== "delivered" && !hasBlockReplyDeliveryCustody(receipt)) {
-                unsent.push(text);
+                unsent.push(held);
               }
             });
             return chain;
@@ -71,8 +73,15 @@ export function createSideForkBlockDelivery(
       }
       return {
         deliveredAsBlocks: true,
-        ...(unsent.length > 0 ? { undeliveredText: unsent.join("\n\n") } : {}),
+        ...(unsent.length > 0 ? { undeliveredText: recoverUnsentText(unsent) } : {}),
       };
     },
   };
+}
+
+function recoverUnsentText(unsent: ReadonlyArray<{ text: string; source?: string }>): string {
+  const sources = unsent.map((block) => block.source);
+  return sources.every((source) => source !== undefined)
+    ? sources.join("").trim()
+    : unsent.map((block) => block.text).join("\n\n");
 }

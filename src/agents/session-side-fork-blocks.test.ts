@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { setBlockReplyDelivery } from "../auto-reply/reply/block-reply-delivery.js";
 import { createSideForkBlockDelivery } from "./session-side-fork-blocks.js";
 
@@ -73,6 +74,36 @@ describe("createSideForkBlockDelivery", () => {
     expect(await blocks.settle()).toEqual({
       deliveredAsBlocks: true,
       undeliveredText: "two\n\nthree",
+    });
+  });
+
+  it("recovers the original answer text of held chunks split inside one paragraph", async () => {
+    const answer = "Alpha beta gamma delta.";
+    const chunk = (text: string, start: number, end: number) =>
+      setReplyPayloadMetadata(
+        { text },
+        {
+          assistantMessageIndex: 0,
+          blockSourceText: answer.slice(start, end),
+          blockSourceRange: [start, end] as const,
+        },
+      );
+    const onBlockReply = vi.fn(async (payload: { text?: string }) => {
+      if (payload.text === "beta gamma") {
+        setBlockReplyDelivery(Promise.resolve({ outcome: "failed-before-deliver" }));
+      }
+    });
+    const blocks = createSideForkBlockDelivery({
+      question: "q",
+      opts: { onBlockReply },
+      blockReplyChunking,
+    });
+    await blocks.runInput.onBlockReply?.(chunk("Alpha", 0, 6));
+    await blocks.runInput.onBlockReply?.(chunk("beta gamma", 6, 17));
+    await blocks.runInput.onBlockReply?.(chunk("delta.", 17, 23));
+    expect(await blocks.settle()).toEqual({
+      deliveredAsBlocks: true,
+      undeliveredText: "beta gamma delta.",
     });
   });
 
