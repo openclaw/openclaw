@@ -125,7 +125,9 @@ it("refuses the next saved command when its requester now requires a sandbox", a
         expect(cron.getJob(saved.id)?.enabled).toBe(false);
         expect(cron.getJob(saved.id)?.state).toMatchObject({
           lastRunStatus: "error",
-          lastError: expect.stringContaining("Create an agent-turn automation"),
+          lastError: expect.stringMatching(
+            /^This command can’t run here because the automation’s role requires a sandbox.*asks an agent to work in a sandboxed session/,
+          ),
         });
 
         const local = await cron.add({ ...definition, name: "Local command" });
