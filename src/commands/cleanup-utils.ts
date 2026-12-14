@@ -532,8 +532,11 @@ async function resolveSelectedStateEntries(
   };
 }
 
-async function assertSelectedCleanupEntryCurrent(expected: CleanupPathEntry): Promise<void> {
-  const current = await captureCleanupPath(expected.requested);
+async function assertSelectedCleanupEntryCurrent(
+  expected: CleanupPathEntry,
+  lookup = expected.requested,
+): Promise<void> {
+  const current = await captureCleanupPath(lookup);
   if (
     current.entry !== expected.entry ||
     current.parent !== expected.parent ||
@@ -572,7 +575,9 @@ async function removeSelectedStateEntries(
         `Selected config handled by state cleanup: ${shortenHomeInString(cleanup.configPath)}`,
       );
     } else {
-      await assertSelectedCleanupEntryCurrent(selected.config);
+      // State cleanup may remove the requested alias. Recheck the captured
+      // physical entry that this operation will actually unlink.
+      await assertSelectedCleanupEntryCurrent(selected.config, selected.config.entry);
       assertCurrent();
       try {
         // Config is selected state even inside a workspace. Unlink only its
@@ -588,7 +593,7 @@ async function removeSelectedStateEntries(
   }
   if (selected.credentials) {
     if (!dryRun) {
-      await assertSelectedCleanupEntryCurrent(selected.credentials);
+      await assertSelectedCleanupEntryCurrent(selected.credentials, selected.credentials.entry);
     }
     assertCurrent();
     const result = await removePathPreserving(

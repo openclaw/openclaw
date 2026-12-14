@@ -319,6 +319,46 @@ describe("cleanup path removals", () => {
     await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it.skipIf(process.platform === "win32").each(["config", "credentials"] as const)(
+    "removes external %s after state cleanup removes its requested alias",
+    async (kind) => {
+      const { tmpRoot, stateDir, remove } = await cleanupFixture();
+      const external = path.join(tmpRoot, "external");
+      const alias = path.join(stateDir, "external");
+      const workspace = path.join(stateDir, "workspace");
+      const selected = path.join(external, kind === "config" ? "selected.json" : "credentials");
+      const requested = path.join(alias, path.basename(selected));
+      const neighbor = path.join(external, "keep.txt");
+      const notes = path.join(workspace, "MEMORY.md");
+      await fs.mkdir(external);
+      await fs.mkdir(workspace);
+      await fs.writeFile(neighbor, "Unselected external data");
+      await fs.writeFile(notes, "Retained workspace notes");
+      if (kind === "config") {
+        await fs.writeFile(selected, "{}");
+      } else {
+        await fs.mkdir(selected);
+        await fs.writeFile(path.join(selected, "oauth.json"), "Selected credentials");
+      }
+      await fs.symlink(external, alias, "dir");
+      const overrides =
+        kind === "config"
+          ? { configPath: requested, configInsideState: true }
+          : { oauthDir: requested, oauthInsideState: true };
+      const options = { preservePaths: [workspace] };
+
+      await expect(remove(overrides, { ...options, dryRun: true })).resolves.toBe(true);
+      await expect(fs.lstat(selected)).resolves.toBeDefined();
+      await expect(fs.readlink(alias)).resolves.toBe(external);
+      await expect(remove(overrides, options)).resolves.toBe(true);
+
+      await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.lstat(selected)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.readFile(neighbor, "utf8")).resolves.toBe("Unselected external data");
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+    },
+  );
+
   it.skipIf(process.platform === "win32").for(["inside", "outside"] as const)(
     "preserves workspaces below a non-listable ancestor with selected config %s state",
     async (location, context) => {
