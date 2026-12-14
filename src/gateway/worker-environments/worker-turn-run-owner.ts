@@ -25,6 +25,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import {
+  bindReplyOperationBackendToolAuthority,
   registerReplyOperationSuccessorBarrier,
   stopReplyOperationForRestart,
   type ReplyOperation,
@@ -42,12 +43,15 @@ import { sameWorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore, WorkerSessionTurnClaim } from "./placement-store.js";
 import { assertWorkerTurnLiveEventInputAdmitted } from "./placement-turn-claim-events.js";
 import { boundedWorkerError } from "./worker-error.js";
+import { createWorkerTurnSteering, type WorkerTurnSteering } from "./worker-turn-steering.js";
 
 export type ActiveWorkerTurn = {
   claim: WorkerSessionTurnClaim;
   sessionKey: string;
   operation: ReplyOperation;
   beginExecution: () => void;
+  /** Bind the reply operation's admitted policy to the model actually selected for this turn. */
+  bindToolAuthorityRoute: (route: { provider: string; model: string }) => Promise<void>;
   signal: AbortSignal;
   settled: Promise<void>;
   isReplyDelivered: () => boolean;
@@ -67,6 +71,7 @@ export type WorkerTurnLiveEventOwner = {
 
 type WorkerRunOwner = WorkerTurnLiveEventOwner & {
   claim: WorkerSessionTurnClaim;
+  steering: WorkerTurnSteering;
 };
 
 const activeOwners = new WeakMap<ReplyOperation, WorkerRunOwner>();
@@ -204,6 +209,11 @@ export async function createWorkerTurnRunOwner(params: {
       claimAuthority.isCurrent();
     const owner: WorkerRunOwner = {
       claim,
+      steering: createWorkerTurnSteering({
+        runId: claim.runId,
+        runEpoch: claim.owner.ownerEpoch,
+        isOpen: () => !closed && !signal.aborted && isCurrent(),
+      }),
       beginApprovalWait: (deadlineAtMs, isPending) =>
         diagnosticOwner.watchdogAttempt?.beginWait({
           kind: "approval",
@@ -222,6 +232,7 @@ export async function createWorkerTurnRunOwner(params: {
         if (signal.aborted || !isCurrent()) {
           return;
         }
+        owner.steering.observe(event);
         if (event.kind === "tool" && event.payload.phase !== "update") {
           markDiagnosticOwnedToolActivity(diagnosticOwner, {
             toolName: event.payload.name,
@@ -243,9 +254,6 @@ export async function createWorkerTurnRunOwner(params: {
         }
       },
     };
-    const queueMessage = async () => {
-      throw new Error("Cloud worker turns do not support message injection");
-    };
     const handle = {
       kind: "embedded",
       runId: claim.runId,
@@ -257,14 +265,22 @@ export async function createWorkerTurnRunOwner(params: {
         }
         restartSignal.removeEventListener("abort", onRestart);
         closed = true;
+        try {
+          owner.steering.close();
+        } catch (error) {
+          logWarn(`Cloud worker steering settlement failed: ${boundedWorkerError(error)}`);
+        }
         claimAuthority.release();
         closeDiagnosticEmbeddedRunOwner(diagnosticOwner);
         if (activeOwners.get(operation) === owner) {
           activeOwners.delete(operation);
         }
       },
-      queueMessage,
-      messageInjection: { isAvailable: () => false, queueMessage },
+      queueMessage: owner.steering.legacyMessageInjection.queueMessage,
+      messageInjection: owner.steering.legacyMessageInjection,
+      messageInjectionV2: owner.steering.messageInjection,
+      supportsTranscriptCommitWait: true,
+      supportsCrossProfileSteering: false,
       isStreaming: () => false,
       isStopped: () => closed || signal.aborted,
       isAborted: () => signal.aborted,
@@ -349,6 +365,25 @@ export async function createWorkerTurnRunOwner(params: {
       operation,
       signal,
       beginExecution,
+      bindToolAuthorityRoute: async (route) => {
+        // Turns admitted without a reply-owned policy stay unbound, as on the embedded harness.
+        if (!turn.toolAuthorityFingerprint) {
+          return;
+        }
+        const assertOwned = () => {
+          assertCurrent();
+          if (closed || signal.aborted || !isCurrent()) {
+            throw new Error("Worker turn ended while preparing its run owner. Start a new turn.");
+          }
+        };
+        assertOwned();
+        await bindReplyOperationBackendToolAuthority({
+          operation,
+          backend: handle,
+          route,
+          assertCurrent: assertOwned,
+        });
+      },
       settled: completion.promise,
       isReplyDelivered: params.isReplyDelivered,
       dispose: cleanup,
@@ -362,6 +397,19 @@ export async function createWorkerTurnRunOwner(params: {
 export function captureWorkerTurnLiveEventOwner(
   identity: Pick<WorkerConnectionIdentity, "sessionId" | "turnClaim">,
 ): WorkerTurnLiveEventOwner | undefined {
+  return captureWorkerRunOwner(identity);
+}
+
+/** Steering for the admitted worker turn; absent once its run owner closes. */
+export function captureWorkerTurnSteering(
+  identity: Pick<WorkerConnectionIdentity, "sessionId" | "turnClaim">,
+): WorkerTurnSteering | undefined {
+  return captureWorkerRunOwner(identity)?.steering;
+}
+
+function captureWorkerRunOwner(
+  identity: Pick<WorkerConnectionIdentity, "sessionId" | "turnClaim">,
+): WorkerRunOwner | undefined {
   const claim = identity.turnClaim;
   if (!claim || claim.owner.kind !== "worker" || identity.sessionId !== claim.sessionId) {
     return undefined;
