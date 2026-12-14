@@ -68,9 +68,6 @@ function classifyGatewayCommand(
   if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
     return "unknown";
   }
-  if (compound) {
-    return { marker: null };
-  }
   if (isHelpOrVersionInvocation(argv)) {
     return "maintenance";
   }
@@ -82,7 +79,10 @@ function classifyGatewayCommand(
       ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
       : entry;
   const marker = detectGatewayEntrypointMarker(script, environment);
-  return marker && subcommand !== undefined && subcommand !== "run" ? "maintenance" : { marker };
+  if (marker && subcommand !== undefined && subcommand !== "run") {
+    return "maintenance";
+  }
+  return { marker: compound ? null : marker };
 }
 
 function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {

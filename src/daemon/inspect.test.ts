@@ -318,6 +318,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
   await writeCommand("help", "node ./gone/clawdbot/dist/entry.js gateway --help");
+  await writeCommand("shell-status", "/bin/sh -c 'clawdbot gateway status || exit 1'");
   await write(path.join(home, "current/openclaw/package.json"), "{");
   await writeCommand(
     "clawdbot-upgraded",
