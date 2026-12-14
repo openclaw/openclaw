@@ -2456,12 +2456,11 @@ function Resolve-PreviousNpmShim {
 }
 
 function Remove-PreviousNpmOwner {
-    param([string]$GitWrapper, [string]$PackageRoot)
+    param([string]$GitWrapper, [string]$PackageRoot, [System.Collections.Generic.List[object]]$Backups)
     $npmCommand = Get-NpmCommandPath
     $npmShim = Resolve-PreviousNpmShim -NpmCommand $npmCommand -PackageRoot $PackageRoot
     $prefix = Split-Path -Parent $npmShim
     $gitShimBackup = $null
-    $companions = @()
     if ((Resolve-PhysicalDirectoryPath -Path $prefix) -ieq (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $GitWrapper))) {
         $gitShimBackup = Start-NpmShimBackup -Path $GitWrapper -ExpectedLauncher (Join-Path $PackageRoot "openclaw.mjs")
     }
@@ -2472,25 +2471,15 @@ function Remove-PreviousNpmOwner {
             if (-not (Test-NpmOpenClawCompanion -Path $file -NpmBase $npmBase)) {
                 throw "Move the unrecognized command file $file aside before retrying."
             }
-            $companions += Start-NpmShimBackup -Path $file
+            $Backups.Add((Start-NpmShimBackup -Path $file))
         }
         Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("uninstall", "-g", "openclaw") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "npm could not retire the previous OpenClaw package." }
         if (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json")) {
             throw "npm left OpenClaw installed in $prefix. Check npm settings and retry."
         }
-    } catch {
-        if (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/openclaw.mjs") -PathType Leaf) {
-            foreach ($backup in $companions) { Restore-NpmShimBackup -Backup $backup }
-        }
-        throw
     } finally {
         Restore-NpmShimBackup -Backup $gitShimBackup
-        foreach ($backup in $companions) {
-            if (Test-Path -LiteralPath $backup.BackupPath) {
-                Write-Host "[i] Saved $($backup.Path) at $($backup.BackupPath)" -ForegroundColor Cyan
-            }
-        }
     }
     Write-Host "[OK] Previous npm install retired" -ForegroundColor Green
 }
@@ -2662,8 +2651,9 @@ function Switch-OpenClawToGit {
         }
 
         if ($mayRetireNpm) {
+            $backups = [System.Collections.Generic.List[object]]::new()
             try {
-                Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -GitWrapper $gitWrapper
+                Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -GitWrapper $gitWrapper -Backups $backups
                 $restoreNpm = $false
             } catch {
                 Write-Host "[!] Could not retire the previous npm install: $($_.Exception.Message)" -ForegroundColor Red
@@ -2672,21 +2662,29 @@ function Switch-OpenClawToGit {
                 $oldShim = if ($npmShimBackup) { $npmShimBackup.BackupPath } else { $previousCommand }
                 $expectedLauncher = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw/openclaw.mjs"
                 $restoreNpm = $false
-                if ((Test-Path -LiteralPath $npmLauncher -PathType Leaf) -and (Test-NpmOpenClawCmdShim -Path $oldShim -ExpectedLauncher $expectedLauncher)) {
+                $hasLauncher = Test-Path -LiteralPath $npmLauncher -PathType Leaf
+                $hasShim = Test-NpmOpenClawCmdShim -Path $oldShim -ExpectedLauncher $expectedLauncher
+                if ($hasLauncher -and $hasShim) {
                     try {
                         Invoke-CommandFromWindowsSafeDirectory -CommandPath $oldShim -Arguments @("--version") | Out-Null
                         $restoreNpm = $LASTEXITCODE -eq 0
                     } catch { }
                 }
+                if ($restoreNpm -or ($hasLauncher -and -not $hasShim -and -not $shared)) {
+                    foreach ($backup in $backups) { Restore-NpmShimBackup -Backup $backup }
+                } elseif ($hasShim -and -not $shared) {
+                    $backups.Add((Start-NpmShimBackup -Path $oldShim))
+                }
                 if (-not $restoreNpm) {
-                    $npmBase = Join-Path $bin "openclaw"
-                    if ($shared -and (Test-NpmOpenClawCompanion -Path "$npmBase.ps1" -NpmBase $npmBase)) {
-                        $savedLauncher = Start-NpmShimBackup -Path "$npmBase.ps1"
-                        Write-Host "[!] Saved the previous PowerShell launcher at $($savedLauncher.BackupPath). Check it for any custom settings." -ForegroundColor Yellow
-                    }
                     Write-Host "[!] The Git wrapper is still available at $gitWrapper. Check the previous npm package and shims before retrying retirement." -ForegroundColor Yellow
                 }
                 return
+            } finally {
+                foreach ($backup in $backups) {
+                    if (Test-Path -LiteralPath $backup.BackupPath) {
+                        Write-Host "[i] Saved $($backup.Path) at $($backup.BackupPath). Check it for any custom settings." -ForegroundColor Cyan
+                    }
+                }
             }
         }
     } finally {

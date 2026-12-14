@@ -365,6 +365,7 @@ function Invoke-NpmCommand {
         'uninstall -g openclaw' {
             if ($script:DryUninstall) { return }
             if ($script:UninstallFails) {
+                if ($layout -eq 'broken') { [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
                 if ($layout -eq 'separate') { Remove-Item -LiteralPath $npmShim }
                 $global:LASTEXITCODE = 17
                 return
@@ -377,7 +378,7 @@ function Invoke-NpmCommand {
     }
 }
 try {
-    foreach ($layout in @('nested', 'late-error', 'shared', 'separate', 'shared-alias', 'coexisting')) {
+    foreach ($layout in @('nested', 'late-error', 'broken', 'shared', 'separate', 'shared-alias', 'coexisting')) {
         $env:Path = $oldPath
         $env:USERPROFILE = Join-Path $root $layout
         $gitBin = Join-Path $env:USERPROFILE '.local/bin'
@@ -401,8 +402,8 @@ try {
         $npmShim = Join-Path $script:NpmPrefix 'openclaw.cmd'
         $crlf = [string][char]13 + [char]10
         $npmBytes = @('@ECHO off', 'GOTO start', ':start', '"%~dp0node.exe" "%~dp0\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf
-        if ($layout -eq 'shared' -and $env:OS -eq 'Windows_NT') {
-            Copy-Item (Microsoft.PowerShell.Core\Get-Command node.exe).Source (Join-Path $gitBin 'node.exe')
+        if ($layout -in @('shared', 'broken') -and $env:OS -eq 'Windows_NT') {
+            Copy-Item (Microsoft.PowerShell.Core\Get-Command node.exe).Source (Join-Path $script:NpmPrefix 'node.exe')
         }
         [IO.File]::WriteAllText($npmShim, $npmBytes)
         $npmShellShim = Join-Path $script:NpmPrefix 'openclaw'
@@ -418,6 +419,20 @@ try {
             $null = Main
             if ($script:InstallExitCode -ne 1 -or $script:RefreshReached -or !(Test-Path $npmEntry) -or !(Test-Path $script:GitEntry)) { throw 'Nested checkout reached service refresh or removal' }
             $script:InstallExitCode = 0
+            continue
+        }
+        if ($layout -eq 'broken') {
+            $script:UninstallFails = $true
+            $output = Main 6>&1 | Out-String -Width 4096
+            $env:Path = $script:SavedPath
+            if ($script:InstallExitCode -ne 1 -or (Get-Command openclaw).Source -ne $gitWrapper -or (Get-Command openclaw.cmd).Source -ne $gitWrapper) { throw 'Broken npm still wins after uninstall failure' }
+            $script:UninstallFails = $false
+            $script:InstallExitCode = 0
+            $script:RefreshReached = $false
+            $null = Main
+            if ($script:InstallExitCode -ne 0 -or !$script:RefreshReached -or (Test-Path $npmEntry)) { throw 'Retry skipped broken npm retirement' }
+            $saved = @(Get-ChildItem -LiteralPath $script:NpmPrefix -Force -File -Filter '.openclaw-shim-backup-*' | Where-Object { [IO.File]::ReadAllText($_.FullName) -ceq $npmBytes })
+            if ($saved.Count -ne 1 -or !$output.Contains($saved[0].FullName)) { throw 'Retry lost the saved npm command' }
             continue
         }
         if ($layout -eq 'late-error') {
