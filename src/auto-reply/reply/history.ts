@@ -100,6 +100,23 @@ function referenceHistoryRecording(recording: MutableHistoryRecording): HistoryR
   return { entry: new WeakRef(recording.entry), recording: new WeakRef(recording) };
 }
 
+function historyRecordingsMatch<T extends HistoryEntry>(
+  state: HistoryRecordingState,
+  history: T[],
+): state is HistoryRecordingState<T> {
+  return (
+    state.recordings.length === history.length &&
+    state.recordings.every((recording, index) => recording.entry === history[index])
+  );
+}
+
+function historyRecordingMatches<T extends HistoryEntry>(
+  recording: MutableHistoryRecording | undefined,
+  entry: T,
+): recording is MutableHistoryRecording<T> {
+  return recording?.entry === entry;
+}
+
 function pruneHistoryRecordings(historyMap: Map<string, unknown>): void {
   const windows = historyRecordings.get(historyMap);
   for (const key of windows?.keys() ?? []) {
@@ -123,13 +140,12 @@ function getHistoryRecordings<T extends HistoryEntry>(
     references: [],
   };
   const references = window.references;
-  const cached = historyArrayRecordings.get(history) as HistoryRecordingState<T> | undefined;
+  const cached = historyArrayRecordings.get(history);
   if (
     cached &&
     cached.window === window &&
     cached.references === references &&
-    cached.recordings.length === history.length &&
-    cached.recordings.every((recording, index) => recording.entry === history[index])
+    historyRecordingsMatch(cached, history)
   ) {
     return cached;
   }
@@ -160,9 +176,10 @@ function getHistoryRecordings<T extends HistoryEntry>(
       available.delete(entry);
     }
   }
-  const recordings = history.map(
-    (entry) => (available.get(entry)?.pop() as MutableHistoryRecording<T> | undefined) ?? { entry },
-  );
+  const recordings = history.map((entry) => {
+    const recording = available.get(entry)?.pop();
+    return historyRecordingMatches(recording, entry) ? recording : { entry };
+  });
   const state = {
     window,
     recordings,

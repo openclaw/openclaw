@@ -16,7 +16,6 @@ import {
   buildInboundHistoryFromEntries,
   createChannelHistoryWindow,
   normalizeHistoryMediaEntries,
-  type HistoryEntryRecording,
 } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { buildAgentSessionKey, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
@@ -203,7 +202,7 @@ export async function buildDiscordMessageProcessContext(params: {
   const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
-  let capturedHistory: HistoryEntryRecording<DiscordHistoryEntry>[] = [];
+  let capturedHistory: ReturnType<typeof channelHistory.capture> = [];
   const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
   const appendMediaUnavailableNotice = (body: string | undefined) =>
     unavailableMediaCount > 0
