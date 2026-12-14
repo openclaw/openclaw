@@ -106,6 +106,9 @@ it.each([
       apiKey: cloud ? "comfy-fixture-cloud-key" : undefined,
       allowPrivateNetwork: cloud,
       inputImageNodeId: "6",
+      ...(endpoint === "/upload/image"
+        ? { workflow: { "6": { inputs: { text: "", image: "" } }, "9": { inputs: {} } } }
+        : {}),
     },
     endpoint === "/upload/image"
       ? { inputImages: [{ buffer: TINY_PNG, mimeType: "image/png" }] }

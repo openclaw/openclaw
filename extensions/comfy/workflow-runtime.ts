@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -91,6 +91,15 @@ const RANDOM_SEED_EXCLUSIVE_MAX = 2 ** 48 - 1;
 
 export const DEFAULT_COMFY_MODEL = "workflow";
 
+/** Strips an optional "comfy/" provider prefix from a requested model id. */
+function normalizeRequestedComfyModel(model?: string): string | undefined {
+  const value = normalizeOptionalString(model);
+  if (!value) {
+    return undefined;
+  }
+  return value.startsWith("comfy/") ? value.slice("comfy/".length) : value;
+}
+
 type ComfyMode = "local" | "cloud";
 type ComfyCapability = "image" | "music" | "video";
 type ComfyWorkflow = Record<string, unknown>;
@@ -100,6 +109,19 @@ type ComfySourceImage = {
   mimeType: string;
   fileName?: string;
 };
+
+type ComfyInputImageBinding = {
+  nodeId: string;
+  inputName?: string;
+  targetNodeId?: string;
+  targetInputName: string;
+};
+
+const UPLOADED_BASENAME_UNSAFE_CHARS = new RegExp(String.raw`[/\\[\]\u0000-\u001f\u007f]`, "u");
+const UPLOADED_SUBFOLDER_SEGMENT_UNSAFE_CHARS = new RegExp(
+  String.raw`[\\[\]\u0000-\u001f\u007f]`,
+  "u",
+);
 
 type ComfyGeneratedAsset = {
   buffer: Buffer;
@@ -125,13 +147,116 @@ function getComfyConfig(cfg?: OpenClawConfig): { config: ComfyProviderConfig; pa
 function getComfyCapabilityConfig(
   config: ComfyProviderConfig,
   capability: ComfyCapability,
+  inputImageCount = 0,
 ): ComfyProviderConfig {
   const shared = { ...config };
   delete shared.image;
   delete shared.video;
   delete shared.music;
   const nested = config[capability];
-  return isRecord(nested) ? { ...shared, ...nested } : shared;
+  if (!isRecord(nested)) {
+    return shared;
+  }
+  if (capability !== "image") {
+    return { ...shared, ...nested };
+  }
+  const image = { ...nested };
+  delete image.generate;
+  delete image.edit;
+  const operation = inputImageCount > 0 ? nested.edit : nested.generate;
+  return isRecord(operation) ? { ...shared, ...image, ...operation } : { ...shared, ...image };
+}
+
+function readConfigStringArray(config: ComfyProviderConfig, key: string): string[] | undefined {
+  const value = config[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value) || value.length < 1 || value.length > 10) {
+    throw new Error(`Comfy ${key} must contain between 1 and 10 node IDs`);
+  }
+  return value.map((entry, index) => {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new Error(`Comfy ${key}[${index}] must be a nonempty string`);
+    }
+    return entry.trim();
+  });
+}
+
+function readInputImageBindings(config: ComfyProviderConfig): ComfyInputImageBinding[] | undefined {
+  const value = config.inputImageBindings;
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value) || value.length < 1 || value.length > 10) {
+    throw new Error("Comfy inputImageBindings must contain between 1 and 10 bindings");
+  }
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) {
+      throw new Error(`Comfy inputImageBindings[${index}] must be an object`);
+    }
+    if (
+      typeof entry.nodeId !== "string" ||
+      !entry.nodeId.trim() ||
+      typeof entry.targetInputName !== "string" ||
+      !entry.targetInputName.trim()
+    ) {
+      throw new Error(
+        `Comfy inputImageBindings[${index}] requires nonempty string nodeId and targetInputName`,
+      );
+    }
+    const readOptionalString = (key: "inputName" | "targetNodeId"): string | undefined => {
+      const optionalValue = entry[key];
+      if (optionalValue === undefined) {
+        return undefined;
+      }
+      if (typeof optionalValue !== "string" || !optionalValue.trim()) {
+        throw new Error(`Comfy inputImageBindings[${index}].${key} must be a nonempty string`);
+      }
+      return optionalValue.trim();
+    };
+    return {
+      nodeId: entry.nodeId.trim(),
+      targetInputName: entry.targetInputName.trim(),
+      inputName: readOptionalString("inputName"),
+      targetNodeId: readOptionalString("targetNodeId"),
+    };
+  });
+}
+
+function validateDistinctInputImageBindings(params: {
+  bindings: readonly ComfyInputImageBinding[];
+  promptNodeId: string;
+  defaultInputName: string;
+}): void {
+  const sources = new Set<string>();
+  const targets = new Set<string>();
+  for (const [index, binding] of params.bindings.entries()) {
+    const source = JSON.stringify([binding.nodeId, binding.inputName ?? params.defaultInputName]);
+    if (sources.has(source)) {
+      throw new Error(`Comfy inputImageBindings[${index}] duplicates an effective source binding`);
+    }
+    sources.add(source);
+    const target = JSON.stringify([
+      binding.targetNodeId ?? params.promptNodeId,
+      binding.targetInputName,
+    ]);
+    if (targets.has(target)) {
+      throw new Error(`Comfy inputImageBindings[${index}] duplicates an effective target binding`);
+    }
+    targets.add(target);
+  }
+}
+
+function resolveInputImageUploadType(config: ComfyProviderConfig): "input" | "temp" {
+  const value = config.inputImageUploadType;
+  if (value === undefined) {
+    return "input";
+  }
+  if (value !== "input" && value !== "temp") {
+    throw new Error('Comfy inputImageUploadType must be either "input" or "temp"');
+  }
+  return value;
 }
 
 function resolveComfyMode(config: ComfyProviderConfig): ComfyMode {
@@ -200,12 +325,7 @@ async function loadComfyWorkflow(config: ComfyProviderConfig): Promise<ComfyWork
   return parsed;
 }
 
-function setWorkflowInput(
-  workflow: ComfyWorkflow,
-  nodeId: string,
-  inputName: string,
-  value: unknown,
-): void {
+function getWorkflowInputs(workflow: ComfyWorkflow, nodeId: string): Record<string, unknown> {
   const node = workflow[nodeId];
   if (!isRecord(node)) {
     throw new Error(`Comfy workflow missing node "${nodeId}"`);
@@ -214,7 +334,47 @@ function setWorkflowInput(
   if (!isRecord(inputs)) {
     throw new Error(`Comfy workflow node "${nodeId}" is missing an inputs object`);
   }
+  return inputs;
+}
+
+function setWorkflowInput(
+  workflow: ComfyWorkflow,
+  nodeId: string,
+  inputName: string,
+  value: unknown,
+): void {
+  const inputs = getWorkflowInputs(workflow, nodeId);
   inputs[inputName] = value;
+}
+
+function deleteWorkflowInput(workflow: ComfyWorkflow, nodeId: string, inputName: string): void {
+  const inputs = getWorkflowInputs(workflow, nodeId);
+  delete inputs[inputName];
+}
+
+function validateInputImageWorkflowMappings(params: {
+  workflow: ComfyWorkflow;
+  bindings?: readonly ComfyInputImageBinding[];
+  nodeIds: readonly string[];
+  promptNodeId: string;
+  defaultInputName: string;
+}): void {
+  const sources =
+    params.bindings?.map((binding) => ({
+      nodeId: binding.nodeId,
+      inputName: binding.inputName ?? params.defaultInputName,
+    })) ?? params.nodeIds.map((nodeId) => ({ nodeId, inputName: params.defaultInputName }));
+  for (const source of sources) {
+    const inputs = getWorkflowInputs(params.workflow, source.nodeId);
+    if (!Object.hasOwn(inputs, source.inputName)) {
+      throw new Error(
+        `Comfy workflow source node "${source.nodeId}" is missing input "${source.inputName}"`,
+      );
+    }
+  }
+  for (const binding of params.bindings ?? []) {
+    getWorkflowInputs(params.workflow, binding.targetNodeId ?? params.promptNodeId);
+  }
 }
 
 async function resolveComfyHeadersConfig(
@@ -341,28 +501,39 @@ function resolveComfyConfigurationReadiness(
   params: ComfyCapabilityConfiguredParams,
 ): boolean | undefined {
   const { config } = getComfyConfig(params.cfg);
-  const capabilityConfig = getComfyCapabilityConfig(config, params.capability);
-  const hasWorkflow = Boolean(
-    isRecord(capabilityConfig.workflow) || normalizeOptionalString(capabilityConfig.workflowPath),
-  );
-  const hasPromptNode = Boolean(normalizeOptionalString(capabilityConfig.promptNodeId));
-  if (!hasWorkflow || !hasPromptNode) {
-    return false;
-  }
-  if (hasUnavailableComfyHeaderSecret(capabilityConfig.headers, params.cfg)) {
-    return false;
-  }
-  if (resolveComfyMode(capabilityConfig) === "local") {
+  const capabilityConfigs =
+    params.capability === "image"
+      ? [0, 1].map((inputImageCount) =>
+          getComfyCapabilityConfig(config, params.capability, inputImageCount),
+        )
+      : [getComfyCapabilityConfig(config, params.capability)];
+  const readiness = capabilityConfigs.map((capabilityConfig) => {
+    const hasWorkflow = Boolean(
+      isRecord(capabilityConfig.workflow) || normalizeOptionalString(capabilityConfig.workflowPath),
+    );
+    const hasPromptNode = Boolean(normalizeOptionalString(capabilityConfig.promptNodeId));
+    if (!hasWorkflow || !hasPromptNode) {
+      return false;
+    }
+    if (hasUnavailableComfyHeaderSecret(capabilityConfig.headers, params.cfg)) {
+      return false;
+    }
+    if (resolveComfyMode(capabilityConfig) === "local") {
+      return true;
+    }
+    const configuredApiKey = resolveComfyApiKey(capabilityConfig, params.cfg);
+    if (configuredApiKey.status === "available") {
+      return true;
+    }
+    if (configuredApiKey.status === "configured_unavailable") {
+      return false;
+    }
+    return undefined;
+  });
+  if (readiness.some((value) => value === true)) {
     return true;
   }
-  const configuredApiKey = resolveComfyApiKey(capabilityConfig, params.cfg);
-  if (configuredApiKey.status === "available") {
-    return true;
-  }
-  if (configuredApiKey.status === "configured_unavailable") {
-    return false;
-  }
-  return undefined;
+  return readiness.some((value) => value === undefined) ? undefined : false;
 }
 
 export function isComfyCapabilityConfigured(params: ComfyCapabilityConfiguredParams): boolean {
@@ -389,6 +560,102 @@ export async function isComfyCapabilityConfiguredAsync(
   );
 }
 
+type ComfyDispatcherPolicy = Parameters<typeof fetchWithSsrFGuard>[0]["dispatcherPolicy"];
+
+function validateUploadedBasename(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value !== value.trim() ||
+    value === "." ||
+    value === ".." ||
+    UPLOADED_BASENAME_UNSAFE_CHARS.test(value)
+  ) {
+    throw new Error("Comfy image upload response has an unsafe filename");
+  }
+  return value;
+}
+
+function validateUploadedSubfolder(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (typeof value !== "string" || value !== value.trim()) {
+    throw new Error("Comfy image upload response has an unsafe subfolder");
+  }
+  const segments = value.split("/");
+  if (
+    segments.some(
+      (segment) =>
+        !segment ||
+        segment === "." ||
+        segment === ".." ||
+        UPLOADED_SUBFOLDER_SEGMENT_UNSAFE_CHARS.test(segment),
+    )
+  ) {
+    throw new Error("Comfy image upload response has an unsafe subfolder");
+  }
+  return value;
+}
+
+async function uploadInputImage(params: {
+  baseUrl: string;
+  headers: Headers;
+  deadline: number;
+  timeoutMs: number;
+  policy: SsrFPolicy | undefined;
+  dispatcherPolicy: ComfyDispatcherPolicy;
+  signal?: AbortSignal;
+  image: ComfySourceImage;
+  mode: ComfyMode;
+  capability: ComfyCapability;
+  uploadType: "input" | "temp";
+}): Promise<string> {
+  const form = new FormData();
+  form.set(
+    "image",
+    new Blob([bufferToBlobPart(params.image.buffer)], { type: params.image.mimeType }),
+    params.uploadType === "temp"
+      ? `openclaw-${randomUUID()}.${extensionForMime(params.image.mimeType)?.slice(1) || "bin"}`
+      : normalizeOptionalString(params.image.fileName) ||
+          `input.${extensionForMime(params.image.mimeType)?.slice(1) || "bin"}`,
+  );
+  form.set("type", params.uploadType);
+  form.set("overwrite", "true");
+
+  const uploadHeaders = new Headers(params.headers);
+  uploadHeaders.delete("Content-Type");
+
+  const payload = await readJsonResponse<unknown>({
+    deadline: params.deadline,
+    timeoutMs: params.timeoutMs,
+    policy: params.policy,
+    dispatcherPolicy: params.dispatcherPolicy,
+    url: `${params.baseUrl}${params.mode === "cloud" ? "/api/upload/image" : "/upload/image"}`,
+    init: {
+      method: "POST",
+      signal: params.signal,
+      headers: uploadHeaders,
+      body: form,
+    },
+    auditContext: `comfy-${params.capability}-upload`,
+    errorPrefix: "Comfy image upload failed",
+  });
+
+  if (!isRecord(payload)) {
+    throw new Error("Comfy image upload response must be an object");
+  }
+  const uploadedName = validateUploadedBasename(payload.filename ?? payload.name);
+  const subfolder = validateUploadedSubfolder(payload.subfolder);
+  if (payload.type !== undefined && payload.type !== params.uploadType) {
+    throw new Error(
+      `Comfy image upload response type must match requested type "${params.uploadType}"`,
+    );
+  }
+  const annotatedName = subfolder ? `${subfolder}/${uploadedName}` : uploadedName;
+  return params.uploadType === "temp" ? `${annotatedName} [temp]` : annotatedName;
+}
+
 export async function runComfyWorkflow(params: {
   cfg: OpenClawConfig;
   agentDir?: string;
@@ -399,19 +666,85 @@ export async function runComfyWorkflow(params: {
   signal?: AbortSignal;
   capability: ComfyCapability;
   inputImage?: ComfySourceImage;
+  inputImages?: readonly ComfySourceImage[];
 }) {
   const { config, path: configPath } = getComfyConfig(params.cfg);
-  const capabilityConfig = getComfyCapabilityConfig(config, params.capability);
+  const inputImages = params.inputImages ?? (params.inputImage ? [params.inputImage] : []);
+  if (inputImages.length > 10) {
+    throw new Error("Comfy workflows support at most 10 input images");
+  }
+  let capabilityConfig = getComfyCapabilityConfig(config, params.capability, inputImages.length);
+  const requestedModel = normalizeRequestedComfyModel(params.model);
+  if (requestedModel && requestedModel !== DEFAULT_COMFY_MODEL) {
+    const perModel = isRecord(config.models) ? config.models[requestedModel] : undefined;
+    if (!isRecord(perModel)) {
+      throw new Error(
+        `Comfy provider: no per-model config for "${requestedModel}" ` +
+          `(expected plugins.entries.comfy.config.models["${requestedModel}"] with workflowPath and node mapping)`,
+      );
+    }
+    const withReferences = inputImages.length > 0;
+    const subEntry = perModel[withReferences ? "edit" : "generate"];
+    const overlay = isRecord(subEntry) ? subEntry : withReferences ? undefined : perModel;
+    if (withReferences && !overlay) {
+      throw new Error(
+        `Comfy provider: model "${requestedModel}" has no reference/edit workflow ` +
+          `(expected plugins.entries.comfy.config.models["${requestedModel}"].edit with workflowPath and node mapping). ` +
+          "Reference requests fail instead of running text-only generation.",
+      );
+    }
+    // A named model's graph owns every workflow-mapping key. The base
+    // capability section may itself carry a different graph's mapping (its
+    // own edit bindings/node IDs) and must not leak into the per-model
+    // request; only connection and timing keys are inherited from it.
+    const base = { ...capabilityConfig };
+    for (const key of [
+      "workflowPath",
+      "workflow",
+      "promptNodeId",
+      "promptInputName",
+      "seedNodeId",
+      "seedInputName",
+      "outputNodeId",
+      "inputImageNodeId",
+      "inputImageInputName",
+      "inputImageNodeIds",
+      "inputImageBindings",
+      "inputImageUploadType",
+    ]) {
+      delete base[key];
+    }
+    capabilityConfig = { ...base, ...overlay };
+  }
   const mode = resolveComfyMode(capabilityConfig);
-  const workflow = await loadComfyWorkflow(capabilityConfig);
   const promptNodeId = normalizeOptionalString(capabilityConfig.promptNodeId);
   if (!promptNodeId) {
     throw new Error("plugins.entries.comfy.config.promptNodeId is required");
   }
   const promptInputName = normalizeOptionalString(capabilityConfig.promptInputName) ?? "text";
   const inputImageNodeId = normalizeOptionalString(capabilityConfig.inputImageNodeId);
+  const configuredInputImageNodeIds = readConfigStringArray(capabilityConfig, "inputImageNodeIds");
+  const inputImageNodeIds =
+    configuredInputImageNodeIds ?? (inputImageNodeId ? [inputImageNodeId] : []);
   const inputImageInputName =
     normalizeOptionalString(capabilityConfig.inputImageInputName) ?? "image";
+  const inputImageBindings = readInputImageBindings(capabilityConfig);
+  if (inputImageBindings) {
+    validateDistinctInputImageBindings({
+      bindings: inputImageBindings,
+      promptNodeId,
+      defaultInputName: inputImageInputName,
+    });
+  }
+  const configuredInputSlots = inputImageBindings?.length ?? inputImageNodeIds.length;
+  if (inputImages.length > 0 && configuredInputSlots < inputImages.length) {
+    const mappingName = inputImageBindings ? "inputImageBindings" : "inputImageNodeIds";
+    const mappingUnit = inputImageBindings ? "entries" : "node IDs";
+    throw new Error(
+      `Comfy edit requests: ${mappingName} must contain at least ${inputImages.length} ${mappingUnit} (configured ${configuredInputSlots})`,
+    );
+  }
+  const inputImageUploadType = resolveInputImageUploadType(capabilityConfig);
   const seedNodeId = normalizeOptionalString(capabilityConfig.seedNodeId);
   const seedInputName = normalizeOptionalString(capabilityConfig.seedInputName) ?? "seed";
   const outputNodeId = normalizeOptionalString(capabilityConfig.outputNodeId);
@@ -424,11 +757,28 @@ export async function runComfyWorkflow(params: {
     DEFAULT_TIMEOUT_MS,
   );
   const providerModel = normalizeOptionalString(params.model) || DEFAULT_COMFY_MODEL;
+  const workflow = await loadComfyWorkflow(capabilityConfig);
+
+  if (inputImages.length > 0) {
+    validateInputImageWorkflowMappings({
+      workflow,
+      bindings: inputImageBindings,
+      nodeIds: inputImageNodeIds,
+      promptNodeId,
+      defaultInputName: inputImageInputName,
+    });
+  }
 
   setWorkflowInput(workflow, promptNodeId, promptInputName, params.prompt);
 
   if (seedNodeId) {
     setWorkflowInput(workflow, seedNodeId, seedInputName, randomInt(RANDOM_SEED_EXCLUSIVE_MAX));
+  }
+
+  // Remove every configured binding edge first. Supplied images are reconnected after
+  // upload; unused LoadImage nodes remain orphaned and are not executed by Comfy.
+  for (const binding of inputImageBindings ?? []) {
+    deleteWorkflowInput(workflow, binding.targetNodeId ?? promptNodeId, binding.targetInputName);
   }
 
   const pluginApiKey = resolveComfyApiKey(capabilityConfig, params.cfg);
@@ -482,47 +832,49 @@ export async function runComfyWorkflow(params: {
   const deadline = performance.now() + timeoutMs;
   const remainingMs = () => resolveComfyRemainingMs(deadline, timeoutMs);
 
-  if (params.inputImage) {
-    if (!inputImageNodeId) {
-      throw new Error(
-        "Comfy edit requests require plugins.entries.comfy.config.<capability>.inputImageNodeId to be configured",
-      );
-    }
-    const form = new FormData();
-    form.set(
-      "image",
-      new Blob([bufferToBlobPart(params.inputImage.buffer)], { type: params.inputImage.mimeType }),
-      normalizeOptionalString(params.inputImage.fileName) ||
-        `input.${extensionForMime(params.inputImage.mimeType)?.slice(1) || "bin"}`,
-    );
-    form.set("type", "input");
-    form.set("overwrite", "true");
-
-    const uploadHeaders = new Headers(headers);
-    uploadHeaders.delete("Content-Type");
-
-    const payload = await readJsonResponse<{ name?: string; filename?: string }>({
+  const uploadedNames: string[] = [];
+  for (const [index, inputImage] of inputImages.entries()) {
+    const binding = inputImageBindings?.[index];
+    const uploadedName = await uploadInputImage({
+      baseUrl,
+      headers,
       deadline,
       timeoutMs,
       policy: networkPolicy,
       dispatcherPolicy,
-      url: `${baseUrl}${mode === "cloud" ? "/api/upload/image" : "/upload/image"}`,
-      init: {
-        method: "POST",
-        signal: params.signal,
-        headers: uploadHeaders,
-        body: form,
-      },
-      auditContext: `comfy-${params.capability}-upload`,
-      errorPrefix: "Comfy image upload failed",
+      signal: params.signal,
+      image: inputImage,
+      mode,
+      capability: params.capability,
+      uploadType: inputImageUploadType,
     });
-
-    const uploadedName =
-      normalizeOptionalString(payload.filename) || normalizeOptionalString(payload.name);
-    if (!uploadedName) {
-      throw new Error("Comfy image upload response missing filename");
+    uploadedNames.push(uploadedName);
+    setWorkflowInput(
+      workflow,
+      binding?.nodeId ?? inputImageNodeIds[index]!,
+      binding?.inputName ?? inputImageInputName,
+      uploadedName,
+    );
+    if (binding) {
+      setWorkflowInput(workflow, binding.targetNodeId ?? promptNodeId, binding.targetInputName, [
+        binding.nodeId,
+        0,
+      ]);
     }
-    setWorkflowInput(workflow, inputImageNodeId, inputImageInputName, uploadedName);
+  }
+
+  // Reference graphs are templated for N slots; requests with fewer images
+  // must still produce a valid graph. Unused LoadImage slots reuse the last
+  // uploaded reference so every downstream node keeps its required input.
+  if (inputImageBindings === undefined && uploadedNames.length > 0) {
+    const lastUploadedName = uploadedNames[uploadedNames.length - 1]!;
+    for (let index = uploadedNames.length; index < inputImageNodeIds.length; index += 1) {
+      const nodeId = inputImageNodeIds[index]!;
+      const node = workflow[nodeId];
+      if (isRecord(node) && node.class_type === "LoadImage") {
+        setWorkflowInput(workflow, nodeId, inputImageInputName, lastUploadedName);
+      }
+    }
   }
 
   const submitPayload = {
