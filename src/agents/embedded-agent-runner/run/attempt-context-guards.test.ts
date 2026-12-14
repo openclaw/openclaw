@@ -432,7 +432,9 @@ describe("installEmbeddedAttemptContextGuards", () => {
       ...history,
       makeTextToolResult("new-tool", "read", "y".repeat(10_000), false, Date.now()),
     ];
-    expect(await project(expanded)).toEqual(expanded);
+    const crossed = await project(expanded);
+    expect(JSON.stringify(crossed)).toContain("[Tool result trimmed:");
+    expect(crossed).not.toEqual(expanded);
     await (await wrapped(cacheModel, { messages: [] })).result();
     expect(onSucceeded).toHaveBeenCalledTimes(2);
     expect(onSucceeded).toHaveBeenLastCalledWith(requestStart + 20_000);
