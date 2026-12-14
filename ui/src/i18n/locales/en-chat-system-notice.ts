@@ -21,9 +21,6 @@ const catalog = {
         "Held when the provider paused this session. Review the findings before retrying this message.",
     },
     recovery: {
-      noticeLoadFailed: "Couldn’t load this notice.",
-      noticeReload: "Reload chat",
-      noticeRetry: "Retry loading notice",
       tryAt: "Try at {time}",
       tryingAt: "Trying again at {time}",
       limitResetsAt: "limit resets at {time}",

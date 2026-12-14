@@ -19,6 +19,7 @@ import {
 import { loadSettings } from "../../app/settings.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionPlacementPresentation } from "../../components/session-placement-move-dialog.tsx";
+import { t } from "../../i18n/index.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -40,6 +41,7 @@ import {
 import {
   getChatHistoryLoadState,
   isChatHistoryLoading,
+  setChatError,
   synchronizeInitialChatSnapshotConnection,
 } from "./chat-history-state.ts";
 import {
@@ -66,6 +68,7 @@ import type { HumanMentionAccess } from "./components/chat-composer-mention-menu
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
+import { activeChatInputRecall } from "./input-history.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
@@ -390,8 +393,17 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.chatSendingScopeKey = null;
       }
       this.connectionGeneration += 1;
-      if (state.chatInputRecall) {
+      if (state.chatInputRecall?.pending) {
         state.chatInputRecall.pending = undefined;
+        if (
+          wasConnected &&
+          snapshot.phase === "reconnecting" &&
+          !draftOwnerChanged &&
+          activeChatInputRecall(state) === state.chatInputRecall &&
+          state.chatInputRecall.sessionId === state.currentSessionId
+        ) {
+          setChatError(state, t("chat.composer.recallOffline"));
+        }
       }
       this.retireReplyMessages();
       this.retireHeaderSessionMutations();

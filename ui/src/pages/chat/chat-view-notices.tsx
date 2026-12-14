@@ -6,11 +6,11 @@ import type {
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
+import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import { formatUiErrorDetails, formatUiExternalText } from "../../lib/format-error.ts";
-import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { createToastDismissHandlers } from "../../lib/toast-dismiss-handlers.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
@@ -21,21 +21,20 @@ import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
 import "../../styles/chat/conversation-notices.css";
 
-registerEnglishCatalog(registerChatSystemNoticeEnglish);
-
 const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx"), {
   export: "SessionApprovalNotice",
 });
 const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-controller.tsx"), {
   export: "ChatProviderReviewNotice",
 });
-const ChatTopbarNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
+const loadChatNotices = () => import("./chat-view-notices-content.tsx");
+const ChatTopbarNoticesContent = lazy(loadChatNotices, {
   export: "ChatTopbarNoticesContent",
 });
-const ChatComposerNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
+const ChatComposerNoticesContent = lazy(loadChatNotices, {
   export: "ChatComposerNoticesContent",
 });
-const ChatPlacementStartupNotice = lazy(() => import("./chat-view-notices-content.tsx"), {
+const ChatPlacementStartupNotice = lazy(loadChatNotices, {
   export: "ChatPlacementStartupNotice",
 });
 
@@ -69,71 +68,65 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
   workspaceConflict?: WorkspaceResultConflict | null;
 };
 
+function ChatRequestError(props: { error: string; detail?: unknown; onDismiss?: () => void }) {
+  const message = createMemo(() => formatWebUiIconErrorText(props.error));
+  const summary = createMemo(() => formatUiExternalText(message()).split(/\r?\n/u, 1)[0]);
+  const detail = createMemo(() => {
+    const value = props.detail ?? message();
+    return formatUiErrorDetails(value).trim() === summary() ? undefined : value;
+  });
+  return (
+    <InlineAlert
+      class="chat-error"
+      tone="danger"
+      title={summary()}
+      onDismiss={props.onDismiss}
+      dismissLabel={t("chat.actions.dismissError")}
+      tabindex={props.onDismiss ? -1 : undefined}
+      {...createToastDismissHandlers(props)}
+    >
+      <ErrorDetails
+        error={detail()}
+        label={t("chat.errorDetails")}
+        action={
+          <CopyButton
+            text={formatUiErrorDetails(props.detail ?? props.error)}
+            idleLabel={t("chat.copyError")}
+            bare
+            iconFeedback
+          />
+        }
+      />
+    </InlineAlert>
+  );
+}
+
 export function renderChatTopbarNotices(
   props: ChatViewNoticesProps & {
     detailsEnabled?: boolean;
     onGutterWheel?: (event: WheelEvent) => void;
   },
 ) {
-  function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
-    const summary = createMemo(() => formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]);
-    const dismissal = {
-      get onDismiss() {
-        return summary() ? props.onDismissError : undefined;
-      },
-    };
-    return (
-      <InlineAlert
-        tone={stale() ? "warning" : "danger"}
-        role="alert"
-        title={summary() || t("chat.recovery.noticeLoadFailed")}
-        onDismiss={dismissal.onDismiss}
-        dismissLabel={t("chat.actions.dismissError")}
-        tabindex={dismissal.onDismiss ? -1 : undefined}
-        {...createToastDismissHandlers(dismissal)}
-        action={
-          <button
-            class="btn btn--sm"
-            type="button"
-            aria-label={stale() ? undefined : t("chat.recovery.noticeRetry")}
-            onClick={retry}
-          >
-            {stale() ? t("chat.recovery.noticeReload") : t("common.retry")}
-          </button>
-        }
-      >
-        {!stale() && summary() && t("chat.recovery.noticeLoadFailed")}
-        <ErrorDetails
-          error={error()}
-          label={t("chat.errorDetails")}
-          action={
-            <CopyButton
-              text={formatUiErrorDetails(error())}
-              idleLabel={t("chat.copyError")}
-              bare
-              iconFeedback
-            />
-          }
-        />
-      </InlineAlert>
-    );
-  }
-
   return (
     <div
       class={props.detailsEnabled ? "chat-topbar-notices chat-gutter-stack" : "chat-topbar-notices"}
       onWheel={(event) => props.onGutterWheel?.(event)}
     >
       <Show
-        when={
-          (props.diskSpace && props.diskSpace.status !== "ok") ||
-          props.workerRuntimeInstall ||
-          props.error
-        }
+        when={(props.diskSpace && props.diskSpace.status !== "ok") || props.workerRuntimeInstall}
       >
-        <ChatLazyBoundary renderError={renderNoticeLoadError}>
+        <ChatLazyBoundary>
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
+      </Show>
+      <Show when={props.error}>
+        {(error) => (
+          <ChatRequestError
+            error={error()}
+            detail={props.errorDetail}
+            onDismiss={props.onDismissError}
+          />
+        )}
       </Show>
     </div>
   );

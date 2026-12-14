@@ -41,6 +41,8 @@ const catalog = {
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
       recallUnavailable:
+        "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
+      recallOffline:
         "Couldn’t load the full message. Your draft is unchanged. Try Search when you’re back online.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",

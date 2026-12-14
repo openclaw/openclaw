@@ -145,15 +145,14 @@ suite.define(() => {
       { viewport, colorScheme: "light", serviceWorkers: "block" },
       async ({ page }) => {
         await pairFixture(page, instance);
+        const lookup = Promise.withResolvers<void>();
         await page.routeWebSocket("**/*", (socket) => {
           const server = socket.connectToServer();
           socket.onMessage((data) => {
             const frame = asOptionalRecord(JSON.parse(data.toString()));
             const params = asOptionalRecord(frame?.params);
             if (frame?.method === "chat.message.get" && params?.sessionKey === key) {
-              server.send(
-                JSON.stringify({ ...frame, params: { ...params, messageId: "missing" } }),
-              );
+              lookup.resolve();
             } else {
               server.send(data);
             }
@@ -165,16 +164,18 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         await composer.fill(draft);
         await composer.press("Control+Home");
-        await page.route("**/chat-notices-runtime-*.js*", (route) =>
-          route.abort("internetdisconnected"),
-        );
+        const downloads: string[] = [];
+        await page.route("**/chat-notices-runtime-*.js*", (route) => {
+          downloads.push(route.request().url());
+          return route.abort("internetdisconnected");
+        });
         await composer.press("ArrowUp");
-        const topbar = pane.locator(".chat-topbar-notices:visible");
-        const notice = topbar.getByRole("alert");
-        await notice.getByRole("button", { name: "Reload chat", exact: true }).waitFor();
+        await lookup.promise;
         await instance.stopGateway();
         try {
           await waitForControlUiGatewayReconnecting(page);
+          const topbar = pane.locator(".chat-topbar-notices:visible");
+          const notice = topbar.getByRole("alert");
           expect(await topbar.locator(".lazy-view-error").count()).toBe(0);
           const dismiss = notice.getByRole("button", { name: "Dismiss error", exact: true });
           expect(await dismiss.evaluate((button) => getComputedStyle(button).opacity)).toBe("1");
@@ -191,6 +192,7 @@ suite.define(() => {
           expect(await composer.inputValue()).toBe("Keep editing offline.");
           await dismiss.click();
           await notice.waitFor({ state: "detached" });
+          expect(downloads).toEqual([]);
         } finally {
           await client.stopAndWait();
           await instance.startGateway();
