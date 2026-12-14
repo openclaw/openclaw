@@ -1,7 +1,13 @@
-// Self-contained browser entry: activate runs in Control UI; renderNotebook runs in the sandbox.
-function renderNotebook() {
+// The E2E server prepends the packaged Markdown parser source to this browser entry.
+function renderNotebook(createMarkdown) {
   const root = document.getElementById("file-preview");
   const { filename, bytes } = globalThis.openclawFilePreview;
+  const markdown = createMarkdown({ html: false, linkify: false });
+  // Previews must not navigate or fetch remote notebook images.
+  markdown.renderer.rules.link_open = () => "";
+  markdown.renderer.rules.link_close = () => "";
+  markdown.renderer.rules.image = (tokens, index) =>
+    markdown.utils.escapeHtml(tokens[index].content);
   function append(parent, tag, text) {
     const element = document.createElement(tag);
     element.textContent = text;
@@ -31,7 +37,13 @@ function renderNotebook() {
         : "unknown";
       const section = append(root, "section", "");
       append(section, "h2", `Cell ${index + 1}: ${kind}`);
-      append(section, "pre", readText(cell?.source));
+      const source = readText(cell?.source);
+      if (kind === "markdown") {
+        const content = append(section, "div", "");
+        content.innerHTML = markdown.render(source);
+      } else {
+        append(section, "pre", source);
+      }
       if (kind === "code" && Array.isArray(cell.outputs)) {
         for (const output of cell.outputs.slice(0, 10)) {
           const text = readText(output?.text ?? output?.data?.["text/plain"]);
@@ -61,7 +73,12 @@ export default {
       id: "notebook",
       version: 1,
       extensions: [".ipynb"],
-      script: `(${renderNotebook.toString()})();`,
+      script: `(() => {
+        const module = { exports: {} };
+        const exports = module.exports;
+        ${markdownBrowserSource}
+        (${renderNotebook.toString()})(module.exports);
+      })();`,
     });
   },
 };

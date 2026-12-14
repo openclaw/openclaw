@@ -14,6 +14,7 @@ import { sharedPluginsProjection } from "../../../lib/reactive/shared-applicatio
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { isAbsolutePath } from "../../new-session/path.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { selectRegisteredFileRenderer } from "./chat-file-preview-provider.ts";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { copyImageToClipboard, convertImageBlobToPng } from "./chat-image-actions.tsx";
@@ -280,16 +281,15 @@ export function SidebarFileFallback(props: {
       ) {
         return undefined;
       }
-      const name = props.name.toLowerCase();
-      if (name.endsWith(".pdf") || props.file.pluginRenderer.mimeType === "application/pdf") {
-        return undefined;
-      }
-      return plugins
-        ?.read()
-        .registrations("filePreviews")
-        .find((entry) => entry.value.extensions.some((extension) => name.endsWith(extension)));
+      return selectRegisteredFileRenderer(
+        { filename: props.name, mimeType: props.file.pluginRenderer.mimeType ?? "" },
+        plugins?.read().registrations("filePreviews") ?? [],
+      );
     },
-    { equals: (previous, next) => previous?.signal === next?.signal },
+    {
+      equals: (previous, next) =>
+        previous?.signal === next?.signal && previous?.value === next?.value,
+    },
   );
   const fallback = () => (
     <Show

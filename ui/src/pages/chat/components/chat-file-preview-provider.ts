@@ -18,18 +18,46 @@ export type FilePreviewProvider = {
   matches: (file: FilePreviewMetadata) => boolean;
 };
 
-const builtInProviders = [
-  { id: "pdf", matches: (file) => isPdfAttachment(file.mimeType, file.filename) },
-  { id: "text", matches: (file) => isTextAttachment(file.mimeType, file.filename) },
-] satisfies FilePreviewProvider[];
+const pdfProvider = {
+  id: "pdf",
+  matches: (file: FilePreviewMetadata) => isPdfAttachment(file.mimeType, file.filename),
+};
+const textProvider = {
+  id: "text",
+  matches: (file: FilePreviewMetadata) => isTextAttachment(file.mimeType, file.filename),
+};
 
-/** Built-in readers retain priority over extensions. No match leaves download available. */
+/** Dedicated viewers precede registered renderers; generic text is a fallback. */
 export function selectFilePreviewProvider(
   file: FilePreviewMetadata,
   providers: readonly FilePreviewProvider[] = [],
 ): FilePreviewProvider | undefined {
+  if (pdfProvider.matches(file)) {
+    return pdfProvider;
+  }
   return (
-    builtInProviders.find((provider) => provider.matches(file)) ??
-    providers.find((provider) => provider.matches(file))
+    providers.find((provider) => provider.matches(file)) ??
+    (textProvider.matches(file) ? textProvider : undefined)
   );
+}
+
+/** Match compound extensions before shorter ones; equivalent matches retain registration order. */
+export function selectRegisteredFileRenderer<
+  T extends { value: { extensions: readonly string[] } },
+>(file: FilePreviewMetadata, entries: readonly T[]): T | undefined {
+  const filename = file.filename.toLowerCase();
+  if (filename.endsWith(".pdf") || selectFilePreviewProvider(file)?.id === "pdf") {
+    return undefined;
+  }
+  let winner: T | undefined;
+  let longest = 0;
+  for (const entry of entries) {
+    for (const extension of entry.value.extensions) {
+      if (extension.length > longest && filename.endsWith(extension)) {
+        winner = entry;
+        longest = extension.length;
+      }
+    }
+  }
+  return winner;
 }

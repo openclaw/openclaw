@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { ARTIFACT_DOWNLOAD_PATH } from "../../../packages/gateway-protocol/src/artifact-download.js";
@@ -43,7 +44,13 @@ suite.define(() => {
     const name = "example.ipynb";
     const fixture = new URL("../../fixtures/notebook-preview/", import.meta.url);
     const bytes = await fs.readFile(new URL(name, fixture));
-    const entry = await fs.readFile(new URL("control-ui.mjs", fixture), "utf8");
+    const markdownDist = path.dirname(createRequire(import.meta.url).resolve("markdown-it"));
+    const markdownBrowserSource = await fs.readFile(
+      path.join(markdownDist, "browser", "markdown-it.umd.min.js"),
+      "utf8",
+    );
+    const entry = `const markdownBrowserSource = ${JSON.stringify(markdownBrowserSource)};
+${await fs.readFile(new URL("control-ui.mjs", fixture), "utf8")}`;
     const entryUrl = "/__openclaw__/plugins/control-ui/notebook-preview-fixture/one/index.js";
     const sandbox = createSandboxHostHttpServer();
     const sandboxOrigin = await listenLoopback(sandbox);
@@ -143,7 +150,13 @@ suite.define(() => {
           });
           const renderer = page.frameLocator(".chat-html-preview__frame").frameLocator("iframe");
           await renderer.getByRole("heading", { name, exact: true }).waitFor();
+          await renderer.getByRole("heading", { name: "Flight notes", exact: true }).waitFor();
+          await renderer.locator("strong").getByText("Ready", { exact: true }).waitFor();
+          await renderer.locator("em").getByText("departure", { exact: true }).waitFor();
+          await renderer.getByRole("listitem").getByText("Check instruments").waitFor();
           await renderer.getByText("<strong>Literal, not HTML</strong>").waitFor();
+          await renderer.getByText("Checklist and Route map").waitFor();
+          expect(await renderer.locator("a, img").count()).toBe(0);
           await renderer.getByText("print(6 * 7)", { exact: true }).waitFor();
           const output = renderer.getByLabel("Saved output");
           await output.waitFor();
