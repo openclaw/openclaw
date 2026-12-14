@@ -552,11 +552,16 @@ describe("prepared reply routing", () => {
     },
   );
 
-  it.each(["refused", "leading space", "elsewhere", "declined"])(
+  it.each(["refused", "leading space", "elsewhere", "declined", "middle"])(
     "resumes fallback text (%s)",
     async (mode) => {
-      const chunks = mode === "leading space" ? ["alpha", " beta", " gamma"] : ["alpha", "beta"];
-      const text = chunks.length === 3 ? chunks.join("") : "alpha beta";
+      const middle = mode === "middle";
+      const chunks = middle
+        ? ["alpha", "beta", "gamma"]
+        : mode === "leading space"
+          ? ["alpha", " beta", " gamma"]
+          : ["alpha", "beta"];
+      const text = chunks.join(mode === "leading space" ? "" : " ");
       const sent: string[] = [];
       fixtures.register({
         deliveryMode: "direct",
@@ -564,8 +569,8 @@ describe("prepared reply routing", () => {
         chunker: () => chunks,
         sendText: async ({ text: page }) => {
           sent.push(page);
-          if (page === chunks.at(-1)) {
-            if (mode === "declined") {
+          if (page === (middle ? chunks[1] : chunks.at(-1))) {
+            if (middle || mode === "declined") {
               return { channel: "matrix", messageId: "", outcome: "not_sent" };
             }
             throw refused();
@@ -579,7 +584,7 @@ describe("prepared reply routing", () => {
         status: "pending",
         route: room,
         mediaRoutes: [],
-        captionRemainder: mode === "elsewhere" ? text : chunks.at(-1)?.trim(),
+        captionRemainder: mode === "elsewhere" ? text : middle ? "beta" : chunks.at(-1)?.trim(),
       });
     },
   );

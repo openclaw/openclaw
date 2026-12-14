@@ -613,7 +613,7 @@ private struct ChatComposerPhotoRow: View {
         }
     }
 
-    private static let tileShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    private static let tileShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
     private static func photoLabel(_ asset: PHAsset) -> Text {
         if asset.mediaType == .video {

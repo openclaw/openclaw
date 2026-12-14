@@ -315,7 +315,7 @@ export type ReplyPayloadMetadata = {
   nonTerminalToolErrorWarning?: boolean;
   hostNotice?: true;
   modelFallbackNotice?: true;
-  queueAdmissionNotice?: true | "queued";
+  queueAdmissionNotice?: true | "queued" | "stuck";
 };
 
 const replyPayloadMetadata = resolveGlobalSingleton(
@@ -484,6 +484,13 @@ export function selectAutomationReplyPayloads(
     : quiet
       ? retainSilentFinalPayloads(payloads)
       : payloads;
+}
+
+/** Queue status shown while the input waits; never part of the later answer. */
+export function isQueueStatusNotice(
+  notice: ReplyPayloadMetadata["queueAdmissionNotice"],
+): notice is "queued" | "stuck" {
+  return notice === "queued" || notice === "stuck";
 }
 
 export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(payload: T): T {

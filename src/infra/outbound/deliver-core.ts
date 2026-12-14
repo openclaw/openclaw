@@ -297,7 +297,7 @@ export async function deliverOutboundPayloadsCore(
     sendHandler: ChannelHandler,
     text: string,
     overrides: OutboundMessageSendOverrides,
-    onChunk?: (chunk: string) => void,
+    onChunk?: (chunk: string, accepted?: OutboundDeliveryResult) => void,
   ) => {
     const units = planOutboundTextMessageUnits({
       text,
@@ -313,11 +313,10 @@ export async function deliverOutboundPayloadsCore(
     for (const unit of units) {
       throwIfAborted(abortSignal);
       const resultIndex = results.length;
-      const accepted = await recordIdentifiedDeliveryResult(
-        await sendHandler.sendText(unit.text, withPreparedTarget(unit.overrides)),
-      );
-      if (accepted) {
-        onChunk?.(unit.text);
+      const delivery = await sendHandler.sendText(unit.text, withPreparedTarget(unit.overrides));
+      const accepted = await recordIdentifiedDeliveryResult(delivery);
+      if (accepted || delivery.outcome === "not_sent") {
+        onChunk?.(unit.text, accepted ? delivery : undefined);
       }
       adoptSuccessfulResultsSince(resultIndex);
     }
@@ -371,7 +370,7 @@ export async function deliverOutboundPayloadsCore(
     const originalMediaCount = preparedEntry.preparedMediaCount;
     let mediaResults: MediaSendResult[] | undefined;
     let textOnly: string | undefined;
-    let confirmedFallback: RoutedDeliveryEvidence["placement"] | undefined;
+    let confirmedFallback: typeof payloadEvidence.placement | undefined;
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
     let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
@@ -390,8 +389,9 @@ export async function deliverOutboundPayloadsCore(
       ) {
         mediaResultsByOutcome.set(recordedOutcome, {
           placement:
-            (caption === "missing" ? confirmedFallback : undefined) ??
-            payloadEvidence.placement.snapshot(preparedTarget.threadId),
+            (caption === "missing"
+              ? confirmedFallback?.snapshot(preparedTarget.threadId)
+              : undefined) ?? payloadEvidence.placement.snapshot(preparedTarget.threadId),
           media: mediaResults,
           files: payloadSummary.mediaUrls,
           textOnly,
@@ -580,11 +580,24 @@ export async function deliverOutboundPayloadsCore(
         }
         textOnly = fallbackText;
         let rest: string | undefined = fallbackText;
-        await sendTextChunks(deliveryHandler, fallbackText, sendOverrides, (chunk) => {
+        let missed = "";
+        await sendTextChunks(deliveryHandler, fallbackText, sendOverrides, (chunk, accepted) => {
+          if (accepted) {
+            confirmedFallback ??= createDeliveryPlacementEvidenceRecorder(channel);
+            confirmedFallback.observe(accepted);
+          }
           const source: string | undefined = rest?.startsWith(chunk) ? rest : rest?.trimStart();
-          rest = source?.startsWith(chunk) ? source.slice(chunk.length) : undefined;
-          captionRemainder = rest?.trimStart() ?? fallbackText;
-          confirmedFallback = payloadEvidence.placement.snapshot(preparedTarget.threadId);
+          if (rest === undefined || !source?.startsWith(chunk)) {
+            rest = undefined;
+            captionRemainder = fallbackText;
+            return;
+          }
+          const length = rest.length - source.length + chunk.length;
+          if (!accepted) {
+            missed += rest.slice(0, length);
+          }
+          rest = rest.slice(length);
+          captionRemainder = (missed + rest).trim();
         });
         if (payloadEvidence.suppressionReason === "adapter_returned_no_send") {
           caption = "missing";
