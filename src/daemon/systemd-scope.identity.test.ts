@@ -188,11 +188,16 @@ it("keeps the selected user unit but checks its current system name before write
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     reason: "systemd-competing-managers",
   });
-  check.mockResolvedValueOnce();
-  read.mockResolvedValueOnce({ ...separate, stateIdentityUnverified: true });
-  await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
-    reason: "systemd-competing-managers",
-  });
+  for (const command of [
+    { ...separate, stateIdentityUnverified: true as const },
+    { ...separate, programArguments: ["/opt/deployment/wrapper", "--profile"] },
+  ]) {
+    check.mockResolvedValueOnce();
+    read.mockResolvedValueOnce(command);
+    await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
+      reason: "systemd-competing-managers",
+    });
+  }
   marker(`${current}@gateway`);
   read.mockResolvedValueOnce({ ...separate, foreignServiceAccount: "other" });
   await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({

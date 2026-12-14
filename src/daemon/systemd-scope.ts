@@ -330,6 +330,13 @@ export async function assertNoSystemGatewayOwnershipForActivation(
   }
 }
 
+function unverifiedGatewayState(): ServiceOwnershipRefusalError {
+  return new ServiceOwnershipRefusalError(
+    "systemd-competing-managers",
+    "OpenClaw couldn’t verify whether the Gateway services share state. Check both service definitions before trying again.",
+  );
+}
+
 async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
@@ -360,10 +367,7 @@ async function readSystemdGatewayCommand(
     }
   }
   if (requireExclusiveState && (!command || command.stateIdentityUnverified)) {
-    throw new ServiceOwnershipRefusalError(
-      "systemd-competing-managers",
-      "OpenClaw couldn’t verify whether the Gateway services share state. Check both service definitions before trying again.",
-    );
+    throw unverifiedGatewayState();
   }
   if (!command) {
     return null;
@@ -396,6 +400,9 @@ async function readSystemdGatewayCommand(
     buildParseArgv(command.programArguments, runtime ? "openclaw" : executable),
   );
   if (!profile.ok) {
+    if (requireExclusiveState) {
+      throw unverifiedGatewayState();
+    }
     throw new Error("Systemd Gateway profile could not be inspected. Set OPENCLAW_SYSTEMD_UNIT.");
   }
   if (profile.profile) {
