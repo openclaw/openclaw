@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { expect } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
@@ -68,6 +69,9 @@ export function createChatFixture(
     Parameters<typeof startGatewayWithClient>[0],
     "cfg" | "configPath" | "token" | "clientDisplayName"
   >;
+  // The authored config as written for this fixture; a hot-reload proof rewrites
+  // the same file the running Gateway watches instead of restarting it.
+  let authoredConfig: OpenClawConfig | undefined;
   const launch = async () => {
     const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     gateway = await startGatewayWithClient({
@@ -86,6 +90,19 @@ export function createChatFixture(
     requests,
     sessionIds,
     errors,
+    /** The config file the running Gateway watches (and reloads in hybrid mode). */
+    get configPath() {
+      return startup.configPath;
+    },
+    /** Rewrites the authored config so the running Gateway applies it in place. */
+    async writeConfig(mutate: (config: OpenClawConfig) => OpenClawConfig) {
+      if (!authoredConfig) {
+        throw new Error("chat fixture has not started");
+      }
+      const next = mutate(structuredClone(authoredConfig));
+      await writeFile(startup.configPath, `${JSON.stringify(next, null, 2)}\n`);
+      authoredConfig = next;
+    },
     get client() {
       if (!gateway) {
         throw new Error("chat fixture has not started");
@@ -115,8 +132,9 @@ export function createChatFixture(
         gateway: { auth: { mode: "token", token } },
         hooks: { enabled: false },
       };
+      authoredConfig = options.configure?.(config, model) ?? config;
       startup = {
-        cfg: options.configure?.(config, model) ?? config,
+        cfg: authoredConfig,
         token,
         configPath: await createGatewayConfigPath(home.tempHome),
         clientDisplayName: `${name}-test`,

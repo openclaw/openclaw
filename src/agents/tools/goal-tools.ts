@@ -262,8 +262,9 @@ async function canTakeGoalWaitWake(params: {
 
 /**
  * The explicit, durable wait. Waiting is a deliberate choice, never a way to
- * dodge a blocker: the goal stays active, exactly one wake resumes it, and the
- * waits are counted and budgeted per goal.
+ * dodge a blocker: the goal stays active, one wake is queued when the deadline
+ * passes (and retried while the queue refuses it), and the waits are counted and
+ * budgeted per goal.
  */
 export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
   return {
@@ -271,7 +272,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
     name: "goal_wait",
     displaySummary: "Wait on purpose for an external condition",
     description:
-      "Wait on purpose for an external condition instead of polling it. Use this when the goal's next step depends on something that changes outside the session (a deploy, CI, another system or person) and you have real grounds to expect it to change by a stated time. The goal stays active; automatic goal turns are suppressed until the deadline and exactly one wake resumes you with the objective, your reason and what you expect. Then end your turn without further tool calls. Waits are counted and budgeted per goal: call it again only for a NEW reason with new evidence, and never to avoid making progress you can already make. A user turn, update_goal, an operator pause or /goal resume cancels the wait.",
+      "Wait on purpose for an external condition instead of polling it. Use this when the goal's next step depends on something that changes outside the session (a deploy, CI, another system or person) and you have real grounds to expect it to change by a stated time. The goal stays active; automatic goal turns are suppressed until the deadline, and when it passes one wake is queued to resume you with the objective, your reason and what you expect - provided exactly one wait is stored and it is still the one this call armed; a wake the queue refuses stays stored and is retried. Then end your turn without further tool calls. Exactly one wait exists per goal: a second goal_wait is refused while one is stored, so clear it first (a user turn, update_goal, an operator pause or /goal resume clears it). Waits are counted and budgeted per goal: call it again only for a NEW reason with new evidence, and never to avoid making progress you can already make.",
     parameters: GoalWaitToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -349,7 +350,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           ...(result.attentionRecorded ? { attention: "wait-budget" as const } : {}),
           nextAction:
             result.code === "goal-wait-already-armed"
-              ? "Exactly one wait exists per goal, so no second wait was stored. The standing wait names itself above: a user turn, update_goal, an operator /goal pause|complete|block, /goal resume or its own wake clears it when that wake fires. Call goal_wait again only after that, and only for a NEW reason with new evidence."
+              ? "Exactly one wait exists per goal, so no second wait was stored. The standing wait names itself above: a user turn, update_goal, an operator /goal pause|complete|block or /goal resume clears it (and its own wake does, once it is delivered). Call goal_wait again only after that, and only for a NEW reason with new evidence."
               : "No wait was stored. Keep working on the goal now — do not wait, and do not retry goal_wait with the same reason.",
         });
       }
@@ -359,6 +360,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
         storePath: scope.storePath,
         agentId: scope.agentId,
         untilMs: until,
+        ...(result.goal.wait ? { setAtMs: result.goal.wait.setAtMs } : {}),
       });
       return jsonResult({
         status: "waiting",
@@ -367,7 +369,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
         waitCount: result.goal.waitCount ?? 0,
         totalWaitMs: result.goal.totalWaitMs ?? 0,
         nextAction:
-          "End your turn now without further tool calls. The goal stays active and exactly one wake resumes it at the deadline. Do not poll and do not busy-loop.",
+          "End your turn now without further tool calls. The goal stays active and one wake is queued to resume it when the deadline passes, provided this is still the stored wait; a wake the queue refuses stays stored and is retried. Do not poll and do not busy-loop.",
       });
     },
   };

@@ -2,6 +2,7 @@ import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope.js"
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { validateConfiguredBindings } from "../channels/plugins/configured-binding-registry.js";
+import { isGoalWaitEnabled } from "../config/sessions/goal-wait-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { readInstallOwner } from "../infra/install-owner.js";
@@ -107,7 +108,22 @@ export async function runGatewayPostReadyStartupMaintenance(params: {
         const { runGatewaySessionStartupMaintenance } =
           await import("./server-startup-session-migration.js");
         params.signal.throwIfAborted();
-        await runGatewaySessionStartupMaintenance(params);
+        // The admitted stores are also the set the off -> on switch repair may
+        // touch later; record them even while the feature is off so enabling it
+        // mid-process needs no restart. Recording a path list is inert work: no
+        // timer, no scan and no wake happens while the switch is off.
+        const { registerGoalWaitAdmittedStores } =
+          await import("../auto-reply/reply/goal-wait-startup.js");
+        registerGoalWaitAdmittedStores(
+          params.databases.map(({ database }) => ({
+            storePath: database.path,
+            agentId: database.agentId,
+          })),
+        );
+        await runGatewaySessionStartupMaintenance({
+          ...params,
+          goalWait: { enabled: isGoalWaitEnabled(params.getConfig()) },
+        });
       },
     ],
     [

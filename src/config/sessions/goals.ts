@@ -27,6 +27,12 @@ import type {
 type SessionGoalSnapshot = {
   status: "missing" | "found";
   goal?: SessionGoal;
+  /**
+   * Incarnation of the entry the goal was read from. A conditional clear binds
+   * to it so a wait can never be dropped from a replacement transcript that
+   * happens to reuse the key.
+   */
+  sessionId?: string;
 };
 
 type SessionGoalStoreOptions = {
@@ -162,7 +168,13 @@ export async function getSessionGoal(
         const goal = entry
           ? resolveSessionGoalDisplayState(entry, now, { adoptFreshBaseline: false })
           : undefined;
-        return goal ? { status: "found", goal } : { status: "missing" };
+        return goal
+          ? {
+              status: "found",
+              goal,
+              ...(entry?.sessionId ? { sessionId: entry.sessionId } : {}),
+            }
+          : { status: "missing" };
       },
     );
   }
@@ -592,6 +604,8 @@ export async function clearSessionGoalWait(
     goalId?: string;
     expectedSetAtMs?: number;
     expectedUntilMs?: number;
+    /** Incarnation of the transcript the wait was observed on. */
+    expectedSessionId?: string;
   },
 ): Promise<{ cleared: boolean }> {
   let cleared = false;
@@ -600,6 +614,12 @@ export async function clearSessionGoalWait(
     (entry) => {
       const goal = entry.goal;
       if (!goal?.wait) {
+        return null;
+      }
+      if (
+        options.expectedSessionId !== undefined &&
+        entry.sessionId !== options.expectedSessionId
+      ) {
         return null;
       }
       if (options.goalId !== undefined && goal.id !== options.goalId) {
