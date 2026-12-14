@@ -282,6 +282,37 @@ function* normalizeReplaySequence<T, B>(
   return !touched && Array.isArray(messages) ? messages : out;
 }
 
+/**
+ * Which recorded assistant rows replay counts as answers: rows it keeps, and silent replies it
+ * drops only for being silent. A failed attempt counts only for tool calls whose results exist.
+ */
+export function createReplayAnswerPredicate(
+  messages: readonly AgentMessage[],
+): (message: AgentMessage) => boolean {
+  let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
+  return (message) => {
+    if (message.role !== "assistant") {
+      return false;
+    }
+    const failed = message.stopReason === "error" || message.stopReason === "aborted";
+    const normalized = normalizeReplayMessage(message);
+    if (!normalized || normalized.role !== "assistant") {
+      return (
+        (!failed &&
+          asOptionalRecord(message)?.display !== false &&
+          isSilentAssistantTranscriptMessage(message)) ||
+        readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined
+      );
+    }
+    const calls = normalized.content.filter((block) => block.type === "toolCall");
+    return (
+      !failed ||
+      !calls.length ||
+      calls.some((block) => (completed ??= createCompletedToolCallPredicate(messages))(block))
+    );
+  };
+}
+
 export function normalizeAssistantReplayContent(messages: AgentMessage[]): AgentMessage[] {
   let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
   const sequence = normalizeReplaySequence<AgentMessage, AssistantReplayMessage["content"][number]>(

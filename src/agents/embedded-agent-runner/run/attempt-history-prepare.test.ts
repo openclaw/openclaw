@@ -1060,6 +1060,62 @@ it.each(["legacy", "none"] as const)(
 );
 
 it.each(["legacy", "none"] as const)(
+  "keeps a view after another model's attempt failed before answering (%s engine)",
+  async (engine) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    clearPromptCacheObservations("parent-session");
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const answer = (writer: typeof other, text: string) =>
+      Object.assign(createAssistantOutput(writer), { content: [{ type: "text", text }] });
+    const ask = (key: string, content: string, timestamp: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp,
+    });
+    const observe = (messages: AgentMessage[]) =>
+      beginPromptCacheObservation({
+        sessionId: "parent-session",
+        sessionKey: "agent:main:main",
+        provider: "test-provider",
+        modelId: "test-model",
+        streamStrategy: "test",
+        systemPrompt: "System prompt",
+        tools: [],
+        messages: convertToLlm(messages),
+      });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
+    for (let turn = 0; turn < 40; turn++) {
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, 2 + turn),
+        answer(other, `answer ${turn} ${"a".repeat(2_000)}`),
+      );
+    }
+    transcript.push(ask("switched", "Now you", 100), answer(current, "on it"));
+    // The other model is tried first and fails before any output; this one answers instead.
+    const failed = Object.assign(createAssistantOutput(other), {
+      content: [],
+      stopReason: "error" as const,
+      errorMessage: "overloaded",
+    });
+    transcript.push(ask("retry", "Keep going", 101), failed);
+    const sent = [await prepareSanitizedTurn(engine, transcript, "retry:user")];
+    try {
+      expect(() => observe(sent[0]!)).not.toThrow();
+      transcript.push(answer(current, "kept going"), ask("next", "And next", 102));
+      sent.push(await prepareSanitizedTurn(engine, transcript));
+      expect(() => observe(sent[1]!)).not.toThrow();
+      expect(sent[1]!.slice(0, sent[0]!.length)).toEqual(sent[0]);
+      expect(JSON.stringify(sent[1]![0])).toContain("[OpenClaw context handoff]");
+    } finally {
+      vi.unstubAllEnvs();
+      clearPromptCacheObservations("parent-session");
+    }
+  },
+);
+
+it.each(["legacy", "none"] as const)(
   "returns warm to a model whose silent reply wrote the longer cache tier (%s engine)",
   async (engine) => {
     const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };

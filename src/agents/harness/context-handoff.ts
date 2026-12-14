@@ -13,6 +13,7 @@ import {
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import { log } from "../embedded-agent-runner/logger.js";
+import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import {
   readPersistedImageBlockFactIndexes,
@@ -157,13 +158,15 @@ type RecordedRequest = {
 
 function recordedRequests(recorded: readonly AgentMessage[]): Map<string, RecordedRequest> {
   const requests = new Map<string, RecordedRequest>();
+  const answers = createReplayAnswerPredicate(recorded);
   let key: string | undefined;
   recorded.forEach((message, index) => {
     if (message.role === "user" && !isSteeredTurnInput(message)) {
       key = admissionKey(message);
     }
     const route = messageRoute(message);
-    if (key === undefined || route === undefined) {
+    // An attempt that failed before any answer or completed tool work is no reply, as in replay.
+    if (key === undefined || route === undefined || !answers(message)) {
       return;
     }
     const request = requests.get(key);
@@ -620,48 +623,57 @@ export function selectSwitchView(params: {
       runs.push({ start: index, end: index + 1, route: turn.route });
     }
   });
-  // When this route's replies in a turn started and ended, and the history through its last
-  // one (whose cache writes set the lifetime), from the recorded replies when there are any.
+  // This route's first and last reply in a turn, from the recorded replies when there are any.
   const routeReplies = (turn: ReplayTurn) => {
-    const indexes = turn.recorded
-      ? turn.recorded.replies
-      : Array.from({ length: turn.end - turn.start }, (_, offset) => turn.start + offset);
     const source = turn.recorded ? recorded : messages;
-    const own = indexes.filter(
-      (index) => source[index]?.role === "assistant" && messageRoute(source[index]!) === route,
-    );
-    if (!own.length) {
-      return undefined;
+    let firstReply = -1;
+    let last = -1;
+    const visit = (index: number) => {
+      const message = source[index];
+      if (message?.role === "assistant" && messageRoute(message) === route) {
+        firstReply = firstReply < 0 ? index : firstReply;
+        last = index;
+      }
+    };
+    if (turn.recorded) {
+      turn.recorded.replies.forEach(visit);
+    } else {
+      for (let index = turn.start; index < turn.end; index++) {
+        visit(index);
+      }
     }
-    const at = (index: number) => {
-      const value = Reflect.get(source[index]!, "timestamp");
-      return typeof value === "number" ? value : undefined;
-    };
-    return {
-      firstAt: at(own[0]!),
-      lastAt: at(own.at(-1)!),
-      history: source.slice(0, own.at(-1)! + 1),
-    };
+    return last < 0 ? undefined : { source, first: firstReply, last };
   };
+  const timestampIn = (source: readonly AgentMessage[], index: number) => {
+    const value = Reflect.get(source[index]!, "timestamp");
+    return typeof value === "number" ? value : undefined;
+  };
+  // The last reply's cache writes, read through the history up to it, set the lifetime.
   const cacheAliveAt = (run: { start: number; end: number }, startedAt: number | undefined) => {
-    const replies = turns
-      .slice(run.start, run.end)
-      .map(routeReplies)
-      .findLast((value) => value !== undefined);
-    const lifetimeMs = replies && params.cacheLifetimeMs(replies.history);
+    let replies: ReturnType<typeof routeReplies>;
+    for (let index = run.end - 1; index >= run.start && !replies; index--) {
+      replies = routeReplies(turns[index]!);
+    }
+    const endedAt = replies && timestampIn(replies.source, replies.last);
+    const lifetimeMs = replies && params.cacheLifetimeMs(replies.source.slice(0, replies.last + 1));
     const gap =
-      startedAt === undefined || replies?.lastAt === undefined || lifetimeMs === undefined
+      startedAt === undefined || endedAt === undefined || lifetimeMs === undefined
         ? Number.NaN
-        : startedAt - replies.lastAt;
+        : startedAt - endedAt;
     return Number.isFinite(gap) && gap >= 0 && gap <= lifetimeMs!;
   };
-  const firstRequestAt = (start: number) =>
-    start >= turns.length
-      ? params.now
-      : turns
-          .slice(start)
-          .map(routeReplies)
-          .find((value) => value !== undefined)?.firstAt;
+  const firstRequestAt = (start: number) => {
+    if (start >= turns.length) {
+      return params.now;
+    }
+    for (let index = start; index < turns.length; index++) {
+      const replies = routeReplies(turns[index]!);
+      if (replies) {
+        return timestampIn(replies.source, replies.first);
+      }
+    }
+    return undefined;
+  };
   const anchorOf = (runIndex: number, start: number): number => {
     const previous = runs.findLastIndex((run, index) => index < runIndex && run.route === route);
     const startedAt = previous >= 0 ? firstRequestAt(start) : undefined;
