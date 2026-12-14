@@ -117,7 +117,7 @@ function normalizeMistralApiKey(value: unknown): string | undefined {
   return normalizeSecretInput(resolved) || undefined;
 }
 
-function resolveTalkModelKey(
+async function resolveTalkModelKey(
   { cfg, surface }: { cfg?: OpenClawConfig; surface?: "talk" },
   baseUrl: string,
 ) {
@@ -138,7 +138,19 @@ function resolveTalkModelKey(
       mode: "inspect",
     }).value,
   );
-  return key && !isNonSecretApiKeyMarker(key) ? key : undefined;
+  if (!key || isNonSecretApiKeyMarker(key)) {
+    return undefined;
+  }
+  const { resolveDefaultAgentDir } = await import("openclaw/plugin-sdk/agent-harness-registration");
+  const { resolveProviderAuthProfileMetadataAsync } =
+    await import("openclaw/plugin-sdk/provider-auth-runtime");
+  const profile = await resolveProviderAuthProfileMetadataAsync({
+    cfg,
+    agentDir: resolveDefaultAgentDir(cfg),
+    provider: "mistral",
+    profileId: key,
+  });
+  return profile.profileId ? undefined : key;
 }
 
 function readErrorDetail(event: MistralRealtimeTranscriptionEvent): string {
@@ -194,7 +206,7 @@ export function buildMistralRealtimeTranscriptionProvider({
           profileTypes: ["api_key"],
         })) ||
         Boolean(
-          resolveTalkModelKey(
+          await resolveTalkModelKey(
             ctx,
             normalizeMistralRealtimeBaseUrl(normalizeProviderConfig(ctx.providerConfig).baseUrl),
           ),
@@ -256,7 +268,7 @@ export function buildMistralRealtimeTranscriptionProvider({
                 profileTypes: ["api_key"],
               }),
             ) ||
-            resolveTalkModelKey(req, baseUrl);
+            (await resolveTalkModelKey(req, baseUrl));
           if (!apiKey) {
             throw new Error("Mistral API key missing");
           }
