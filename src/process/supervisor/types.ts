@@ -162,6 +162,10 @@ export type SpawnInput =
   | (SpawnBaseInput & {
       mode: "anchored-shell";
       command: string;
+    })
+  | (SpawnBaseInput & {
+      mode: "adapter";
+      start: (signal: AbortSignal) => Promise<SpawnProcessAdapter>;
     });
 
 export type ProcessScopeCleanupPolicy = "required-all" | "owned-only" | "transport-only";

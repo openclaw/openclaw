@@ -7,6 +7,7 @@ import { createPreprovisionedSshSandboxBackend } from "../../agents/sandbox/ssh-
 import type { SandboxConfig, SandboxContext } from "../../agents/sandbox/types.js";
 import { resolveSessionSkillResourceMounts } from "../../agents/session-placement-skill-resources.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createNodeSandboxBackend } from "./node-sandbox-backend.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import type { WorkerEnvironmentService } from "./service.js";
@@ -15,13 +16,14 @@ import { resolveWorkerSshSandboxSettings } from "./ssh.js";
 type ActiveRemoteExecPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 
 type PlacementSandboxEnvironmentService = Pick<WorkerEnvironmentService, "get"> &
-  Partial<Pick<WorkerEnvironmentService, "resolveSshIdentity">>;
+  Partial<Pick<WorkerEnvironmentService, "resolveSshIdentity" | "openNodeSandboxProcess">>;
 
 type RemoteExecPlacementSandbox = SandboxContext & {
   placementExecutionMode: "remote-exec";
 } & (
     | {
         backendId: "node";
+        backend?: SandboxBackendHandle;
         placementNodeId: string;
         placementEnvironmentId: string;
         placementSessionId: string;
@@ -57,6 +59,7 @@ export async function createRemoteExecPlacementSandbox(params: {
   environments: PlacementSandboxEnvironmentService;
   workspaceDir: string;
   placement: ActiveRemoteExecPlacement;
+  assertCurrent?: () => void;
 }): Promise<RemoteExecPlacementSandbox> {
   const { placement } = params;
   if (placement.executionMode !== "remote-exec") {
@@ -117,16 +120,70 @@ export async function createRemoteExecPlacementSandbox(params: {
     tools: base.tools,
     browserAllowHostControl: false,
   };
+  const cfg = (backend: "node" | "ssh", ssh: SandboxConfig["ssh"] = base.ssh): SandboxConfig => ({
+    ...base,
+    mode: "all",
+    backend,
+    scope: "session",
+    workspaceAccess: "rw",
+    docker,
+    ssh,
+    browser: { ...base.browser, enabled: false, allowHostControl: false },
+    prune: { idleHours: 0, maxAgeDays: 0 },
+  });
+  const backendParams = {
+    sessionKey: placement.sessionKey,
+    scopeKey: placement.sessionKey,
+    workspaceDir: params.workspaceDir,
+    agentWorkspaceDir: params.workspaceDir,
+  };
+  const withFsBridge = (
+    sandbox: RemoteExecPlacementSandbox & { backend: SandboxBackendHandle },
+  ) => {
+    sandbox.fsBridge =
+      sandbox.backend.createFsBridge?.({ sandbox }) ?? createSandboxFsBridge({ sandbox });
+    return sandbox;
+  };
   if (environment.nodeDeviceId) {
-    assertCurrentEnvironment();
-    return {
+    const nodeId = environment.nodeDeviceId;
+    const nodePlacement = {
       ...common,
-      backendId: "node",
-      placementNodeId: environment.nodeDeviceId,
+      backendId: "node" as const,
+      placementNodeId: nodeId,
       placementEnvironmentId: environment.environmentId,
       placementSessionId: placement.sessionId,
       placementOwnerEpoch: environment.ownerEpoch,
     };
+    if (!path.posix.isAbsolute(remoteWorkspaceDir)) {
+      assertCurrentEnvironment();
+      return nodePlacement;
+    }
+    const openNodeSandboxProcess = params.environments.openNodeSandboxProcess;
+    if (!openNodeSandboxProcess) {
+      throw new Error("Remote-exec node sandbox transport is unavailable");
+    }
+    const assertRuntimeCurrent = () => {
+      params.assertCurrent?.();
+      assertCurrentEnvironment();
+    };
+    assertRuntimeCurrent();
+    const binding = {
+      environmentId: environment.environmentId,
+      ownerEpoch: environment.ownerEpoch,
+      sessionId: placement.sessionId,
+      sessionKey: placement.sessionKey,
+      workspaceDir: remoteWorkspaceDir,
+    };
+    const backend = await createNodeSandboxBackend(
+      { ...backendParams, cfg: cfg("node"), assertRuntimeCurrent },
+      {
+        nodeId,
+        runtimeId,
+        remoteWorkspaceDir,
+        open: (request) => openNodeSandboxProcess(binding, request),
+      },
+    );
+    return withFsBridge({ ...nodePlacement, backend });
   }
   const sshEndpoint = environment.sshEndpoint;
   const resolveSshIdentity = params.environments.resolveSshIdentity;
@@ -136,33 +193,17 @@ export async function createRemoteExecPlacementSandbox(params: {
   const identity = await resolveSshIdentity(environment.environmentId);
   assertCurrentEnvironment();
   const ssh = resolveWorkerSshSandboxSettings({ ssh: sshEndpoint, identity });
-  const cfg: SandboxConfig = {
-    ...base,
-    mode: "all",
-    backend: "ssh",
-    scope: "session",
-    workspaceAccess: "rw",
-    docker,
-    ssh: {
-      ...base.ssh,
-      ...ssh,
-      workspaceRoot: path.posix.dirname(remoteWorkspaceDir),
-    },
-    browser: { ...base.browser, enabled: false, allowHostControl: false },
-    prune: { idleHours: 0, maxAgeDays: 0 },
-  };
   const backend = await createPreprovisionedSshSandboxBackend(
     {
-      sessionKey: placement.sessionKey,
-      scopeKey: placement.sessionKey,
-      workspaceDir: params.workspaceDir,
-      agentWorkspaceDir: params.workspaceDir,
-      cfg,
+      ...backendParams,
+      cfg: cfg("ssh", {
+        ...base.ssh,
+        ...ssh,
+        workspaceRoot: path.posix.dirname(remoteWorkspaceDir),
+      }),
     },
     { runtimeId, remoteWorkspaceDir },
   );
   assertCurrentEnvironment();
-  const sandbox: RemoteExecPlacementSandbox = { ...common, backendId: "ssh", backend };
-  sandbox.fsBridge = backend.createFsBridge?.({ sandbox }) ?? createSandboxFsBridge({ sandbox });
-  return sandbox;
+  return withFsBridge({ ...common, backendId: "ssh", backend });
 }

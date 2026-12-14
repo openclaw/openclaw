@@ -1,7 +1,13 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { sleepWithAbort } from "../../infra/backoff.js";
-import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../../infra/node-commands.js";
 import {
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
+  NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+} from "../../infra/node-commands.js";
+import {
+  createNodeRunnerInventoryIssueError,
+  NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
+  NODE_WORKER_SANDBOX_EXEC_VERSION,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKSPACE_RESULT_VERSION,
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
@@ -9,7 +15,12 @@ import {
 } from "../../infra/node-runner-inventory.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
+import { assertionSucceeds } from "../../shared/assertion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import {
+  NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES,
+  type NodeWorkerSandboxExecRequest,
+} from "../../worker/node-sandbox-exec-protocol.js";
 import type { NodeWorkerLaunchInput } from "../../worker/node-supervisor-protocol.js";
 import {
   NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND,
@@ -76,6 +87,13 @@ const WORKSPACE_DIAGNOSTIC_MAX_CHARS = 500;
 const tunnelLog = createSubsystemLogger("gateway/worker-tunnel");
 
 export type { NodeWorkerWorkspaceBindingResolver };
+
+type NodeWorkerSessionBinding = {
+  environmentId: string;
+  ownerEpoch: number;
+  sessionId: string;
+  sessionKey: string;
+};
 
 export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOptions) {
   const entries = new Map<string, NodeTunnelEntry>();
@@ -537,56 +555,108 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     await joinWorkerTunnelStops(operations);
   }
 
-  return {
-    observeProcesses: createNodeWorkerProcessObserver({ ...options, gatewayNamespace }),
-    async runSessionCommand(
-      binding: { environmentId: string; ownerEpoch: number; sessionId: string; sessionKey: string },
-      command: WorkerWorkspaceCommand,
-    ): Promise<NodeWorkerWorkspaceExecResult> {
-      const authorize = () => {
-        command.signal?.throwIfAborted();
-        command.assertCurrent?.();
-      };
+  async function acquireSessionOwner(
+    binding: NodeWorkerSessionBinding,
+    authorize: () => void,
+  ): Promise<NodeTunnelEntry> {
+    authorize();
+    const record = options.getEnvironment(binding.environmentId);
+    if (
+      !record ||
+      record.ownerEpoch !== binding.ownerEpoch ||
+      !record.nodeDeviceId ||
+      !record.bootstrapReceipt ||
+      record.bootstrapReceipt.installKind !== "bundle"
+    ) {
+      throw new Error("Attached environment node workspace is unavailable");
+    }
+    if (record.sharedHost !== false) {
+      const workspace = await resolveWorkspaceBinding?.(binding);
       authorize();
-      const record = options.getEnvironment(binding.environmentId);
       if (
-        !record ||
-        record.ownerEpoch !== binding.ownerEpoch ||
-        !record.nodeDeviceId ||
-        !record.bootstrapReceipt ||
-        record.bootstrapReceipt.installKind !== "bundle"
+        workspace?.source.kind !== "device-folder" ||
+        workspace.source.deviceId !== record.nodeDeviceId
       ) {
         throw new Error("Attached environment node workspace is unavailable");
       }
-      if (record.sharedHost !== false) {
-        const workspace = await resolveWorkspaceBinding?.(binding);
-        authorize();
-        if (
-          workspace?.source.kind !== "device-folder" ||
-          workspace.source.deviceId !== record.nodeDeviceId
-        ) {
-          throw new Error("Attached environment node workspace is unavailable");
-        }
-      }
-      await this.start({
-        environmentId: binding.environmentId,
-        ownerEpoch: binding.ownerEpoch,
-        sessionId: binding.sessionId,
-        deviceId: record.nodeDeviceId,
-        executionMode: "remote-exec",
-        expectedBuild: record.bootstrapReceipt,
-        authorize,
+    }
+    await manager.start({
+      environmentId: binding.environmentId,
+      ownerEpoch: binding.ownerEpoch,
+      sessionId: binding.sessionId,
+      deviceId: record.nodeDeviceId,
+      executionMode: "remote-exec",
+      expectedBuild: record.bootstrapReceipt,
+      authorize,
+    });
+    authorize();
+    const entry = entries.get(binding.environmentId);
+    if (
+      !entry ||
+      entry.ownerEpoch !== binding.ownerEpoch ||
+      entry.sessionId !== binding.sessionId
+    ) {
+      throw new Error("Attached environment execution owner changed");
+    }
+    return entry;
+  }
+
+  const manager = {
+    observeProcesses: createNodeWorkerProcessObserver({ ...options, gatewayNamespace }),
+    async runSessionCommand(
+      binding: NodeWorkerSessionBinding,
+      command: WorkerWorkspaceCommand,
+    ): Promise<NodeWorkerWorkspaceExecResult> {
+      const entry = await acquireSessionOwner(binding, () => {
+        command.signal?.throwIfAborted();
+        command.assertCurrent?.();
       });
-      authorize();
-      const entry = entries.get(binding.environmentId);
-      if (
-        !entry ||
-        entry.ownerEpoch !== binding.ownerEpoch ||
-        entry.sessionId !== binding.sessionId
-      ) {
-        throw new Error("Attached environment execution owner changed");
-      }
       return await runWorkspaceCommand(entry, { ...command, sessionKey: binding.sessionKey });
+    },
+    async openSandboxProcess(
+      binding: NodeWorkerSessionBinding & { workspaceDir: string },
+      request: Pick<NodeWorkerSandboxExecRequest, "argv" | "cwd" | "env" | "stdin" | "pty"> & {
+        signal: AbortSignal;
+        assertCurrent: () => void;
+      },
+    ) {
+      const authorize = () => {
+        request.signal.throwIfAborted();
+        request.assertCurrent();
+      };
+      const entry = await acquireSessionOwner(binding, authorize);
+      const signal = AbortSignal.any([entry.abortController.signal, request.signal]);
+      const { node, transport } = await findNode(entry, signal);
+      authorize();
+      if (
+        node.workerHost.sandboxExec !== NODE_WORKER_SANDBOX_EXEC_VERSION ||
+        !transport.openDuplex
+      ) {
+        throw createNodeRunnerInventoryIssueError(node.nodeId, NODE_RUNNER_UPDATE_REQUIRED_ISSUE);
+      }
+      return await transport.openDuplex({
+        node,
+        command: NODE_WORKER_SANDBOX_EXEC_COMMAND,
+        params: {
+          environmentId: binding.environmentId,
+          sessionId: binding.sessionId,
+          sessionKey: binding.sessionKey,
+          ownerEpoch: binding.ownerEpoch,
+          workspaceDir: binding.workspaceDir,
+          cwd: request.cwd,
+          argv: request.argv,
+          env: request.env,
+          stdin: request.stdin,
+          pty: request.pty,
+        } satisfies NodeWorkerSandboxExecRequest,
+        signal,
+        maxMessageBytes: NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES,
+        isDispatchAuthorized: () =>
+          isEnvironmentOwner(entry) &&
+          entry.ownerEpoch === binding.ownerEpoch &&
+          entry.sessionId === binding.sessionId &&
+          assertionSucceeds(authorize),
+      });
     },
     bindWorkspaceBindingResolver(resolver: NodeWorkerWorkspaceBindingResolver): void {
       resolveWorkspaceBinding = resolver;
@@ -729,6 +799,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       return entry.handle ? "connected" : "connecting";
     },
   };
+  return manager;
 }
 
 export type NodeWorkerTunnelManager = ReturnType<typeof createNodeWorkerTunnelManager>;

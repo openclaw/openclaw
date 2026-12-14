@@ -18,6 +18,7 @@ import {
   createWorkerEnvironmentAccess,
   createWorkerEnvironmentProcessObservation,
   createWorkerEnvironmentTransportLifecycle,
+  type WorkerEnvironmentNodeTunnel,
 } from "./environment-access.js";
 import {
   createWorkerEnvironmentErrorRecorder,
@@ -727,6 +728,15 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     createGatewayTools: options.createGatewayTools,
     prepareComputer: options.prepareComputer,
     resolveSshIdentity: environmentAccess.resolveSshIdentity,
+    openNodeSandboxProcess: async (
+      ...args: Parameters<NonNullable<WorkerEnvironmentNodeTunnel["openSandboxProcess"]>>
+    ) => {
+      const open = options.nodeTunnelManager?.openSandboxProcess;
+      if (!open) {
+        throw new Error("Device worker node sandbox transport is unavailable");
+      }
+      return await open(...args);
+    },
     attachSession: credentialBroker.attachSession,
     takeMintedCredential: credentialBroker.takeMintedCredential,
     acquireTurnCredential: credentialBroker.acquireTurnCredential,

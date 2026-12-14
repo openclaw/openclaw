@@ -53,6 +53,7 @@ export async function prepareWorkerTurnSandbox(
     environments: options.environments,
     workspaceDir: workspace.kind === "local" ? workspace.path : placement.remoteWorkspaceDir,
     placement,
+    assertCurrent: prepared.assertCurrent,
   });
   const assertCurrent = () => {
     prepared.assertCurrent();

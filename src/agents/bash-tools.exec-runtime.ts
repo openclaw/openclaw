@@ -536,6 +536,14 @@ export async function runExecProcess({
       assertSandboxCurrent = backendExecSpec.assertCurrent;
       prepareSandboxCurrent = backendExecSpec.prepareCurrent;
       sandboxPrepared = true;
+      if (backendExecSpec.launch) {
+        return {
+          mode: "adapter" as const,
+          launch: backendExecSpec.launch,
+          env: backendExecSpec.env,
+          cwd: backendExecSpec.cwd,
+        };
+      }
       return {
         mode: "child" as const,
         argv: backendExecSpec.argv,
@@ -699,13 +707,17 @@ export async function runExecProcess({
       }
     }
     if (!managedRun) {
-      managedRun = await spawn({
-        ...spawnBase,
-        mode: "child",
-        argv: spawnSpec.argv,
-        stdinMode: spawnSpec.stdinMode,
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
-      });
+      managedRun = await spawn(
+        spawnSpec.mode === "adapter"
+          ? { ...spawnBase, mode: "adapter", start: spawnSpec.launch }
+          : {
+              ...spawnBase,
+              mode: "child",
+              argv: spawnSpec.argv,
+              stdinMode: spawnSpec.stdinMode,
+              ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+            },
+      );
     }
     if (durable && requestSignal?.aborted) {
       onRequestCancelled();

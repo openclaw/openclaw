@@ -19,6 +19,7 @@ import {
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
   NODE_WORKER_NATIVE_INFERENCE_VERSION,
   NODE_WORKER_PROMPT_CONTEXT_VERSION,
+  NODE_WORKER_SANDBOX_EXEC_VERSION,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   NODE_WORKSPACE_RESULT_VERSION,
@@ -373,6 +374,10 @@ export function startNodeHostConnection({
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT)
                 ? { promptContext: NODE_WORKER_PROMPT_CONTEXT_VERSION }
+                : {}),
+              ...(process.platform !== "win32" &&
+              gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC)
+                ? { sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION }
                 : {}),
               ...(prepared.localMcpEnabled &&
               gatewayCapabilities.has(WORKER_LOCAL_MCP_PROTOCOL_FEATURE)

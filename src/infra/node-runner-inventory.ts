@@ -27,6 +27,7 @@ export const NODE_WORKER_INFERENCE_SETUP_ERROR =
   'nodeHost.workerRuns.isolation to "none", then restart the node host. ' +
   "If the node runs an older OpenClaw version, update it first.";
 export const NODE_WORKER_PROMPT_CONTEXT_VERSION = 1;
+export const NODE_WORKER_SANDBOX_EXEC_VERSION = 1;
 export const NODE_WORKER_HOST_DISABLED_REASON_MAX_LENGTH = 1_024;
 export const NODE_WORKSPACE_RESULT_VERSION = 2;
 export const NODE_WORKSPACE_GIT_INSPECTION_VERSION = 1;
@@ -103,6 +104,7 @@ const WorkerHost = z
       localMcp: z.literal(true).optional(),
       nativeInference: z.literal(NODE_WORKER_NATIVE_INFERENCE_VERSION).optional(),
       promptContext: z.literal(NODE_WORKER_PROMPT_CONTEXT_VERSION).optional(),
+      sandboxExec: z.literal(NODE_WORKER_SANDBOX_EXEC_VERSION).optional(),
     }).refine(
       (host) =>
         (host.bundleStatus === undefined || host.bundleRetention !== undefined) &&

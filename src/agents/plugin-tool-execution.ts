@@ -239,6 +239,9 @@ export function preparePluginToolExecutionCapabilities(params: {
                   await runOutsideCommandProcessScope(() => cleanup.terminate());
                 }
               });
+              if (spec.launch) {
+                throw new Error("This sandbox backend does not support plugin commands.");
+              }
               if (input !== undefined && spec.stdinMode !== "pipe-open") {
                 throw new Error("This sandbox backend does not support piped command input.");
               }
