@@ -24,6 +24,7 @@ import {
 } from "../routing/resolve-route.js";
 import { parseSessionDeliveryRoute, resolveLinkedDirectPeerId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import type { OpenInboundPolicy } from "./audit-open-inbound.js";
 import { collectMutableToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 
@@ -49,13 +50,14 @@ function hasExplicitProviderAccountConfig(
   return Object.hasOwn(accounts, accountId);
 }
 
-export async function collectChannelSecurityFindingsCore(params: {
+export async function collectChannelSecurityAuditCore(params: {
   cfg: OpenClawConfig;
   sourceConfig?: OpenClawConfig;
   plugins: ChannelPlugin[];
   mode?: "audit" | "doctor";
-}): Promise<SecurityAuditFinding[]> {
+}): Promise<{ findings: SecurityAuditFinding[]; openInboundPolicies: OpenInboundPolicy[] }> {
   const findings: SecurityAuditFinding[] = [];
+  const openInboundPolicies: OpenInboundPolicy[] = [];
   const principalRoutes: DmPrincipalRoute[] = [];
   const sourceConfig = params.sourceConfig ?? params.cfg;
   const includeAuditOnly = params.mode !== "doctor";
@@ -192,6 +194,7 @@ export async function collectChannelSecurityFindingsCore(params: {
     policyPath?: string;
     allowFromPath: string;
     approveHint: string;
+    supportsPairing: boolean;
     normalizeEntry?: (raw: string) => string;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
@@ -205,13 +208,19 @@ export async function collectChannelSecurityFindingsCore(params: {
     const { hasWildcard } = auditState;
 
     if (input.dmPolicy === "open") {
-      const allowFromKey = `${input.allowFromPath}allowFrom`;
+      const policyScope = input.policyPath?.slice(0, input.policyPath.lastIndexOf(".") + 1);
+      const allowFromKey =
+        policyScope &&
+        input.allowFromPath.startsWith(policyScope) &&
+        !input.allowFromPath.endsWith(".")
+          ? input.allowFromPath
+          : `${input.allowFromPath}allowFrom`;
       findings.push({
         checkId: `channels.${input.provider}.dm.open`,
         severity: "critical",
         title: `${input.label} DMs are open`,
         detail: `${policyPath}="open" allows anyone to DM the bot.`,
-        remediation: `Use pairing/allowlist; if you really need open DMs, check that ${allowFromKey} includes "*".`,
+        remediation: `Use ${input.supportsPairing ? "pairing/allowlist" : "allowlist"}; if you really need open DMs, check that ${allowFromKey} includes "*".`,
       });
       if (!hasWildcard) {
         findings.push({
@@ -238,7 +247,7 @@ export async function collectChannelSecurityFindingsCore(params: {
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
         title: `${input.label} DMs are locked`,
-        detail: `${policyPath}="${input.dmPolicy}" has no admitted senders; unknown senders are blocked or receive a pairing code.`,
+        detail: `${policyPath}="${input.dmPolicy}" has no admitted senders; unknown senders ${input.supportsPairing && input.dmPolicy === "pairing" ? "can request a pairing code" : "are blocked"}.`,
         remediation: input.approveHint,
       });
     }
@@ -283,6 +292,22 @@ export async function collectChannelSecurityFindingsCore(params: {
 
       const accountNote =
         orderedAccountIds.length > 1 || hasExplicitAccountPath ? ` (account: ${accountId})` : "";
+      const accountPath = hasExplicitAccountPath
+        ? `channels.${plugin.id}.accounts.${accountId}`
+        : `channels.${plugin.id}`;
+      const openGroup = includeAuditOnly
+        ? plugin.security.resolveOpenGroupAccess?.({ cfg: params.cfg, accountId, account })
+        : null;
+      if (openGroup) {
+        openInboundPolicies.push({ path: accountPath, kind: "group", resolved: true });
+        findings.push({
+          checkId: `channels.${plugin.id}.group.open`,
+          severity: "warn",
+          title: `${plugin.meta.label ?? plugin.id} group sender access is open${accountNote}`,
+          detail: `${accountPath}: ${openGroup.detail}`,
+          remediation: openGroup.remediation,
+        });
+      }
       const accountConfig =
         (account as { config?: Record<string, unknown> } | null | undefined)?.config ??
         asNullableRecord(account);
@@ -346,6 +371,7 @@ export async function collectChannelSecurityFindingsCore(params: {
           policyPath: dmPolicy.policyPath,
           allowFromPath: dmPolicy.allowFromPath,
           approveHint: dmPolicy.approveHint,
+          supportsPairing: Boolean(plugin.pairing),
           normalizeEntry: dmPolicy.normalizeEntry,
         });
         if (dmPolicy.policy !== "disabled") {
@@ -547,13 +573,22 @@ export async function collectChannelSecurityFindingsCore(params: {
     });
   }
 
-  return dedupeByKey(findings, (finding) =>
-    [
-      finding.checkId,
-      finding.severity,
-      finding.title,
-      finding.detail ?? "",
-      finding.remediation ?? "",
-    ].join("\n"),
-  );
+  return {
+    findings: dedupeByKey(findings, (finding) =>
+      [
+        finding.checkId,
+        finding.severity,
+        finding.title,
+        finding.detail ?? "",
+        finding.remediation ?? "",
+      ].join("\n"),
+    ),
+    openInboundPolicies,
+  };
+}
+
+export async function collectChannelSecurityFindingsCore(
+  params: Parameters<typeof collectChannelSecurityAuditCore>[0],
+): Promise<SecurityAuditFinding[]> {
+  return (await collectChannelSecurityAuditCore(params)).findings;
 }

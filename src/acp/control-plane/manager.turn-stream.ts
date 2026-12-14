@@ -12,43 +12,20 @@ import { normalizeAcpErrorCode } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
 
 type AcpTurnOutputEvent = Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>;
-type AcpTurnWatchdogAttempt = Pick<SessionControllerWatchdogAttempt, "progress" | "beginTool">;
-
-const ACP_WATCHDOG_TOOL_KINDS = new Set([
-  "read",
-  "edit",
-  "delete",
-  "move",
-  "search",
-  "execute",
-  "fetch",
-  "switch_mode",
-  "think",
-  "other",
-]);
-
-function resolveAcpWatchdogToolName(
-  kind: Extract<AcpRuntimeEvent, { type: "tool_call" }>["kind"],
-): string {
-  const normalizedKind = normalizeText(kind);
-  return normalizedKind && ACP_WATCHDOG_TOOL_KINDS.has(normalizedKind)
-    ? `acp:${normalizedKind}`
-    : "acp:tool";
-}
 
 export function createAcpTurnProgressReporter(
-  watchdogAttempt: AcpTurnWatchdogAttempt | undefined,
+  watchdog: Pick<SessionControllerWatchdogAttempt, "progress" | "beginTool"> | undefined,
   signal: AbortSignal,
 ): (event: AcpTurnOutputEvent) => void {
-  const activeTools = new Map<string, (completed?: boolean) => void>();
+  const runningTools = new Map<string, () => void>();
   const completedTools = new Set<string>();
   return (event) => {
-    if (!watchdogAttempt || signal.aborted) {
+    if (!watchdog || signal.aborted) {
       return;
     }
     if (event.type === "text_delta") {
       if (event.text.trim()) {
-        watchdogAttempt.progress("semantic", "acp:text");
+        watchdog.progress("semantic", "acp:text");
       }
       return;
     }
@@ -57,23 +34,14 @@ export function createAcpTurnProgressReporter(
       return;
     }
     if (resolveAcpToolTerminalOutcome(event.status)) {
-      const endTool = activeTools.get(toolCallId);
-      activeTools.delete(toolCallId);
-      endTool?.(false);
+      runningTools.get(toolCallId)?.();
+      runningTools.delete(toolCallId);
       completedTools.add(toolCallId);
-      watchdogAttempt.progress("semantic", "acp:tool_completed");
-      return;
-    }
-    // Register each active tool once so quiet tool calls receive the
-    // watchdog's bounded quiet-tool allowance without letting repeated
-    // in_progress updates indefinitely extend the deadline.
-    if (!activeTools.has(toolCallId)) {
-      activeTools.set(
+      watchdog.progress("semantic", "acp:tool_completed");
+    } else if (event.status === "in_progress" && !runningTools.has(toolCallId)) {
+      runningTools.set(
         toolCallId,
-        watchdogAttempt.beginTool({
-          toolCallId,
-          toolName: resolveAcpWatchdogToolName(event.kind),
-        }),
+        watchdog.beginTool({ toolCallId, toolName: `acp:${event.kind ?? "tool"}` }),
       );
     }
   };

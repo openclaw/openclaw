@@ -2142,6 +2142,14 @@ These diagnostics also enter the warning log, subject to normal logging settings
 and rotation. After resolving the refusal cause, retry the update. Once the
 upgrade succeeds, subsequent updates check the new version before activation.
 
+### Check for updates in Settings
+
+For self-managed npm package installs on Stable or Beta, **Settings → Updates →
+Check for updates** checks the npm registry even when background checks are off.
+Stable checks the `latest` tag. Beta follows the same policy as `openclaw update
+status`, comparing `beta` and `latest`. If the check fails, retry it. Checking does
+not install an update, restart the Gateway, or change an existing update hold.
+
 ### From chat
 
 In the Control UI, expand **Update available** in **Notifications** to check the latest

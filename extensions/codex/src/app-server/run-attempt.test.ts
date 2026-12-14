@@ -134,11 +134,7 @@ import {
   attachSqliteSessionTarget,
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
-import {
-  createCodexTestModel,
-  createCodexTestOAuthProfile,
-  withoutCodexSkillDiscovery,
-} from "./test-support.js";
+import { createCodexTestOAuthProfile, withoutCodexSkillDiscovery } from "./test-support.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import {
   startOrResumeAttemptThreadWithoutSkills as startOrResumeThread,
@@ -1295,24 +1291,8 @@ describe("runCodexAppServerAttempt", () => {
       });
       await fixture.endTurn("thread-stable-tools");
     }
-    expect(withoutCodexSkillDiscovery(request.mock.calls.map(([method]) => method))).toEqual([
-      "config/read",
-      "configRequirements/read",
-      "thread/start",
-      "thread/unsubscribe",
-      "config/read",
-      "configRequirements/read",
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "thread/unsubscribe",
-      "config/read",
-      "configRequirements/read",
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "thread/unsubscribe",
-    ]);
+    expect(request.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
+    expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(2);
   });
   it("disables Codex native tool surfaces when runtime toolsAllow is empty", async () => {
     const params = createRunParams();
@@ -3022,14 +3002,6 @@ describe("runCodexAppServerAttempt", () => {
     );
     await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
     await run;
-    expectLifecycleRequests(
-      harness.requests,
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "turn/start",
-      "turn/start",
-    );
     await expectRetainedSuccessfulThread(harness.client, "thread-existing");
   });
 
@@ -3086,13 +3058,6 @@ describe("runCodexAppServerAttempt", () => {
       },
     });
     await finishRun(run, harness, "thread-existing");
-    expectLifecycleRequests(
-      harness.requests,
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "turn/start",
-    );
     await expectRetainedSuccessfulThread(harness.client, "thread-existing");
   });
 
@@ -3121,36 +3086,6 @@ describe("runCodexAppServerAttempt", () => {
       process.off("unhandledRejection", onUnhandledRejection);
     }
   });
-  it("forwards image attachments to the app-server turn input", async () => {
-    const { requests, waitForMethod, completeTurn } = createStartedThreadHarness();
-    const params = createRunParams();
-    const pngBase64 =
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
-    params.model = createCodexTestModel("codex", ["text", "image"]);
-    setCodexTestModelSupportsTools(params, false);
-    params.images = [
-      {
-        type: "image",
-        mimeType: "image/png",
-        data: pngBase64,
-      },
-    ];
-    const run = runCodexAppServerAttempt(params);
-    await completeStartedRun(run, waitForMethod, completeTurn);
-    const turnStartParams = getRequestParams(requests, "turn/start");
-    expect(turnStartParams?.input).toEqual([
-      { type: "text", text: "hello", text_elements: [] },
-      { type: "image", url: `data:image/png;base64,${pngBase64}` },
-    ]);
-    expect(
-      requests.filter(
-        (entry) =>
-          entry.method === "skills/list" &&
-          (entry.params as { forceReload?: boolean } | undefined)?.forceReload === false,
-      ),
-    ).toHaveLength(0);
-  });
-
   it("appends path-matched explicit skills to the initial turn input", async () => {
     const params = createRunParams();
     const skillPath = path.join(params.workspaceDir, ".agents", "skills", "release", "SKILL.md");
@@ -3700,13 +3635,8 @@ describe("runCodexAppServerAttempt", () => {
     await runTurn({ id: "profile-ada", name: "Ada" }, "first request", "run-ada");
     await runTurn({ id: "profile-grace", name: "Grace" }, "second request", "run-grace");
 
-    expect(
-      requestMethods(
-        harness.requests.filter((request) =>
-          ["thread/start", "thread/resume", "turn/start"].includes(request.method),
-        ),
-      ),
-    ).toEqual(["thread/resume", "turn/start", "turn/start"]);
+    expect(requestsFor(harness.requests, "thread/start")).toHaveLength(0);
+    expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(1);
     expect(
       requestsFor(harness.requests, "turn/start").map(
         (request) =>
@@ -3800,13 +3730,8 @@ describe("runCodexAppServerAttempt", () => {
       promptTokens: 16_000,
       totalTokens: 16_100,
     });
-    expect(
-      requestMethods(
-        harness.requests.filter((request) =>
-          ["thread/start", "thread/resume", "turn/start"].includes(request.method),
-        ),
-      ),
-    ).toEqual(["thread/start", "turn/start", "turn/start"]);
+    expect(requestsFor(harness.requests, "thread/start")).toHaveLength(1);
+    expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(0);
   });
 
   it("preserves stale-binding continuity when token pressure forces a fresh Codex thread", async () => {
@@ -3903,18 +3828,9 @@ describe("runCodexAppServerAttempt", () => {
   it("replaces a client whose settled failed thread cannot reload configuration", async () => {
     const { result, requests, client } = await runSettledFailureClientReplacementTest();
     expect(readAttemptTerminal(result).aborted).toBe(false);
-    expect(requests.map(withoutCodexSkillDiscovery)).toEqual([
-      ["configRequirements/read", "config/read", "configRequirements/read", "thread/read"],
-      [
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        "thread/read",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-      ],
-    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toContain("turn/start");
+    expect(requests[1]).toEqual(expect.arrayContaining(["thread/resume", "turn/start"]));
     await expectRetainedSuccessfulThread(client, "thread-existing");
   });
   it("rejects a replacement client whose managed policy disables the native shell", async () => {

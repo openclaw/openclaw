@@ -20,10 +20,11 @@ import {
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
 import { retainSessionListBaseMiss } from "./session-list-diagnostics.js";
-import type { SessionEntrySelection, SessionListFilteredEntries } from "./session-list-filters.js";
+import type { SessionEntrySelection } from "./session-list-filters.js";
 import {
   shareSessionRowFacts,
   sessionRowFactEncodingBytes,
+  type SessionListPartitionStore,
   type SessionListView,
 } from "./session-list-view-cache.js";
 import { presentSessionPin, usesLegacySessionPins } from "./session-pin-compatibility.js";
@@ -775,10 +776,7 @@ export function prepareProjectedSessionPresentation(
     },
     select(
       opts: SessionsListParams,
-      select: (
-        retained?: Map<object, SessionListFilteredEntries>,
-        invited?: boolean,
-      ) => SessionEntrySelection,
+      select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
     ) {

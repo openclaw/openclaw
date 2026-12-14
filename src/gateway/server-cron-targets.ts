@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { uuidv7 } from "../../packages/agent-core/src/harness/session/uuid.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentEntry, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventOutcome,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
 import {
   assertSessionEventTargetCurrent,
   captureSessionEventTargetForHost,
@@ -52,6 +56,7 @@ import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-s
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
+  normalizeOptionalAgentId,
   resolveEventSessionKey,
   toAgentStoreSessionKey,
 } from "../routing/session-key.js";
@@ -111,8 +116,7 @@ export function createGatewayCronTargetResolver(
 ) {
   const resolveCronAgent = (requested?: string | null) => {
     const runtimeConfig = getRuntimeConfig();
-    const normalized =
-      typeof requested === "string" && requested.trim() ? normalizeAgentId(requested) : undefined;
+    const normalized = normalizeOptionalAgentId(requested);
     const defaultAgentId = tryResolveAmbientOwnerAgentId(runtimeConfig);
     if (
       normalized !== undefined &&
@@ -171,18 +175,13 @@ export function createGatewayCronTargetResolver(
     sessionKey?: string | null;
     preserveUntargeted?: boolean;
   }) => {
-    const requestedAgentId =
-      typeof opts?.agentId === "string" && opts.agentId.trim()
-        ? normalizeAgentId(opts.agentId)
-        : undefined;
-    const requestedSessionKey =
-      typeof opts?.sessionKey === "string" && opts.sessionKey.trim() ? opts.sessionKey : undefined;
-    if (opts?.preserveUntargeted && !requestedAgentId && !requestedSessionKey) {
-      return { runtimeConfig: getRuntimeConfig(), agentId: undefined, sessionKey: undefined };
-    }
+    const requestedAgentId = normalizeOptionalAgentId(opts?.agentId);
+    const requestedSessionKey = readNonBlankString(opts?.sessionKey);
     if (!requestedAgentId && !requestedSessionKey) {
       const runtimeConfig = getRuntimeConfig();
-      return { runtimeConfig, ...resolveSystemMainSessionTarget(runtimeConfig) };
+      return opts?.preserveUntargeted
+        ? { runtimeConfig, agentId: undefined, sessionKey: undefined }
+        : { runtimeConfig, ...resolveSystemMainSessionTarget(runtimeConfig) };
     }
 
     const derivedAgentId =
@@ -250,13 +249,16 @@ export function createGatewayCronTargetResolver(
       }
     >
   >();
-  const releaseRequesters = (key: string, ids: Iterable<string>) => {
+  const releaseRequesters = (key: string, ids?: Iterable<string>) => {
     const live = liveRequesters.get(key);
-    for (const id of ids) {
-      live?.get(id)?.release();
-      live?.delete(id);
+    if (!live) {
+      return;
     }
-    if (live?.size === 0) {
+    for (const id of ids ?? live.keys()) {
+      live.get(id)?.release();
+      live.delete(id);
+    }
+    if (live.size === 0) {
       liveRequesters.delete(key);
     }
   };
@@ -291,12 +293,10 @@ export function createGatewayCronTargetResolver(
   ) => {
     const key = jobKey(job.id);
     const store = inbox(key);
+    const isDue = (atMs: number) => atMs <= (job.state.runningAtMs ?? -1);
     const restore = async () => {
       const saved = await store.entries();
-      if (
-        !incoming &&
-        !saved.some(({ value }) => value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1))
-      ) {
+      if (!incoming && !saved.some(({ value }) => isDue(value.notBeforeRunAtMs))) {
         return undefined;
       }
       const { agentId, sessionKey } = resolveReceiver(job);
@@ -641,6 +641,12 @@ export function createGatewayCronTargetResolver(
             if (!wasAdopted) {
               dispatched.set(id, pending);
             }
+            const retireOnSettlement = (outcome: SessionEventOutcome) => {
+              if (receiverCancelled || outcome.retryable) {
+                return false;
+              }
+              return wasAdopted || outcome.executionStarted ? true : undefined;
+            };
             const accepted = await receipt.accepted;
             if (!accepted.ok) {
               const outcome = await receipt.settled;
@@ -648,19 +654,11 @@ export function createGatewayCronTargetResolver(
                 { jobId: job.id, noticeId: id, error: accepted.error },
                 "cron: deferred system event was not started",
               );
-              return (
-                !receiverCancelled &&
-                !outcome.retryable &&
-                (wasAdopted || outcome.executionStarted || (await postRefusal(id)))
-              );
+              return retireOnSettlement(outcome) ?? (await postRefusal(id));
             }
             handedOff = true;
             void receipt.settled.then(async (outcome) => {
-              if (
-                !receiverCancelled &&
-                !outcome.retryable &&
-                (wasAdopted || outcome.executionStarted || (await postRefusal(id)))
-              ) {
+              if (retireOnSettlement(outcome) ?? (await postRefusal(id))) {
                 markAdopted(key, id);
               }
               if (dispatched.get(id) === pending) {
@@ -683,31 +681,26 @@ export function createGatewayCronTargetResolver(
         };
         const stale: string[] = [];
         for (const { key: id, value } of saved) {
-          if (!value.custody) {
-            withdrawAutomationSystemEvents("durableKey", id);
-            if (value.conversation !== conversation || (await postRefusal(id))) {
-              stale.push(id);
-            }
-            continue;
-          }
+          const changedConversation = value.conversation !== conversation;
           if (
-            value.conversation !== conversation ||
+            !value.custody ||
+            changedConversation ||
             adopted.get(key)?.has(id) ||
             interruptedNotice(job, value)
           ) {
             withdrawAutomationSystemEvents("durableKey", id);
-            stale.push(id);
-          } else if (dispatched.has(id)) {
-            continue;
-          } else if (!incoming && value.custody.kind !== "scheduled") {
-            if (
-              value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1) &&
-              (await dispatchRequester(id, { ...value, custody: value.custody }))
-            ) {
+            if (value.custody || changedConversation || (await postRefusal(id))) {
               stale.push(id);
             }
-          } else if (incoming || value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1)) {
+            continue;
+          }
+          if (dispatched.has(id) || (!incoming && !isDue(value.notBeforeRunAtMs))) {
+            continue;
+          }
+          if (incoming || value.custody.kind === "scheduled") {
             queue(id, value);
+          } else if (await dispatchRequester(id, { ...value, custody: value.custody })) {
+            stale.push(id);
           }
         }
         if (stale.length) {
@@ -746,9 +739,7 @@ export function createGatewayCronTargetResolver(
       return async () => {
         await Promise.all(
           [...dispatched.values()]
-            .filter(
-              (pending) => pending.key === key && pending.runAtMs <= (job.state.runningAtMs ?? -1),
-            )
+            .filter((pending) => pending.key === key && isDue(pending.runAtMs))
             .map((pending) => pending.settled),
         );
         await retire(key);
@@ -884,7 +875,7 @@ export function createGatewayCronTargetResolver(
     const context = resolveGatewayContext?.();
     if (!context) {
       return eventOpts.expectedTarget
-        ? enqueue(eventOpts.expectedTarget)
+        ? enqueue()
         : captureSessionEventTargetForHost(agentId, sessionKey, { env }).then(enqueue);
     }
     const job = context.cron.getJob(jobId);
@@ -920,7 +911,7 @@ export function createGatewayCronTargetResolver(
           return undefined;
         }
         const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
-        const conversation = conversationFor(job, target, target);
+        const conversation = conversationFor(job, target);
         if (
           saved.some(
             ({ key: id, value }) =>
@@ -1020,7 +1011,7 @@ export function createGatewayCronTargetResolver(
         ].map((key) =>
           turns.enqueue(key, async () => {
             cancelDispatches(key);
-            releaseRequesters(key, liveRequesters.get(key)?.keys() ?? []);
+            releaseRequesters(key);
           }),
         ),
       );
@@ -1075,7 +1066,7 @@ export function createGatewayCronTargetResolver(
             await store.deleteKeys(stale);
           }
         }
-        releaseRequesters(key, liveRequesters.get(key)?.keys() ?? []);
+        releaseRequesters(key);
         adopted.delete(key);
         return recovered;
       });

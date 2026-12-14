@@ -508,7 +508,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     }
   });
 
-  it("aborts a stalled ACP tool call with semantic_stall after the quiet-tool allowance despite repeated in_progress updates", async () => {
+  it("stops a hung ACP tool call once the quiet-tool allowance from its first running update expires", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const start = Date.now();
     const updatesConsumed = createDispatchGate();
@@ -574,13 +574,13 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       );
       const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
       const watchdog = operation.watchdog;
-      const expectedDeadline = start + 60_000 + SESSION_WATCHDOG_QUIET_TOOL_MS;
+      const expectedDeadline = start + 300_000 + SESSION_WATCHDOG_QUIET_TOOL_MS;
       expect(watchdog.snapshot().semanticProgressAtMs).toBe(start);
       expect(watchdog.snapshot().tools).toEqual([
         expect.objectContaining({
           toolCallId: "hung-tool",
           toolName: "acp:execute",
-          startedAtMs: start + 60_000,
+          startedAtMs: start + 300_000,
           deadlineAtMs: expectedDeadline,
         }),
       ]);
