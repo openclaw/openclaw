@@ -185,16 +185,20 @@ export function prepareEmbeddedAttemptClientTools(params: {
     }
 
     if (clientToolDefs.length > 0) {
-      const directClientNames = collectRegisteredToolNames(clientToolDefs);
-      effectiveTools = effectiveTools.filter(
-        (tool) =>
-          !directClientNames.has(tool.name) ||
-          builtinToolNames.has(tool.name) ||
-          isAgentToolExecutionAvailable(tool),
+      const directClientNames = new Set(
+        clientToolDefs.map((tool) => normalizeToolPolicyName(tool.name)),
       );
+      const hostNames = new Set(Array.from(builtinToolNames, normalizeToolPolicyName));
+      effectiveTools = effectiveTools.filter((tool) => {
+        if (isAgentToolExecutionAvailable(tool)) {
+          return true;
+        }
+        const name = normalizeToolPolicyName(tool.name);
+        return !directClientNames.has(name) || hostNames.has(name);
+      });
       const finalClientToolNameConflicts = findClientToolNameConflicts({
         tools: (params.clientTools ?? []).filter((tool) =>
-          directClientNames.has((tool.function?.name ?? "").trim()),
+          directClientNames.has(normalizeToolPolicyName(tool.function?.name ?? "")),
         ),
         existingToolNames: [
           ...(reservedMcpNames ?? []),
