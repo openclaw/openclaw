@@ -1522,6 +1522,48 @@ describe("buildGatewayCronService", () => {
     },
   );
 
+  it("announces the retained action when a failed command's clipped stdout ends in NO_REPLY", async () => {
+    const cfg = createCronConfig("server-cron-command-truncated-no-reply");
+    await withCronService(cfg, async (state) => {
+      const job = await addCronJob(
+        state,
+        "truncated-command",
+        {
+          kind: "command",
+          argv: [
+            process.execPath,
+            "-e",
+            "process.stdout.write('Visit https://example.com/device\\nNO_REPLY\\n', () => process.exit(1))",
+          ],
+          outputMaxBytes: 9,
+        },
+        {
+          deleteAfterRun: false,
+          delivery: { mode: "announce", channel: "telegram", to: "123" },
+        },
+      );
+      await state.cron.run(job.id, "force");
+
+      expect(state.cron.getJob(job.id)?.state).toMatchObject({
+        lastRunStatus: "error",
+        lastError: "command exited with code 1",
+        lastDeliveryStatus: "delivered",
+      });
+      expect(mocks.announce).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          payload: [
+            expect.objectContaining({
+              text: expect.stringContaining(
+                "action-required output preserved:\nVisit [redacted-url]",
+              ),
+            }),
+          ],
+        }),
+      );
+      expect(finishedEvent()?.summary).toContain("action-required output preserved:");
+    });
+  });
+
   registerGatewayCronCompletionTests({
     createCronConfig,
     createCronService,

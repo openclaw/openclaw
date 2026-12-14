@@ -1,5 +1,8 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
-import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import {
+  prepareAgentRunTerminalReply,
+  sanitizeAgentRunTerminalReply,
+} from "../agents/agent-run-terminal-reply.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
@@ -178,7 +181,10 @@ export async function runCronCommandJob(params: {
       : silentStdout || !result.stderr.trim()
         ? result.stdout
         : `stdout:\n${result.stdout}\n\nstderr:\n${result.stderr}`;
-    const terminal = prepareAgentRunTerminalReply({ rawText: rawOutput });
+    const terminal =
+      silentStdout || (!result.stdoutTruncatedBytes && !result.stderrTruncatedBytes)
+        ? prepareAgentRunTerminalReply({ rawText: rawOutput })
+        : { text: rawOutput, terminalReply: sanitizeAgentRunTerminalReply(rawOutput) };
     // Honor explicit silence while retaining the existing summary for visible command failures.
     const prepared =
       status === "ok" || terminal.terminalReply.disposition === "silent" ? terminal : undefined;
