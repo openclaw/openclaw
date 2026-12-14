@@ -1072,13 +1072,19 @@ describe("verified ClawHub Template source", () => {
     expect(value.source.scripts?.map((file) => file.path)).toEqual(["scripts/brief.py"]);
   });
 
-  it("keeps a published script when a legacy mapping adds a colliding folder", async () => {
-    const workspace = { files: [{ source: "helper.py", path: "tools/b.py" }] };
+  it("keeps unrelated scripts when a legacy mapping adds a colliding folder", async () => {
+    const workspace = {
+      files: [
+        { source: "helper.py", path: "tools/b.py" },
+        { source: "summary.py", path: "reports/summary.py" },
+      ],
+    };
     await fs.writeFile(
       path.join(fixtureRoot, "CLAW.md"),
       `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
     );
     await fs.writeFile(path.join(fixtureRoot, "helper.py"), "print(1)");
+    await fs.writeFile(path.join(fixtureRoot, "summary.py"), "print(3)");
     const folder = path.join(fixtureRoot, "template-scripts/Tools");
     await fs.mkdir(folder, { recursive: true });
     await fs.writeFile(path.join(folder, "a.py"), "print(2)");
@@ -1086,7 +1092,7 @@ describe("verified ClawHub Template source", () => {
       mode: "preview",
       run: async ({ source }) => source.scripts?.map((file) => file.path),
     });
-    expect(value).toContain("Tools/a.py");
+    expect(value).toEqual(["Tools/a.py", "reports/summary.py"]);
   });
 
   it("omits an occupied script destination instead of offering different bytes", async () => {

@@ -58,14 +58,15 @@ export async function separatePublicTemplateScripts(
     );
   }
   const removed = new Set<string>();
-  const publishedPaths = new Map<string, string>();
+  const scriptPaths = new Map<string, string>();
   const withheldWorkspacePaths: string[] = [];
   const withheldSkillSources: string[] = [];
-  const readScripts = async () =>
+  const readScripts = async (entryPaths?: Map<string, string>) =>
     (await root.exists(TEMPLATE_SCRIPTS))
       ? await snapshotTemplateDependencyDirectory({
           rootDir: directory,
           path: TEMPLATE_SCRIPTS,
+          entryPaths,
         }).catch((error: unknown) => {
           if (purpose === "publish") {
             throw error;
@@ -73,7 +74,7 @@ export async function separatePublicTemplateScripts(
           return undefined;
         })
       : undefined;
-  let originalScripts: Awaited<ReturnType<typeof readScripts>>;
+  const originalScripts = purpose === "import" ? await readScripts(scriptPaths) : undefined;
   const relocated = new Set<string>();
   const ambiguous = new Set<string>();
   const separate = async (
@@ -147,21 +148,6 @@ export async function separatePublicTemplateScripts(
           `Shorten the path to ${target}. Move the script closer to the top of its folder.`,
         );
       }
-      let prefix = "";
-      for (const part of parts) {
-        prefix += part;
-        const key = portableTemplatePathKey(prefix);
-        const previous = publishedPaths.get(key);
-        const entry = prefix === target ? prefix : prefix + "/";
-        if (previous && (previous !== entry || entry === target)) {
-          throw new TemplateProjectError(
-            "project_invalid",
-            `The script paths ${previous} and ${entry} conflict. Use the same folder spelling and a unique name for each file.`,
-          );
-        }
-        publishedPaths.set(key, entry);
-        prefix = entry;
-      }
       removed.add(source);
     } else {
       if (kind === "skill") {
@@ -175,9 +161,25 @@ export async function separatePublicTemplateScripts(
         ambiguous.add(portableTemplatePathKey(target));
         return true;
       }
-      if (!relocated.size) {
-        originalScripts = await readScripts();
+    }
+    let prefix = "";
+    for (const part of parts) {
+      prefix += part;
+      const key = portableTemplatePathKey(prefix);
+      const previous = scriptPaths.get(key);
+      const entry = prefix === target ? prefix : prefix + "/";
+      if (previous && (previous !== entry || entry === target)) {
+        if (purpose === "import") {
+          ambiguous.add(portableTemplatePathKey(target));
+          return true;
+        }
+        throw new TemplateProjectError(
+          "project_invalid",
+          `The script paths ${previous} and ${entry} conflict. Use the same folder spelling and a unique name for each file.`,
+        );
       }
+      scriptPaths.set(key, entry);
+      prefix = entry;
     }
     await root.create(destination, buffer, {
       mkdir: true,
@@ -257,7 +259,7 @@ export async function separatePublicTemplateScripts(
       }
     }
   }
-  const inventory = (await readScripts()) ?? originalScripts;
+  const inventory = relocated.size ? ((await readScripts()) ?? originalScripts) : originalScripts;
   const targets = new Set(
     [
       ...skillFiles,

@@ -26,6 +26,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
   rootDir: string;
   path?: string;
   omit?: string[];
+  entryPaths?: Map<string, string>;
 }): Promise<TemplateDirectorySnapshot> {
   const excluded = (path: string) =>
     portableTemplatePathKey(path)
@@ -67,7 +68,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
   }
   const root = await fsSafeRoot(directory);
   const files: TemplateDirectorySnapshot["files"] = [];
-  const portablePaths = new Set<string>();
+  const portablePaths = params.entryPaths ?? new Map<string, string>();
   const omitted = new Set(params.omit);
   let byteLength = 0;
   for (const entry of walked.entries.toSorted((a, b) =>
@@ -81,7 +82,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
     if (!isSafeTemplateRelativePath(path) || portablePaths.has(key)) {
       throw new Error(`Bundled dependency has an unsafe or colliding path: ${path}.`);
     }
-    portablePaths.add(key);
+    portablePaths.set(key, entry.kind === "directory" ? path + "/" : path);
     if (entry.kind === "directory") {
       continue;
     }
