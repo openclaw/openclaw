@@ -302,6 +302,7 @@ export type SessionFileSource = {
 export type FileReaderDownload = SessionFileDownload | { blob: Blob; filename: string };
 
 export type FileSidebarContent = {
+  pluginPreviewSource?: FilePreviewSource;
   kind: "file";
   /** Empty for artifacts, which have an identity but no physical file path. */
   path: string;

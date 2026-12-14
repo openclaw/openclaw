@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -263,26 +264,21 @@ export function SidebarImage(props: {
   );
 }
 
-export function SidebarFileFallback(props: {
-  name: string;
-  file: FilePreviewSource;
-  controls: FileViewControls;
-  previewText?: string;
-  embedSandboxMode?: EmbedSandboxMode;
-}) {
+function useRegisteredFileRenderer(
+  name: () => string,
+  file: () => FilePreviewSource | undefined,
+  enabled: () => boolean,
+) {
   const app = useOptionalApplication();
   const plugins = app?.plugins ? sharedPluginsProjection(app.plugins) : undefined;
-  const renderer = createMemo(
+  return createMemo(
     () => {
-      if (
-        !props.file.pluginRenderer ||
-        props.controls.active === false ||
-        props.embedSandboxMode === "strict"
-      ) {
+      const metadata = file()?.pluginRenderer;
+      if (!metadata || !enabled()) {
         return undefined;
       }
       return selectRegisteredFileRenderer(
-        { filename: props.name, mimeType: props.file.pluginRenderer.mimeType ?? "" },
+        { filename: name(), mimeType: metadata.mimeType ?? "" },
         plugins?.read().registrations("filePreviews") ?? [],
       );
     },
@@ -290,6 +286,88 @@ export function SidebarFileFallback(props: {
       equals: (previous, next) =>
         previous?.signal === next?.signal && previous?.value === next?.value,
     },
+  );
+}
+
+export function SidebarPluginTextPreview(props: {
+  content: FileSidebarContent;
+  controls?: FileViewControls;
+  enabled: boolean;
+  children: JSX.Element;
+}) {
+  const [preview, setPreview] = createSignal<string>();
+  const source = () => props.content.pluginPreviewSource;
+  const renderer = useRegisteredFileRenderer(
+    () => props.content.name,
+    source,
+    () =>
+      props.enabled &&
+      props.controls?.active !== false &&
+      !props.controls?.workspace?.showingFolder &&
+      !props.controls?.editing &&
+      !props.controls?.markdown &&
+      !props.controls?.htmlPreview?.presentation &&
+      !props.controls?.imagePreview,
+  );
+  const open = () => {
+    const current = source();
+    return current?.pluginRenderer && preview() === current.pluginRenderer.identity
+      ? current
+      : undefined;
+  };
+  return (
+    <>
+      <Show when={renderer()} keyed fallback={props.children}>
+        {(entry) => (
+          <Show
+            when={open()}
+            fallback={
+              <>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  onClick={() => setPreview(source()?.pluginRenderer?.identity)}
+                >
+                  {t("chat.detailPanel.renderPreview")}
+                </button>
+                {props.children}
+              </>
+            }
+          >
+            {(file) => (
+              <section class="sidebar-file-view sidebar-file-view--desktop">
+                <button type="button" class="btn btn--sm" onClick={() => setPreview(undefined)}>
+                  {t("chat.detailPanel.viewSource")}
+                </button>
+                <div class="sidebar-file-view__workspace-body">
+                  <PluginFileRenderer
+                    renderer={entry.value}
+                    signal={entry.signal}
+                    file={file()}
+                    title={props.content.name}
+                    fallback={() => props.children}
+                  />
+                </div>
+              </section>
+            )}
+          </Show>
+        )}
+      </Show>
+    </>
+  );
+}
+
+export function SidebarFileFallback(props: {
+  name: string;
+  file: FilePreviewSource;
+  controls: FileViewControls;
+  previewText?: string;
+  embedSandboxMode?: EmbedSandboxMode;
+}) {
+  const renderer = useRegisteredFileRenderer(
+    () => props.name,
+    () => props.file,
+    () => props.controls.active !== false && props.embedSandboxMode !== "strict",
   );
   const fallback = () => (
     <Show

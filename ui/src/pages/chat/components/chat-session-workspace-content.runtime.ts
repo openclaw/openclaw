@@ -128,6 +128,29 @@ function createSessionWorkspaceFileContent(
       { sessionKey: result.sessionKey, agentId, path: actionPath, ...messageFile },
       signal,
     );
+  const source: FilePreviewSource = {
+    path: filePath,
+    absolutePath: workspaceBrowserFilePath(result.root, filePath),
+    root: result.root,
+    ...(result.root && file.size !== undefined
+      ? {
+          pluginRenderer: {
+            size: file.size,
+            mimeType: file.mimeType,
+            identity: JSON.stringify([
+              gatewayUrl,
+              result.sessionKey,
+              result.source,
+              messageFile,
+              actionPath,
+              file.updatedAtMs,
+              file.size,
+            ]),
+          },
+        }
+      : {}),
+    download,
+  };
   if (file.previewKind === "image") {
     if (
       file.contentEncoding !== "base64" ||
@@ -152,28 +175,6 @@ function createSessionWorkspaceFileContent(
     };
   }
   if (file.previewKind === "unsupported") {
-    const source: FilePreviewSource = {
-      path: filePath,
-      absolutePath: workspaceBrowserFilePath(result.root, filePath),
-      root: result.root,
-      ...(result.root && file.size !== undefined
-        ? {
-            pluginRenderer: {
-              size: file.size,
-              mimeType: file.mimeType,
-              identity: JSON.stringify([
-                gatewayUrl,
-                result.sessionKey,
-                result.source,
-                actionPath,
-                file.updatedAtMs,
-                file.size,
-              ]),
-            },
-          }
-        : {}),
-      download,
-    };
     if (file.mimeType === "application/pdf" || file.pluginPreviewText !== undefined) {
       return {
         kind: "attachment",
@@ -329,6 +330,7 @@ function createSessionWorkspaceFileContent(
     language: extension === "yml" ? "yaml" : extension,
     line: options.line ?? null,
     rawText: text,
+    pluginPreviewSource: source.pluginRenderer ? source : undefined,
     ...(edit ? { edit } : {}),
   };
 }

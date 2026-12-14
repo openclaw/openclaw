@@ -17,7 +17,7 @@ import {
   safeMediaAttachmentHref,
 } from "./chat-attachment-href.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
-import { selectFilePreviewProvider } from "./chat-file-preview-provider.ts";
+import { selectAttachmentViewer } from "./chat-file-preview-provider.ts";
 import type { FileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openResolvedImage } from "./chat-image-presentation.ts";
@@ -197,9 +197,19 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
     "prop:authToken": model().source?.authToken ?? null,
     "prop:sizeBytes": model().source?.sizeBytes ?? props.content.sizeBytes,
   });
-  const provider = createMemo(() =>
-    selectFilePreviewProvider({ mimeType: model().mimeType, filename: props.content.title }),
-  );
+  const provider = createMemo(() => {
+    const source = model();
+    return selectAttachmentViewer({
+      mimeType: source.mimeType,
+      filename: props.content.title,
+      kind: source.kind,
+      local: !isCrossOriginHttpSource(source.src ?? ""),
+      hasDocumentSource: Boolean(source.src || source.pending || props.content.file),
+      hasMediaSource: Boolean(source.src || source.pending),
+      hasPassivePreview: props.content.pluginPreviewText !== undefined,
+      showImageOrState: !source.src || Boolean(source.imagePreview),
+    });
+  });
   const preview = (
     <Switch
       fallback={
@@ -212,14 +222,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
         />
       }
     >
-      <Match
-        when={
-          (model().src || model().pending || props.content.file) &&
-          model().kind === "document" &&
-          provider()?.id === "pdf" &&
-          !isCrossOriginHttpSource(model().src ?? "")
-        }
-      >
+      <Match when={provider() === "pdf"}>
         <ChatPdfPreview
           src={model().src ?? ""}
           sourceIdentity={model().sourceIdentity}
@@ -232,13 +235,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           }
         />
       </Match>
-      <Match
-        when={
-          (model().src || model().pending) &&
-          provider()?.id === "text" &&
-          !isCrossOriginHttpSource(model().src ?? "")
-        }
-      >
+      <Match when={provider() === "text"}>
         <ChatTextAttachment
           mobile={props.mobile === true}
           plainText={props.content.plainText ?? false}
@@ -252,7 +249,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           onBrowseFiles={props.onBrowseFiles}
         />
       </Match>
-      <Match when={model().kind === "video" && (model().src || model().pending)}>
+      <Match when={provider() === "video"}>
         <openclaw-chat-video-player
           prop:src={model().src ?? ""}
           prop:preview={true}
@@ -261,12 +258,12 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           prop:mediaHeight={model().source?.height ?? props.content.height}
         />
       </Match>
-      <Match when={props.content.pluginPreviewText !== undefined}>
+      <Match when={provider() === "passive"}>
         <pre class="sidebar-attachment-preview__text" data-plugin-file-preview="true">
           {props.content.pluginPreviewText}
         </pre>
       </Match>
-      <Match when={!model().src || model().imagePreview}>
+      <Match when={provider() === "image-or-state"}>
         <AttachmentStateCard
           kind={model().kind}
           label={props.content.title}
@@ -289,7 +286,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           </Show>
         </AttachmentStateCard>
       </Match>
-      <Match when={model().kind === "audio"}>
+      <Match when={provider() === "audio"}>
         <openclaw-chat-audio-player
           prop:src={model().src ?? ""}
           {...mediaProps()}

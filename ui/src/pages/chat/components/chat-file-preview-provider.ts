@@ -61,3 +61,37 @@ export function selectRegisteredFileRenderer<
   }
   return winner;
 }
+
+/** Host-owned players keep their existing source and authorization requirements. */
+const attachmentViewers = [
+  {
+    id: "pdf",
+    matches: (file: AttachmentPreviewInput) =>
+      file.kind === "document" && file.local && file.hasDocumentSource && pdfProvider.matches(file),
+  },
+  {
+    id: "text",
+    matches: (file: AttachmentPreviewInput) =>
+      file.local && file.hasMediaSource && textProvider.matches(file),
+  },
+  {
+    id: "video",
+    matches: (file: AttachmentPreviewInput) => file.kind === "video" && file.hasMediaSource,
+  },
+  { id: "passive", matches: (file: AttachmentPreviewInput) => file.hasPassivePreview },
+  { id: "image-or-state", matches: (file: AttachmentPreviewInput) => file.showImageOrState },
+  { id: "audio", matches: (file: AttachmentPreviewInput) => file.kind === "audio" },
+] as const;
+
+type AttachmentPreviewInput = FilePreviewMetadata & {
+  kind: "audio" | "video" | "image" | "document";
+  local: boolean;
+  hasDocumentSource: boolean;
+  hasMediaSource: boolean;
+  hasPassivePreview: boolean;
+  showImageOrState: boolean;
+};
+
+export function selectAttachmentViewer(file: AttachmentPreviewInput) {
+  return attachmentViewers.find((viewer) => viewer.matches(file))?.id;
+}

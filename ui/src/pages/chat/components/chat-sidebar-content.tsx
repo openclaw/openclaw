@@ -53,7 +53,12 @@ import {
   SidebarFileMobileImageControls,
 } from "./chat-sidebar-file-mobile.tsx";
 import { SidebarFile } from "./chat-sidebar-file-view.tsx";
-import { SidebarImage, SidebarSvgFile, SidebarFileFallback } from "./chat-sidebar-image-view.tsx";
+import {
+  SidebarPluginTextPreview,
+  SidebarImage,
+  SidebarSvgFile,
+  SidebarFileFallback,
+} from "./chat-sidebar-image-view.tsx";
 import { SessionDiffPanel } from "./session-diff-panel.tsx";
 
 registerEnglishCatalog(registerChatMediaEnglish);
@@ -330,12 +335,20 @@ export function SidebarPanel(props: SidebarPanelProps) {
               </Match>
               <Match when={props.content?.kind === "file" ? props.content : undefined}>
                 {(content) => (
-                  <SidebarFile
+                  <SidebarPluginTextPreview
                     content={content()}
-                    onViewRawText={props.onViewRawText}
                     controls={props.fileView}
-                    runtime={props.attachmentRuntime}
-                  />
+                    enabled={
+                      props.filePresentation === "desktop" && props.embedSandboxMode !== "strict"
+                    }
+                  >
+                    <SidebarFile
+                      content={content()}
+                      onViewRawText={props.onViewRawText}
+                      controls={props.fileView}
+                      runtime={props.attachmentRuntime}
+                    />
+                  </SidebarPluginTextPreview>
                 )}
               </Match>
               <Match when={props.content?.kind === "session-diff" ? props.content : undefined}>

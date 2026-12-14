@@ -40,142 +40,156 @@ const previewArtifact = {
 };
 
 suite.define(() => {
-  it("previews a notebook through the browser plugin SDK and downloads the original bytes", async () => {
-    const name = "example.ipynb";
-    const fixture = new URL("../../fixtures/notebook-preview/", import.meta.url);
-    const bytes = await fs.readFile(new URL(name, fixture));
-    const markdownDist = path.dirname(createRequire(import.meta.url).resolve("markdown-it"));
-    const markdownBrowserSource = await fs.readFile(
-      path.join(markdownDist, "browser", "markdown-it.umd.min.js"),
-      "utf8",
-    );
-    const entry = `const markdownBrowserSource = ${JSON.stringify(markdownBrowserSource)};
-${await fs.readFile(new URL("control-ui.mjs", fixture), "utf8")}`;
-    const entryUrl = "/__openclaw__/plugins/control-ui/notebook-preview-fixture/one/index.js";
-    const sandbox = createSandboxHostHttpServer();
-    const sandboxOrigin = await listenLoopback(sandbox);
-    const sandboxPort = Number(new URL(sandboxOrigin).port);
-    const sandboxUrl = buildSandboxHostPath({ blockDescendantFrames: true });
-    const downloadUrl = `${ARTIFACT_DOWNLOAD_PATH}file-renderer-fixture/${name}`;
-    const filesServer = createServer((req, res) => {
-      if (req.url === downloadUrl || req.url === entryUrl) {
-        if (req.url === downloadUrl) {
-          res.writeHead(200, {
-            "content-type": "application/octet-stream",
-            "content-disposition": `attachment; filename="${name}"`,
-          });
-          res.end(bytes);
-        } else {
-          res.writeHead(200, { "content-type": "text/javascript" });
-          res.end(entry);
-        }
-        return;
-      }
-      const upstream = request(new URL(req.url ?? "/", suite.server.baseUrl), (response) => {
-        res.writeHead(response.statusCode ?? 502, response.headers);
-        response.pipe(res);
-      });
-      upstream.on("error", () => res.destroy());
-      res.once("close", () => upstream.destroy());
-      req.pipe(upstream);
-    });
-    try {
-      const origin = await listenLoopback(filesServer);
-      await suite.withPage(
-        { ...createControlUiE2eContextOptions(), permissions: ["local-network-access"] },
-        async ({ page }) => {
-          await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
-          const gateway = await installMockGateway(page, {
-            featureMethods: [
-              ...defaultControlUiFeatureMethods,
-              "plugins.controlUi.list",
-              "plugins.controlUi.report",
-            ],
-            methodResponses: {
-              "plugins.controlUi.list": {
-                revision: "one",
-                diagnostics: [],
-                plugins: [
-                  {
-                    pluginId: "notebook-preview-fixture",
-                    name: "Notebook preview fixture",
-                    revision: "one",
-                    entryUrl,
-                    styles: [],
-                    uiCapabilities: ["panel"],
-                  },
-                ],
-              },
-              "plugins.controlUi.report": { ok: true },
-              "artifacts.list": { artifacts: [] },
-              "sessions.files.list": {
-                sessionKey: "main",
-                root: "/workspace",
-                files: [],
-                browser: {
-                  path: "",
-                  entries: [{ kind: "file", name, path: name, size: bytes.length }],
-                },
-              },
-              "sessions.files.get": {
-                sessionKey: "main",
-                root: "/workspace",
-                file: {
-                  name,
-                  path: name,
-                  size: bytes.length,
-                  missing: false,
-                  previewKind: "unsupported",
-                },
-              },
-              "sessions.files.download": { url: downloadUrl, filename: name },
-              "canvas.document.preview": {
-                html: "<p></p>",
-                sandboxUrl,
-                sandboxOrigin,
-                sandboxPort,
-              },
-            },
-          });
-          await page.setViewportSize({ width: 1280, height: 900 });
-          await page.goto(new URL("/chat", origin).href);
-          await gateway.waitForRequest("plugins.controlUi.report");
-          await openChatSidePanelType(page, "Files");
-          await page
-            .locator(".workspace-desktop")
-            .getByRole("button", { name, exact: true })
-            .click();
-          expect((await gateway.waitForRequest("canvas.document.preview")).params).toEqual({
-            html: "<p></p>",
-          });
-          const renderer = page.frameLocator(".chat-html-preview__frame").frameLocator("iframe");
-          await renderer.getByRole("heading", { name, exact: true }).waitFor();
-          await renderer.getByRole("heading", { name: "Flight notes", exact: true }).waitFor();
-          await renderer.locator("strong").getByText("Ready", { exact: true }).waitFor();
-          await renderer.locator("em").getByText("departure", { exact: true }).waitFor();
-          await renderer.getByRole("listitem").getByText("Check instruments").waitFor();
-          await renderer.getByText("<strong>Literal, not HTML</strong>").waitFor();
-          await renderer.getByText("Checklist and Route map").waitFor();
-          expect(await renderer.locator("a, img").count()).toBe(0);
-          await renderer.getByText("print(6 * 7)", { exact: true }).waitFor();
-          const output = renderer.getByLabel("Saved output");
-          await output.waitFor();
-          expect((await output.textContent())?.trim()).toBe("42");
-          expect(await renderer.getByText("Ignored rich output").count()).toBe(0);
-          const download = page.waitForEvent("download");
-          await page
-            .getByRole("button", { name: /download/i })
-            .first()
-            .click();
-          const saved = path.join(createControlUiE2eArtifactDir("notebook-preview"), name);
-          await (await download).saveAs(saved);
-          expect(await fs.readFile(saved)).toEqual(bytes);
-        },
+  it.each(["unsupported", "text"] as const)(
+    "previews a notebook classified as %s and downloads the original bytes",
+    async (previewKind) => {
+      const name = "example.ipynb";
+      const fixture = new URL("../../fixtures/notebook-preview/", import.meta.url);
+      const bytes = await fs.readFile(new URL(name, fixture));
+      const markdownDist = path.dirname(createRequire(import.meta.url).resolve("markdown-it"));
+      const markdownBrowserSource = await fs.readFile(
+        path.join(markdownDist, "browser", "markdown-it.umd.min.js"),
+        "utf8",
       );
-    } finally {
-      await Promise.all([closeHttpServer(filesServer), closeHttpServer(sandbox)]);
-    }
-  });
+      const entry = `const markdownBrowserSource = ${JSON.stringify(markdownBrowserSource)};
+${await fs.readFile(new URL("control-ui.mjs", fixture), "utf8")}`;
+      const entryUrl = "/__openclaw__/plugins/control-ui/notebook-preview-fixture/one/index.js";
+      const sandbox = createSandboxHostHttpServer();
+      const sandboxOrigin = await listenLoopback(sandbox);
+      const sandboxPort = Number(new URL(sandboxOrigin).port);
+      const sandboxUrl = buildSandboxHostPath({ blockDescendantFrames: true });
+      const downloadUrl = `${ARTIFACT_DOWNLOAD_PATH}file-renderer-fixture/${name}`;
+      const filesServer = createServer((req, res) => {
+        if (req.url === downloadUrl || req.url === entryUrl) {
+          if (req.url === downloadUrl) {
+            res.writeHead(200, {
+              "content-type": "application/octet-stream",
+              "content-disposition": `attachment; filename="${name}"`,
+            });
+            res.end(bytes);
+          } else {
+            res.writeHead(200, { "content-type": "text/javascript" });
+            res.end(entry);
+          }
+          return;
+        }
+        const upstream = request(new URL(req.url ?? "/", suite.server.baseUrl), (response) => {
+          res.writeHead(response.statusCode ?? 502, response.headers);
+          response.pipe(res);
+        });
+        upstream.on("error", () => res.destroy());
+        res.once("close", () => upstream.destroy());
+        req.pipe(upstream);
+      });
+      try {
+        const origin = await listenLoopback(filesServer);
+        await suite.withPage(
+          { ...createControlUiE2eContextOptions(), permissions: ["local-network-access"] },
+          async ({ page }) => {
+            await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+            const gateway = await installMockGateway(page, {
+              featureMethods: [
+                ...defaultControlUiFeatureMethods,
+                "plugins.controlUi.list",
+                "plugins.controlUi.report",
+              ],
+              methodResponses: {
+                "plugins.controlUi.list": {
+                  revision: "one",
+                  diagnostics: [],
+                  plugins: [
+                    {
+                      pluginId: "notebook-preview-fixture",
+                      name: "Notebook preview fixture",
+                      revision: "one",
+                      entryUrl,
+                      styles: [],
+                      uiCapabilities: ["panel"],
+                    },
+                  ],
+                },
+                "plugins.controlUi.report": { ok: true },
+                "artifacts.list": { artifacts: [] },
+                "sessions.files.list": {
+                  sessionKey: "main",
+                  root: "/workspace",
+                  files: [],
+                  browser: {
+                    path: "",
+                    entries: [{ kind: "file", name, path: name, size: bytes.length }],
+                  },
+                },
+                "sessions.files.get": {
+                  sessionKey: "main",
+                  root: "/workspace",
+                  file: {
+                    name,
+                    path: name,
+                    size: bytes.length,
+                    missing: false,
+                    previewKind,
+                    ...(previewKind === "text"
+                      ? { contentEncoding: "utf8", content: bytes.toString("utf8") }
+                      : {}),
+                  },
+                },
+                "sessions.files.download": { url: downloadUrl, filename: name },
+                "canvas.document.preview": {
+                  html: "<p></p>",
+                  sandboxUrl,
+                  sandboxOrigin,
+                  sandboxPort,
+                },
+              },
+            });
+            await page.setViewportSize({ width: 1280, height: 900 });
+            await page.goto(new URL("/chat", origin).href);
+            await gateway.waitForRequest("plugins.controlUi.report");
+            await openChatSidePanelType(page, "Files");
+            await page
+              .locator(".workspace-desktop")
+              .getByRole("button", { name, exact: true })
+              .click();
+            if (previewKind === "text") {
+              await page.getByRole("button", { name: "Render preview", exact: true }).click();
+            }
+            expect((await gateway.waitForRequest("canvas.document.preview")).params).toEqual({
+              html: "<p></p>",
+            });
+            const renderer = page.frameLocator(".chat-html-preview__frame").frameLocator("iframe");
+            await renderer.getByRole("heading", { name, exact: true }).waitFor();
+            await renderer.getByRole("heading", { name: "Flight notes", exact: true }).waitFor();
+            await renderer.locator("strong").getByText("Ready", { exact: true }).waitFor();
+            await renderer.locator("em").getByText("departure", { exact: true }).waitFor();
+            await renderer.getByRole("listitem").getByText("Check instruments").waitFor();
+            await renderer.getByText("<strong>Literal, not HTML</strong>").waitFor();
+            await renderer.getByText("Checklist and Route map").waitFor();
+            expect(await renderer.locator("a, img").count()).toBe(0);
+            await renderer.getByText("print(6 * 7)", { exact: true }).waitFor();
+            const output = renderer.getByLabel("Saved output");
+            await output.waitFor();
+            expect((await output.textContent())?.trim()).toBe("42");
+            expect(await renderer.getByText("Ignored rich output").count()).toBe(0);
+            if (previewKind === "text") {
+              await page.getByRole("button", { name: "Source", exact: true }).click();
+              await page.getByRole("button", { name: "Render preview", exact: true }).waitFor();
+              expect(await renderer.getByRole("heading", { name, exact: true }).count()).toBe(0);
+            }
+            const download = page.waitForEvent("download");
+            await page
+              .getByRole("button", { name: /download/i })
+              .first()
+              .click();
+            const saved = path.join(createControlUiE2eArtifactDir("notebook-preview"), name);
+            await (await download).saveAs(saved);
+            expect(await fs.readFile(saved)).toEqual(bytes);
+          },
+        );
+      } finally {
+        await Promise.all([closeHttpServer(filesServer), closeHttpServer(sandbox)]);
+      }
+    },
+  );
 
   it("renders passive plugin output in Files and keeps original download available", async () => {
     const name = "example.fixture";
