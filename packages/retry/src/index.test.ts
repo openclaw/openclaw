@@ -120,6 +120,13 @@ it.each([
   [2, 1, 100, 250, 0.5, 250],
   [2, 1, 100, 450, 0.5, 300],
   [1_016, 0, 1_000, 30_000, 0, 30_000],
+  [7, 0, 2_000, 30_000, 0.25, 24_000],
+  [7, 0.25, 2_000, 30_000, 0.25, 25_500],
+  [7, 0.5, 2_000, 30_000, 0.25, 27_000],
+  [7, 0.75, 2_000, 30_000, 0.25, 28_500],
+  [7, 1, 2_000, 30_000, 0.25, 30_000],
+  [1, 0.5, 100, 110, 0.25, 105],
+  [7, 0.5, 100, 100, 0.25, 100],
 ])("backoff case %#", (attempt, draw, initialMs, maxMs, jitter, expected) => {
   vi.spyOn(Math, "random").mockReturnValue(draw);
   expect(retry.computeBackoff({ initialMs, maxMs, factor: 2, jitter }, attempt)).toBe(expected);
