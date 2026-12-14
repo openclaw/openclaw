@@ -116,6 +116,9 @@ async function prepareRestartStore(
                 return true;
               }
               for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+                if (child.delivery?.status === "discarded" && !child.requesterSettleWake) {
+                  continue;
+                }
                 if (
                   child.requesterSettleWake ||
                   child.delivery?.status === "pending" ||

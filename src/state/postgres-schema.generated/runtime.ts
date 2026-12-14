@@ -679,7 +679,7 @@ export const statePostgresRuntime = {
         indexes: [],
         dependencies: ["continuation_fold_cohorts"],
         activation: "first-use",
-        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "continuation_fold_cohort_targets" (\n  "cohort_id" text COLLATE "C" NOT NULL,\n  "target_lifecycle_revision" text COLLATE "C",\n  "amount_unknown" bigint NOT NULL DEFAULT 0,\n  PRIMARY KEY ("cohort_id"),\n  CHECK (("amount_unknown" IN (0, 1)))\n);\n\nALTER TABLE "continuation_fold_cohort_targets" ADD FOREIGN KEY ("cohort_id") REFERENCES "continuation_fold_cohorts" ("cohort_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;\n',
+        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "continuation_fold_cohort_targets" (\n  "cohort_id" text COLLATE "C" NOT NULL,\n  "target_lifecycle_revision" text COLLATE "C",\n  "target_agent_id" text COLLATE "C",\n  "amount_unknown" bigint NOT NULL DEFAULT 0,\n  PRIMARY KEY ("cohort_id"),\n  CHECK (("amount_unknown" IN (0, 1)))\n);\n\nALTER TABLE "continuation_fold_cohort_targets" ADD FOREIGN KEY ("cohort_id") REFERENCES "continuation_fold_cohorts" ("cohort_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;\n',
       },
       {
         id: "agent_provenance",
@@ -3753,12 +3753,24 @@ export const statePostgresRuntime = {
         table: "continuation_fold_cohort_targets",
         kind: "column",
         value: {
+          name: "target_agent_id",
+          type: "text",
+          nullable: true,
+          identity: false,
+          default: null,
+          position: 3,
+        },
+      },
+      {
+        table: "continuation_fold_cohort_targets",
+        kind: "column",
+        value: {
           name: "amount_unknown",
           type: "bigint",
           nullable: false,
           identity: false,
           default: "0",
-          position: 3,
+          position: 4,
         },
       },
       {

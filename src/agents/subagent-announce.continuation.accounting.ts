@@ -113,6 +113,12 @@ export async function prepareSubagentContinuationAccounting(params: {
   childUsageAbsentAtTerminal?: boolean;
   requesterSessionKey: string;
   requesterAgentId?: string;
+  /** Pinned requester incarnation (from a leased recovery admission) so accounting never debits a replacement. */
+  expectedRequesterTarget?: {
+    sessionId: string;
+    chainId?: string;
+    lifecycleRevision?: string;
+  };
   task: string;
   queueCutoff: QueuedDelegateCutoff;
   cfg: { session?: { store?: unknown } };
@@ -227,22 +233,32 @@ export async function prepareSubagentContinuationAccounting(params: {
         sessionKey: params.requesterSessionKey,
         storePath: parentStorePath,
       };
-      const requesterEntry = await params.loadEntry(params.requesterSessionKey);
+      const requesterEntry = params.expectedRequesterTarget
+        ? undefined
+        : await params.loadEntry(params.requesterSessionKey);
       const reqCohortId = continuationFoldRequesterCohortId(
         params.childSessionKey,
         params.childRunId,
       );
       // Both named requesters AND unnamed root requesters (sessionId present, no continuationChainId)
       // get a durable paired requester settlement record committed atomically with the child cohort.
-      const requesterTarget = requesterEntry?.sessionId
+      const requesterTarget = params.expectedRequesterTarget
         ? {
-            sessionId: requesterEntry.sessionId,
-            chainId: requesterEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
-            ...(requesterEntry.lifecycleRevision
-              ? { lifecycleRevision: requesterEntry.lifecycleRevision }
+            sessionId: params.expectedRequesterTarget.sessionId,
+            chainId: params.expectedRequesterTarget.chainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+            ...(params.expectedRequesterTarget.lifecycleRevision
+              ? { lifecycleRevision: params.expectedRequesterTarget.lifecycleRevision }
               : {}),
           }
-        : undefined;
+        : requesterEntry?.sessionId
+          ? {
+              sessionId: requesterEntry.sessionId,
+              chainId: requesterEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+              ...(requesterEntry.lifecycleRevision
+                ? { lifecycleRevision: requesterEntry.lifecycleRevision }
+                : {}),
+            }
+          : undefined;
       const requesterCohort = requesterTarget
         ? {
             cohortId: reqCohortId,
@@ -252,6 +268,7 @@ export async function prepareSubagentContinuationAccounting(params: {
             ...(requesterTarget.lifecycleRevision
               ? { targetLifecycleRevision: requesterTarget.lifecycleRevision }
               : {}),
+            targetAgentId: parentAgentId,
           }
         : undefined;
 

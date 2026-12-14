@@ -61,12 +61,16 @@ export async function maintainContinuationCustody(params: {
   const { reaped } = await reapOrphanedContinuationCustody({ aliveSince: params.aliveSince, now });
   const store = getRuntimeConfig().session?.store;
   await reconcileContinuationFoldPayments({
-    resolveScope: (sessionKey) => ({
-      sessionKey,
-      storePath: resolveSessionStorePathCore(store, {
-        agentId: parseAgentSessionKey(sessionKey)?.agentId,
-      }),
-    }),
+    resolveScope: (sessionKey, targetAgentId) => {
+      const resolvedAgentId = targetAgentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+      return {
+        ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+        sessionKey,
+        storePath: resolveSessionStorePathCore(store, {
+          agentId: resolvedAgentId,
+        }),
+      };
+    },
     unpaidCreatedAtOrBefore: params.aliveSince,
   });
   const { dropped } = await pruneOrphanContinuationFoldCohorts({

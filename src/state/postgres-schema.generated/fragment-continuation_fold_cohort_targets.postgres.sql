@@ -3,6 +3,7 @@
 CREATE TABLE "continuation_fold_cohort_targets" (
   "cohort_id" text COLLATE "C" NOT NULL,
   "target_lifecycle_revision" text COLLATE "C",
+  "target_agent_id" text COLLATE "C",
   "amount_unknown" bigint NOT NULL DEFAULT 0,
   PRIMARY KEY ("cohort_id"),
   CHECK (("amount_unknown" IN (0, 1)))

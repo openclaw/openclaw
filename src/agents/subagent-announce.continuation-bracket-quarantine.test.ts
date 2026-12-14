@@ -1,7 +1,7 @@
 // Spawn admission verifies model account facts. Provision them through the
 // shared spawn-model fixture so the chain never depends on an ambient account.
 import "./subagents/spawn/subagent-spawn-model.mocks.shared.js";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1091,6 +1091,148 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     expect(mainEntry?.continuationChainTokens).toBe(50);
     expect(mainEntry?.continuationChainFoldReceipts ?? []).toEqual([]);
     expect(liveReceipts(mainDecoy.queueKey, run)).toEqual([]);
+  });
+
+  it("preserves unprefixed ops/global requester payment address across SIGKILL and cold custody upkeep without aborting reconciliation", async () => {
+    const child = spawn(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { replaceSessionEntrySync } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { annotateContinuationFoldCohort, hydrateContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
+         const { payContinuationFoldCohorts, continuationFoldEventCohortId, continuationFoldRequesterCohortId } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+         await hydrateContinuationCustody();
+         const opsStore = resolveSessionStorePathCore(undefined, { agentId: "ops" });
+         const mainStore = resolveSessionStorePathCore(undefined, { agentId: "main" });
+         const childStore = resolveSessionStorePathCore(undefined, { agentId: "research" });
+         replaceSessionEntrySync({ agentId: "ops", storePath: opsStore, sessionKey: "global" }, {
+           sessionId: "sess-ops-global", lifecycleRevision: "ops-rev", updatedAt: 1,
+           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 100,
+         });
+         replaceSessionEntrySync({ agentId: "main", storePath: mainStore, sessionKey: "global" }, {
+           sessionId: "sess-main-global", lifecycleRevision: "main-rev", updatedAt: 1,
+           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 50,
+         });
+         replaceSessionEntrySync({ agentId: "research", storePath: childStore, sessionKey: "agent:research:subagent:sigkill-r1" }, {
+           sessionId: "sess-child-r1", lifecycleRevision: "child-rev", updatedAt: 1,
+           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 0,
+         });
+         const childCohortId = continuationFoldEventCohortId("agent:research:subagent:sigkill-r1", "sigkill-run-1");
+         const reqCohortId = continuationFoldRequesterCohortId("agent:research:subagent:sigkill-r1", "sigkill-run-1");
+         await annotateContinuationFoldCohort({
+           cohortId: childCohortId,
+           ownerSessionKey: "agent:research:subagent:sigkill-r1",
+           amount: 500,
+           targetSessionId: "sess-child-r1",
+           targetChainId: "qr",
+           targetLifecycleRevision: "child-rev",
+           targetAgentId: "research",
+           requesterCohort: {
+             cohortId: reqCohortId,
+             ownerSessionKey: "global",
+             targetSessionId: "sess-ops-global",
+             targetChainId: "qr",
+             targetLifecycleRevision: "ops-rev",
+             targetAgentId: "ops",
+           },
+           records: [],
+           now: Date.now() - 10_000,
+         });
+         // Also seed an unresolvable legacy unprefixed cohort (no targetAgentId) to prove one bad row does not abort the pass.
+         await annotateContinuationFoldCohort({
+           cohortId: continuationFoldEventCohortId("global", "legacy-unaddressed-run"),
+           ownerSessionKey: "global",
+           amount: 10,
+           targetSessionId: "sess-legacy-missing",
+           targetChainId: "legacy-chain",
+           records: [],
+           now: Date.now() - 10_000,
+         });
+         await payContinuationFoldCohorts({
+           scope: { agentId: "research", sessionKey: "agent:research:subagent:sigkill-r1", storePath: childStore },
+           cohortIds: [childCohortId],
+           expectedTarget: { sessionId: "sess-child-r1", chainId: "qr", lifecycleRevision: "child-rev" },
+         });
+         console.log("READY_FOR_SIGKILL");
+         setInterval(() => {}, 60_000);`,
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    await new Promise<void>((resolveReady, rejectReady) => {
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString();
+        if (stdout.includes("READY_FOR_SIGKILL")) {
+          child.kill("SIGKILL");
+          resolveReady();
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString();
+      });
+      child.on("exit", (code, sig) => {
+        if (!stdout.includes("READY_FOR_SIGKILL")) {
+          rejectReady(
+            new Error(`SIGKILL fixture exited early: code=${code} sig=${sig} stderr=${stderr}`),
+          );
+        }
+      });
+    });
+
+    const reopenRaw = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
+         const { maintainContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() });
+         const ops = loadSessionEntry({ sessionKey: "global", storePath: resolveSessionStorePathCore(undefined, { agentId: "ops" }), readConsistency: "latest", hydrateSkillPromptRefs: false });
+         const main = loadSessionEntry({ sessionKey: "global", storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }), readConsistency: "latest", hydrateSkillPromptRefs: false });
+         console.log("COLD_REOPEN_RESULT=" + JSON.stringify({
+           opsTokens: ops?.continuationChainTokens,
+           opsReceipts: ops?.continuationChainFoldReceipts?.length ?? 0,
+           mainTokens: main?.continuationChainTokens,
+           mainReceipts: main?.continuationChainFoldReceipts?.length ?? 0,
+         }));
+         process.exit(0);`,
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        encoding: "utf8",
+      },
+    );
+    const resultLine = reopenRaw.split("\n").find((line) => line.startsWith("COLD_REOPEN_RESULT="));
+    expect(resultLine).toBeDefined();
+    const parsed = JSON.parse(resultLine!.slice("COLD_REOPEN_RESULT=".length)) as {
+      opsTokens: number;
+      opsReceipts: number;
+      mainTokens: number;
+      mainReceipts: number;
+    };
+    expect(parsed).toEqual({
+      opsTokens: 600,
+      opsReceipts: 1,
+      mainTokens: 50,
+      mainReceipts: 0,
+    });
   });
 
   it.for<{ fault: string; arm: (run: Run) => void }>([

@@ -327,6 +327,7 @@ export type ContinuationFoldCohort = {
   targetSessionId?: string;
   targetChainId?: string;
   targetLifecycleRevision?: string;
+  targetAgentId?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -340,6 +341,7 @@ export type ContinuationFoldAnnotationInput = {
   targetSessionId?: string;
   targetChainId?: string;
   targetLifecycleRevision?: string;
+  targetAgentId?: string;
   /** Atomic initial state; `"held"` commits a durable hold in one INSERT/UPDATE with no `unpaid` window. */
   initialState?: "unpaid" | "held";
   initialPayer?: string;
@@ -353,6 +355,7 @@ export type ContinuationFoldAnnotationInput = {
     targetSessionId?: string;
     targetChainId?: string;
     targetLifecycleRevision?: string;
+    targetAgentId?: string;
   };
   now: number;
 };

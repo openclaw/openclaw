@@ -705,7 +705,7 @@ async function payClaimedCohorts(params: {
  * an unreadable one waits for the next pass.
  */
 export async function reconcileContinuationFoldPayments(params: {
-  resolveScope: (ownerSessionKey: string) => ContinuationChainChargeScope;
+  resolveScope: (ownerSessionKey: string, targetAgentId?: string) => ContinuationChainChargeScope;
   unpaidCreatedAtOrBefore?: number;
 }): Promise<{ settled: number; charged: number; held: number; pending: number }> {
   const totals = { settled: 0, charged: 0, held: 0, pending: 0 };
@@ -730,17 +730,31 @@ export async function reconcileContinuationFoldPayments(params: {
       );
     }
   }
-  const byOwner = new Map<string, ContinuationFoldCohort[]>();
+  const byOwner = new Map<
+    string,
+    { owner: string; targetAgentId?: string; cohorts: ContinuationFoldCohort[] }
+  >();
   for (const cohort of stale) {
     if (cohort.payer?.startsWith("stale-carrier-hold")) {
       continue;
     }
-    byOwner.set(cohort.ownerSessionKey, [...(byOwner.get(cohort.ownerSessionKey) ?? []), cohort]);
+    const groupKey = `${cohort.ownerSessionKey}\0${cohort.targetAgentId ?? ""}`;
+    const existing = byOwner.get(groupKey);
+    if (existing) {
+      existing.cohorts.push(cohort);
+    } else {
+      byOwner.set(groupKey, {
+        owner: cohort.ownerSessionKey,
+        ...(cohort.targetAgentId !== undefined ? { targetAgentId: cohort.targetAgentId } : {}),
+        cohorts: [cohort],
+      });
+    }
   }
-  for (const [owner, cohorts] of byOwner) {
-    const scope = params.resolveScope(owner);
+  for (const { owner, targetAgentId, cohorts } of byOwner.values()) {
+    let scope: ContinuationChainChargeScope;
     let entry: SessionEntry | undefined;
     try {
+      scope = params.resolveScope(owner, targetAgentId);
       entry = readEntry(scope);
     } catch (error) {
       totals.pending += cohorts.length;
@@ -776,17 +790,27 @@ export async function reconcileContinuationFoldPayments(params: {
         (params.unpaidCreatedAtOrBefore === undefined ||
           cohort.createdAt <= params.unpaidCreatedAtOrBefore),
     );
-    const unpaidByOwner = new Map<string, ContinuationFoldCohort[]>();
+    const unpaidByOwner = new Map<
+      string,
+      { owner: string; targetAgentId?: string; cohorts: ContinuationFoldCohort[] }
+    >();
     for (const cohort of reconcilableUnpaid) {
-      unpaidByOwner.set(cohort.ownerSessionKey, [
-        ...(unpaidByOwner.get(cohort.ownerSessionKey) ?? []),
-        cohort,
-      ]);
+      const groupKey = `${cohort.ownerSessionKey}\0${cohort.targetAgentId ?? ""}`;
+      const existing = unpaidByOwner.get(groupKey);
+      if (existing) {
+        existing.cohorts.push(cohort);
+      } else {
+        unpaidByOwner.set(groupKey, {
+          owner: cohort.ownerSessionKey,
+          ...(cohort.targetAgentId !== undefined ? { targetAgentId: cohort.targetAgentId } : {}),
+          cohorts: [cohort],
+        });
+      }
     }
     let settledAny = 0;
-    for (const [owner, cohorts] of unpaidByOwner) {
-      const scope = params.resolveScope(owner);
+    for (const { owner, targetAgentId, cohorts } of unpaidByOwner.values()) {
       try {
+        const scope = params.resolveScope(owner, targetAgentId);
         const payment = await payContinuationFoldCohorts({
           scope,
           cohortIds: cohorts.map((cohort) => cohort.cohortId),

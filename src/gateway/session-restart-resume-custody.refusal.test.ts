@@ -1,13 +1,20 @@
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
+import { initSubagentRegistry } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -267,3 +274,193 @@ it.for([
     expect(await notices(chat)).toEqual([]);
   }),
 );
+
+it("does not debit a replacement requester when another process replaces the session before refusal accounting", () =>
+  withState(async () => {
+    const chat = openChat("replaced-requester");
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: chat.sessionKey },
+      {
+        sessionId: chat.sessionId,
+        lifecycleRevision: chat.lifecycleRevision,
+        updatedAt: 1,
+        continuationChainId: "orig-chain",
+        continuationChainCount: 1,
+        continuationChainTokens: 100,
+      },
+    );
+    const child = owedChild(chat, "replaced-requester-child", Date.now() - DAY_MS);
+    child.childSessionIdentity = { sessionId: "child-sess", lifecycleRevision: "child-rev" };
+    child.completion = {
+      ...child.completion,
+      required: true,
+      usage: { inputTokens: 400, outputTokens: 100 },
+    };
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: child.childSessionKey },
+      {
+        sessionId: "child-sess",
+        lifecycleRevision: "child-rev",
+        updatedAt: 1,
+        continuationChainId: "orig-chain",
+        continuationChainCount: 1,
+        continuationChainTokens: 0,
+        inputTokens: 400,
+        outputTokens: 100,
+        totalTokens: 500,
+      },
+    );
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+
+    restore.mockImplementationOnce(async () => {
+      // Simulate a separate process replacing the requester at the same key before accounting runs.
+      execFileSync(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { pathToFileURL } from "node:url";
+           const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+           const { replaceSessionEntrySync } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+           const { closeOpenClawAgentDatabasesForTestAsync } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-agent-db-lifecycle.ts")).href);
+           const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+           replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: ${JSON.stringify(chat.sessionKey)} }, {
+             sessionId: "repl-sess",
+             lifecycleRevision: "repl-rev",
+             updatedAt: 2,
+             continuationChainId: "repl-chain",
+             continuationChainCount: 1,
+             continuationChainTokens: 200,
+           });
+           await closeOpenClawAgentDatabasesForTestAsync();
+           process.exit(0);`,
+        ],
+        { cwd: process.cwd(), env: process.env, stdio: "pipe" },
+      );
+      throw refusal("grant-revoked");
+    });
+
+    await restartRecovery();
+
+    const replacement = loadSessionEntry({
+      sessionKey: chat.sessionKey,
+      storePath: target().storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    expect(replacement?.sessionId).toBe("repl-sess");
+    expect(replacement?.continuationChainTokens).toBe(200);
+    expect(replacement?.continuationChainFoldReceipts ?? []).toEqual([]);
+
+    const stateDbPath = join(process.env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite");
+    const db = new DatabaseSync(stateDbPath, { readOnly: true });
+    try {
+      const hasTable = db
+        .prepare(
+          "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='continuation_fold_cohorts'",
+        )
+        .get();
+      if (hasTable) {
+        const wrongCohorts = db
+          .prepare("SELECT cohort_id FROM continuation_fold_cohorts WHERE target_session_id = ?")
+          .all("repl-sess");
+        expect(wrongCohorts).toEqual([]);
+      }
+    } finally {
+      db.close();
+    }
+  }));
+
+it("does not rediscover settled-discarded refusals or duplicate refusal notices across an intervening system note and cold restart", () =>
+  withState(async () => {
+    const chat = openChat("settled-idempotent");
+    const child = owedChild(chat, "settled-idempotent-child", Date.now() - DAY_MS);
+    restore.mockRejectedValue(refusal("grant-revoked"));
+
+    await restartRecovery();
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
+    expect(subagentRuns.get(child.runId)?.cleanupCompletedAt).toBeTypeOf("number");
+    expect(await notices(chat)).toHaveLength(1);
+    expect(attemptsFor(child)).toBe(1);
+
+    // Append an unrelated system note to defeat latest-note-only dedupe.
+    const unrelated = await sessionAccessor.appendSessionTranscriptReport(
+      {
+        agentId: "main",
+        sessionKey: chat.sessionKey,
+        storePath: target().storePath,
+        sessionId: chat.sessionId,
+      },
+      {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        selectReport: () => ({
+          customType: "openclaw.system-note",
+          content: "Unrelated operator note",
+          display: true,
+          details: { source: "unrelated-test-note" },
+        }),
+      },
+    );
+    expect(unrelated.ok).toBe(true);
+
+    // Cold restart: reload registry from SQLite and run recovery again.
+    subagentRuns.clear();
+    clearSubagentRunsReadCacheForTest();
+    await initSubagentRegistry();
+    await restartRecovery();
+
+    expect(await notices(chat)).toHaveLength(1);
+    expect(attemptsFor(child)).toBe(1);
+
+    // Also verify crash-after-notice-before-discard + intervening note stays notice-idempotent.
+    const crashedChat = openChat("crash-after-notice");
+    const crashedChild = owedChild(crashedChat, "crash-after-notice-child", Date.now() - DAY_MS);
+    const firstAppend = await sessionAccessor.appendSessionTranscriptReport(
+      {
+        agentId: "main",
+        sessionKey: crashedChat.sessionKey,
+        storePath: target().storePath,
+        sessionId: crashedChat.sessionId,
+      },
+      {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        selectReport: () => ({
+          customType: "openclaw.system-note",
+          content: NOTICE,
+          display: true,
+          details: {
+            source: "restart-completion-refused",
+            resultsKey: "prior-crash-digest",
+            runIds: [crashedChild.runId],
+          },
+        }),
+      },
+    );
+    expect(firstAppend.ok).toBe(true);
+    const intervening = await sessionAccessor.appendSessionTranscriptReport(
+      {
+        agentId: "main",
+        sessionKey: crashedChat.sessionKey,
+        storePath: target().storePath,
+        sessionId: crashedChat.sessionId,
+      },
+      {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        selectReport: () => ({
+          customType: "openclaw.system-note",
+          content: "Intervening note before retry",
+          display: true,
+          details: { source: "unrelated-test-note" },
+        }),
+      },
+    );
+    expect(intervening.ok).toBe(true);
+
+    await restartRecovery();
+    expect(subagentRuns.get(crashedChild.runId)?.delivery?.status).toBe("discarded");
+    expect(await notices(crashedChat)).toHaveLength(1);
+  }));

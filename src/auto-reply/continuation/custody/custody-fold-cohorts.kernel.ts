@@ -108,6 +108,7 @@ type CohortRow = {
 type CohortTargetRow = {
   cohort_id: string;
   target_lifecycle_revision: string | null;
+  target_agent_id?: string | null;
   amount_unknown: number;
 };
 
@@ -115,6 +116,10 @@ function decodeCohortRow(row: CohortRow, target?: CohortTargetRow): Continuation
   const inlineLifecycleRevision =
     typeof row.target_lifecycle_revision === "string" ? row.target_lifecycle_revision : undefined;
   const resolvedLifecycleRevision = target?.target_lifecycle_revision ?? inlineLifecycleRevision;
+  const resolvedAgentId =
+    typeof target?.target_agent_id === "string" && target.target_agent_id.length > 0
+      ? target.target_agent_id
+      : undefined;
   return {
     cohortId: row.cohort_id,
     ownerSessionKey: row.owner_session_key,
@@ -130,6 +135,7 @@ function decodeCohortRow(row: CohortRow, target?: CohortTargetRow): Continuation
     ...(resolvedLifecycleRevision !== undefined
       ? { targetLifecycleRevision: resolvedLifecycleRevision }
       : {}),
+    ...(resolvedAgentId !== undefined ? { targetAgentId: resolvedAgentId } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -164,10 +170,11 @@ function upsertCohortTarget(
   cohortId: string,
   targetLifecycleRevision: string | undefined,
   amountUnknown?: boolean,
+  targetAgentId?: string,
 ): void {
   if (
     !tableExists(db, CONTINUATION_FOLD_COHORT_TARGETS_TABLE) ||
-    (targetLifecycleRevision === undefined && !amountUnknown)
+    (targetLifecycleRevision === undefined && !amountUnknown && targetAgentId === undefined)
   ) {
     return;
   }
@@ -178,11 +185,13 @@ function upsertCohortTarget(
       .values({
         cohort_id: cohortId,
         target_lifecycle_revision: targetLifecycleRevision ?? null,
+        target_agent_id: targetAgentId ?? null,
         amount_unknown: amountUnknown ? 1 : 0,
       })
       .onConflict((conflict) =>
         conflict.column("cohort_id").doUpdateSet({
           target_lifecycle_revision: targetLifecycleRevision ?? null,
+          target_agent_id: targetAgentId ?? null,
           amount_unknown: amountUnknown ? 1 : 0,
         }),
       ),
@@ -212,6 +221,7 @@ function insertCohort(
     | "targetSessionId"
     | "targetChainId"
     | "targetLifecycleRevision"
+    | "targetAgentId"
   > & { initialState?: "unpaid" | "held"; initialPayer?: string },
   now: number,
 ): void {
@@ -234,7 +244,13 @@ function insertCohort(
       })
       .onConflict((conflict) => conflict.column("cohort_id").doNothing()),
   );
-  upsertCohortTarget(db, cohort.cohortId, cohort.targetLifecycleRevision, cohort.amountUnknown);
+  upsertCohortTarget(
+    db,
+    cohort.cohortId,
+    cohort.targetLifecycleRevision,
+    cohort.amountUnknown,
+    cohort.targetAgentId,
+  );
 }
 
 function bindMember(db: EngineConnection, record: ContinuationRecord, cohortId: string): void {
@@ -403,6 +419,7 @@ export function annotateFoldCohortInDatabase(
         ...(input.targetLifecycleRevision !== undefined
           ? { targetLifecycleRevision: input.targetLifecycleRevision }
           : {}),
+        ...(input.targetAgentId !== undefined ? { targetAgentId: input.targetAgentId } : {}),
         ...(input.initialState !== undefined ? { initialState: input.initialState } : {}),
         ...(input.initialPayer !== undefined ? { initialPayer: input.initialPayer } : {}),
       },
@@ -425,6 +442,9 @@ export function annotateFoldCohortInDatabase(
             : {}),
           ...(input.requesterCohort.targetLifecycleRevision !== undefined
             ? { targetLifecycleRevision: input.requesterCohort.targetLifecycleRevision }
+            : {}),
+          ...(input.requesterCohort.targetAgentId !== undefined
+            ? { targetAgentId: input.requesterCohort.targetAgentId }
             : {}),
           ...(input.initialState !== undefined ? { initialState: input.initialState } : {}),
           ...(input.initialPayer !== undefined ? { initialPayer: input.initialPayer } : {}),

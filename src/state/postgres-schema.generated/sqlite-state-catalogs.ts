@@ -400,9 +400,9 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
   // state
-  d751f5980433d6d32cfa199802e986925a17bdb48887f3d8188f946cba186d01: [
+  "4ad83f17a6c88395699b28dad37b3cdc6aefb1a5282219861480e3eec2444325": [
     "state",
-    "15a8117a4e4d9b233e94b0f349f8d9f60f599c4c0abbdccea80ba27ce60f9aec",
+    "a62d4d2bd84c118af2536c6871741743e56623e253a8b8565bf163b3dff321ad",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
@@ -1079,9 +1079,9 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // fragment-continuation_fold_cohort_targets, state-feature-continuation_fold_cohort_targets
-  "022323b2dc7df89fc5b1e892077069b95631faa64313aeb837bb858b004b6ed2": [
+  "6386d3397e0168a0f08207cab62e05c403d98424190b1c2f2e662b19ac8a197a": [
     "fragment-continuation_fold_cohort_targets",
-    "b686d78df75ce57dce41b7a0c20c789f7c7e43853fd0466625642c392f431733",
+    "585cc22c6b190317bd73a2762fd7bce90a714978c71205757cfc2c18d11e906b",
     [23],
     [],
   ],

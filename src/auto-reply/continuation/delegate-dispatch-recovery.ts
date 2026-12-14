@@ -207,16 +207,23 @@ export async function recoverPendingContinuationDelegates(
     return { sessions: 0, dispatched: 0, rejected: 0 };
   }
   const runtimeConfigSnapshot = getRuntimeConfig();
-  const resolveStorePath = (sessionKey: string) =>
+  const resolveStorePath = (sessionKey: string, explicitAgentId?: string) =>
     params.storePath ??
     resolveSessionStorePathCore(runtimeConfigSnapshot.session?.store, {
-      agentId: parseAgentSessionKey(sessionKey)?.agentId,
+      agentId: explicitAgentId ?? parseAgentSessionKey(sessionKey)?.agentId,
     });
   // A payer that died between its intent and settling it, or an unpaid event cohort left
   // unbound before restart, is decided before any claim.
   try {
     await reconcileContinuationFoldPayments({
-      resolveScope: (sessionKey) => ({ sessionKey, storePath: resolveStorePath(sessionKey) }),
+      resolveScope: (sessionKey, targetAgentId) => {
+        const resolvedAgentId = targetAgentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+        return {
+          ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+          sessionKey,
+          storePath: resolveStorePath(sessionKey, resolvedAgentId),
+        };
+      },
       ...(params.queuedCreatedAtOrBefore !== undefined
         ? { unpaidCreatedAtOrBefore: params.queuedCreatedAtOrBefore }
         : {}),

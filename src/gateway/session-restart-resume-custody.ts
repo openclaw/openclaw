@@ -38,6 +38,7 @@ import type { PendingInputScope } from "../config/sessions/session-pending-input
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { isRestartResumeEntryOutOfScope } from "../config/sessions/session-restart-resume-scope.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
@@ -222,6 +223,7 @@ export function selectPendingRequesterCompletionRuns(
     (child) =>
       child.requesterAgentId === agentId &&
       subagentRuns.isCompletionAuthorityRetired(child) &&
+      !(child.delivery?.status === "discarded" && child.requesterSettleWake === undefined) &&
       ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
         child.continuationElectionPending === true ||
         (typeof child.execution.endedAt === "number" && child.cleanupCompletedAt === undefined) ||
@@ -545,7 +547,10 @@ async function recoverRequesterCompletionCustody(params: {
   sessionKey: string;
   storePath: string;
   env?: NodeJS.ProcessEnv;
-  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt">;
+  entry: Pick<
+    InternalSessionEntry,
+    "sessionId" | "lifecycleRevision" | "continuationChainId" | "archivedAt"
+  >;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
 }): Promise<{ recovered: SubagentRunRecord[]; settledWithoutNotice: number }> {
@@ -589,7 +594,11 @@ async function recoverRequesterCompletionCustody(params: {
     );
     for (const observed of pending) {
       const child = getCurrentSubagentRunOwner(subagentRuns, observed);
-      if (!child || (child.delivery?.status === "delivered" && !child.requesterSettleWake)) {
+      if (
+        !child ||
+        ((child.delivery?.status === "delivered" || child.delivery?.status === "discarded") &&
+          !child.requesterSettleWake)
+      ) {
         continue;
       }
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
@@ -647,38 +656,48 @@ async function recoverRequesterCompletionCustody(params: {
         authority?.release();
       }
     }
+    let settledWithoutNotice = 0;
+    const assertLeaseCurrent = () => {
+      assertCurrent();
+      requester.assertCurrent();
+    };
+    const expectedRequesterTarget = {
+      sessionId: entry.sessionId,
+      ...(entry.continuationChainId ? { chainId: entry.continuationChainId } : {}),
+      ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
+    };
+    for (const group of [
+      { rows: refused, notice: RESTART_COMPLETION_REFUSED_NOTICE },
+      {
+        rows: sourceUnavailable,
+        notice: operatorRefusalText(
+          "requester-source-unavailable",
+          "deliver a background task's result",
+        ),
+      },
+    ]) {
+      if (!group.rows.length) {
+        continue;
+      }
+      try {
+        settledWithoutNotice += await settleRefusedRestartCompletions({
+          chat: { agentId, sessionKey, storePath, sessionId: entry.sessionId },
+          expectedRequesterTarget,
+          refused: group.rows,
+          notice: group.notice,
+          assertCurrent: assertLeaseCurrent,
+          log,
+        });
+      } catch (error) {
+        // Recovered siblings keep their custody; the refused rows stay pending for the next restart.
+        assertCurrent();
+        log.warn(`Restart completion refusal settlement failed in ${sessionKey}: ${String(error)}`);
+      }
+    }
+    return { recovered, settledWithoutNotice };
   } finally {
     target?.release();
   }
-  let settledWithoutNotice = 0;
-  for (const group of [
-    { rows: refused, notice: RESTART_COMPLETION_REFUSED_NOTICE },
-    {
-      rows: sourceUnavailable,
-      notice: operatorRefusalText(
-        "requester-source-unavailable",
-        "deliver a background task's result",
-      ),
-    },
-  ]) {
-    if (!group.rows.length) {
-      continue;
-    }
-    try {
-      settledWithoutNotice += await settleRefusedRestartCompletions({
-        chat: { agentId, sessionKey, storePath, sessionId: entry.sessionId },
-        refused: group.rows,
-        notice: group.notice,
-        assertCurrent,
-        log,
-      });
-    } catch (error) {
-      // Recovered siblings keep their custody; the refused rows stay pending for the next restart.
-      assertCurrent();
-      log.warn(`Restart completion refusal settlement failed in ${sessionKey}: ${String(error)}`);
-    }
-  }
-  return { recovered, settledWithoutNotice };
 }
 
 /**
@@ -706,12 +725,13 @@ function latestRecordedTime(child: SubagentRunRecord): number {
  */
 async function settleRefusedRestartCompletions(params: {
   chat: { agentId: string; sessionKey: string; storePath: string; sessionId: string };
+  expectedRequesterTarget: { sessionId: string; chainId?: string; lifecycleRevision?: string };
   refused: readonly SubagentRunRecord[];
   notice: string;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
 }): Promise<number> {
-  const { chat, refused, notice, assertCurrent, log } = params;
+  const { chat, expectedRequesterTarget, refused, notice, assertCurrent, log } = params;
   // Decouple continuation fold accounting from delivery refusal per member:
   // one failing fold stays pending alone without blocking debt-free siblings.
   const cfg = loadConfig();
@@ -732,6 +752,7 @@ async function settleRefusedRestartCompletions(params: {
             : {}),
         requesterSessionKey: child.requesterSessionKey,
         ...(child.requesterAgentId ? { requesterAgentId: child.requesterAgentId } : {}),
+        expectedRequesterTarget,
         task: child.task,
         queueCutoff: {},
         cfg,
@@ -758,36 +779,75 @@ async function settleRefusedRestartCompletions(params: {
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
   );
   if (recent.length) {
-    // Only a digest of the settled results enters the chat row; it dedupes a repeated notice.
-    const resultsKey = sha256Hex(
+    const notifiedRunIds = new Set<string>();
+    const notifiedResultsKeys = new Set<string>();
+    try {
+      const existingEvents = await loadSessionTranscriptEvents(chat);
+      for (const event of existingEvents) {
+        if (
+          isRecord(event) &&
+          event.type === "custom_message" &&
+          event.customType === "openclaw.system-note" &&
+          isRecord(event.details) &&
+          event.details.source === REFUSED_NOTICE_SOURCE
+        ) {
+          if (typeof event.details.resultsKey === "string") {
+            notifiedResultsKeys.add(event.details.resultsKey);
+          }
+          if (Array.isArray(event.details.runIds)) {
+            for (const id of event.details.runIds) {
+              if (typeof id === "string") {
+                notifiedRunIds.add(id);
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to the atomic transcript report guard if the transcript does not exist yet.
+    }
+    const allResultsKey = sha256Hex(
       recent
         .map((child) => child.runId)
         .toSorted()
         .join("\n"),
     );
-    const result = await runWithoutOwnedSessionTranscriptWrites(() =>
-      appendSessionTranscriptReport(chat, {
-        kind: "custom",
-        customTypes: ["openclaw.system-note"],
-        // A repeat after a failed settle write names the same results; do not post it twice.
-        selectReport: (latest) => {
-          return isRecord(latest?.details) &&
-            latest.details.source === REFUSED_NOTICE_SOURCE &&
-            latest.details.resultsKey === resultsKey
-            ? undefined
-            : {
-                customType: "openclaw.system-note",
-                content: notice,
-                display: true,
-                details: { source: REFUSED_NOTICE_SOURCE, resultsKey },
-              };
-        },
-      }),
-    );
-    if (!result.ok) {
-      throw new Error(
-        `Restart completion refusal notice could not be appended: ${result.error.code}`,
-      );
+    const unnotified = notifiedResultsKeys.has(allResultsKey)
+      ? []
+      : recent.filter((child) => !notifiedRunIds.has(child.runId));
+    if (unnotified.length) {
+      const sortedRunIds = unnotified.map((child) => child.runId).toSorted();
+      const resultsKey = sha256Hex(sortedRunIds.join("\n"));
+      if (!notifiedResultsKeys.has(resultsKey)) {
+        const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+          appendSessionTranscriptReport(chat, {
+            kind: "custom",
+            customTypes: ["openclaw.system-note"],
+            // A repeat after a failed settle write names the same results; do not post it twice.
+            selectReport: (latest) => {
+              return isRecord(latest?.details) &&
+                latest.details.source === REFUSED_NOTICE_SOURCE &&
+                latest.details.resultsKey === resultsKey
+                ? undefined
+                : {
+                    customType: "openclaw.system-note",
+                    content: notice,
+                    display: true,
+                    details: {
+                      source: REFUSED_NOTICE_SOURCE,
+                      resultsKey,
+                      runIds: sortedRunIds,
+                    },
+                  };
+            },
+          }),
+        );
+        if (!result.ok) {
+          throw new Error(
+            `Restart completion refusal notice could not be appended: ${result.error.code}`,
+          );
+        }
+      }
     }
   }
   await mutateSubagentRuns(
@@ -804,6 +864,9 @@ async function settleRefusedRestartCompletions(params: {
           // Retires the obligation; the completion and delivery payload stay for operators.
           suppressCompletionDelivery: true,
           requesterSettleWake: undefined,
+          cleanupCompletedAt: current.cleanupCompletedAt ?? now,
+          continuationBracketResolvedAt: current.continuationBracketResolvedAt ?? now,
+          continuationElectionPending: undefined,
           delivery: {
             ...current.delivery,
             status: "discarded",
