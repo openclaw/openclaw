@@ -131,7 +131,9 @@ export async function agentsUpdateBindingsCommand(
     }
     const bindings = parsed.bindings;
     const { applyAgentBindings, removeAgentBindings } = await import("./agents.bindings.js");
-    result = binding ? applyAgentBindings(cfg, bindings) : removeAgentBindings(cfg, bindings);
+    result = binding
+      ? applyAgentBindings(cfg, bindings)
+      : removeAgentBindings(cfg, bindings, { fallbacks: parsed.removalFallbacks });
   }
   const changed =
     "added" in result
