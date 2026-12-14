@@ -1877,7 +1877,7 @@ describe("short-term promotion", () => {
     expect(memoryText).toContain("source=2026-04-01.md:1-1");
   });
 
-  it("cites the resolved promotion source without replacing the saved path", async (workspaceDir) => {
+  it("keeps a healthy legacy promotion path and citation unchanged", async (workspaceDir) => {
     const snippet = "Keep the archive contract in the team vault.";
     const resolved = await writeDailyMemoryNote(workspaceDir, "2026-04-01", [snippet]);
     const pathName = "2026-04-01.md";
@@ -1891,7 +1891,7 @@ describe("short-term promotion", () => {
     );
     expect(applied.appliedCandidates).toMatchObject([{ path: pathName }]);
     await expect(fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).resolves.toContain(
-      `source=memory/${pathName}:1-1`,
+      `source=${pathName}:1-1`,
     );
   });
 

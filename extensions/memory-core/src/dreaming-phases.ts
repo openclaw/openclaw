@@ -820,9 +820,7 @@ function entryAverageScore(entry: ShortTermRecallEntry): number {
 }
 
 function formatRecallEvidence(entry: DreamingRecallEntry): string {
-  return entry.citationPath === null
-    ? "citation unavailable"
-    : `${entry.citationPath ?? entry.path}:${entry.startLine}-${entry.endLine}`;
+  return `${entry.citationPath ?? entry.path}:${entry.startLine}-${entry.endLine}`;
 }
 
 function buildLightDreamingBody(entries: ShortTermRecallEntry[]): string[] {

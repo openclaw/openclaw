@@ -362,9 +362,10 @@ export async function applyShortTermPromotions(
       plannedSources.set(candidate.key, {
         paths,
         fingerprint: sourceFingerprintAfter,
-        citationPath: readSource
-          ? path.relative(workspaceDir, match.sourcePath).replaceAll(path.sep, "/")
-          : rehydrated.path,
+        citationPath:
+          readSource && (malformed || unavailable)
+            ? path.relative(workspaceDir, match.sourcePath).replaceAll(path.sep, "/")
+            : rehydrated.path,
       });
     }
   }
