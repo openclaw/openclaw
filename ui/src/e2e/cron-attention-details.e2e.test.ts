@@ -88,7 +88,7 @@ suite.define(() => {
         sessionTarget: "isolated",
         payload: { kind: "agentTurn", message: "Check the seed inventory." },
       });
-      const ended = {
+      const ended: ReturnType<typeof cronJob> = {
         ...job,
         enabled: false,
         configRevision: "garden-ended",
