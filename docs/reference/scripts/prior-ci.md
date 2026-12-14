@@ -132,9 +132,15 @@ minutes and 32 rounds, reporting each round's elapsed time. A round must finish
 before that deadline. Persistent mergeability recalculation has a separate
 60-second settle window from the first UNKNOWN projection, with 2-second,
 4-second, then 8-second backoff. Exhausting
-either bound stops before retaining intent or dispatching a merge. In-flight
-reads may finish after the deadline, but cannot admit a merge or start another
-round.
+either bound during admission stops before intent. A fork admin merge reserves
+one of the 32 rounds to recheck its fork proof and admin authority after intent.
+If that final check refuses, the wrapper records a local refusal before sending
+a merge request. An operator can recover the same head from the exact refusal
+receipt with fresh evidence. Recovery starts qualification again: it may
+materialize a verified forward main before establishing fresh authority, but
+it never carries the old authority across that change. An interruption without
+a refusal receipt remains uncertain. In-flight reads may finish after the
+deadline, but cannot admit a merge or start another round.
 
 Every round refreshes required checks and suites, review and security authority,
 writer membership and bypass, and main. Independent GitHub reads run concurrently

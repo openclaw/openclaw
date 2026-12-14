@@ -141,16 +141,6 @@ it("reuses compact child rows through the real list handler and client decoder",
       expect(changed?.sessions).toEqual(full.sessions);
       expect(bytes[2]!).toBeLessThan(bytes[0]! / 3);
       expect(bytes[3]!).toBeLessThan(bytes[4]! / 3);
-      console.log(
-        "COMPACT_LIST_BYTES",
-        JSON.stringify({
-          full: bytes[0],
-          initial: bytes[1],
-          unchanged: bytes[2],
-          delta: bytes[3],
-          changedFull: bytes[4],
-        }),
-      );
     } finally {
       release();
     }
