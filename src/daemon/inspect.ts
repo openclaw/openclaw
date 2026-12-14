@@ -405,11 +405,7 @@ async function scanGatewayServices(
         );
       }
       for (const svc of userServices) {
-        if (
-          svc.legacy &&
-          svc.sourcePath &&
-          LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
-        ) {
+        if (svc.legacy && svc.sourcePath) {
           const target = { scope: "user" as const, unitName: svc.label, unitPath: svc.sourcePath };
           try {
             const loaded = (await hasSystemdManager("user", env))
@@ -440,7 +436,9 @@ async function scanGatewayServices(
                 command.sourcePath === svc.sourcePath &&
                 !command.baseCommandUnverified &&
                 (!command.mainPid || !isCurrentOrUnreadableGateway(command.mainPid));
-            } else {
+            } else if (
+              LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
+            ) {
               const dirs =
                 loadDirs ?? resolveSystemdUnitLoadDirectories(env, home, process.geteuid?.());
               if (

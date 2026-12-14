@@ -260,13 +260,22 @@ it("offers cleanup only when the loaded legacy command agrees with the running s
     });
     expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: eligible }]);
   }
+  const vendor = path.join(userDir, "vendor-gateway.service");
+  await write(vendor, CLAWDBOT_GATEWAY_CONTENTS);
   for (const mainPid of [undefined, 123]) {
-    vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
-      kind: "command",
-      command: { sourcePath, mainPid, programArguments: ["openclaw", "gateway", "status"] },
-    });
-    expect((await listManagedOpenClawGatewayServices(env)).services).toHaveLength(mainPid ? 1 : 0);
+    vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockImplementation(
+      async (_env, target) => ({
+        kind: "command",
+        command: {
+          sourcePath: target?.unitPath,
+          mainPid,
+          programArguments: ["openclaw", "gateway", "status"],
+        },
+      }),
+    );
+    expect((await listManagedOpenClawGatewayServices(env)).services).toHaveLength(mainPid ? 2 : 0);
   }
+  await fs.unlink(vendor);
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
     kind: "not-loaded",
   });
@@ -420,7 +429,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
 
   const managed = await expectProjections(home, {
     managed: unitLabels(
-      "alias clawdbot-upgraded env-cd openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell-cd shell vendor-gateway",
+      "alias clawdbot-upgraded env-cd openclaw-gateway-dev openclaw-gateway openclaw@ rescue runtime-options shell-cd shell vendor-gateway",
     ),
     extras: unitLabels(
       "alias clawdbot-gateway clawdbot-upgraded env-cd env openclaw@ rescue runtime-options shell-cd shell vendor-gateway",

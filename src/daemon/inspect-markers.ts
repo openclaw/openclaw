@@ -169,7 +169,10 @@ function detectGatewayEntrypointMarker(
       .basename(candidate)
       .toLowerCase()
       .replace(/\.(?:mjs|bat|cmd|exe)$/u, "");
-    if (launcher === "openclaw" || (maintenance && launcher === "clawdbot")) {
+    if (
+      launcher === "openclaw" ||
+      (launcher === "clawdbot" && (maintenance || process.platform === "win32"))
+    ) {
       return launcher;
     }
   }
@@ -201,7 +204,7 @@ export function isCurrentOrUnreadableGateway(pid: number): boolean {
 }
 
 export function detectSystemdServiceMarker(
-  { execStart, environment, workingDirectory }: ReturnType<typeof parseSystemdServiceDirectives>,
+  { execStart, workingDirectory }: ReturnType<typeof parseSystemdServiceDirectives>,
   userHome?: string,
 ): Marker | null {
   const expand = (value: string) =>
@@ -213,7 +216,7 @@ export function detectSystemdServiceMarker(
   for (const command of execStart) {
     const marker = detectGatewayCommandMarker(
       parseSystemdExecStart(command).map(expand),
-      environment,
+      undefined,
       cwd,
       command,
     );
