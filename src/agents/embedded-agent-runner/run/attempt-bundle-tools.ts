@@ -210,7 +210,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
             }
           : undefined,
-        // The Control UI renders MCP questions as cards; a chat only sees them as a prompt.
         ...(isDeliverableMessageChannel(messageChannel ?? "")
           ? {
               questionDelivery: {

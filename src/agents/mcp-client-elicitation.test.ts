@@ -113,7 +113,6 @@ it("shows the question in the chat that started the run", async () => {
       return { id: request.id };
     }
     if (method === "question.waitAnswer") {
-      // Answer once the chat has the prompt: an earlier answer would close it first.
       await Promise.race([
         delivered.promise,
         new Promise((resolve) => {
