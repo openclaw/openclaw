@@ -331,7 +331,11 @@ export async function withExecRequestTurn<T>(
 ): Promise<T> {
   const outer = state.context.getStore();
   const sameTurn =
-    outer && matchesExecRequestTurn(outer.identity, params.identity) ? outer : undefined;
+    outer &&
+    (params.identity.runId !== undefined || params.identity.sessionId !== undefined) &&
+    matchesExecRequestTurn(outer.identity, params.identity)
+      ? outer
+      : undefined;
   const identity = sameTurn?.identity ?? params.identity;
   const inherited = params.owners ?? sameTurn?.owners;
   const owners = inherited?.length ? inherited : [createExecRequestOwner(identity)];
