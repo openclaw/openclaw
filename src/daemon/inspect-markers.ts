@@ -50,7 +50,7 @@ function resolveGatewayCommand(programArguments: string[]) {
     args = resolveCarrierCommandArgv(inner) ?? inner;
   }
   args = resolveCarrierCommandArgv(args) ?? args;
-  const { position } = resolveRuntimeScriptPosition(args);
+  const { position, runtimeCwd } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
     return undefined;
   }
@@ -64,7 +64,12 @@ function resolveGatewayCommand(programArguments: string[]) {
     maxPositionals: 1,
     mode: "command-path",
   })?.[0];
-  return { args, entryIndex, runsGateway: subcommand === undefined || subcommand === "run" };
+  return {
+    args,
+    entryIndex,
+    runtimeCwd,
+    runsGateway: subcommand === undefined || subcommand === "run",
+  };
 }
 
 function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
@@ -174,7 +179,9 @@ export async function detectGatewayLauncherMarker(
   const rawEntry = normalizeLowercaseStringOrEmpty(raw);
   const cwd =
     command.args === programArguments && (command.entryIndex > 0 || raw.includes("/"))
-      ? workingDirectory
+      ? command.runtimeCwd === undefined
+        ? workingDirectory
+        : command.runtimeCwd
       : undefined;
   const script = path.isAbsolute(raw)
     ? await realpathOrResolve(raw)

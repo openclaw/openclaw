@@ -2,8 +2,12 @@ import fs from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { allListenersOwnedByRuntimePid } from "../cli/daemon-cli/restart-port-ownership.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "../daemon/constants.js";
-import { detectGatewayLauncherMarker } from "../daemon/inspect-markers.js";
+import { detectGatewayLauncherMarker, hasGatewayServiceMarker } from "../daemon/inspect-markers.js";
 import type { ExtraGatewayService } from "../daemon/inspect.js";
+import {
+  readCorrespondingLaunchAgentCommand,
+  readLoadedLaunchAgentState,
+} from "../daemon/launchd-runtime.js";
 import {
   hasGatewayServiceLauncherOverride,
   type SystemdServiceReadTarget,
@@ -18,6 +22,36 @@ import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { RuntimeEnv } from "../runtime.js";
+
+type LegacyLaunchAgent = { label: string; plistPath: string };
+
+export async function matchesLegacyLaunchAgent({ label, plistPath }: LegacyLaunchAgent) {
+  try {
+    const env = { ...process.env, OPENCLAW_LAUNCHD_LABEL: label };
+    const { launchAgent, loadState, command } = await readLoadedLaunchAgentState(env, {
+      plistPath,
+    });
+    if (!launchAgent) {
+      return loadState.status === "not-loaded";
+    }
+    return Boolean(
+      command &&
+      launchAgent.sourcePath === plistPath &&
+      !hasGatewayServiceMarker(command.environment) &&
+      (await detectGatewayLauncherMarker(
+        "darwin",
+        command.programArguments,
+        command.workingDirectory,
+      )) === "clawdbot" &&
+      (await readCorrespondingLaunchAgentCommand(env, launchAgent, 5_000)),
+    );
+  } catch (error) {
+    if (hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
+    return false;
+  }
+}
 
 type LinuxCleanup = { target: SystemdServiceReadTarget; action: "service" | string[] };
 
@@ -92,7 +126,7 @@ function unverifiedUnit(unitName: string) {
 }
 
 export async function classifyLegacyServices(services: ExtraGatewayService[]) {
-  const darwinUserServices: { label: string; plistPath: string }[] = [];
+  const darwinUserServices: LegacyLaunchAgent[] = [];
   const linuxUserServices: LinuxCleanup[] = [];
   const backups: string[] = [];
   const failed: string[] = [];
@@ -104,10 +138,15 @@ export async function classifyLegacyServices(services: ExtraGatewayService[]) {
     if (svc.scope !== "user" || svc.platform === "win32") {
       failed.push(`${svc.label} (${svc.platform === "win32" ? svc.platform : svc.scope})`);
     } else if (svc.platform === "darwin") {
-      if (svc.sourcePath) {
-        darwinUserServices.push({ label: svc.label, plistPath: svc.sourcePath });
-      } else {
+      if (!svc.sourcePath) {
         failed.push(`${svc.label} (missing plist path)`);
+        continue;
+      }
+      const agent = { label: svc.label, plistPath: svc.sourcePath };
+      if (await matchesLegacyLaunchAgent(agent)) {
+        darwinUserServices.push(agent);
+      } else {
+        failed.push(`${svc.label} (could not verify the loaded service)`);
       }
     } else if (
       !LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)

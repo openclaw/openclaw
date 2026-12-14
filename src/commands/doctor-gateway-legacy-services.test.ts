@@ -86,12 +86,14 @@ function launchctlResult(params: Partial<LaunchctlResult> = {}): LaunchctlResult
 
 function expectBoundedLaunchctlCleanup() {
   const domain = typeof process.getuid === "function" ? `gui/${process.getuid()}` : "gui/501";
-  expect(mocks.execLaunchctl.mock.calls.slice(0, 3)).toEqual([
+  expect(mocks.execLaunchctl.mock.calls.slice(0, 5)).toEqual([
+    [["print", `${domain}/${LEGACY_MAC_LABEL}`], 5_000],
+    [["print", `${domain}/${LEGACY_MAC_LABEL}`], 5_000],
     [["bootout", domain, LEGACY_MAC_PLIST], 5_000],
     [["unload", LEGACY_MAC_PLIST], 5_000],
     [["print", `${domain}/${LEGACY_MAC_LABEL}`], expect.any(Number)],
   ]);
-  const probeTimeout = mocks.execLaunchctl.mock.calls[2]?.[1];
+  const probeTimeout = mocks.execLaunchctl.mock.calls[4]?.[1];
   expect(probeTimeout).toBeGreaterThan(0);
   expect(probeTimeout).toBeLessThanOrEqual(5_000);
 }
@@ -104,7 +106,7 @@ beforeEach(() => {
   mocks.findExtraGatewayServices.mockResolvedValue({ services: [], errors: [] });
   mocks.renderGatewayServiceCleanupHints.mockReturnValue([]);
   mocks.isSystemdUnitActive.mockResolvedValue(ok(false));
-  mocks.execLaunchctl.mockReset().mockResolvedValue(launchctlResult());
+  mocks.execLaunchctl.mockReset().mockResolvedValue(absent);
 });
 
 afterEach(() => {
@@ -241,27 +243,43 @@ it("names only removable LaunchAgents and defaults to keeping them", async () =>
       initialValue: false,
     }),
   );
-  expect(mocks.execLaunchctl).not.toHaveBeenCalled();
+  expect(mocks.execLaunchctl.mock.calls.map(([args]) => args[0])).toEqual(["print", "print"]);
 });
 
-it("removes only the orphaned backup without stopping a same-named unit", async () => {
-  mockProcessPlatform("linux");
-  const unit = fileService("linux", "clawdbot-gateway.service", "user", true);
-  await withTempDir("legacy-backup-", async (dir) => {
-    const sourcePath = path.join(dir, `${unit.label}.bak`).replaceAll("\\", "/");
-    await fs.writeFile(sourcePath, "[Service]\n", { mode: 0o600 });
-    inventory([{ ...unit, sourcePath }]);
-    const unlink = vi.spyOn(fs, "unlink");
-    const prompts = makeDoctorPrompts();
-    await scan(false, undefined, prompts);
-    expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
-    expect(unlink).toHaveBeenCalledExactlyOnceWith(sourcePath);
-    await expect(fs.stat(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Remove the backup file clawdbot-gateway.service.bak?" }),
-    );
-  });
-});
+it.each([false, true])(
+  "removes only an orphaned backup (unit restored during confirmation: %s)",
+  async (restored) => {
+    mockProcessPlatform("linux");
+    const unit = fileService("linux", "clawdbot-gateway.service", "user", true);
+    await withTempDir("legacy-backup-", async (dir) => {
+      const sourcePath = path.join(dir, `${unit.label}.bak`).replaceAll("\\", "/");
+      await fs.writeFile(sourcePath, "[Service]\n", { mode: 0o600 });
+      inventory([{ ...unit, sourcePath }]);
+      const unlink = vi.spyOn(fs, "unlink");
+      const prompts = makeDoctorPrompts();
+      if (restored) {
+        prompts.confirmRuntimeRepair.mockImplementationOnce(async () => {
+          inventory([unit]);
+          return true;
+        });
+      }
+      await scan(false, undefined, prompts);
+      expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
+      if (restored) {
+        expect(unlink).not.toHaveBeenCalled();
+        expect(await fs.readFile(sourcePath, "utf8")).toBe("[Service]\n");
+      } else {
+        expect(unlink).toHaveBeenCalledExactlyOnceWith(sourcePath);
+        await expect(fs.stat(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "Remove the backup file clawdbot-gateway.service.bak?",
+        }),
+      );
+    });
+  },
+);
 
 const linuxCleanupCases = [
   "recognized",
@@ -435,6 +453,36 @@ it.each(linuxCleanupCases)(
 );
 
 const absent = launchctlResult({ code: 113, stderr: "Could not find service" });
+
+it.each(["replacement", "foreign", "changed", "unreadable"])(
+  "leaves a %s LaunchAgent alone",
+  async (kind) => {
+    setupLegacyMacService();
+    const domain = typeof process.getuid === "function" ? `gui/${process.getuid()}` : "gui/501";
+    const source = kind === "foreign" ? "/other/job.plist" : LEGACY_MAC_PLIST;
+    const entry =
+      kind === "foreign" ? "/opt/node_modules/clawdbot/dist/entry.js" : "/opt/worker.js";
+    const replacement = launchctlResult({
+      stdout: `${domain}/${LEGACY_MAC_LABEL} = {\n\tpath = ${source}\n\tprogram = /usr/bin/node\n\targuments = {\n\t\t/usr/bin/node\n\t\t${entry}\n\t\tgateway\n\t}\n}\n`,
+    });
+    if (kind === "changed") {
+      mocks.execLaunchctl.mockResolvedValueOnce(absent);
+    }
+    mocks.execLaunchctl.mockResolvedValueOnce(
+      kind === "unreadable" ? launchctlResult({ code: 1 }) : replacement,
+    );
+    const { rename, unlink } = mockPlistFs();
+    const prompts = makeDoctorPrompts();
+    await scan(false, undefined, prompts);
+    expect(prompts.confirmRuntimeRepair).toHaveBeenCalledTimes(kind === "changed" ? 1 : 0);
+    expect(mocks.execLaunchctl.mock.calls.map(([args]) => args[0])).toEqual(
+      kind === "changed" ? ["print", "print"] : ["print"],
+    );
+    expect(rename).not.toHaveBeenCalled();
+    expect(unlink).not.toHaveBeenCalled();
+  },
+);
+
 const stopped = launchctlResult({ stdout: "state = waiting\npid = 0\n" });
 const timeout = launchctlResult({ code: 124, termination: "timeout" });
 const denied = launchctlResult({ code: 1, stderr: "Permission denied" });
@@ -461,7 +509,7 @@ it.each<[string, LaunchctlResult[], ("absent" | "trash-denied" | keyof typeof re
   ["loaded probe after successful unload", [timeout, launchctlResult(), stopped, denied], "unload"],
 ])("settles legacy macOS cleanup for %s", async (_, outcomes, failure) => {
   setupLegacyMacService();
-  for (const result of outcomes) {
+  for (const result of [absent, absent, ...outcomes]) {
     mocks.execLaunchctl.mockResolvedValueOnce(result);
   }
   const { mkdir, access, rename, unlink } = mockPlistFs();
@@ -478,7 +526,7 @@ it.each<[string, LaunchctlResult[], ("absent" | "trash-denied" | keyof typeof re
   const runtime = makeDoctorIo();
   await scan(false, runtime);
   expectBoundedLaunchctlCleanup();
-  expect(mocks.execLaunchctl).toHaveBeenCalledTimes(outcomes.length);
+  expect(mocks.execLaunchctl).toHaveBeenCalledTimes(outcomes.length + 2);
   if (failure === "unload") {
     for (const operation of [mkdir, access, rename]) {
       expect(operation).not.toHaveBeenCalled();

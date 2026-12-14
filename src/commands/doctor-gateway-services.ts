@@ -73,6 +73,7 @@ import {
 import {
   classifyLegacyServices,
   cleanupLegacyLinuxUserServices,
+  matchesLegacyLaunchAgent,
 } from "./doctor-gateway-legacy-services.js";
 import { buildExpectedGatewayServicePlan } from "./doctor-gateway-runtime-plan.js";
 import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
@@ -704,7 +705,22 @@ export async function maybeScanExtraGatewayServices(
       )
     ) {
       const removed: string[] = [];
+      const current =
+        darwinUserServices.length || backups.length
+          ? (await findExtraGatewayServices(process.env)).services.filter(
+              (svc) => svc.legacy && svc.scope === "user",
+            )
+          : [];
       for (const service of darwinUserServices) {
+        if (
+          !current.some(
+            (svc) => svc.label === service.label && svc.sourcePath === service.plistPath,
+          ) ||
+          !(await matchesLegacyLaunchAgent(service))
+        ) {
+          failed.push(`${service.label} (could not verify the service after confirmation)`);
+          continue;
+        }
         const result = await cleanupLegacyLaunchdService(service);
         if (result.status === "removed") {
           const { label } = service;
@@ -717,6 +733,10 @@ export async function maybeScanExtraGatewayServices(
       removed.push(...linux.removed);
       failed.push(...linux.failed);
       for (const file of backups) {
+        if (!current.some((svc) => svc.sourcePath === file)) {
+          failed.push(`${file} (could not confirm the service is still absent)`);
+          continue;
+        }
         try {
           await fs.unlink(file);
           removed.push(file);

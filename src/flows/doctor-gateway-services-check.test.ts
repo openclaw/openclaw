@@ -34,6 +34,12 @@ it.each([
 ] as const)(
   "reports inventory with verified cleanup (dryRun=%s, empty=%s)",
   async (dryRun, empty) => {
+    vi.spyOn(await import("../daemon/launchd-exec.js"), "execLaunchctl").mockResolvedValue({
+      code: 113,
+      stderr: "Could not find service",
+      stdout: "",
+      termination: "exit",
+    });
     vi.spyOn(await import("../infra/path-existence.js"), "realpathOrResolve").mockImplementation(
       async (file) => file,
     );

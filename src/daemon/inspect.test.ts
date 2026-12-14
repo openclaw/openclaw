@@ -517,6 +517,14 @@ it("does not resolve a wrapped relative launcher against the unit directory", as
   await write(path.join(home, "dist/entry.js"), "");
   const args = ["node", "dist/entry.js", "gateway"];
   expect(await detectGatewayLauncherMarker("linux", args, home)).toBe("clawdbot");
+  const worker = path.join(home, "worker");
+  await write(path.join(worker, "package.json"), '{"name":"worker"}');
+  await write(path.join(worker, "dist/entry.js"), "");
+  const bun = ["bun", "--cwd", worker, "./dist/entry.js", "gateway"];
+  expect(await detectGatewayLauncherMarker("linux", bun, home)).not.toBe("clawdbot");
+  expect(
+    await detectGatewayLauncherMarker("linux", ["bun", `--cwd=${home}`, ...args.slice(1)], worker),
+  ).toBe("clawdbot");
   const wrapped = ["/usr/bin/env", "--chdir=/opt/clawdbot-tools", ...args];
   expect(await detectGatewayLauncherMarker("linux", wrapped, home)).not.toBe("clawdbot");
 });
