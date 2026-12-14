@@ -143,6 +143,21 @@ Use Voxtral for batch audio transcription through the media understanding pipeli
 The media transcription path uses `/v1/audio/transcriptions`. The default audio model for Mistral is `voxtral-mini-latest`.
 </Tip>
 
+## Control UI dictation
+
+To use Voxtral Realtime 3 for live text in the composer, configure a Mistral API key
+through a saved auth profile or `MISTRAL_API_KEY`, then set:
+
+```json5
+{
+  talk: { transcription: { provider: "mistral" } },
+  agents: { defaults: { voiceModel: "mistral/voxtral-mini-transcribe-realtime-3-0" } },
+}
+```
+
+Without a model preference or override, Mistral streaming still uses
+`voxtral-mini-transcribe-realtime-2602`. Dictation does not require Voice Call.
+
 ## Voice Call streaming STT
 
 The `mistral` plugin registers Voxtral Realtime as a Voice Call streaming STT provider.
