@@ -6509,7 +6509,6 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivitySheets.swift","kind":"ui-call","surface":"apple","id":"native.apple.d9d7cb230df57276","source":"Task progress"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivitySheets.swift","kind":"ui-call","surface":"apple","id":"native.apple.d4d40add2415ce06","source":"Try again"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivitySheets.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d4b70c752b7a6490","source":"%1$@ of %2$@ tokens"},
-    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivitySheets.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e368c24eba9f331f","source":"%@ ago"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivitySheets.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4977e0536cb92d62","source":"%lld of %lld completed"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivitySheets.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.698ce791f2acc7e8","source":"Achieved"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivitySheets.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3032c9a934a24421","source":"Active"},
