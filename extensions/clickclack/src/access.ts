@@ -17,7 +17,11 @@ import {
   type ResolvedAgentRoute,
   type RoutePeer,
 } from "openclaw/plugin-sdk/routing";
-import { isClickClackAccountCurrent, resolveClickClackAccountConfig } from "./accounts.js";
+import {
+  isClickClackAccountCurrent,
+  resolveClickClackAccountConfig,
+  resolveClickClackAllowFrom,
+} from "./accounts.js";
 import { resolveClickClackDiscussionRoute } from "./discussions/routing.js";
 import { resolveClickClackGroupPolicy } from "./group-policy.js";
 import { createClickClackClient } from "./http-client.js";
@@ -255,7 +259,7 @@ export async function resolveClickClackInboundAccess(params: {
   // The account's default allowFrom is wildcarded for human traffic. Bot
   // admission is a separate opt-in boundary, so wildcard authorization must
   // not implicitly trust every bot in the workspace.
-  const allowFrom = accountPolicy.allowFrom ?? ["*"];
+  const allowFrom = resolveClickClackAllowFrom(accountPolicy);
   const ingressAllowFrom = isBotAuthor
     ? allowFrom.filter((entry) => normalizeClickClackUserId(entry) !== "*")
     : allowFrom;
@@ -346,7 +350,7 @@ export async function resolveClickClackInboundAccess(params: {
       account: currentAccountPolicy,
       channelId: params.message.channel_id,
     });
-    const currentAllowFrom = currentAccountPolicy.allowFrom ?? ["*"];
+    const currentAllowFrom = resolveClickClackAllowFrom(currentAccountPolicy);
     const currentIngressAllowFrom = isBotAuthor
       ? currentAllowFrom.filter((entry) => normalizeClickClackUserId(entry) !== "*")
       : currentAllowFrom;
