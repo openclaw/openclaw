@@ -148,6 +148,21 @@ final class ChatRewindRefreshTests: XCTestCase {
         XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "local")
     }
 
+    func testRejectedLocalRewindDoesNotInterruptEarlierRemoteRewind() async throws {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let target = self.target
+        transport.revision = "remote"
+        transport.rejectTarget = "target"
+        transport.beforeNextHistory = { [weak model] in await model?.rewindToMessage(target) }
+        try await model.handleTransportEvent(self.change("remote"))?.value
+        XCTAssertEqual(transport.targets, ["target"])
+        XCTAssertEqual(model.messages.last?.rawText, "remote")
+        XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "remote")
+        XCTAssertEqual(transport.requests.filter { $0 == .branches }.count, 1)
+    }
+
     func testRejectedRewindCannotDiscardAnInterruptedRemoteRead() async throws {
         let transport = Transport()
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)

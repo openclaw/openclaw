@@ -683,7 +683,13 @@ extension OpenClawChatViewModel {
         }
         #if os(iOS)
         rewind.inFlight -= 1
-        while rewind.inFlight == 0, self.isCurrentSession(initiatingSession), self.pendingRewind === rewind {
+        await self.reconcileRewindNotifications(rewind, for: initiatingSession)
+        #endif
+    }
+
+    #if os(iOS)
+    func reconcileRewindNotifications(_ rewind: PendingRewind, for session: SessionSnapshot) async {
+        while rewind.inFlight == 0, self.isCurrentSession(session), self.pendingRewind === rewind {
             guard rewind.revisions.contains(where: { $0 != self.appliedRewindRevision }) else {
                 self.pendingRewind = nil
                 return
@@ -697,8 +703,8 @@ extension OpenClawChatViewModel {
             rewind.inFlight -= 1
             if self.historyCursorGeneration != generation { rewind.revisions.formUnion(revisions) }
         }
-        #endif
     }
+    #endif
 
     func finishRewindRefresh(_ request: HistoryRequest) async {
         #if os(iOS)

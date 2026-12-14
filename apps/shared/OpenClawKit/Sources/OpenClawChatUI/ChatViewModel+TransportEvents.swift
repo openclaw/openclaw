@@ -271,6 +271,11 @@ extension OpenClawChatViewModel {
                     return nil
                 }
                 if revision == self.appliedRewindRevision { return nil }
+                let rewind = PendingRewind()
+                rewind.revisions.insert(revision)
+                self.pendingRewind = rewind
+                let session = self.currentSessionSnapshot()
+                return Task { await self.reconcileRewindNotifications(rewind, for: session) }
             }
             #endif
             return self.refreshAfterSessionCut(branchSwitch: change.reason == "branch-switch")
