@@ -212,7 +212,6 @@ it("omits Mistral choices whose mapped wire effort is rejected", () => {
   const custom: ThinkingCatalogEntry = {
     provider: "mistral",
     id: "custom-reasoner",
-    name: "custom-reasoner",
     reasoning: true,
     ...route,
     compat: { supportedReasoningEfforts: ["low", "high"], reasoningEffortMap: { low: "none" } },
