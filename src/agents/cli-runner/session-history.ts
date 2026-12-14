@@ -959,16 +959,16 @@ export async function loadCliSessionPromptContext(
           historyTool: params.tools?.some((tool) => tool.name === "sessions_history") === true,
           contextTokens: params.contextTokens,
           config: params.config,
-        })?.messages.filter(
-          (message) =>
-            message.role === "compactionSummary" ||
-            message.role === "user" ||
-            message.role === "assistant" ||
-            message.role === "toolResult",
-        )
+        })
       : undefined;
   const selected =
-    switched ??
+    switched?.messages.filter(
+      (message) =>
+        message.role === "compactionSummary" ||
+        message.role === "user" ||
+        message.role === "assistant" ||
+        message.role === "toolResult",
+    ) ??
     (hasSummary
       ? [summary, ...history.slice(-(MAX_CLI_SESSION_HISTORY_MESSAGES - 1))]
       : history.slice(-MAX_CLI_SESSION_HISTORY_MESSAGES));
@@ -992,5 +992,11 @@ export async function loadCliSessionPromptContext(
           isError: message.role === "toolResult" ? message.isError : undefined,
         };
   });
-  return { reseedMessages, durableContext, sessionGapContext, ...resume };
+  return {
+    reseedMessages,
+    durableContext,
+    sessionGapContext,
+    ...resume,
+    ...(switched?.record && { contextHandoff: switched.record }),
+  };
 }

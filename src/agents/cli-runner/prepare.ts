@@ -1690,8 +1690,12 @@ async function prepareCliRunContextWithinReadFence(
         fallbackReason: params.modelRoutingProvenance?.fallbackReason,
       });
     }
+    const contextHandoff = shouldPrepareOpenClawHistoryPrompt
+      ? sessionPromptContext?.contextHandoff
+      : undefined;
     const prepared: PreparedCliRunContext = {
       params: preparedParams,
+      ...(contextHandoff && { contextHandoff }),
       memoryScribe,
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,

@@ -1270,18 +1270,18 @@ it("bounds restored attachments together without a host-bounded seed", async () 
   expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
 });
 
-it("sizes the history of a switch into an ACP agent as the JSON it sends", async () => {
-  const reply = (text: string, timestamp: number, textSignature?: string) => ({
+it("seeds a switch into an ACP agent with a bounded view its reply records", async () => {
+  const reply = (text: string, timestamp: number) => ({
     role: "assistant",
     provider: "mock",
     model: "previous",
     stopReason: "stop",
     timestamp,
-    content: [{ type: "text", text, ...(textSignature ? { textSignature } : {}) }],
+    content: [{ type: "text", text }],
   });
   const history = [
     { role: "user", content: "ORIGINAL_GOAL", timestamp: 1 },
-    reply("OLD_REPLY", 2, "x".repeat(120_000)),
+    reply(`OLD_REPLY ${"界".repeat(40_000)}`, 2),
     { role: "user", content: "LATEST_REQUEST", timestamp: 3 },
     reply("LATEST_REPLY", 4),
   ];
@@ -1295,10 +1295,18 @@ it("sizes the history of a switch into an ACP agent as the JSON it sends", async
       })),
     buildSessionContext: () => ({ messages: history }),
   });
-  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  streamMock.consume.mockImplementationOnce(
+    async ({ onPromptStarted, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+      await onPromptStarted?.({ authoritative: true });
+      await onOutputEvent?.({ type: "text_delta", text: "SWITCHED_REPLY" });
+      return { terminalStatus: "completed" };
+    },
+  );
   await runAttempt(makeInput({ contextTokenBudget: 200_000, prompt: "ONLY_PENDING" }));
   const text: string = streamMock.consume.mock.calls[0]?.[0].turn.text;
-  const context = text.split("Conversation context before this turn:\n")[1]?.split("\n\n")[0];
+  const context = text
+    .split("Conversation context before this turn:\n")[1]
+    ?.split("Current turn:")[0];
   assert(context, "The switch must send earlier history");
   expect(Buffer.byteLength(context)).toBeLessThanOrEqual(64_000);
   expect(context).toContain("[OpenClaw context handoff]");
@@ -1306,6 +1314,11 @@ it("sizes the history of a switch into an ACP agent as the JSON it sends", async
   expect(context).toContain("LATEST_REPLY");
   expect(context).not.toContain("OLD_REPLY");
   expect(text.match(/ONLY_PENDING/gu)).toHaveLength(1);
+  const written = transcriptMock.appendStrict.mock.calls.map(([call]) => call.message);
+  expect(written.at(-1)).toMatchObject({
+    role: "assistant",
+    __openclaw: { contextHandoff: { previousModel: "mock/previous", omitted: expect.any(Number) } },
+  });
 });
 
 describe("runAcpHarnessAttempt assistant segments", () => {

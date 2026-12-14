@@ -7,7 +7,10 @@ import {
   formatErrorMessage,
   resolveAgentHarnessBeforePromptBuildResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { selectNativeSwitchHistory } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
+  type ContextHandoffRecord,
+  selectNativeSwitchHistory,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   buildCodexSystemPromptReport,
@@ -185,22 +188,28 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       );
     }
   };
-  // A switch or fallback into Codex seeds a bounded history; the transcript is unchanged.
-  const switchHistory = (messages: AgentMessage[]) =>
-    params.continuation || params.pluginRuntimeRefreshMessages
-      ? undefined
-      : selectNativeSwitchHistory({
-          messages: messages.filter(
-            (message) =>
-              !currentUserTurnIdempotencyKey ||
-              Reflect.get(message, "idempotencyKey") !== currentUserTurnIdempotencyKey,
-          ),
-          route: `${params.provider}/${params.modelId}`,
-          sessionKey: contextSessionKey,
-          historyTool: availableToolNames().includes("sessions_history"),
-          contextTokens: effectiveContextTokenBudget ?? params.model.contextWindow,
-          config: params.config,
-        })?.messages;
+  // A switch or fallback into Codex seeds a bounded history; the transcript is unchanged. The
+  // turn's reply records the view, so the run's later fresh threads keep it.
+  let contextHandoff: ContextHandoffRecord | undefined;
+  const switchHistory = (messages: AgentMessage[]) => {
+    if (params.continuation || params.pluginRuntimeRefreshMessages) {
+      return undefined;
+    }
+    const view = selectNativeSwitchHistory({
+      messages: messages.filter(
+        (message) =>
+          !currentUserTurnIdempotencyKey ||
+          Reflect.get(message, "idempotencyKey") !== currentUserTurnIdempotencyKey,
+      ),
+      route: `${params.provider}/${params.modelId}`,
+      sessionKey: contextSessionKey,
+      historyTool: availableToolNames().includes("sessions_history"),
+      contextTokens: effectiveContextTokenBudget ?? params.model.contextWindow,
+      config: params.config,
+    });
+    contextHandoff = view?.record;
+    return view?.messages;
+  };
   const applyContinuityProjection = async (
     messages = selectFreshHistory(historyState.messages),
   ) => {
@@ -690,6 +699,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     context,
     get contextImageGroups() {
       return turnContextImageGroups;
+    },
+    get contextHandoff() {
+      return contextHandoff;
     },
     nativeHistoryProvenancePrefix,
     turnState,

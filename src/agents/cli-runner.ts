@@ -681,6 +681,7 @@ async function runPreparedCliAgentOwned(
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
+          contextHandoff: context.contextHandoff,
         });
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
