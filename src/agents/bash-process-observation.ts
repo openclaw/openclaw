@@ -131,18 +131,19 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
 export function describeEndedTaskCommands(
   matches: (session: ProcessSession) => boolean,
   endedAt: number,
-  settledAt = endedAt,
 ): string | undefined {
   const sessions = listExecSessionsForCancellation()
     .filter(matches)
     .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
-  const stopped = sessions.filter((session) => {
-    const cutoff =
-      session.startedAt > endedAt && !session.requestCancelled && !session.cancellationRequested
-        ? Math.max(endedAt, settledAt)
-        : endedAt;
-    return !session.exited || session.finalizing || (session.endedAt ?? 0) >= cutoff;
-  });
+  const stopped = sessions.filter(
+    (session) =>
+      !session.exited ||
+      session.finalizing ||
+      ((session.endedAt ?? 0) >= endedAt &&
+        (session.startedAt <= endedAt ||
+          session.requestCancelled ||
+          session.cancellationRequested)),
+  );
   const unread = sessions.filter(
     (session) =>
       !stopped.includes(session) &&
@@ -168,25 +169,21 @@ export function describeEndedTaskCommands(
             : []),
         ];
   const lines = [
-    ...section(
-      "Commands still running when the task ended; OpenClaw stops them:",
-      stopped,
-      (session) => {
-        const ranUntil =
-          session.startedAt > endedAt
-            ? (session.endedAt ?? Math.max(settledAt, session.startedAt))
-            : endedAt;
-        return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
-          session.cleanupUncertain || session.finalizationFailed
-            ? "stop not confirmed"
-            : session.exited && !session.finalizing
-              ? isConfirmedRequestedStop(session)
-                ? "stopped"
-                : `exited, ${renderExecExitLabel(session)}`
-              : "stopping"
-        }`;
-      },
-    ),
+    ...section("Commands left running:", stopped, (session) => {
+      const ranUntil =
+        session.startedAt > endedAt
+          ? (session.endedAt ?? Math.max(Date.now(), session.startedAt))
+          : endedAt;
+      return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
+        session.cleanupUncertain || session.finalizationFailed
+          ? "stop not confirmed"
+          : session.exited && !session.finalizing
+            ? isConfirmedRequestedStop(session)
+              ? "stopped"
+              : `exited, ${renderExecExitLabel(session)}`
+            : "stopping"
+      }`;
+    }),
     ...section(
       "Commands that exited; the worker never received the result:",
       unread,

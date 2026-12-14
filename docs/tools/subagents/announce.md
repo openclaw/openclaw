@@ -388,7 +388,7 @@ from a different task in the same chat keep running. The requester gets a short
 section with the inline reply, single announcement, or batch of child results
 after `sessions_yield`. It comes from OpenClaw's process records, not the child's reply:
 
-- Commands still running when the task ended: the command label
+- Commands left running, including during descendant review: the command label
   `process list` shows, how long each ran, and whether the stop has finished
   (`stopped`), is still in progress (`stopping`), or could not be confirmed
   (`stop not confirmed`). If the command exited naturally before the notice

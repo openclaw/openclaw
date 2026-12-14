@@ -95,7 +95,7 @@ it("tells the requester which commands the finished child left running or never 
     [
       "Commands left behind:",
       "<prompt-data>",
-      "Commands still running when the task ended; OpenClaw stops them:",
+      "Commands left running:",
       "- bash scripts/run-tests.sh (ran 1m20s, stopping)",
       "- node scripts/serve.js (ran 1m10s, stop not confirmed)",
       "Commands that exited; the worker never received the result:",

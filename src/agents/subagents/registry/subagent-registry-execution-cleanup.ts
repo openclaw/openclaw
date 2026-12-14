@@ -477,7 +477,8 @@ function endedSubagentTask(entry: SubagentRunRecord) {
           (run) =>
             run.spawnMode !== "session" &&
             isSameSubagentTask(run, entry) &&
-            matchesPersistedClientRunId(launch, run.runId),
+            (matchesPersistedClientRunId(launch, run.runId) ||
+              matchesPersistedClientRunId(launch, run.taskRunId ?? run.runId)),
         )
       );
     }
@@ -578,14 +579,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
 
 export function describeReadyEndedSubagentCommands(entry: SubagentRunRecord | undefined) {
   const ended = entry && endedSubagentTask(entry);
-  if (!entry || !ended) {
-    return undefined;
-  }
-  return describeEndedTaskCommands(
-    ended.matches,
-    ended.endedAt,
-    entry.delivery?.deliveredAt ?? entry.delivery?.announcedAt,
-  );
+  return ended ? describeEndedTaskCommands(ended.matches, ended.endedAt) : undefined;
 }
 
 export function captureSubagentRetainedWork() {

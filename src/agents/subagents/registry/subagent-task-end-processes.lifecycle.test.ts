@@ -285,7 +285,7 @@ it.skipIf(process.platform === "win32")(
       const followup = subagentRuns.get("followup");
       expect(followup?.completion?.required).toBe(true);
       const warning = describeReadyEndedSubagentCommands(followup);
-      expect(warning).toContain("Commands still running when the task ended");
+      expect(warning).toContain("Commands left running:");
       expect(warning).toContain("TASK=followup");
       expect(warning).not.toContain("TASK=other");
     } finally {
@@ -299,12 +299,42 @@ it.skipIf(process.platform === "win32")(
   60_000,
 );
 
+it("retains legacy command ownership after a same-task continuation", () => {
+  const childSessionKey = "agent:main:subagent:legacy-continuation";
+  const endedAt = Date.now();
+  for (const [id, launch, startedAt] of [
+    ["old-command", "original-run", endedAt - 1_000],
+    ["other-command", "other-run", endedAt - 1_000],
+    ["newer-command", "original-run", endedAt + 1],
+  ] as const) {
+    const command = createProcessSessionFixture({ id, command: id, startedAt });
+    command.sessionKey = childSessionKey;
+    command.startedByRunId = launch;
+    addSession(command);
+    markBackgrounded(command);
+  }
+  seedSubagentRunForReadTest({
+    runId: "continued-run",
+    taskRunId: "original-run",
+    childSessionKey,
+    childAgentId: "main",
+    spawnMode: "run",
+    endedAt,
+    outcome: { status: "ok" },
+  });
+  const report = describeReadyEndedSubagentCommands(subagentRuns.get("continued-run"));
+  expect(report).toContain("old-command");
+  expect(report).not.toContain("other-command");
+  expect(report).not.toContain("newer-command");
+});
+
 it("reports a normally exited review command as a result, not a stopped command", () => {
   const runId = "review-report";
   const childSessionKey = "agent:main:subagent:review-report";
   const endedAt = Date.now() - 3_000;
   for (const [id, startedAt, cancelled] of [
     ["review-command", endedAt + 1_000, false],
+    ["read-review-command", endedAt + 1_000, false],
     ["same-millisecond", endedAt, false],
     ["cancelled-review-command", endedAt + 1_000, true],
   ] as const) {
@@ -321,6 +351,7 @@ it("reports a normally exited review command as a result, not a stopped command"
       cancelled ? "killed" : "completed",
       cancelled ? "manual-cancel" : "exit",
     );
+    command.terminalPollObserved = id === "read-review-command";
   }
   seedSubagentRunForReadTest({
     runId,
@@ -329,11 +360,12 @@ it("reports a normally exited review command as a result, not a stopped command"
     spawnMode: "run",
     endedAt,
     outcome: { status: "ok" },
-    delivery: { status: "delivered", deliveredAt: Date.now() + 1_000 },
+    delivery: { status: "pending" },
   });
   const report = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
   const [stopped, results] = report?.split("Commands that exited") ?? [];
   expect(report).not.toContain("exited before the task ended");
+  expect(report).not.toContain("read-review-command");
   expect(stopped).toContain("same-millisecond (ran 0s, exited, code 0)");
   expect(stopped).toMatch(/cancelled-review-command \(ran [1-9][^,]*, stopped\)/);
   expect(results).toMatch(/^- review-command /m);
