@@ -318,6 +318,7 @@ async function steerWithTranscriptLifecycle(
       currentInboundContext,
       prepareInjection,
       onAccepted,
+      options.prepareQueuedMessage,
     );
     void steering.then(
       () => {
@@ -442,6 +443,7 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
         options?.currentInboundContext,
         prepareInjection,
         onAccepted,
+        options?.prepareQueuedMessage,
       );
     } catch (error) {
       if (!hasAcceptedSteeringCustody(error)) {

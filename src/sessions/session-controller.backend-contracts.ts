@@ -41,6 +41,7 @@ export type {
 
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
+  prepareQueuedMessage?: (signal: AbortSignal) => Promise<string | undefined>;
   steeringMode?: "all";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;

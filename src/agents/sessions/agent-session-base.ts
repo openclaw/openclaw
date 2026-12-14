@@ -44,6 +44,7 @@ import { getModelRegistryRuntime } from "./model-registry-runtime.js";
 import type { ModelRegistry } from "./model-registry.js";
 import type { PromptTemplate } from "./prompt-templates.js";
 import {
+  prepareQueuedUserMessage,
   registerQueuedUserMessageRetirement,
   retireQueuedUserMessage,
 } from "./queued-user-message-retirement.js";
@@ -257,29 +258,45 @@ export abstract class AgentSessionBase {
     message: AgentMessage,
     owner: "steering" | "followUp",
     text: string,
+    prepare?: (signal: AbortSignal) => Promise<void>,
   ): void {
     const queue = owner === "steering" ? this.steeringMessages : this.followUpMessages;
     const entry = { text };
     queue.push(entry);
-    registerQueuedUserMessageRetirement(message, () => {
-      if (queue !== this.steeringMessages && queue !== this.followUpMessages) {
-        return false;
-      }
-      const queueIndex = queue.indexOf(entry);
-      if (queueIndex === -1) {
-        return false;
-      }
-      queue.splice(queueIndex, 1);
-      this.emitQueueUpdate();
-      return true;
-    });
+    registerQueuedUserMessageRetirement(
+      message,
+      () => {
+        if (queue !== this.steeringMessages && queue !== this.followUpMessages) {
+          return false;
+        }
+        const queueIndex = queue.indexOf(entry);
+        if (queueIndex === -1) {
+          return false;
+        }
+        queue.splice(queueIndex, 1);
+        this.emitQueueUpdate();
+        return true;
+      },
+      prepare,
+    );
   }
 
   protected lastAssistantMessage: AssistantHistoryMessage | undefined = undefined;
   private lastAssistantEntryId: string | undefined;
   protected lastRunEndedForTurnHandoff = false;
 
-  protected handleAgentEvent = (event: AgentEvent, signal?: AbortSignal): Promise<void> => {
+  protected handleAgentEvent = async (event: AgentEvent, signal?: AbortSignal): Promise<void> => {
+    if (signal && event.type === "message_start" && event.message.role === "user") {
+      try {
+        const preparation = prepareQueuedUserMessage(event.message, signal);
+        if (preparation) {
+          await preparation;
+        }
+      } catch (error) {
+        reportSteeringMessagePersistenceFailure(event.message, error);
+        throw error;
+      }
+    }
     const prepareToolResult = createSessionToolResultPreparer(this.sessionManager, event);
     if (event.type === "agent_end") {
       const reason: unknown = signal?.reason;

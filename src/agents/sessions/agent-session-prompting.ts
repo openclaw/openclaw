@@ -442,6 +442,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     currentInboundContext?: CurrentInboundPromptContext,
     prepareInjection?: () => Promise<void>,
     onAccepted?: () => void,
+    prepareQueuedMessage?: (signal: AbortSignal) => Promise<string | undefined>,
   ): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -468,7 +469,32 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           if (canInject && !canInject()) {
             throw new MessageInjectionClosedError();
           }
-          notify = this.queueSteer(message, expandedText);
+          notify = this.queueSteer(
+            message,
+            expandedText,
+            prepareQueuedMessage
+              ? async (signal) => {
+                  const latest = await prepareQueuedMessage(signal);
+                  if (latest === undefined) {
+                    return;
+                  }
+                  const prepared = await userTurnTranscriptRecorder?.resolveMessage();
+                  signal.throwIfAborted();
+                  const replacement = this.createSteeringMessage(
+                    this.expandPrompt(latest),
+                    images,
+                    prepared && userTurnTranscriptRecorder
+                      ? { message: prepared, recorder: userTurnTranscriptRecorder }
+                      : undefined,
+                    media,
+                    imageOrder,
+                    queueIdentity,
+                  );
+                  replacement.timestamp = message.timestamp;
+                  Object.defineProperties(message, Object.getOwnPropertyDescriptors(replacement));
+                }
+              : undefined,
+          );
           onAccepted?.();
         });
       } catch (error) {
@@ -527,8 +553,12 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       : promptMessage;
   }
 
-  private queueSteer(message: AgentMessage, text: string): () => void {
-    this.trackQueuedUserMessage(message, "steering", text);
+  private queueSteer(
+    message: AgentMessage,
+    text: string,
+    prepare?: (signal: AbortSignal) => Promise<void>,
+  ): () => void {
+    this.trackQueuedUserMessage(message, "steering", text, prepare);
     const notifyAgent = this.agent.admitSteeringMessage(message);
     return () => {
       const errors: unknown[] = [];

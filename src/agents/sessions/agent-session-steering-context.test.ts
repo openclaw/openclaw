@@ -5,6 +5,8 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
+import { refreshQueuedFollowupMessage } from "../../auto-reply/reply/queued-message-refresh.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { readRuntimePromptMediaFacts } from "../../media/media-facts.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
@@ -417,7 +419,7 @@ it.each(["sessions_send", "subagent_settle"] as const)(
   },
 );
 
-it("replays a steered document attachment with the bytes the model first saw", async () => {
+it("consumes the latest queued steering text and replays only the bytes the model saw", async () => {
   await withOpenClawTestState({ label: "steered-document-projection" }, async (state) => {
     const target = {
       agentId: "main",
@@ -426,8 +428,12 @@ it("replays a steered document attachment with the bytes the model first saw", a
       storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
     };
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-    const shown = "Summarize the attached notes.";
-    const steered = `[media attached: notes.txt (text/plain)]\n\n${shown}\n\n<file name="notes.txt">steered document body</file>`;
+    const shown = "Summarize the OLD notes.";
+    const edited = "Summarize the NEW notes.";
+    let latest = shown;
+    const prefix = "[media attached: notes.txt (text/plain)]\n\n";
+    const body = `${shown}\n\n<file name="notes.txt">steered document body</file>`;
+    const steered = prefix + body;
     const held = holdInitialRequest("Summary sent");
     const { session } = await createTestSession({
       sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
@@ -440,19 +446,39 @@ it("replays a steered document attachment with the bytes the model first saw", a
       shouldCapturePrompt: () => true,
       getUserTranscriptContexts: () => contexts.list(),
     });
-    await withHeldPrompt(session, held, async (queue) => {
-      await queue(steered, {
-        waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-          input: {
-            text: shown,
-            idempotencyKey: "steer-document:user",
-            timestamp: 1_700_000_000_000,
-          },
-          target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
-        }),
-      });
+    const recorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: shown,
+        idempotencyKey: "steer-document:user",
+        timestamp: 1_700_000_000_000,
+      },
+      target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
     });
+    const source = createQueueTestRun({
+      prompt: steered,
+      summaryLine: body,
+      transcriptPrompt: prefix + shown,
+      userTurnTranscriptRecorder: recorder,
+      turnAdoptionLifecycle: {
+        admission: "exclusive",
+        onAdopted() {},
+        queuedMessage: { original: shown, read: async () => latest },
+      },
+    });
+    await withHeldPrompt(session, held, async (queue) => {
+      await queue(source.prompt, {
+        waitForTranscriptCommit: true,
+        userTurnTranscriptRecorder: recorder,
+        prepareQueuedMessage: async (signal) => {
+          const refreshed = await refreshQueuedFollowupMessage(source, signal, () =>
+            signal.throwIfAborted(),
+          );
+          return refreshed?.prompt;
+        },
+      });
+      latest = edited;
+    });
+    latest = "This edit arrived after consumption.";
     expect(session.getLastAssistantText()).toBe("Summary sent");
     expect(held.requests).toHaveLength(2);
     const first = held.requests[1]!;
@@ -467,6 +493,24 @@ it("replays a steered document attachment with the bytes the model first saw", a
     expect(replayRequests).toHaveLength(1);
     const firstMessages = JSON.stringify(first.messages);
     expect(firstMessages).toContain("steered document body");
+    expect(firstMessages).toContain(edited);
+    expect(firstMessages).not.toContain(shown);
+    expect(firstMessages).not.toContain(latest);
+    expect(
+      reopened.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "message" && entry.message.role === "user"),
+    ).toMatchObject([
+      { message: { content: [textBlock("An unrelated discussion is active.")] } },
+      {
+        message: {
+          content: edited,
+          idempotencyKey: "steer-document:user",
+          timestamp: 1_700_000_000_000,
+        },
+      },
+      { message: { content: [textBlock("Continue.")] } },
+    ]);
     const replayed = JSON.stringify(replayRequests[0]!.messages);
     expect(replayed.slice(0, firstMessages.length - 1)).toBe(firstMessages.slice(0, -1));
   });

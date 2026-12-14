@@ -52,6 +52,7 @@ import {
 import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted } from "./queue/types.js";
+import { refreshQueuedFollowupMessage } from "./queued-message-refresh.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -398,6 +399,19 @@ export async function runActiveReplySteer(
               consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
             }
           : context,
+      ...(followupRun.turnAdoptionLifecycle?.queuedMessage
+        ? {
+            prepareQueuedMessage: async (signal: AbortSignal) => {
+              const sourceSignal = resolveFollowupAbortSignal(followupRun);
+              const edited = await refreshQueuedFollowupMessage(
+                followupRun,
+                sourceSignal ? AbortSignal.any([signal, sourceSignal]) : signal,
+                () => signal.throwIfAborted(),
+              );
+              return edited?.prompt;
+            },
+          }
+        : {}),
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(
