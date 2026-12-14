@@ -735,6 +735,10 @@ export class DraftPlaceState {
     return this.repositoryState.captureSubmittedName(params, { agentId, recovered });
   }
 
+  finishMissingDeviceRecovery() {
+    this.selection.recoveredMissingDevice = false;
+  }
+
   canReconcileExternalWhere(where: NewSessionPreference["where"], hasPrompt: boolean) {
     if (this.selection.whereSelectedByUser) {
       return false;

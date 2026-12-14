@@ -622,16 +622,23 @@ function holdPaletteSave(fixture: Awaited<ReturnType<typeof mountPreferences>>) 
 }
 
 describe("palette-only remembered settings", () => {
-  it.each([false, true])(
-    "keeps a typed Local prompt on this computer when another tab saves a device (remember=%s)",
-    async (remember) => {
+  it.each([
+    { remember: false, recovered: false },
+    { remember: true, recovered: false },
+    { remember: false, recovered: true },
+    { remember: true, recovered: true },
+  ])(
+    "keeps a typed Local prompt on this computer when another tab saves a device (remember=$remember, recovered=$recovered)",
+    async ({ remember, recovered }) => {
       const key = remember ? PALETTE_PREFERENCE_KEY : "new-session.v1:main";
       const entry = (where: { kind: "local" } | { kind: "device"; id: string }) => {
         const selection = { workspace: "/workspace", folder: "/workspace", where };
         return remember ? { agentId: "main", selection } : selection;
       };
       const fixture = await mountPreferences(
-        { [key]: entry({ kind: "local" }) },
+        {
+          [key]: entry(recovered ? { kind: "device", id: "deleted-mac" } : { kind: "local" }),
+        },
         {
           environments: [
             { id: "gateway", type: "local", status: "available", sessionHost: true },
