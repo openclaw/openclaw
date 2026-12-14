@@ -11,6 +11,7 @@ import { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.j
 import { asTelegramClientFetch } from "./client-fetch.js";
 import { sendTypingTelegram } from "./send-actions.js";
 import { createTelegramRequestWithDiag } from "./send-context.js";
+import { editForumTopicTelegram, renameForumTopicTelegram } from "./send-forum-topics.js";
 
 const logs = vi.hoisted(() => ({ apiError: vi.fn(), httpWarning: vi.fn() }));
 const safeFailure = 'network request failed transport={"code":"ECONNRESET","syscall":"read"}';
@@ -106,6 +107,56 @@ it.each([
 
 const refusal = (error_code: number, description: string, retry_after?: number) =>
   new Response(JSON.stringify({ ok: false, error_code, description, parameters: { retry_after } }));
+
+it.each(["edit", "rename", "icon"] as const)(
+  "accepts an unchanged forum topic through %s without logging an error",
+  async (entry) => {
+    const fetch = vi.fn(async () => refusal(400, "Bad Request: TOPIC_NOT_MODIFIED"));
+    const token = "123:unchanged-topic";
+    const opts = {
+      cfg: { channels: { telegram: { botToken: token } } },
+      api: new Api(token, { fetch: asTelegramClientFetch(fetch) }),
+    };
+    const update =
+      entry === "icon"
+        ? { iconCustomEmojiId: "123" }
+        : { name: "Existing topic", ...(entry === "edit" ? { iconCustomEmojiId: "123" } : {}) };
+    const result =
+      entry === "rename"
+        ? renameForumTopicTelegram("-100123", 77, " Existing topic ", opts)
+        : editForumTopicTelegram("-100123", 77, { ...opts, ...update });
+
+    await expect(result).resolves.toEqual({
+      ok: true,
+      chatId: "-100123",
+      messageThreadId: 77,
+      ...update,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(logs.apiError).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["TOPIC_ID_INVALID", "not enough rights to manage topics"])(
+  "preserves and logs forum topic failures: %s",
+  async (reason) => {
+    const token = "123:rejected-topic";
+    const opts = {
+      cfg: { channels: { telegram: { botToken: token } } },
+      api: new Api(token, {
+        fetch: asTelegramClientFetch(async () => refusal(400, `Bad Request: ${reason}`)),
+      }),
+    };
+
+    await expect(
+      editForumTopicTelegram("-100123", 77, { ...opts, name: "Existing topic" }),
+    ).rejects.toMatchObject({ error_code: 400, description: `Bad Request: ${reason}` });
+    expect(logs.apiError).toHaveBeenCalledExactlyOnceWith(
+      `telegram editForumTopic failed: Call to 'editForumTopic' failed! (400: Bad Request: ${reason})`,
+    );
+  },
+);
+
 const typingContext = async (api: Api, token: string) => {
   const { chatActions } = getOrCreateAccountThrottler(token);
   const context = await buildTelegramMessageContextForTest({
