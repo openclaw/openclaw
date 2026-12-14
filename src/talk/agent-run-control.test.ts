@@ -91,6 +91,24 @@ describe("classifyRealtimeVoiceAgentControlText", () => {
     expect(shouldAutoControl("actually focus on WebUI")).toBe(true);
   });
 
+  it("recognizes explicit Russian task cancellation", () => {
+    for (const text of [
+      "Отмени задачу",
+      "Отмените, пожалуйста",
+      "отмена",
+      "Останови задачу",
+      "Прекрати выполнение",
+      "Ладно, прерви работу.",
+      "Можешь остановить задачу?",
+    ]) {
+      expect(resolveIntent({ text })).toEqual({ mode: "cancel", shouldAutoControl: true });
+    }
+    // A bare stop can mean stop speaking, so it stays with the agent.
+    for (const text of ["Стоп", "Прекрати", "Останови", "Не отменяй задачу"]) {
+      expect(shouldAutoControl(text)).toBe(false);
+    }
+  });
+
   it("parses semantic realtime control tool calls", () => {
     const expectedSteer = { text: "revísalo en español", mode: "steer" };
     expect(parseArgs({ ...expectedSteer })).toStrictEqual(expectedSteer);

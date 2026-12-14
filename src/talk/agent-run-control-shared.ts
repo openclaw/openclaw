@@ -92,6 +92,11 @@ const CANCEL_CONTROL_PATTERNS = [
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:can|could|would)\s+you\s+(?:please\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right|actually)[,\s]+)?(?:can|could|would)\s+(?:we|you)\s+(?:just\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /\b(?:cancel|cancle|stop|abort)\s+(?:that|this|it|the\s+(?:check|run|task|work))\b/,
+  // Russian. "Cancel" alone is unambiguous; stop/halt/interrupt need a work
+  // object, because a bare "стоп" or "прекрати" can mean stop speaking.
+  /^(?:(?:ок|окей|ладно|хорошо)[,\s]+)?(?:пожалуйста[,\s]+)?(?:отмени(?:те)?|отмена)(?:\s+(?:это|эту\s+задачу|задачу|работу|выполнение|проверку|запуск))?(?:[,\s]+пожалуйста)?(?:\s*[.!?])?$/,
+  /^(?:(?:ок|окей|ладно|хорошо)[,\s]+)?(?:пожалуйста[,\s]+)?(?:останови(?:те)?|прекрати(?:те)?|прерви(?:те)?)\s+(?:это|эту\s+задачу|задачу|работу|выполнение|проверку|запуск)(?:[,\s]+пожалуйста)?(?:\s*[.!?])?$/,
+  /^(?:(?:ок|окей|ладно|хорошо)[,\s]+)?(?:(?:ты\s+)?можешь|(?:вы\s+)?можете|можно)\s+(?:пожалуйста\s+)?(?:отменить|остановить|прекратить|прервать)\s+(?:это|эту\s+задачу|задачу|работу|выполнение|проверку|запуск)(?:\s*[.!?])?$/,
 ] as const;
 
 const STATUS_CONTROL_PATTERNS = [

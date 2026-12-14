@@ -2824,6 +2824,7 @@ describe("talk realtime gateway relay", () => {
     ["status", false, false, "I'm not working on an active request right now."],
     ["status", true, false, undefined],
     ["cancel", false, true, "There is no active OpenClaw run to cancel."],
+    ["Отмени задачу", false, true, "There is no active OpenClaw run to cancel."],
   ])(
     "routes idle %s (tools=%s, delegation=%s)",
     async (text, supportsToolCalls, handlesAgentConsult, reply) => {
