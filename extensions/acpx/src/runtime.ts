@@ -1494,6 +1494,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     );
   }
 
+  async advertisesAntigravity(input: { handle: OpenClawRuntimeHandle }): Promise<boolean> {
+    return await this.runWithOperationSnapshot(
+      input.handle,
+      async ({ record }) => record?.agentCapabilities?._meta?.antigravity != null,
+    );
+  }
+
   async getStatus(
     input: Parameters<NonNullable<AcpRuntime["getStatus"]>>[0],
   ): Promise<AcpRuntimeStatus> {
