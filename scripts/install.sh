@@ -4026,6 +4026,7 @@ async function runtime() {
   const entry = layout?.entrypoint;
   if (!root && method === "git" && state !== "running" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
     const prefix = require("node:path").dirname(entry);
+    process.chdir(installRoot);
     const fromCheckout = require("node:module").createRequire(installRoot + "/package.json");
     const { pathToFileURL } = require("node:url");
     await import(pathToFileURL(fromCheckout.resolve("tsx/esm")));
