@@ -1707,6 +1707,54 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
     );
 
     it(
+      "drains interrupted witness verification and allows a fresh recovery",
+      async ({ signal }) =>
+        withFixture(async (f) => {
+          const stage = await f.prepare();
+          const ready = join(f.root, "witness-ready");
+          const release = join(f.root, "witness-release");
+          const git = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+          expect(git).not.toBe("");
+          const gatedGit = join(f.root, "bin", "git");
+          writeFileSync(
+            gatedGit,
+            `#!/usr/bin/env node
+import fs from 'node:fs';
+import {spawn} from 'node:child_process';
+${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+const args=process.argv.slice(2);
+const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit'});child.on('exit',(code)=>process.exit(code??1));};
+if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
+  fs.writeFileSync(${JSON.stringify(ready)},'ready');
+  sendReceipt(${JSON.stringify(ready)},'ready');
+  const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);run();}},10);
+}else run();
+`,
+            { mode: 0o700 },
+          );
+          const recovering = f.wrapper(["recover", stage.receipt.id]);
+          try {
+            await f.waitForPhase(ready, recovering, signal, true);
+            const lock = join(stage.root, "recovery.lock");
+            const owner = JSON.parse(readFileSync(join(lock, "owner.json"), "utf8"));
+            process.kill(-owner.pid, "SIGTERM");
+            const result = await recovering;
+            expect(result.status, result.stdout + result.stderr).toBe(143);
+            expect(existsSync(lock), result.stderr).toBe(false);
+            expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe(
+              "retained source\n",
+            );
+            expect(JSON.parse(result.stdout)).toMatchObject({ recovered: false });
+          } finally {
+            writeFileSync(release, "release");
+            await recovering;
+          }
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+        }),
+      120_000,
+    );
+
+    it(
       "allows only one concurrent recovery owner and detects changed receipts during verification",
       async ({ signal }) =>
         withFixture(async (f) => {
