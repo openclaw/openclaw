@@ -3282,6 +3282,61 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(tokens(sent()) + IMAGE_BLOCK_TOKENS).toBeLessThanOrEqual(room);
   });
 
+  it.each([false, true])(
+    "keeps the newest screenshot ahead of a whole older turn (reply after it: %s)",
+    async (reply) => {
+      const room = IMAGE_BLOCK_TOKENS + 100;
+      const runtime = missed(
+        [
+          { role: "user", content: "o".repeat(4000), timestamp: 10 },
+          { role: "user", content: "Check this screenshot", timestamp: 11 },
+          ...(reply
+            ? [
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "Looking now" }],
+                  timestamp: 12,
+                },
+              ]
+            : []),
+        ],
+        16000 - room,
+      );
+      const input = makeInput({ contextTokenBudget: 16000 });
+      input.hostCapabilities = {
+        ...input.hostCapabilities,
+        prepareContextMedia: async ({ message }) => ({
+          images:
+            message.timestamp === 11
+              ? [{ type: "image" as const, mimeType: "image/png", data: "screen" }]
+              : [],
+        }),
+      };
+      await runAttempt(input, runtime);
+      expect(sent()).toContain("Check this screenshot");
+      if (reply) {
+        expect(sent()).toContain("Looking now");
+      }
+      expect(streamMock.consume.mock.calls[0]?.[0]?.turn.attachments).toHaveLength(1);
+      expect(tokens(sent()) + IMAGE_BLOCK_TOKENS).toBeLessThanOrEqual(room);
+    },
+  );
+
+  it("never keeps a message excerpt marker without text", async () => {
+    const fixed = await fixedPromptBytes();
+    for (let room = 90; room <= 150; room += 1) {
+      streamMock.consume.mockClear();
+      const runtime = missed([
+        { role: "user", content: "older", timestamp: 10 },
+        { role: "user", content: `${"x".repeat(5000)}😀`, timestamp: 11 },
+      ]);
+      await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + room);
+      expect(sent(), `room ${room}`).not.toMatch(
+        /the beginning was omitted to fit the prompt limit\](?!\n[^\n])/,
+      );
+    }
+  });
+
   it("reserves a fitting screenshot before sizing its document text", async () => {
     const runtime = missed(
       [{ role: "user", content: "document and screenshot turn", timestamp: 10 }],

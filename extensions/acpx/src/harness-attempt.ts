@@ -202,7 +202,6 @@ function boundReplayContext(
   },
   maxBytes: number,
   maxTokens: number,
-  expandOlder = true,
 ) {
   const join = (...parts: string[]) => parts.filter(Boolean).join(PART_SEPARATOR);
   const fits = (text: string) =>
@@ -242,7 +241,9 @@ function boundReplayContext(
     const size = largestFitting(length, (n) =>
       within(join(before, clipMessage(message, n), after)),
     );
-    return size > 0 ? clipMessage(message, size) : "";
+    return size > 0 && truncateUtf8Suffix(messageText(message), size)
+      ? clipMessage(message, size)
+      : "";
   };
   const latest = replay.summaries.at(-1);
   const halfFits = (text: string) =>
@@ -291,7 +292,7 @@ function boundReplayContext(
   }
   const kept = join(...replay.turns.slice(first).map((turn) => turn.text));
   return {
-    text: join(head, expandOlder ? clipTurn(replay.turns[first - 1], head, kept) : "", kept),
+    text: join(head, clipTurn(replay.turns[first - 1], head, kept), kept),
     priority:
       summary === replay.summary ? REPLAY_PRIORITY.newestAndSummary : REPLAY_PRIORITY.newest,
   };
@@ -887,6 +888,7 @@ export async function runAcpHarnessAttempt(params: {
         ? fullReplay
         : reserveReplay;
     let replay = selected?.text;
+    let replayPriority = selected?.priority ?? REPLAY_PRIORITY.notice;
     const promptParts = handoffContext?.promptParts ?? [
       ...(instructions ? [instructions] : []),
       ...(replay === undefined ? [] : [`${CONTEXT_HEADER}${replay}`]),
@@ -913,6 +915,7 @@ export async function runAcpHarnessAttempt(params: {
       let textBytes = historyBytes - (replay ? Buffer.byteLength(replay) : 0);
       let remainingTokens = replayTokens - (replay === undefined ? 0 : estimateTextTokens(replay));
       let mediaOmitted = false;
+      let screenshotTried = false;
       for (const message of previous.toReversed()) {
         const media = await input.hostCapabilities.prepareContextMedia({
           message,
@@ -933,35 +936,32 @@ export async function runAcpHarnessAttempt(params: {
           0,
         );
         const imageTokens = Math.ceil(imageSize / 4);
+        const imageShortBytes = imageSize - remainingBytes - reservedWindowBytes;
+        const imageShortTokens = imageTokens - remainingTokens - reservedTokens;
         if (
-          message === previous.at(-1) &&
+          !screenshotTried &&
           media.images.length &&
           serializedReplay &&
           replay !== undefined &&
-          (imageSize > remainingBytes + reservedWindowBytes ||
-            imageTokens > remainingTokens + reservedTokens)
+          (imageShortBytes > 0 || imageShortTokens > 0)
         ) {
           const shrunk = boundReplayContext(
             serializedReplay,
-            Buffer.byteLength(replay),
-            estimateTextTokens(replay),
-            false,
+            Buffer.byteLength(replay) - Math.max(0, imageShortBytes),
+            estimateTextTokens(replay) - Math.max(0, imageShortTokens),
           );
-          const freedBytes = Buffer.byteLength(replay) - Buffer.byteLength(shrunk?.text ?? replay);
-          const freedTokens =
-            estimateTextTokens(replay) - estimateTextTokens(shrunk?.text ?? replay);
-          if (
-            shrunk &&
-            imageSize <= remainingBytes + reservedWindowBytes + freedBytes &&
-            imageTokens <= remainingTokens + reservedTokens + freedTokens
-          ) {
+          if (shrunk && shrunk.priority >= replayPriority) {
+            const freedBytes = Buffer.byteLength(replay) - Buffer.byteLength(shrunk.text);
+            const freedTokens = estimateTextTokens(replay) - estimateTextTokens(shrunk.text);
             promptParts.splice(historyIndex - 1, 1, `${CONTEXT_HEADER}${shrunk.text}`);
             remainingBytes += freedBytes;
             remainingTokens += freedTokens;
             textBytes += freedBytes;
             replay = shrunk.text;
+            replayPriority = shrunk.priority;
           }
         }
+        screenshotTried ||= media.images.length > 0;
         const wholeText = media.text ? `${mediaHeader}${media.text}` : undefined;
         const wholeTextSize = wholeText ? Buffer.byteLength(wholeText) + separatorBytes : 0;
         const wholeTextTokens = wholeText ? estimateTextTokens(`${PART_SEPARATOR}${wholeText}`) : 0;
@@ -1006,7 +1006,7 @@ export async function runAcpHarnessAttempt(params: {
         remainingBytes + reservedWindowBytes >= noticeBytes &&
         textBytes + reservedTextBytes >= noticeBytes &&
         remainingTokens + reservedTokens >= noticeTokens;
-      const priority = selected?.priority ?? REPLAY_PRIORITY.notice;
+      const priority = replayPriority;
       const noticeWanted = mediaOmitted && noticeFits();
       let noticeIndex = historyIndex;
       if (serializedReplay && (priority < REPLAY_PRIORITY.newestAndSummary || !noticeWanted)) {
