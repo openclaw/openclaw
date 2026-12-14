@@ -1754,11 +1754,12 @@ if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
       120_000,
     );
 
-    it(
-      "preserves staging when interrupted during final synchronous verification",
-      async () =>
+    it.each(["staging", "idle mirror"])(
+      "preserves %s when interrupted during final synchronous verification",
+      async (kind) =>
         withFixture(async (f) => {
-          const stage = await f.prepare();
+          const idle = kind === "idle mirror";
+          const stage = idle ? (await idleMirrors(f, [f.source]))[0] : await f.prepare();
           const marker = join(f.root, "final-verification-interrupted");
           const preload = join(f.root, "interrupt-final-verification.mjs");
           writeFileSync(
@@ -1768,7 +1769,7 @@ import {syncBuiltinESMExports} from 'node:module';
 const rename=fs.renameSync;
 fs.renameSync=(from,to,...args)=>{
   const result=rename(from,to,...args);
-  if(String(to)===${JSON.stringify(join(stage.root, "staging.json"))}&&JSON.parse(fs.readFileSync(to,'utf8')).state==='removing'){
+  if(String(to)===${JSON.stringify(join(stage.root, "staging.json"))}&&${idle ? "JSON.parse(fs.readFileSync(to,'utf8')).mirror?.disposing" : "JSON.parse(fs.readFileSync(to,'utf8')).state==='removing'"}){
     fs.writeFileSync(${JSON.stringify(marker)},'interrupted');
     process.kill(process.pid,'SIGTERM');
   }
@@ -1786,7 +1787,9 @@ syncBuiltinESMExports();
           expect(JSON.parse(result.stdout), result.stderr).toMatchObject({ recovered: false });
           expect(result.status, result.stdout + result.stderr).toBe(143);
           expect(existsSync(join(stage.root, "recovery.lock"))).toBe(false);
-          expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe("retained source\n");
+          expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe(
+            idle ? "uncommitted mirror source\n" : "retained source\n",
+          );
           expect((await f.recover(stage)).report.recovered).toBe(true);
         }),
       120_000,
