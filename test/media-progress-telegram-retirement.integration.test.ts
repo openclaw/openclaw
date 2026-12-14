@@ -54,11 +54,7 @@ it.each<{ outcomes: ("delivered" | "failed")[]; maxLines?: number; plan?: true }
       );
     },
     {
-      mode: "progress",
-      toolProgress: false,
-      telegramCfg: maxLines
-        ? { streaming: { mode: "progress", progress: { toolProgress: false, maxLines } } }
-        : undefined,
+      telegramCfg: { streaming: { mode: "progress", progress: { maxLines } } },
       finalReply: setReplyPayloadMetadata(
         { text: "Waiting for the image." },
         {
