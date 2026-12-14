@@ -530,8 +530,8 @@ importers:
         specifier: 5.0.5
         version: 5.0.5(@vitest/browser@5.0.5)(vitest@5.0.5)
       acpx:
-        specifier: 0.25.0
-        version: 0.25.0
+        specifier: 0.26.0
+        version: 0.26.0
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -694,8 +694,8 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
       acpx:
-        specifier: 0.25.0
-        version: 0.25.0
+        specifier: 0.26.0
+        version: 0.26.0
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
@@ -7328,8 +7328,8 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  acpx@0.25.0:
-    resolution: {integrity: sha512-MyvAIPgs3N+ByPuFqjdi2BRFI1v3Wsfy2JeSxjwDizyTkn7Te640xhBRIHesSRjouIavYBgvF3ew1jz0I8PUfQ==}
+  acpx@0.26.0:
+    resolution: {integrity: sha512-fLZBX0OFlHiDYPrzLV41OMyr266hFyTNWzdfp2iBd+QqLSgsBLhI68KKR3fRDZQXGgGVIDipRINa4EQ4M2yJgA==}
     engines: {node: '>=22.13.0'}
     hasBin: true
 
@@ -15316,7 +15316,7 @@ snapshots:
 
   acorn@8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a): {}
 
-  acpx@0.25.0:
+  acpx@0.26.0:
     dependencies:
       '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
       '@openclaw/fs-safe': 0.29.0
