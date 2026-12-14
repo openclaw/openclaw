@@ -6,6 +6,34 @@ export const DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS = [
   "/lib/systemd/system",
 ] as const;
 
+function resolveSharedSystemdUserUnitRoots(env: Record<string, string | undefined>): string[] {
+  return [
+    ...(env.XDG_CONFIG_DIRS || "/etc/xdg").split(":"),
+    ...(env.XDG_DATA_DIRS || "/usr/local/share:/usr/share").split(":"),
+    "/etc",
+    "/run",
+    "/usr/local/lib",
+    "/usr/lib",
+    "/lib",
+  ];
+}
+
+export function resolveSharedSystemdUserUnitDirectories(
+  env: Record<string, string | undefined>,
+): string[] {
+  const roots = new Set([
+    ...resolveSharedSystemdUserUnitRoots({}),
+    ...resolveSharedSystemdUserUnitRoots(env),
+  ]);
+  return [...roots]
+    .filter(path.posix.isAbsolute)
+    .flatMap((root) =>
+      ["user", "user.control", "user.attached"].map((kind) =>
+        path.posix.join(root, "systemd", kind),
+      ),
+    );
+}
+
 export function resolveSystemdUnitLoadPaths(
   env: Record<string, string | undefined>,
   home: string,
@@ -24,13 +52,7 @@ export function resolveSystemdUnitLoadPaths(
     path.posix.join(home, ".config"),
     configHome,
     dataHome,
-    ...(env.XDG_CONFIG_DIRS || "/etc/xdg").split(":"),
-    ...(env.XDG_DATA_DIRS || "/usr/local/share:/usr/share").split(":"),
-    "/etc",
-    "/run",
-    "/usr/local/lib",
-    "/usr/lib",
-    "/lib",
+    ...resolveSharedSystemdUserUnitRoots(env),
   ];
   return {
     runtimeRoots,

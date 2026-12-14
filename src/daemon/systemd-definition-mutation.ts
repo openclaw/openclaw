@@ -10,7 +10,9 @@ import { sha256Hex } from "../infra/crypto-digest.js";
 import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { withFileLock } from "../infra/file-lock.js";
 import { canonicalPathFromExistingAncestor, findExistingAncestor } from "../infra/fs-safe.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { resolveDaemonHomeDir } from "./paths.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
 import {
   readServiceFileState,
@@ -39,7 +41,35 @@ import {
   resolveSystemdUnitPath,
 } from "./systemd-service-files.js";
 import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
+import {
+  resolveSharedSystemdUserUnitDirectories,
+  resolveSystemdUnitLoadDirectories,
+} from "./systemd-unit-load-paths.js";
 import { splitSystemdLogicalLines } from "./systemd-unit.js";
+
+export async function isSystemdUserUnitMutationPath(
+  env: GatewayServiceEnv,
+  unitPath: string,
+): Promise<boolean> {
+  const selected = path.dirname(resolveSystemdUnitPath(env));
+  if (path.dirname(unitPath) !== selected) {
+    return false;
+  }
+  const directory = await fs.realpath(selected);
+  const { systemDirs } = resolveSystemdUnitLoadDirectories(
+    env,
+    resolveDaemonHomeDir(env),
+    process.geteuid?.(),
+  );
+  for (const shared of [...resolveSharedSystemdUserUnitDirectories(env), ...systemDirs]) {
+    const canonical = await canonicalPathFromExistingAncestor(shared);
+    if (isPathInside(shared, directory) || isPathInside(canonical, directory)) {
+      return false;
+    }
+  }
+  const stat = await fs.stat(directory);
+  return stat.isDirectory() && stat.uid === (process.geteuid?.() ?? -1) && !(stat.mode & 0o022);
+}
 
 type Snapshot = { contents: Buffer; mode: number; requiresRegeneration?: boolean } | null;
 type SystemdDefinitionMutation = {

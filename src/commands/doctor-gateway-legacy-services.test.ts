@@ -225,17 +225,21 @@ it("skips host-service discovery in containers without an OpenClaw service", asy
   expect(mocks.isSystemdUnitActive).not.toHaveBeenCalled();
 });
 
-it.each(["recognized", "unsupported", "external", "unverified"])(
+it.each(["recognized", "backup", "unsupported", "external", "unverified"])(
   "handles %s legacy Linux services without unrelated cleanup",
   async (kind) => {
     mockProcessPlatform("linux");
     const label =
       kind === "unsupported" ? "clawdbot-gateway-custom.service" : "clawdbot-gateway.service";
-    inventory([fileService("linux", label, "user", true)]);
+    const service = fileService("linux", label, "user", true);
+    const unitPath = service.sourcePath!;
+    inventory([kind === "backup" ? { ...service, sourcePath: `${unitPath}.bak` } : service]);
     mocks.uninstallLegacySystemdUnits.mockResolvedValue([
       {
+        kind: kind === "backup" ? "backup" : "unit",
         name: "clawdbot-gateway",
-        unitPath: "/home/test/.config/systemd/user/clawdbot-gateway.service",
+        unitPath,
+        ...(kind === "backup" ? { backupPath: `${unitPath}.bak` } : {}),
       },
     ]);
     if (kind === "unverified") {
@@ -247,12 +251,16 @@ it.each(["recognized", "unsupported", "external", "unverified"])(
       () => scan(false, runtime),
     );
     expectNoteContaining(label, "Other gateway-like services detected");
-    if (kind === "recognized") {
+    if (kind === "recognized" || kind === "backup") {
       expect(mocks.uninstallLegacySystemdUnits).toHaveBeenCalledExactlyOnceWith({
         env: process.env,
         stdout: process.stdout,
       });
-      expectNoteContaining(label, "Legacy gateway removed");
+      expectNoteContaining(
+        kind === "backup" ? `${label}.bak -> ${unitPath}.bak` : `${label} -> ${unitPath}`,
+        "Legacy gateway removed",
+      );
+      expectNoNoteContaining(label, "Legacy gateway cleanup skipped");
     } else {
       if (kind !== "unverified") {
         expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();

@@ -2,6 +2,20 @@ import { describe, expect, it } from "vitest";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
 
 describe("decodeLegacyBusctlOutput", () => {
+  it.each<[string, [string, number, string][]]>([
+    ["a(sus) 0", []],
+    [
+      'a(sus) 2 "/user.slice/gateway" 42 "node worker" "/" 4294967295 "tail"',
+      [
+        ["/user.slice/gateway", 42, "node worker"],
+        ["/", 4294967295, "tail"],
+      ],
+    ],
+  ])("decodes process-array reply %s", (stdout, processes) => {
+    expect(decodeLegacyBusctlOutput(stdout, ["a(sus)"], true)).toEqual([[processes]]);
+    expect(decodeLegacyBusctlOutput(stdout, ["a(sus)"], false)).toEqual([processes]);
+  });
+
   it.each([["u 4294967295", "u", 4294967295]])(
     "wraps method reply %s",
     (stdout, signature, value) => {
@@ -23,6 +37,11 @@ describe("decodeLegacyBusctlOutput", () => {
     ['as 0 "extra"', ["as"]],
     ['a(sb) 1 "/x"', ["a(sb)"]],
     ['a(sb) 1 "/x" 0', ["a(sb)"]],
+    ['a(sus) 0 "extra"', ["a(sus)"]],
+    ['a(sus) 1 "/x" -1 "node"', ["a(sus)"]],
+    ['a(sus) 1 "/x" 4294967296 "node"', ["a(sus)"]],
+    ['a(sus) 1 "/x" 1', ["a(sus)"]],
+    ['a(sus) 2 "/x" 1 "node"', ["a(sus)"]],
     ['a(sasbttttuii) 1 "/x" 0 false 0 0 0 0 0 0 2147483648', ["a(sasbttttuii)"]],
   ])("rejects malformed or unsupported output %s", (stdout, signatures) => {
     expect(() =>

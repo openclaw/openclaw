@@ -31,6 +31,7 @@ import type {
 } from "./service-types.js";
 import { readSystemdUnitObjectPath, systemdUnitCallArgs } from "./systemd-bus-query.js";
 import { createSystemdCommandQuery } from "./systemd-command-query.js";
+import { isSystemdUserUnitMutationPath } from "./systemd-definition-mutation.js";
 import {
   assertSystemdAvailable,
   disableAndStopSystemdUserUnitForRemoval,
@@ -173,6 +174,9 @@ type LegacySystemdUnit = {
   name: string;
   unitPath: string;
 };
+
+type LegacySystemdRemoval = LegacySystemdUnit &
+  ({ kind: "unit" } | { kind: "backup"; backupPath: string });
 
 type LegacySystemdCandidate = LegacySystemdUnit & {
   definition: string | undefined;
@@ -571,7 +575,7 @@ async function assertLegacySystemdMutationScope(
 export async function uninstallLegacySystemdUnits({
   env,
   stdout,
-}: GatewayServiceManageArgs): Promise<LegacySystemdUnit[]> {
+}: GatewayServiceManageArgs): Promise<LegacySystemdRemoval[]> {
   const units = await findLegacySystemdUnits(env);
   const existing = units.find((unit) => unit.definition !== undefined);
   if (existing && !(await isSystemctlAvailable(env))) {
@@ -582,7 +586,7 @@ export async function uninstallLegacySystemdUnits({
     USERPROFILE: env.USERPROFILE,
     ...(existing ? await readLegacySystemdManagerEnvironment(env, `${existing.name}.service`) : {}),
   };
-  const removedUnits: LegacySystemdUnit[] = [];
+  const removedUnits: LegacySystemdRemoval[] = [];
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
@@ -599,6 +603,9 @@ export async function uninstallLegacySystemdUnits({
     if (!preliminaryOwned) {
       await assertLegacySystemdRuntimeQuiescent(env, unitName);
       continue;
+    }
+    if (!(await isSystemdUserUnitMutationPath(env, unit.unitPath))) {
+      throw legacySystemdOwnershipError(unitName);
     }
     const command = !unit.backupOnly
       ? await readSystemdServiceExecStart(
@@ -623,10 +630,10 @@ export async function uninstallLegacySystemdUnits({
         throw legacySystemdOwnershipError(unitName);
       }
       await assertLegacySystemdRuntimeQuiescent(env, unitName);
-      await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
-      stdout.write(
-        `${formatLine("Removed legacy systemd service backup", `${unit.unitPath}.bak`)}\n`,
-      );
+      const backupPath = `${unit.unitPath}.bak`;
+      await fs.unlink(backupPath);
+      stdout.write(`${formatLine("Removed legacy systemd service backup", backupPath)}\n`);
+      removedUnits.push({ kind: "backup", name: unit.name, unitPath: unit.unitPath, backupPath });
       continue;
     }
     const effectiveOwned =
@@ -675,7 +682,7 @@ export async function uninstallLegacySystemdUnits({
     if (ownedBackup) {
       await fs.unlink(backupPath).catch(ignoreMissingPath);
     }
-    removedUnits.push({ name: unit.name, unitPath: unit.unitPath });
+    removedUnits.push({ kind: "unit", name: unit.name, unitPath: unit.unitPath });
   }
   if (removedAny) {
     await reloadSystemdUserManager(env);

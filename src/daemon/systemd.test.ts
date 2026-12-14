@@ -2079,6 +2079,70 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.skipIf(process.platform === "win32").each([
+    ["private", false],
+    ["private", true],
+    ["shared-config", false],
+    ["shared-config", true],
+    ["shared-user", false],
+    ["shared-user", true],
+    ["shared-system", false],
+    ["shared-system", true],
+  ] as const)(
+    "checks the resolved mutation directory (%s, backup=%s)",
+    async (kind, backupOnly) => {
+      const root = tempDirs.make("openclaw-legacy-directory-");
+      const home = path.join(root, "home");
+      const sharedRoot = path.join(root, "shared");
+      const realDirectory = path.join(sharedRoot, "systemd/user");
+      const env = {
+        HOME: home,
+        ...(kind === "shared-config" ? { XDG_CONFIG_DIRS: sharedRoot } : {}),
+      };
+      const unitPath = path.join(home, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyCleanupUnit();
+      await fs.mkdir(realDirectory, { recursive: true, mode: 0o700 });
+      await fs.mkdir(path.dirname(path.dirname(unitPath)), { recursive: true });
+      await fs.symlink(realDirectory, path.dirname(unitPath));
+      await writeUnit(`${unitPath}.bak`, definition);
+      if (!backupOnly) {
+        await writeUnit(unitPath, definition);
+      }
+      if (kind === "shared-user" || kind === "shared-system") {
+        const realpath = fs.realpath.bind(fs);
+        vi.spyOn(fs, "realpath").mockImplementation(async (pathname, options) =>
+          pathLikeToString(pathname) === path.dirname(unitPath)
+            ? `/etc/systemd/${kind === "shared-user" ? "user" : "system"}`
+            : realpath(pathname, options),
+        );
+      }
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments: legacyGatewayArguments,
+        sourcePath: unitPath,
+      });
+      execFileMock.mockResolvedValue(nativeExit());
+      const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+      if (kind === "private") {
+        await expect(removal).resolves.toEqual([
+          backupOnly
+            ? { kind: "backup", name: "clawdbot-gateway", unitPath, backupPath: `${unitPath}.bak` }
+            : { kind: "unit", name: "clawdbot-gateway", unitPath },
+        ]);
+      } else {
+        await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
+      }
+      await expectFiles({
+        [unitPath]: kind === "private" || backupOnly ? null : definition,
+        [`${unitPath}.bak`]: kind === "private" ? null : definition,
+      });
+      expect(
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
+      ).toBe(kind === "private" && !backupOnly);
+    },
+  );
+
   it("does not treat an ignored Clawdbot selector as modern OpenClaw identity", async () => {
     const home = tempDirs.make("openclaw-ignored-legacy-selector-");
     const env = { HOME: home, OPENCLAW_CONFIG_PATH: path.join(home, "selected/openclaw.json") };
@@ -2494,6 +2558,7 @@ describe("uninstallLegacySystemdUnits", () => {
       versionFixture.useLegacyManagerVersionResponse = true;
       versionFixture.useLegacyStopScopeResponse = true;
       versionFixture.useLegacyShutdownResponse = kind === "legacy-text";
+      versionFixture.useLegacyStateResponse = kind === "legacy-text";
       const nativeBus = systemdExec.execBusctlUser;
       const bus = vi.spyOn(systemdExec, "execBusctlUser");
       if (kind === "legacy-text") {
@@ -2501,8 +2566,11 @@ describe("uninstallLegacySystemdUnits", () => {
           if (args.includes("--json=short")) {
             return failure("busctl: unrecognized option '--json=short'");
           }
-          if (args.includes("LoadUnit")) {
+          if (args.includes("LoadUnit") || args.includes("GetUnit")) {
             return nativeExit('o "/org/freedesktop/systemd1/unit/legacy_2eservice"');
+          }
+          if (args.includes("GetUnitProcesses")) {
+            return nativeExit("a(sus) 0");
           }
           if (args.includes("Version")) {
             return nativeExit('s "247.3-7+deb11u6"');
@@ -2520,6 +2588,9 @@ describe("uninstallLegacySystemdUnits", () => {
         });
       }
       execFileMock.mockImplementation(async (_command, args) => {
+        if (args.includes("--property=LoadState,ActiveState,MainPID,Job")) {
+          return nativeExit("LoadState=loaded\nActiveState=inactive\nMainPID=0\nJob=\n");
+        }
         if (args.includes("Version")) {
           return kind === "unreadable"
             ? failure("Manager capability unavailable")
@@ -3644,7 +3715,14 @@ describe("uninstallLegacySystemdUnits", () => {
       stdout: captureOutput().stdout,
     });
 
-    expect(units).toEqual([]);
+    expect(units).toEqual([
+      {
+        kind: "backup",
+        name: "clawdbot-gateway",
+        unitPath: backupPath.slice(0, -".bak".length),
+        backupPath,
+      },
+    ]);
     await expectFiles({ [backupPath]: null });
     expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
   });

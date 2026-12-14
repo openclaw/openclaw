@@ -57,7 +57,11 @@ export async function cleanupLegacyLinuxUserServices(
         failed.push(`${svc.label} (legacy Gateway ownership could not be verified)`);
         continue;
       }
-      removed.push(`${svc.label} -> ${removedUnit.unitPath}`);
+      removed.push(
+        removedUnit.kind === "backup"
+          ? `${svc.label}.bak -> ${removedUnit.backupPath}`
+          : `${svc.label} -> ${removedUnit.unitPath}`,
+      );
     }
   } catch (err) {
     runtime.error(`Legacy Linux gateway cleanup failed: ${String(err)}`);
