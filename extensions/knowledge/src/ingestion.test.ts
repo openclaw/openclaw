@@ -622,23 +622,37 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "
       await expect(run()).resolves.toMatchObject({
         completed: [],
         saved: 0,
-        lanceDbStatus: "failed",
+        lanceDbStatus: "incomplete",
       });
       expect((await f.service.records_detail({}, f.owner)).total).toBe(2);
       await expect(run()).resolves.toMatchObject({
         completed: [],
         saved: 0,
-        lanceDbStatus: "failed",
+        lanceDbStatus: "incomplete",
+      });
+      expect(await check()).toBe(true);
+      read.mockResolvedValue({
+        entries: [{ ...entries[0]!, text: "Morgan led the meeting." }, entries[1]!],
+      });
+      await expect(run()).resolves.toMatchObject({
+        completed: [],
+        saved: 2,
+        lanceDbStatus: "incomplete",
       });
       expect(await check()).toBe(true);
       read.mockResolvedValue({ entries });
-      await expect(run()).resolves.toMatchObject({ completed: ["lancedb"], saved: 2 });
+      await expect(run()).resolves.toMatchObject({
+        completed: ["lancedb"],
+        saved: 1,
+        alreadyKnown: 1,
+      });
       expect(await check()).toBe(false);
       await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: 2 });
-      expect((await f.service.records_detail({}, f.owner)).total).toBe(4);
+      expect((await f.service.records_detail({}, f.owner)).total).toBe(5);
       return;
     }
     if (unrelated) {
+      expect(await check()).toBe(false);
       await expect(run()).rejects.toThrow(/publication pending/);
       expect(interrupted.mutation(f.access(), claims[0]!.requestId).receipt?.state).toBe(
         "accepted",

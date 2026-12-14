@@ -72,7 +72,12 @@ export const MemoryImportProgressOutput = Type.Object({
     maxItems: MEMORY_IMPORT_CHECK_LIMIT,
   }),
   lanceDbStatus: Type.Optional(
-    Type.Union([Type.Literal("unavailable"), Type.Literal("failed"), lanceDbRecovery]),
+    Type.Union([
+      Type.Literal("unavailable"),
+      Type.Literal("failed"),
+      Type.Literal("incomplete"),
+      lanceDbRecovery,
+    ]),
   ),
   nextAction: Type.Optional(Type.String()),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),

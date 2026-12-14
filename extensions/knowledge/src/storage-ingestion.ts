@@ -202,13 +202,25 @@ function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["mem
 }
 
 export class StorageIngestion extends StorageLifecycle {
+  private acceptedImport(access: VaultAccess, requestId: string) {
+    const scope = scopeKey(access.scope);
+    return this.store.withDatabase((db) => {
+      if (this.row(db, scope, requestId)?.state !== "bulk") {
+        return undefined;
+      }
+      const plan = this.claimPlan(db, scope, this.claimOwner(db, scope, requestId));
+      return acceptedMemoryRows(plan, this.config.vaultId, access.agentId);
+    });
+  }
+
   async memoryImportPending(access: VaultAccess) {
     access.assertCurrent();
     if (access.scope.visibility !== "private") {
       throw blocked();
     }
     await this.initialize(access);
-    if (this.history(access, { limit: 1 }).mutations[0]?.state === "accepted") {
+    const [latest] = this.history(access, { limit: 1 }).mutations;
+    if (latest?.state === "accepted" && this.acceptedImport(access, latest.requestId)) {
       return true;
     }
     // A published group can contain only part of a row. Its terminal request
@@ -249,14 +261,7 @@ export class StorageIngestion extends StorageLifecycle {
     if (latest?.state !== "accepted") {
       return [];
     }
-    const scope = scopeKey(access.scope);
-    const rows = this.store.withDatabase((db) => {
-      if (this.row(db, scope, latest.requestId)?.state !== "bulk") {
-        return undefined;
-      }
-      const plan = this.claimPlan(db, scope, this.claimOwner(db, scope, latest.requestId));
-      return acceptedMemoryRows(plan, this.config.vaultId, access.agentId);
-    });
+    const rows = this.acceptedImport(access, latest.requestId);
     // A group containing only intermediate passages still needs publication.
     if (!rows || this.resume(access, latest.requestId).state !== "published") {
       throw blocked();

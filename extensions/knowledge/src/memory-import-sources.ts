@@ -530,7 +530,7 @@ export async function importLanceDbMemories(
       { signal },
     )
   ) {
-    return { completed: [], saved, alreadyKnown, lanceDbStatus: "failed" as const };
+    return { completed: [], saved, alreadyKnown, lanceDbStatus: "incomplete" as const };
   }
   return { completed: ["lancedb"], saved, alreadyKnown };
 }

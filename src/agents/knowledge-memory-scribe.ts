@@ -32,6 +32,8 @@ const savedMemoryRecovery = {
   "migration-required":
     "These saved memories aren’t assigned to an agent. Run openclaw doctor --fix and restart OpenClaw.",
   "plugin-required": "Install or update the Memory LanceDB plugin and allow it to run.",
+  incomplete:
+    "A saved memory was only partly copied. Restore the exact version you started copying.",
   failed: "Couldn’t read the saved memories. Check that the originals are still available.",
 };
 type ImportProgress = {
