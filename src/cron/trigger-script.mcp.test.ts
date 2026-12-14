@@ -10,7 +10,11 @@ import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
 import { loadSessionMcpConfig } from "../agents/agent-bundle-mcp-runtime-config.js";
 import * as agentTools from "../agents/agent-tools.async.js";
-import { prepareNativeMcpTestConfig } from "../agents/cli-runner/bundle-mcp.test-support.js";
+import {
+  cliNativeMcpPolicyContext,
+  prepareNativeMcpTestConfig,
+} from "../agents/cli-runner/bundle-mcp.test-support.js";
+import { prepareCliBundleMcpConfig } from "../agents/cli-runner/bundle-mcp.js";
 import * as mcpClientLifecycle from "../agents/mcp-client-lifecycle.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
@@ -187,6 +191,27 @@ it("preserves a source-approved collision name across condition and agent MCP", 
     enabled_tools: ["list_sources"],
     disabled_tools: ["delete_source"],
   });
+  const cli = await prepareCliBundleMcpConfig({
+    enabled: true,
+    backend: { command: "codex", args: ["exec"] },
+    mode: "codex-config-overrides",
+    workspaceDir,
+    config,
+    toolBindings: { scribeReaders },
+    nativeMcpPolicy: {
+      ...cliNativeMcpPolicyContext(config, "collision-cli", workspaceDir),
+      runtimeToolsAllow: exactToolGrant,
+    },
+  });
+  try {
+    const override = cli.backend.args?.find((arg) => arg.startsWith("mcp_servers="));
+    expect(override).toContain("notes-east =");
+    expect(override).not.toContain("notes.east");
+    expect(override).toContain('enabled_tools = ["list_sources"]');
+    expect(override).toContain('disabled_tools = ["delete_source"]');
+  } finally {
+    await cli.cleanup?.();
+  }
   expect(fs.existsSync(deniedLog)).toBe(false);
   expect(fs.readFileSync(`${allowedLog}.calls`, "utf8").trim().split("\n")).toEqual([
     "list_sources",

@@ -132,6 +132,55 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
     });
   });
 
+  it.each(["grant", "deny"] as const)(
+    "preserves an ordinary native MCP %s when an enabled requester connector collides",
+    async (policy) => {
+      const requester = await writeProbe(`requester-collision-${policy}`);
+      const configured = await writeProbe(`static-collision-${policy}`);
+      const sessionId = `projection-collision-${policy}-${randomUUID()}`;
+      const patch = await withEnvAsync(
+        { HOME: homeDir, OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw") },
+        () =>
+          prepareNativeMcpTestConfig({
+            sessionId,
+            workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
+            config: {
+              plugins: { enabled: false },
+              tools: {
+                profile: "coding",
+                ...(policy === "deny" ? { deny: ["collision-__*"] } : {}),
+              },
+              mcp: {
+                servers: {
+                  "collision?": {
+                    enabled: true,
+                    command: process.execPath,
+                    args: [requester.script],
+                    auth: "oauth",
+                    oauth: { identity: "per-requester" },
+                  },
+                  "collision!": { command: process.execPath, args: [configured.script] },
+                },
+              },
+            },
+            ...(policy === "grant" ? { toolsAllow: ["collision-__read_docs"] } : {}),
+          }),
+      );
+      expect.soft(await starts(requester.marker)).toBe("");
+      if (policy === "deny") {
+        expect.soft(patch).toBeUndefined();
+        expect(await starts(configured.marker)).toBe("");
+      } else {
+        expect.soft(Object.keys(patch?.mcp_servers ?? {})).toEqual(["collision!"]);
+        expect.soft(patch?.mcp_servers["collision!"]).toMatchObject({
+          enabled_tools: ["read_docs"],
+          disabled_tools: ["app_docs", "delete_docs", "task_docs"],
+        });
+        expect(await starts(configured.marker)).toContain("start\n");
+      }
+    },
+  );
+
   it.each(["app-server", "cli"] as const)(
     "restricts %s Scribe sources before starting MCP",
     async (adapter) => {

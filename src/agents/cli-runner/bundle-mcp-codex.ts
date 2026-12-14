@@ -11,7 +11,7 @@ import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import type { PreparedNativeMcpPolicy } from "../agent-bundle-mcp-types.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isRecord } from "../bundle-mcp-adapter.js";
-import { loadMergedBundleMcpConfig, loadStaticBundleMcpConfig } from "../bundle-mcp-config.js";
+import { loadMergedBundleMcpConfig } from "../bundle-mcp-config.js";
 import {
   applyCodexSessionMcpToolDenials,
   buildCodexMcpServersConfig,
@@ -23,7 +23,7 @@ import {
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
 import { shouldCreateBundleMcpRuntimeForAttempt } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { restrictScribeMcpToolOverrides } from "../knowledge-scribe-scope.js";
+import { scribeMcpSourceAllowed } from "../knowledge-scribe-scope.js";
 import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "../mcp-auth-profile.js";
 import { partitionMcpServersByConnectionScope } from "../mcp-connection-resolver.js";
 import { applyPreparedNativeMcpPolicy, prepareNativeMcpPolicy } from "../native-mcp-policy.js";
@@ -189,21 +189,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     agentId,
     toolOverrides: run.toolOverrides,
   });
-  const sourceConfig =
-    run.toolBindings?.scribeReaders === undefined
-      ? undefined
-      : loadMergedBundleMcpConfig({
-          workspaceDir: run.workspaceDir,
-          cfg: run.config,
-          toolOverrides: agentToolOverrides,
-        });
-  const scopedToolOverrides = sourceConfig
-    ? restrictScribeMcpToolOverrides(
-        run.toolBindings?.scribeReaders,
-        { ...sourceConfig.config, pluginIdsByServer: sourceConfig.pluginIdsByServer },
-        agentToolOverrides,
-      )
-    : agentToolOverrides;
   const policySessionKey = run.sandboxSessionKey ?? run.sessionKey;
   const policyAgentId = resolveSessionAgentId({
     config: run.config,
@@ -236,25 +221,51 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     agentId,
     allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
     onServerUnavailable: params.onServerUnavailable,
-    toolOverrides: scopedToolOverrides,
+    toolOverrides: agentToolOverrides,
   });
-  const staticBundleMcp = loadStaticBundleMcpConfig({
+  const mergedBundleMcp = loadMergedBundleMcpConfig({
     workspaceDir: run.workspaceDir,
     cfg: run.config,
     toolOverrides: agentToolOverrides,
   });
-  const projectableMcpServers = {
+  const { staticServers } = partitionMcpServersByConnectionScope(
+    mergedBundleMcp.config.mcpServers,
+  );
+  const ordinaryProjectableMcpServers = {
     ...Object.fromEntries(
-      Object.entries(staticBundleMcp.config.mcpServers).filter(
-        ([name]) =>
-          !Object.hasOwn(run.config?.mcp?.servers ?? {}, name) &&
-          scopedToolOverrides?.mcpServers?.[name] !== false,
+      Object.entries(staticServers).filter(
+        ([name]) => !Object.hasOwn(run.config?.mcp?.servers ?? {}, name),
       ),
     ),
     ...configuredMcpServers,
   };
+  const projectableServerNames = new Set(Object.keys(ordinaryProjectableMcpServers));
+  const projectionToolOverrides = {
+    ...agentToolOverrides,
+    mcpServers: {
+      ...agentToolOverrides?.mcpServers,
+      ...Object.fromEntries(
+        Object.keys(mergedBundleMcp.config.mcpServers)
+          .filter((name) => !projectableServerNames.has(name))
+          .map((name) => [name, false]),
+      ),
+    },
+  };
+  const { safeServerNamesByServer } = loadMergedBundleMcpConfig({
+    workspaceDir: run.workspaceDir,
+    cfg: run.config,
+    toolOverrides: projectionToolOverrides,
+  });
+  const projectableMcpServers = Object.fromEntries(
+    Object.entries(ordinaryProjectableMcpServers).filter(([name]) =>
+      scribeMcpSourceAllowed(
+        run.toolBindings?.scribeReaders,
+        mergedBundleMcp.pluginIdsByServer?.[name],
+      ),
+    ),
+  );
   const mcpNamespaces = Object.keys(projectableMcpServers).map(
-    (name) => (staticBundleMcp.safeServerNamesByServer.get(name) ?? name) + TOOL_NAME_SEPARATOR,
+    (name) => (safeServerNamesByServer.get(name) ?? name) + TOOL_NAME_SEPARATOR,
   );
   const policyAllowlists = buildConversationToolPolicyPipelineSteps({
     capabilityProfile,
@@ -284,7 +295,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     requesterSenderId: run.senderId,
     agentAccountId: run.agentAccountId,
     messageChannel: run.messageChannel,
-    toolOverrides: agentToolOverrides,
+    toolOverrides: projectionToolOverrides,
     includeServerNames: new Set(Object.keys(projectableMcpServers)),
     scribeReaders: run.toolBindings?.scribeReaders,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
@@ -307,7 +318,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
         agentDir: run.agentDir,
         allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
         onServerUnavailable: params.onServerUnavailable,
-        toolOverrides: scopedToolOverrides,
+        toolOverrides: agentToolOverrides,
         preparedNativeMcpPolicy,
       },
     );
