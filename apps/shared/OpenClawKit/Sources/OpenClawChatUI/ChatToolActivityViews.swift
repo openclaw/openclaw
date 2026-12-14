@@ -434,6 +434,11 @@ extension ChatToolActivityItem {
             receipt["taskId"]?.stringValue?.isEmpty == false
     }
 
+    /// A confirmed `sessions_yield`: the run handed its work off and waits to be picked up again.
+    var isConfirmedSessionsYield: Bool {
+        self.call.name == "sessions_yield" && self.isConfirmedHandoff
+    }
+
     /// Yield context is never a tool detail: a running or result-less call and a confirmed receipt
     /// hide; any other yield result stays visible (web chat-sessions-yield.ts:276-300).
     var isYieldContext: Bool {
@@ -467,6 +472,12 @@ extension OpenClawChatMessage {
             return false
         }
         return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedHandoff)
+    }
+
+    /// The row carries a confirmed `sessions_yield` receipt (web chat-sessions-yield.ts isConfirmedYield).
+    var hasConfirmedSessionsYield: Bool {
+        guard self.recordedToolNames.contains("sessions_yield") else { return false }
+        return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedSessionsYield)
     }
 
     /// Whether this row has a tool row to show: hidden yield context alone leaves nothing.
