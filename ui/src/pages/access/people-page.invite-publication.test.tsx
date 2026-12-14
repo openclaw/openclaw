@@ -222,6 +222,7 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());
+  expect(document.activeElement).toBe(button(container, "Copy link"));
   expect(authority).toHaveLength(3);
   expect(authority[1]).toEqual(authority[2]);
   const url = container.querySelector(".ocid-access__url")!.textContent!;
@@ -261,7 +262,9 @@ it("keeps a terminal saved-invitation refusal visible without creating or reveal
   button(container, "Create invite link")!.click();
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
   button(container, "Retry")!.click();
+  button(container, "Retry")!.blur();
   await vi.waitFor(() => expect(container.textContent).toContain("This access approval expired"));
+  expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
   await vi.waitFor(() => expect(button(container, "Invite someone")?.disabled).toBe(false));

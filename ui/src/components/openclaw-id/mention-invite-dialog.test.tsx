@@ -233,6 +233,7 @@ it("recovers the same saved mention invitation and its placeholder after repeate
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
   button("Retry")!.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(document.activeElement).toBe(button("Mention them"));
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")?.textContent).toBe(
     savedUrl,
   );

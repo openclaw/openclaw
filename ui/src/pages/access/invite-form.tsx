@@ -44,7 +44,7 @@ export function InviteForm(props: {
   const [copied, setCopied] = createSignal(false);
   let emailInput!: HTMLInputElement;
   let inviteAgain!: HTMLButtonElement;
-  let retryButton!: HTMLButtonElement;
+  let inviteAction!: HTMLButtonElement;
   const submit = async (confirmedAdmin = false) => {
     const invitedRole = selectedRole()?.name;
     if (!invitedRole || !canInvite() || props.disabled || !EMAIL.test(email().trim())) {
@@ -72,7 +72,7 @@ export function InviteForm(props: {
         setEmail("");
         setExistingProfileId("");
       });
-      onSettled(() => (made.publication === "ready" ? inviteAgain : retryButton).focus());
+      onSettled(() => (made.publication === "ready" ? inviteAgain : inviteAction).focus());
     }
   };
   const copy = async (url: string) => {
@@ -91,14 +91,17 @@ export function InviteForm(props: {
       const recovered = await props.onRetry(invite);
       if (recovered) {
         props.motion.update(() => setCreated({ ...recovered, role: invite.role }));
-        if (recovered.publication !== "ready") {
-          onSettled(() => retryButton.focus());
-        }
       }
     } catch (error) {
       if (!(error instanceof RoleClassificationChangedError)) {
         throw error;
       }
+    } finally {
+      onSettled(() => {
+        if (inviteAction.isConnected && document.activeElement === document.body) {
+          inviteAction.focus();
+        }
+      });
     }
   };
   return (
@@ -254,7 +257,7 @@ export function InviteForm(props: {
                   <div class="ocid-access__link">
                     <div class="ocid-access__actions">
                       <button
-                        ref={(element) => (retryButton = element)}
+                        ref={(element) => (inviteAction = element)}
                         type="button"
                         class="btn primary btn--sm"
                         aria-label={`Retry invitation for ${made.email}`}
@@ -276,6 +279,7 @@ export function InviteForm(props: {
                     <button
                       type="button"
                       class="btn primary btn--sm"
+                      ref={(element) => (inviteAction = element)}
                       aria-label={latest(copied) ? "Copied" : "Copy link"}
                       onClick={() => void copy(made.url)}
                     >

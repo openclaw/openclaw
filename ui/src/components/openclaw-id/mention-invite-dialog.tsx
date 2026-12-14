@@ -52,6 +52,7 @@ export function showMentionInviteDialog(params: {
       }>();
       let emailInput: HTMLInputElement | undefined;
       let retryButton: HTMLButtonElement | undefined;
+      let completionButton: HTMLButtonElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
       const role = () =>
         roles().find((entry) => entry.name === selected()) ??
@@ -109,8 +110,8 @@ export function showMentionInviteDialog(params: {
         }
         setBusy(false);
         onSettled(() => {
-          if (retryButton?.isConnected) {
-            retryButton.focus();
+          if (retryButton && document.activeElement === document.body) {
+            (completionButton ?? retryButton).focus();
           }
         });
       };
@@ -302,6 +303,7 @@ export function showMentionInviteDialog(params: {
                       <button
                         type="button"
                         class="btn primary"
+                        ref={(element) => (completionButton = element)}
                         onClick={() => modal.finish(made().person)}
                       >
                         {made().person ? t("chat.mentions.inviteMention") : t("common.close")}
