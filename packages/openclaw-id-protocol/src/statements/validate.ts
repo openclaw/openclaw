@@ -352,10 +352,6 @@ const V1_BODIES: Record<StatementType, Check> = {
 
 const BODIES: Record<StatementVersion, Record<StatementType, Check>> = { 1: V1_BODIES };
 
-/**
- * Result of {@link parseStatement}. `unsupported_version` is a well-formed envelope version
- * this build does not implement; callers report it as "update required", not as tampering.
- */
 export type ParseResult<T extends StatementType> =
   | { ok: true; statement: SignedStatement<T> }
   | { ok: false; code: "malformed" | "unsupported_version"; detail: string };

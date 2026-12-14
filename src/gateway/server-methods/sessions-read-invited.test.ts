@@ -257,8 +257,6 @@ it.for(["chat.history", "sessions.get", "sessions.preview"] as const)(
         await release.promise;
         return result;
       };
-      // Preserve the real read and its data; only hold its completed result before
-      // the handler consumes/publishes it, while the real membership writer commits.
       if (method === "chat.history") {
         const read = historyPages.readChatHistoryPage;
         vi.spyOn(historyPages, "readChatHistoryPage").mockImplementationOnce((...args) =>

@@ -406,6 +406,49 @@ final class ChatSendHydrationTests: XCTestCase {
         await gateway.disconnect()
     }
 
+    func testReturningToChatCancelsPendingBackgroundDisconnect() async throws {
+        let app = NodeAppModel()
+        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply")
+        try await fixture.releaseHealth()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            try await fixture.receive(socket: socket, message: message)
+        })
+        let gateway = app.operatorSession
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        try await gateway.connect(
+            url: XCTUnwrap(URL(string: "ws://return-to-chat.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) },
+            onRouteInvalidated: { await app.invalidateOperatorTalkRoute() })
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.talkMode.updateGatewayConnected(true)
+        let route = await gateway.currentRoute()
+        XCTAssertNotNil(route)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
+        defer {
+            model.detachTransport()
+            app.suspendGatewayForTargetReview()
+            app.voiceWake.stop()
+        }
+
+        app.setScenePhase(.background)
+        app.suppressBackgroundReconnect(reason: "expired")
+        XCTAssertTrue(app.backgroundReconnectSuppressed)
+        app.setScenePhase(.active)
+        await model.resumeFromForeground().value
+
+        let resumed = await gateway.currentRoute()
+        XCTAssertEqual(resumed, route)
+        XCTAssertTrue(app.isOperatorGatewayConnected)
+        XCTAssertTrue(app.talkMode.isGatewayConnected)
+        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+    }
+
     func testOpeningChatRecoversTransientHistoryAndKeepsRowsOnPersistentFailure() async throws {
         let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply")
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in

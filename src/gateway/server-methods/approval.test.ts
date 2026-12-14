@@ -745,8 +745,6 @@ describe("unified approval handlers", () => {
     });
     const context = createContext();
 
-    // The lookup observes pending immediately before the deadline; force-deny's
-    // store transaction reaches the exact deadline and must reconcile expiry.
     now.mockReturnValueOnce(1_999).mockReturnValue(2_000);
 
     const response = await request.resolve(pending.record.id, { decision: "ACCEPT", context });

@@ -44,8 +44,6 @@ const TELEGRAM_BOT_TOKEN_PATH_RE = /\/bot\d{6,}(?::|%3[aA])[A-Za-z0-9_-]{20,}(?=
 const MAX_NESTED_URL_REDACTION_DEPTH = 8;
 const URL_SCHEME_RE = /(?:^|[^a-z\d+.-])[a-z][a-z\d+.-]{0,31}:/iu;
 const SPECIAL_SCHEME_AUTHORITY_RE = /\b(?:https?|wss?|ftp):[\\/]{0,2}[^\\/?#\s]*/giu;
-// A scheme with no `@` left in its word matches the rest of that word, which is kept as is: no
-// later scheme there has an `@` either, and trying each of them would rescan the same tail.
 const SPECIAL_SCHEME_SPILLED_USERINFO_RE =
   /\b(?:https?|wss?|ftp):(?:[\\/]{0,2}[^\s]*@[^\\/?#\s]*|[^\s]*)/giu;
 const PROTOCOL_RELATIVE_AUTHORITY_RE = /[\\/]{2,}[^\\/?#\s]*/gu;
@@ -248,7 +246,6 @@ function redactEmbeddedUrlUserInfo(value: string): string {
       }
       const authorityPrefix = candidate.slice(authorityStart, absoluteReservedDelimiter);
       const possiblePort = candidate.slice(credentialSeparator + 1, absoluteReservedDelimiter);
-      // Keep unambiguous host:port and IPv6 authorities when later URL components contain `@`.
       if (/^\d+$/u.test(possiblePort) || /^\[[^\]]+\](?::\d+)?$/u.test(authorityPrefix)) {
         return candidate;
       }

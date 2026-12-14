@@ -10,7 +10,6 @@ import type {
   SqliteSessionTurnOptions,
 } from "./session-turn.types.js";
 
-/** Cold restoration changes storage before append, under the same selected owner. */
 export async function restoreSessionTurnColdTranscript(
   scope: ResolvedTranscriptScope,
   options: SqliteSessionTurnOptions,

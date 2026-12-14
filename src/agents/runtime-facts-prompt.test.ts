@@ -216,7 +216,6 @@ it("omits snapshots the request already carries unchanged, in either stored carr
     true,
   );
   expect(omitCarriedSnapshots([expiring])(first)).toEqual(omitCarriedSnapshots([])(first));
-  // The latest copy of a snapshot is the one compared, so a change is sent again.
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
   expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
     fact("## Media Generation Tasks\n- tool=image_generate; none"),

@@ -44,7 +44,6 @@ registerSkillWorkshopGatewayMethods(
   }),
 );
 
-/** Invokes a registered method inside the plugin's call scope and captures its response. */
 async function callGatewayHandler(method: string, params: Record<string, unknown>) {
   let ok: boolean | null = null;
   let response: unknown;

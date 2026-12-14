@@ -19,7 +19,6 @@ it("distinguishes automatic shutdown from a manual pause in detail", async () =>
   expect(container.querySelector('[data-test-id="cron-toggle-enabled"]')?.textContent).toContain(
     "Auto-disabled",
   );
-  // The raw cause stays collapsed until asked for.
   expect(container.querySelector(".cron-error-details__text")).toBeNull();
   container
     .querySelector<HTMLButtonElement>('[data-test-id="cron-failure-details-toggle"]')!

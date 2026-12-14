@@ -47,7 +47,6 @@ export async function signDiscoveryRequest(
   return `keyid=${formatEd25519PublicKey(signer.publicKey)},ts=${parts.ts},sig=${bytesToBase64url(sig)}`;
 }
 
-/** Result of {@link verifyDiscoveryRequest}. */
 export type RequestSignatureCheck =
   | { ok: true; keyid: Ed25519PublicKey }
   | { ok: false; code: "unauthorized"; detail: string };

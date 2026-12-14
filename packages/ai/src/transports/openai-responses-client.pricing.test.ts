@@ -1,6 +1,3 @@
-// The managed Responses transport must price usage through the canonical
-// model-aware service-tier helper. A transport-local flat table previously
-// drifted (2x while gpt-5.5 priority bills 2.5x) and understated UI cost.
 import type { Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimpleOpenAIResponses } from "../providers/openai-responses.js";
@@ -29,8 +26,6 @@ vi.mock("openai/resources/responses/ws.js", () => ({
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 
-// Cost figures are per million tokens; usage below uses 1M input + 1M output
-// so the expected totals read directly off the multiplied unit prices.
 const model = makeProviderModel("openai-responses", "openai", "gpt-5.5", {
   name: "GPT 5.5",
   baseUrl: "https://api.openai.com/v1",
@@ -118,7 +113,6 @@ describe("managed Responses transport service-tier pricing", () => {
       { apiKey: "test-key", sessionId: "session-pricing", transport: "sse" } as never,
     );
     const result = await stream.result();
-    // Base cost 2 + 10 = 12; gpt-5.5 priority is 2.5x = 30 (flat 2x would be 24).
     expect(result.usage.cost.total).toBeCloseTo(30, 6);
   });
 

@@ -50,8 +50,6 @@ function resolveClassicDiscordMessage(
     return undefined;
   }
   const parts = hasNonEmptyString(spec.text) ? [spec.text] : [];
-  // Only the leading text block can mirror the fallback caption. Later matching
-  // blocks are authored content, so retain their repetitions and order.
   let captionToMatch: string | undefined = parts[0];
   let filename: string | undefined;
   for (const block of spec.blocks ?? []) {
@@ -166,7 +164,6 @@ async function writeDiscordComponentMessage(
       media.fileName ||
       `upload${extensionForMime(media.contentType) ?? ""}`;
     if (attachmentNames.length === 0) {
-      // An implicit File component must reference the uploaded filename.
       const file: `attachment://${string}` = `attachment://${resolvedFileName}`;
       componentSpec = {
         ...componentSpec,
@@ -213,7 +210,6 @@ async function writeDiscordComponentMessage(
     ...serializePayload(payload),
     ...(messageReference ? { message_reference: messageReference } : {}),
   };
-  // Nonce enforcement belongs to Create Message, not edits.
   const body = creating
     ? { ...componentBody, nonce: createDiscordMessageNonce(), enforce_nonce: true }
     : componentBody;

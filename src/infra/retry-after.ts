@@ -1,4 +1,3 @@
-// Release harnesses execute source before workspace package dist files exist.
 import { parseRetryAfterHttpDateMs } from "../../packages/ai/src/internal/retry-after.js";
 import {
   asFiniteNumberInRange,
@@ -8,7 +7,6 @@ import {
 const RETRY_AFTER_HEADER_DELAY_RE = /^\d+$/;
 const MAX_SAFE_RETRY_AFTER_SECONDS = Number.MAX_SAFE_INTEGER / 1000;
 
-/** Parses an RFC Retry-After header as delay seconds or any valid HTTP-date form. */
 export function parseRetryAfterHeaderSeconds(
   value: string | null | undefined,
   now = Date.now(),

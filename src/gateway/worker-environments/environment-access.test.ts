@@ -303,7 +303,6 @@ describe("worker environment service", () => {
       });
       support.testState.config.cloudWorkers!.desktop = initiallyEnabled;
       const workerService = support.createService(support.createProvider(), { tunnelManager });
-      // Config publication can admit a request before its policy reconciliation runs.
       support.testState.config.cloudWorkers!.desktop = true;
       const observed = await workerService.observeDesktop({
         environmentId: record.environmentId,
@@ -420,7 +419,6 @@ describe("worker environment service", () => {
           })
         : environment;
       const sshStopCallsBeforeStart = sshStop.mock.calls.length;
-      // Keep the monotonic clock shared with real SQLite workers on its native epoch.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const starting = workerService.startTunnel({
         environmentId: environment.environmentId,

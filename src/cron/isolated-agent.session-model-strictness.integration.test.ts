@@ -18,7 +18,6 @@ import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import type { CronStoredJob } from "./types.js";
 
-// Loopback stubs named by role: the pinned model fails; the others answer.
 const providerUrls = {
   pinned: "http://127.0.0.1:11434/v1",
   primary: "http://127.0.0.1:11435/v1",
@@ -121,7 +120,6 @@ it.each<ModelCase>([
         models: {
           mode: "replace",
           providers: {
-            // Credentialless loopback routes, so each route's own account check admits it.
             pinned: stubProvider(providerUrls.pinned, "model-x"),
             primary: stubProvider(providerUrls.primary, "model-a"),
             fallback: stubProvider(providerUrls.fallback, "model-b"),

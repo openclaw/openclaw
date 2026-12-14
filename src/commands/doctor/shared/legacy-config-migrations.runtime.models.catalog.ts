@@ -10,7 +10,6 @@ import {
 } from "../../../agents/model-compat-catalog.js";
 import { getRecord, type LegacyConfigRule } from "../../../config/legacy.shared.js";
 import { isModelThinkingFormat } from "../../../config/types.models.js";
-// Doctor intentionally reads shipped catalogs only; remote rows must not influence migrations.
 import { planManifestModelCatalogRows } from "../../../model-catalog/manifest-planner.js";
 import { listOpenClawPluginManifestMetadata } from "../../../plugins/manifest-metadata-scan.js";
 import { resolveProviderModelRoutes } from "../../../plugins/provider-model-routes.js";
@@ -50,15 +49,12 @@ export function* providerModelEntries(providers: unknown) {
 }
 
 function normalizedCatalogModelKey(provider: string, modelId: string): string {
-  // Keep doctor identity aligned with runtime catalog lookup and merge keys,
-  // which intentionally treat provider/model ids case-insensitively.
   const normalizedProvider = normalizeProviderId(provider);
   const normalizedId = modelId.trim().toLowerCase();
   const providerPrefix = `${normalizedProvider}/`;
   return `${normalizedProvider}::${normalizedId.startsWith(providerPrefix) ? normalizedId.slice(providerPrefix.length) : normalizedId}`;
 }
 
-// Manifest metadata is process-stable; plugin installs/reloads restart the owning process.
 const modelCompatCatalogRowsByProvider = new Map<string, readonly NormalizedModelCatalogRow[]>();
 let modelCompatCatalogPlugins:
   | Array<{ id: string; modelCatalog: ModelCatalog; providers: string[] }>
@@ -108,7 +104,6 @@ function buildConfiguredProviderCatalogRows(
   return rows;
 }
 
-/** Resolves one catalog identity and whether its configured route remains provider-owned. */
 export function resolveConfiguredModelCatalogOwnership(params: {
   providerId: string;
   provider: Record<string, unknown>;

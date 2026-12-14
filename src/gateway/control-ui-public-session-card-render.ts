@@ -34,8 +34,6 @@ const COLORS = {
 
 type CardFont = { family: string; path: string; measure: (text: string, size: number) => number };
 
-// These are fixed, bundled TrueType faces. Use their cmap/hmtx advances for
-// wrapping so neither the host's installed fonts nor a browser changes layout.
 function readFont(url: URL, family: string): CardFont {
   const data = readFileSync(url);
   const tables = new Map<string, number>();
@@ -358,7 +356,6 @@ function renderPublicSessionCardSvg(card: PublicSessionCard): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="${COLORS.background}"/><g font-kerning="none">${hasChanges ? receipt(card, worktree) : headline(card)}</g></svg>`;
 }
 
-/** Called only by the card-rendering worker; font parsing and rasterization stay off the Gateway thread. */
 export function renderPublicSessionCardPng(card: PublicSessionCard): Buffer {
   const svg = renderPublicSessionCardSvg(card);
   return new Resvg(svg, {

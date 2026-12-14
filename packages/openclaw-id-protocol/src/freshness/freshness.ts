@@ -17,14 +17,6 @@ export function isOlderSnapshot(a: SnapshotOrder, b: SnapshotOrder): boolean {
 
 export type FreshnessState = {
   claw_id: string;
-  /**
-   * High-water facts: the newest (seq, issued_at) among verified snapshots signed by `k_gw`,
-   * and the highest binding_seq of an R-signed binding verified with one. This unsigned marker
-   * only refuses replays/retired bindings; it never supplies membership or protocols for
-   * authorization. Only a snapshot verified under a higher binding moves the order to another
-   * key. A marker without `k_gw` (stored before per-key order) counts as the current K_gw's;
-   * load such markers through {@link clampFreshnessState}.
-   */
   snapshot: { seq: number; issued_at: number; binding_seq: number; k_gw?: Ed25519PublicKey } | null;
 };
 
@@ -38,10 +30,8 @@ export type FreshnessGap =
   | "snapshot_replayed"
   | "snapshot_lagging";
 
-/** Refusal codes of {@link assessFreshness}. */
 export type FreshnessRefusal = "stale_binding" | "snapshot_ahead" | "freshness_unavailable";
 
-/** Outcome of {@link assessFreshness}. */
 export type FreshnessAssessment = {
   state: FreshnessState;
   verdict:

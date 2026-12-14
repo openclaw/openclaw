@@ -68,13 +68,6 @@ export type Ipv4SpecialUseBlockOptions = {
   allowRfc2544BenchmarkRange?: boolean;
 };
 
-/**
- * Per-call exemptions for `isBlockedSpecialUseIpv6Address`. Mirror of
- * {@link Ipv4SpecialUseBlockOptions} for the IPv6 side. Currently only
- * `allowUniqueLocalRange` is exposed; other reserved IPv6 ranges stay
- * unconditionally blocked because they have no documented fake-ip / proxy
- * use case.
- */
 export type Ipv6SpecialUseBlockOptions = {
   allowUniqueLocalRange?: boolean;
 };

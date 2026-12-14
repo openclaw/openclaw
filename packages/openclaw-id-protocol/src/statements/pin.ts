@@ -20,7 +20,6 @@ export type BindingEvidence = RootBinding & {
   reset?: RootResetEvidence;
 };
 
-/** Result of {@link verifyBindingForPin}. */
 export type BindingCheck =
   | { ok: true; binding: ServerBindingBody; anchor: TrustAnchor; pin: ClawPin }
   | VerifyFailure;

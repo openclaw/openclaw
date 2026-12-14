@@ -1,4 +1,3 @@
-/** Manual cron wake helper for queueing system events into sessions. */
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -22,8 +21,7 @@ import {
 import {
   resolveCronNotificationQueueOwner,
   resolveCronFailureAlertSessionRoute,
-  type CronFailureAlertRoute,
-  type CronNotificationJob,
+  type CronNotificationIntent,
   type CronNotificationRouting,
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
@@ -53,7 +51,6 @@ export function resolveDeferredReceiverRunAt(
   }
   let runAt = next;
   if (typeof job.state.runningAtMs === "number" || isCronJobActive(job.id)) {
-    // Running jobs retain their current slot until settlement; only a later occurrence can receive.
     const future =
       job.schedule.kind === "at"
         ? resolveForcePreservedOneShotAtMs(job)
@@ -74,28 +71,29 @@ export function resolveDeferredReceiverRunAt(
     : runAt;
 }
 
-/** Keeps safety notices with their creator and limits failure routes to explicit origins. */
 export async function enqueueCronNotification(
   state: CronServiceState,
-  job: CronNotificationJob,
-  text: string,
-  kind: "auto-disabled" | "failure-alert",
+  notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport?: true; failureAlertRoute: CronFailureAlertRoute },
+  options?: { failedTransport: true },
 ): Promise<void> {
+  const { job, kind } = notification;
+  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
+  const failureRoute = kind === "failure-alert" ? notification.route : undefined;
   const owner = resolveCronNotificationQueueOwner(job, kind);
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
   const alertSession =
-    options && resolveCronFailureAlertSessionRoute(job, agentId, options.failureAlertRoute);
+    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
   const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
   const privateFallback =
     options?.failedTransport &&
+    failureRoute &&
     (Boolean(alertSession?.conversationKey) ||
-      options.failureAlertRoute.target === "owner" ||
-      options.failureAlertRoute.directPolicy === "block");
+      failureRoute.target === "owner" ||
+      failureRoute.directPolicy === "block");
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)
@@ -109,12 +107,14 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
+    ...(kind === "auto-disabled" && notification.skipRepairAfterPost
+      ? { skipRepairAfterPost: true as const }
+      : {}),
     ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
     ...(sessionKey ? {} : { createIfMissing: true as const }),
     ...(deliveryContext ? { deliveryContext } : {}),
   });
-  // Post-commit notices report failed acceptance without blocking sibling jobs.
   pending
     ?.then((result) => {
       if (!result.ok) {
@@ -129,7 +129,6 @@ export async function enqueueCronNotification(
     });
 }
 
-/** The v4 wake adapter targets ordinary immediate or explicitly scheduled session work. */
 export async function wake(
   state: CronServiceState,
   opts: Parameters<CronServiceContract["wake"]>[0] & {
@@ -147,11 +146,6 @@ export async function wake(
   if (sessionKey && isSubagentSessionKey(sessionKey)) {
     return { ok: false, reason: "unwakeable-session-key" } as const;
   }
-  // Carry the originating session's channel-correct delivery context (e.g. the
-  // bound Telegram topic/thread) so a wake routes back into that thread instead
-  // of the chat root. Only attempt this when an origin session is targeted; a
-  // No-origin wakes keeps the empty option shape so the Gateway adapter can
-  // resolve the current system-agent owner and session atomically.
   const originDeliveryContext =
     opts.expectedTarget?.deliveryContext ??
     (sessionKey || agentId
@@ -261,7 +255,6 @@ export async function wake(
   if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
     let best = inWindow;
     let receiverMayRunAtMs = Infinity;
-    // Without an in-window slot, allow the next daily opening to cross a skipped DST hour.
     let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
     for (const slot of [...waiting.values(), ...closedRepeating]) {
       const { job, runAtMs } = slot;
@@ -275,7 +268,6 @@ export async function wake(
       if (opening === undefined) {
         continue;
       }
-      // Repeating jobs skip quiet slots; only a one-shot can run just because its window opened.
       const at = cron && opening !== next ? computeJobNextRunAtMs(job, opening - 1) : opening;
       if (at === undefined || at > bestAtMs) {
         continue;
@@ -284,7 +276,6 @@ export async function wake(
         job.schedule.kind === "every" ||
         (cron && at !== opening && !isCronWithinActiveHours(job.activeHours, at, userTimezone))
       ) {
-        // Only the original receiver's uncertain timing can justify keeping the notice there.
         if (slot === receiver) {
           receiverMayRunAtMs = at;
         }

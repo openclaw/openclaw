@@ -28,10 +28,6 @@ export type ClawDescriptor = {
   published_at: UnixSeconds;
 };
 
-/**
- * Result of {@link parseClawDescriptor}. `unsupported_version` is a well-formed descriptor (or
- * binding envelope) version this build does not implement: the client needs an update.
- */
 export type DescriptorParse =
   | { ok: true; descriptor: ClawDescriptor }
   | { ok: false; code: "malformed" | "unsupported_version"; detail: string };

@@ -93,7 +93,6 @@ suite.define(() => {
           } else {
             await page.locator(".usage-filter-menu__trigger").click();
           }
-          // Reselecting the current range retries on both desktop and phone.
           await all.click();
           await page.getByText("main session", { exact: true }).waitFor();
           picker = await openProvider();

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chunkMarkdown } from "./markdown-chunks.js";
 
-// Independent weights for the generated alphabet: common/rare/supplementary CJK
 function weightedSize(text: string): number {
   const weights: Record<string, number> = { 中: 4, 㐀: 12, 𠀀: 16 };
   return Array.from(text).reduce(

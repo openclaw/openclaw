@@ -61,7 +61,6 @@ describe("managed credential isolation", () => {
   const statusFor = (config: OpenClawConfig, selectedScope: "system" | "agent") =>
     resolveGitHubToolIdentityStatus({ config, agentId: "main", selectedScope, env });
   beforeEach(() => {
-    // Cases reuse token literals with different verification responses.
     clearGitHubCredentialVerificationCache();
     root = dirs.make("github-managed-");
     env = { OPENCLAW_STATE_DIR: root };
@@ -86,8 +85,6 @@ describe("managed credential isolation", () => {
       assertCurrent: () => {},
       forDisplay: true as const,
     };
-    // Cold reads start the existing worker, which inherits the process environment.
-    // Display results never carry a child-command environment, cold or warm.
     expect(await preparePersonalGitHubPublicationIdentity(params)).not.toHaveProperty("env");
     const ambient = process.env;
     let enumerations = 0;

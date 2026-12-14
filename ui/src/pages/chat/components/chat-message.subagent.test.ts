@@ -51,7 +51,6 @@ it.each([
     };
     await rerender();
     transcript.start();
-    // Navigation ancestry alone also describes human-created forks.
     expect(container.querySelector(".chat-avatar.user")).not.toBeNull();
     props.selectedSession = { ...row, ...metadata };
     await rerender();

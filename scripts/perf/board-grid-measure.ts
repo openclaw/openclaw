@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { BoardGridItem } from "../../ui/src/lib/board/grid.ts";
 
-// Run with Node 26: node scripts/perf/board-grid-measure.ts --base <merge-base>.
 const { values } = parseArgs({
   options: {
     base: { type: "string" },

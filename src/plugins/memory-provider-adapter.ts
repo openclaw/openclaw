@@ -16,7 +16,6 @@ const refreshHandoffs = new WeakMap<
   (onStarted: () => void) => Promise<void>
 >();
 
-/** Join caller admission before handing asynchronous refresh to the provider owner. */
 export function refreshMemoryProviderWithHandoff(
   provider: MemoryProviderHandle,
   onStarted: () => void,
@@ -28,10 +27,8 @@ export function refreshMemoryProviderWithHandoff(
   return refresh(onStarted);
 }
 
-/** Recheck both caller and provider lifetime after every asynchronous boundary. */
 const MAX_MEMORY_STORE_TEXT = 64 * 1024;
 
-/** Rejects store input every provider would otherwise have to re-validate. */
 function assertMemoryStoreRequest(request: MemoryStoreRequest) {
   if (typeof request?.text !== "string" || !request.text.trim()) {
     throw new Error("memory store requires non-empty text");
@@ -55,7 +52,6 @@ export function bindMemoryProvider(
   const instance =
     getPluginValueInstance(provider) ??
     (runtimeOwner ? getPluginValueInstance(runtimeOwner) : undefined);
-  // Quiesce closes admission only: a call admitted before it may still complete.
   const assertCurrent = (admitting: boolean) => {
     if (closed) {
       throw new Error("memory provider handle is closed");
@@ -195,7 +191,6 @@ export function bindMemoryProvider(
         return;
       }
       closed = true;
-      // Lease release is teardown and must remain possible after caller revocation.
       await runPluginCleanup(provider, () => provider.close());
     },
   };

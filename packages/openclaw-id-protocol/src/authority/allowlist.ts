@@ -14,7 +14,6 @@ export type InactivityWindows = {
   nodeSeconds: number;
 };
 
-/** The default {@link InactivityWindows}. */
 export const DEFAULT_INACTIVITY_WINDOWS: InactivityWindows = {
   ownerDeviceSeconds: OWNER_DEVICE_INACTIVITY_SECONDS,
   memberPeerKeySeconds: MEMBER_PEER_KEY_INACTIVITY_SECONDS,

@@ -65,8 +65,6 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       timeoutMs: operationTimeoutMs,
       label: "Google music generation",
     });
-    // Lyria promises audio for successful Clip responses, but has returned
-    // unblocked text-only payloads transiently. Never retry explicit stops.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const client = createGoogleGenAI({
         apiKey,

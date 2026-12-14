@@ -364,7 +364,6 @@ it("keeps same-key overview context reports with their selected agent", async ()
       ["main", "global"],
       ["opus", "global"],
     ]);
-    // Federation picks one public sentinel today; assembly must retain each physical owner supplied by selection.
     using _ = vi
       .spyOn(usageSessionSelection, "selectUsageSessions")
       .mockResolvedValueOnce(candidates);
@@ -452,7 +451,7 @@ it("filters current-instance turns by displayed day before sampling the timeline
     const key = "agent:main:midnight-usage";
     const scope = sessionScope(state, "main", key);
     const sessionId = "midnight-usage";
-    const midnight = Date.parse("2026-05-13T18:15:00Z"); // Midnight in Kathmandu.
+    const midnight = Date.parse("2026-05-13T18:15:00Z");
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: midnight });
     await persistSessionTranscriptTurn(
       { ...scope, sessionId },
@@ -545,9 +544,6 @@ it("uses committed metadata for selected usage and families with an empty curren
   });
 });
 
-// A rewind keeps its transcript identity, so there is no retired window to
-// re-attach: the single window keeps the usage it already accrued. Multi-id
-// families still cover real rollovers (/new, compaction branch, cron).
 it("keeps a rewound session's usage on its own window", async () => {
   await withUsageState(async (state) => {
     const key = "agent:main:usage-rewind";
@@ -634,7 +630,6 @@ it("hydrates context metadata only for emitted usage rows while aggregating ever
         "persisted usage fixture",
       ).updatedAt;
     }
-    // Refresh outside the observation window so transcript work cannot hide metadata overreads.
     await warmUsage(["main", "opus"]);
     const adaFixtures = fixtures.filter((fixture) => fixture.agentId === "main");
     const row = (index: number) => expectDefined(fixtures.at(index), `usage row ${index}`);
@@ -846,8 +841,6 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
       const mainScope = sessionScope(state, "main", mainKey);
       const opusScope = sessionScope(state, "opus", opusKey);
       const writeArtifact = async (tokens: number) => {
-        // Real archives expand about 10x, and a repeated-byte fixture expands ~10,000x;
-        // both exceed the old stored-size-plus-1-MiB limit.
         const padding =
           mode === "compressed bomb history"
             ? ["x".repeat(2 * 1024 * 1024)]
@@ -904,7 +897,6 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
         await fs.utimes(artifactPath, older, older);
       }
       if (directOwner) {
-        // Exact-run continuation nodes retain an instance while their logical root rotates.
         await upsertSessionEntryCore(sessionScope(state, "main", directKey), {
           sessionId: firstId,
           label: "retained run",
@@ -918,7 +910,6 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
           .toSorted(),
       ).toEqual((artifact ? [secondId] : [firstId, secondId]).toSorted());
 
-      // Warm the real rollups so the handler assertion tests selection, not refresh timing.
       for (const agentId of ["main", "opus"]) {
         const discovered = await discoverAllSessions({ agentId });
         if (currentArtifact && agentId === "main") {
@@ -937,7 +928,6 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
           groupBy: "family",
           limit: 50,
         });
-        // Explicit keys use the canonical stored target; only list discovery reads current JSONL.
         const mainTokens = currentArtifact && !specificKey ? 70 : directOwner ? 20 : 30;
         expect(result.sessions).toHaveLength(specificKey ? 1 : directOwner ? 3 : 2);
         expect(result.sessions.find(({ key }) => key === mainKey)).toMatchObject({

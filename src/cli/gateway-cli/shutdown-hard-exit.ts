@@ -19,11 +19,8 @@ export function armShutdownHardExitWatchdog(params: {
   const reportError = (error: unknown) => {
     try {
       params.onError(error);
-    } catch {
-      // Shutdown must retain the main-thread fallback even if warning delivery fails.
-    }
+    } catch {}
   };
-  // Worker bootstrap can itself stall. A responsive main thread retains the same deadline.
   const timer = setTimeout(() => {
     try {
       pending = params.describePending?.() ?? pending;
@@ -41,7 +38,6 @@ export function armShutdownHardExitWatchdog(params: {
   let active = true;
   try {
     const url = resolveRuntimeProcessEntrypointUrl("shutdownHardExit");
-    // Keep this safety net independent of the runtime/telemetry cleanup graph.
     worker = new Worker(url, {
       execArgv: resolveRuntimeWorkerThreadExecArgv(url),
       workerData: { deadlineNs, pending },
@@ -50,7 +46,6 @@ export function armShutdownHardExitWatchdog(params: {
     exited = new Promise<void>((resolve) => {
       ownedWorker.once("exit", () => resolve());
     });
-    // The Gateway's process lease retains required cleanup, not this safety net.
     worker.unref();
     worker.once("error", (error) => {
       if (active) {
