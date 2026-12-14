@@ -59,6 +59,22 @@ type MirrorableSourceReplyTranscriptParams = SourceReplyTranscriptMirrorParams &
 
 type SourceReplyThreadPlacement = "match" | "mismatch" | "unknown";
 
+/** Why an expected source-reply mirror was skipped or rejected. */
+export type SourceReplyTranscriptMirrorResult =
+  | { mirrored: true }
+  | {
+      mirrored: false;
+      reason:
+        | "delivery-unsettled"
+        | "partial-delivery"
+        | "target-mismatch"
+        | "not-source-conversation"
+        | "empty-content"
+        | "transcript-rejected";
+      detail?: string;
+      code?: "blocked" | "session-rebound";
+    };
+
 function resolveSourceReplyTarget(params: Record<string, unknown>): string | undefined {
   return readTrimmedStringAlias(params, ["target", "to", "channelId", "chatId"]);
 }
@@ -411,14 +427,19 @@ function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirror
 
 export async function mirrorDeliveredSourceReplyToTranscript(
   params: SourceReplyTranscriptMirrorParams,
-): Promise<boolean> {
+): Promise<SourceReplyTranscriptMirrorResult> {
   const deliveryFact = projectPluginMessageDeliveryFact(params.deliveredPayload);
-  if (
-    (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
-    !matchesDeliveredSourceTargets(params, deliveryFact) ||
-    !isCurrentSourceConversation(params, params.sourceReplyFinal === true)
-  ) {
-    return false;
+  if (deliveryFact && deliveryFact.status !== "settled") {
+    return { mirrored: false, reason: "delivery-unsettled" };
+  }
+  if (deliveryFact?.partialDelivery === true) {
+    return { mirrored: false, reason: "partial-delivery" };
+  }
+  if (!matchesDeliveredSourceTargets(params, deliveryFact)) {
+    return { mirrored: false, reason: "target-mismatch" };
+  }
+  if (!isCurrentSourceConversation(params, params.sourceReplyFinal === true)) {
+    return { mirrored: false, reason: "not-source-conversation" };
   }
 
   const plan = createOutboundPayloadPlan(
@@ -444,7 +465,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
   );
   const mirror = projectOutboundPayloadPlanForMirror(plan);
   if (!mirror.text && mirror.mediaUrls.length === 0) {
-    return false;
+    return { mirrored: false, reason: "empty-content" };
   }
   const sourceTurnId = normalizeOptionalString(params.toolContext?.currentSourceTurnId);
   const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
@@ -531,7 +552,14 @@ export async function mirrorDeliveredSourceReplyToTranscript(
               }
             : {}),
         });
-        return result.ok;
+        return result.ok
+          ? { mirrored: true as const }
+          : {
+              mirrored: false as const,
+              reason: "transcript-rejected" as const,
+              detail: result.reason,
+              ...(result.code ? { code: result.code } : {}),
+            };
       } finally {
         if (!committed && preparedBlocks.length && mediaRuntime) {
           await mediaRuntime.removeManagedOutgoingMediaBlocks({
