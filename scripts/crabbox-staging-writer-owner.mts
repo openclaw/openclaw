@@ -151,13 +151,12 @@ async function ownWriter() {
   ) {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
   }
-  attestClosure(generation);
   const error = child ? await finalizeGroup(child) : undefined;
   if (error !== undefined) {
     console.error("[crabbox] child cleanup failed: " + error);
-    return writerOwnerStatus.groupFailed;
   }
-  return writerOwnerStatus.closed;
+  attestClosure(generation);
+  return error === undefined ? writerOwnerStatus.closed : writerOwnerStatus.groupFailed;
 }
 
 try {
