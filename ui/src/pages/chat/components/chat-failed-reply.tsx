@@ -21,9 +21,12 @@ export { bindChatPaneRunRecovery } from "../chat-pane-run-recovery.ts";
 
 export function ChatFailedReply(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
-  const retired = () => props.recovery?.isFailureRetired?.(failure().runId);
+  const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
+  const retired = () => retirement() !== undefined;
   const retiredTitle = createMemo(() =>
-    retired() ? readRetiredChatFailureTitle(failure(), props.item.repeatCount) : undefined,
+    retired()
+      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, retirement() === "inline")
+      : undefined,
   );
   const activeRecovery = () => {
     const recovery = props.recovery;

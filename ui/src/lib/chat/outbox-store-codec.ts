@@ -26,6 +26,8 @@ const MAX_RETAINED_QUEUE_ITEMS = MAX_STORED_SESSIONS * MAX_STORED_QUEUE_ITEMS;
 export const INTERRUPTED_SETTINGS_WAIT_ERROR =
   "Couldn’t update session settings. The update was interrupted. Review the settings before trying again.";
 
+export type StoredFailureRetirement = string | { runId: string; inline: true };
+
 export type StoredComposerState = {
   version: 4;
   gatewayOwner: string;
@@ -33,7 +35,7 @@ export type StoredComposerState = {
   recovery: Record<string, StoredComposerRecovery>;
   legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
   recoveryBlocked?: true;
-  retiredFailureRuns?: Record<string, string[]>;
+  retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
 export type StoredComposerRecovery = {

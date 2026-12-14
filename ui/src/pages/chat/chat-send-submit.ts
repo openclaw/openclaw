@@ -26,6 +26,7 @@ import {
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { readInlineFailuresBeforeSend } from "./chat-failure-retirement.ts";
 import {
   chatGoalCreationObjective,
   currentChatGoalSession,
@@ -143,6 +144,7 @@ export async function handleSendChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
+  const inlineFailures = readInlineFailuresBeforeSend(host, submittedSessionKey);
   const supersededFailureRunId = recoveryRunId ?? chatFailureRunId(host.chatRunError, review);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
@@ -374,7 +376,12 @@ export async function handleSendChat(
         }
         const submitKey = chatSubmitKey(host, "local", message, attachmentsToSend);
         await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
-          const admission = captureChatOutboxAdmission(host, host.sessionKey);
+          const admission = captureChatOutboxAdmission(
+            host,
+            host.sessionKey,
+            undefined,
+            inlineFailures,
+          );
           recordHistory();
           clearComposer("all");
           const queued = enqueueChatMessage(
@@ -564,7 +571,7 @@ export async function handleSendChat(
     if (!queuedText.text && !attachments) {
       return false;
     }
-    const admission = captureChatOutboxAdmission(host, host.sessionKey);
+    const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const sendRunId = recoveryRunId ? `retry:${recoveryRunId}` : generateUUID();
     let queued: ChatQueueItem = {

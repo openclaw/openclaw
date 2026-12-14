@@ -8,9 +8,12 @@ import { ChatRunFailureHeading } from "./chat-run-failure-heading.tsx";
 
 export function ChatNotice(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
-  const retired = () => props.recovery?.isFailureRetired?.(failure().runId);
+  const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
+  const retired = () => retirement() !== undefined;
   const retiredTitle = createMemo(() =>
-    retired() ? readRetiredChatFailureTitle(failure(), props.item.repeatCount) : undefined,
+    retired()
+      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, retirement() === "inline")
+      : undefined,
   );
   const fallback = () => (
     <Show

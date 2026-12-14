@@ -199,7 +199,7 @@ export type ChatThreadProps = Omit<
     ) => ModelProviderSettingsAction | undefined;
     onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
-    isFailureRetired?: (runId: string) => boolean;
+    failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;
     questionPrompts?: readonly QuestionPrompt[];

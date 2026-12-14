@@ -119,7 +119,7 @@ export function transcriptContextDependencies(
     | "runFailureModelsAction"
     | "onRefreshRunFailure"
     | "failureActionsRunId"
-    | "isFailureRetired"
+    | "failureRetirement"
     | "modelCatalog"
     | "displayFacts"
     | "replyMessageAccess"
@@ -142,7 +142,7 @@ export function transcriptContextDependencies(
       item.runError ? props.runFailureModelsAction : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
       props.failureActionsRunId,
-      item.runError && props.isFailureRetired?.(item.runError.runId),
+      item.runError && props.failureRetirement?.(item.runError.runId),
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,
     ];
   }

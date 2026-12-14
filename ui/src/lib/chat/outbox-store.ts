@@ -20,6 +20,7 @@ import {
   type StoredComposerRecovery,
   type StoredComposerSession,
   type StoredComposerState,
+  type StoredFailureRetirement,
 } from "./outbox-store-codec.ts";
 import { observeDraftRevision, rememberDraftRevision } from "./outbox-store-draft-state.ts";
 import { retireRemovedOutboxPayloads } from "./outbox-store-payload-retirement.ts";
@@ -260,8 +261,10 @@ export function captureChatOutboxAdmission(
   state: ChatComposerScope,
   sessionKey: string,
   agentId?: string,
+  inlineFailureRunIds?: readonly string[],
 ) {
   return {
+    inlineFailureRunIds,
     owner: readOfflineStorageScope(state),
     gatewayOwner: storageTargetForGateway(state.settings?.gatewayUrl).gatewayOwner,
     scope: resolveUiConversationIdentity(state, sessionKey, agentId),
@@ -555,14 +558,20 @@ function normalizeOutboxFailureRetirements(retirements: Record<string, unknown>)
       if (!parseStoredChatOutboxScope(key) || !Array.isArray(value)) {
         return [];
       }
-      const runIds = [
-        ...new Set(
-          value.filter(
-            (runId): runId is string => typeof runId === "string" && runId.trim().length > 0,
-          ),
-        ),
-      ];
-      return runIds.length ? [[key, runIds] as const] : [];
+      const runs = new Map<string, StoredFailureRetirement>();
+      for (const entry of value) {
+        if (typeof entry === "string" && entry.trim() && !runs.has(entry)) {
+          runs.set(entry, entry);
+        } else if (
+          isRecord(entry) &&
+          entry.inline === true &&
+          typeof entry.runId === "string" &&
+          entry.runId.trim()
+        ) {
+          runs.set(entry.runId, { runId: entry.runId, inline: true });
+        }
+      }
+      return runs.size ? [[key, Array.from(runs.values())] as const] : [];
     }),
   );
 }
@@ -570,7 +579,7 @@ function normalizeOutboxFailureRetirements(retirements: Record<string, unknown>)
 export function readRetiredOutboxFailureRuns(
   state: ChatComposerScope,
   scope: StoredChatOutboxScope,
-): readonly string[] {
+): readonly StoredFailureRetirement[] {
   const storage = getSafeSessionStorage();
   if (storage) {
     try {

@@ -12,6 +12,7 @@ import { listStoredChatOutboxes as outboxes } from "../../lib/chat/outbox-store-
 import {
   captureChatOutboxAdmission as capture,
   readRetiredOutboxFailureRuns,
+  storageTargetForComposer,
   storageTargetForGateway,
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
@@ -30,7 +31,10 @@ import {
   persistChatComposerState as persist,
 } from "./composer-draft-storage.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
-import { admitStoredChatComposerQueueItemResult as admit } from "./composer-queue-persistence.ts";
+import {
+  admitStoredChatComposerQueueItemResult as admit,
+  updateStoredChatComposerQueueItems,
+} from "./composer-queue-persistence.ts";
 
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
 afterEach(() => {
@@ -208,6 +212,45 @@ it("keeps a rejected send's discarded failure retired across 21 distinct chats",
   expect(readRetiredOutboxFailureRuns(reopened, scope)).toEqual(["failed-0"]);
   switchAccount("account-b");
   expect(readRetiredOutboxFailureRuns(host, scope)).toEqual([]);
+});
+
+it("keeps legacy run IDs and admitted inline facts readable after the queue settles", () => {
+  const { host, switchAccount } = fixture();
+  const captured = capture(host, host.sessionKey, undefined, ["inline-one", "inline-two"]);
+  const target = storageTargetForComposer(host);
+  const scopeKey = storedChatOutboxScopeKey(captured.scope);
+  sessionStorage.setItem(
+    target.key,
+    JSON.stringify({
+      version: 4,
+      gatewayOwner: target.gatewayOwner,
+      sessions: {},
+      recovery: {},
+      retiredFailureRuns: { [scopeKey]: ["legacy-rich", { runId: "malformed", inline: false }] },
+    }),
+  );
+  expect(admit(host, captured, { id: "next", text: "Continue the review", createdAt: 1 })).toBe(
+    "admitted",
+  );
+  const queued = loadChatComposerState(host, host.sessionKey).snapshot?.queue?.[0];
+  assert(queued);
+  expect(
+    updateStoredChatComposerQueueItems(
+      host,
+      host.sessionKey,
+      [{ expected: queued, next: null }],
+      captured.scope.agentId,
+    ),
+  ).toBe(true);
+  const reopened = fixture().host;
+  expect(loadChatComposerState(reopened, reopened.sessionKey).snapshot?.queue ?? []).toEqual([]);
+  expect(readRetiredOutboxFailureRuns(reopened, captured.scope)).toEqual([
+    "legacy-rich",
+    { runId: "inline-one", inline: true },
+    { runId: "inline-two", inline: true },
+  ]);
+  switchAccount();
+  expect(readRetiredOutboxFailureRuns(host, captured.scope)).toEqual([]);
 });
 
 const accountState = (account = "account-a") => ({

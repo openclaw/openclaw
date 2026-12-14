@@ -172,6 +172,12 @@ export function admitStoredChatComposerQueueItemResult(
       return "full";
     }
     writeStoredComposerSession(store, storeSessionKey, session, [...queue, serialized]);
+    if (captured.inlineFailureRunIds?.length) {
+      const retired = (store.retiredFailureRuns ??= {});
+      (retired[storeSessionKey] ??= []).push(
+        ...captured.inlineFailureRunIds.map((runId) => ({ runId, inline: true as const })),
+      );
+    }
     if (captured.awaitingDefaults) {
       store.sessions[storeSessionKey]!.awaitingDefaults = true;
     }

@@ -33,7 +33,7 @@ export type ChatNoticeProps = {
       | "currentAgentId"
       | "fullMessageAgentId"
       | "failureActionsRunId"
-      | "isFailureRetired"
+      | "failureRetirement"
       | "onFocusComposer"
       | "runActive"
       | "onRetryRun"

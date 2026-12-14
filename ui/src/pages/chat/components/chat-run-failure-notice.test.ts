@@ -498,7 +498,9 @@ it.each<{
   const item = { ...base, runError: { ...base.runError, cause } };
   drawNotice(item, { failureActionsRunId: "run-a", ...action });
   expect(query(".chat-run-failure--card")).not.toBeNull();
-  const retirement = { isFailureRetired: (runId: string) => runId === "run-a" };
+  const retirement = {
+    failureRetirement: (runId: string) => (runId === "run-a" ? ("hidden" as const) : undefined),
+  };
   for (const state of [
     { failureActionsRunId: "run-a", ...action },
     { runActive: true },
@@ -517,7 +519,7 @@ it.each<{
 
 it("keeps explicitly text-only notices and non-retryable streaks in history", () => {
   const item = failure("The reply stopped.");
-  const recovery = { isFailureRetired: () => true };
+  const recovery = { failureRetirement: () => "hidden" as const };
   drawNotice({ ...item, repeatCount: 3 }, recovery);
   expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
   drawNotice(
@@ -560,7 +562,7 @@ it.each([
     };
     const retired = { ...item, runError };
     expect(readRetiredChatFailureTitle(runError)).toBe(title);
-    drawNotice(retired, { isFailureRetired: () => true });
+    drawNotice(retired, { failureRetirement: () => "hidden" });
     expect(part("title")?.textContent).toBe(title);
     expect(query(".chat-run-failure--card, button")).toBeNull();
     expect(container.textContent).not.toContain("Private synthetic diagnostic");

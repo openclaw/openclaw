@@ -4,9 +4,11 @@ import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.js";
 import { buildPersistedUserTurnMessage } from "../../../src/sessions/user-turn-transcript.message.js";
+import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -16,6 +18,12 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI retry and terminal failure" });
 const sessionKey = "agent:main:main";
 const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
+const freeTierTitle = "You can use this model’s free tier only in the model provider’s own app.";
+const freeTierCause = {
+  provider: "openai",
+  code: "free_tier_client_restricted",
+  failoverReason: "billing",
+};
 const partial = "I found the relevant code. I’m checking the remaining call sites.";
 const resumeText =
   "The Gateway restarted while you were working. Resume your work: check the current state of anything that was in progress (files, processes, subagents, external actions) before repeating it, then continue.";
@@ -172,14 +180,21 @@ suite.define(() => {
     },
   );
 
-  it.each([1280, 320])(
-    "keeps retired text-only failures while the card loads at %i px",
-    async (width) => {
+  it.each([
+    [1280, false],
+    [320, false],
+    [1280, true],
+    [320, true],
+  ] as const)(
+    "keeps retired text-only failures while the card loads at %i px (typed free-tier: %s)",
+    async (width, freeTier) => {
       await suite.withPage(
         { viewport: { width, height: 850 }, locale: "en-US" },
         async ({ page }) => {
           const now = Date.now();
-          const inlineTitle = "This reply ended without an available recovery action.";
+          const inlineTitle = freeTier
+            ? freeTierTitle
+            : "This reply ended without an available recovery action.";
           const richTitle = "The model provider could not finish this reply.";
           const savedFailure = (runId: string, seq: number, presentation: Payload) =>
             message(
@@ -193,29 +208,32 @@ suite.define(() => {
                   runId,
                   summary: "Private synthetic provider diagnostic",
                   presentation,
+                  ...(freeTier && runId === "deferred-inline" ? { cause: freeTierCause } : {}),
                 },
               },
             );
+          const latest = freeTier ? "deferred-inline" : "deferred-rich";
           const gateway = await installMockGateway(page, {
             sessionKey,
             sessions: [
               {
                 key: sessionKey,
                 status: "failed",
-                lastRunId: "deferred-rich",
-                lastRunError: richTitle,
+                lastRunId: latest,
+                lastRunError: freeTier ? inlineTitle : richTitle,
+                ...(freeTier ? { modelSelectionLocked: true } : {}),
               },
             ],
             historyMessages: [
-              message("user", prompt, now, ["input", 1, "deferred-rich"]),
-              message("assistant", partial, now + 1, ["partial", 2, "deferred-rich"]),
-              savedFailure("deferred-inline", 3, { title: inlineTitle }),
-              savedFailure("deferred-rich", 4, {
+              message("user", prompt, now, ["input", 1, latest]),
+              message("assistant", partial, now + 1, ["partial", 2, latest]),
+              savedFailure("deferred-inline", freeTier ? 4 : 3, { title: inlineTitle }),
+              savedFailure("deferred-rich", freeTier ? 3 : 4, {
                 title: richTitle,
                 description: "Wait a moment, then try again.",
                 recoveries: ["retry"],
               }),
-            ],
+            ].toSorted((a, b) => a.timestamp - b.timestamp),
           });
           const chunk = ({ pathname }: URL) =>
             pathname.startsWith("/assets/chat-failed-reply-") && pathname.endsWith(".js");
@@ -249,7 +267,13 @@ suite.define(() => {
           const capture = async (stage: string) => {
             if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await page.screenshot({
-                path: suite.artifactDir + "/deferred-text-only-" + width + "-" + stage + ".png",
+                path:
+                  suite.artifactDir +
+                  (freeTier ? "/deferred-free-tier-" : "/deferred-text-only-") +
+                  width +
+                  "-" +
+                  stage +
+                  ".png",
                 animations: "disabled",
               });
             }
@@ -287,7 +311,13 @@ suite.define(() => {
           }
           await recovered;
           const mounted = page.locator('[data-run-failure="deferred-inline"]');
-          await mounted.getByRole("status").filter({ hasText: inlineTitle }).waitFor();
+          if (freeTier) {
+            await capture("mounted-after-send");
+          }
+          await mounted
+            .getByRole("status")
+            .filter({ hasText: inlineTitle })
+            .waitFor({ timeout: 2500 });
           expect(await mounted.getByRole("button").count()).toBe(0);
           expect(await row(richTitle).count()).toBe(0);
           await page.getByRole("button", { name: "Discard", exact: true }).click();
@@ -310,6 +340,139 @@ suite.define(() => {
           await paragraph(page, partial).waitFor();
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           await capture("reopened-without-asset");
+        },
+      );
+    },
+  );
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)(
+    "preserves the pre-Send free-tier shape (original card: %s, accepted: %s)",
+    async (rich, accepted) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 850 }, locale: "en-US" },
+        async ({ page }) => {
+          const now = Date.now();
+          const runId = "settled-free-tier";
+          const text = "Summarize what remains.";
+          const row = {
+            key: sessionKey,
+            status: "failed",
+            lastRunId: runId,
+            sharingRole: "owner",
+            modelSelectionLocked: true,
+            modelProvider: "openai",
+            model: "gpt-4.1",
+            lastRunError: freeTierTitle,
+          } as const;
+          const history = [
+            message("user", prompt, now, ["input", 1, runId]),
+            message("assistant", partial, now + 1, ["partial", 2, runId]),
+            message("custom", freeTierTitle, now + 2, ["failure", 3, runId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: {
+                runId,
+                summary: freeTierTitle,
+                presentation: { title: freeTierTitle },
+                cause: freeTierCause,
+              },
+            }),
+          ];
+          const sessionWrite = ["operator.sessions.read", "operator.sessions.write"];
+          const gateway = await installMockGateway(page, {
+            sessionKey,
+            featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+            operatorScopes: rich ? ["operator.read", "operator.write"] : sessionWrite,
+            sessions: [row],
+            historyMessages: history,
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          const thread = page.locator(".chat-thread");
+          const notice = thread.locator('[data-run-failure="settled-free-tier"]');
+          const inline = notice.getByRole("status").filter({ hasText: freeTierTitle });
+          const openModels = notice.getByRole("button", { name: "Open Models", exact: true });
+          if (rich) {
+            await openModels.waitFor();
+            await gateway.setOperatorScopes(sessionWrite);
+            await gateway.closeLatest(1001, "Synthetic access change");
+            await openModels.waitFor({ state: "detached" });
+            await page.waitForFunction(
+              () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+            );
+          }
+          await inline.waitFor();
+          expect(await notice.locator(".chat-run-failure--card").count()).toBe(0);
+          expect(await notice.getByRole("button").count()).toBe(0);
+          const assertRetired = async () => {
+            await paragraph(page, partial).waitFor();
+            if (rich) {
+              expect(await thread.getByText(freeTierTitle, { exact: true }).count()).toBe(0);
+              expect(await notice.count()).toBe(0);
+            } else {
+              await inline.waitFor();
+              expect(await notice.getByRole("button").count()).toBe(0);
+            }
+          };
+          await gateway.deferNext("chat.send");
+          await page.locator(".agent-chat__input textarea").fill(text);
+          await page.getByRole("button", { name: "Send message" }).click();
+          const sent = await gateway.waitForRequest("chat.send");
+          assert(isRecord(sent.params) && typeof sent.params.idempotencyKey === "string");
+          const next = sent.params.idempotencyKey;
+          await assertRetired();
+          const settledHistory = accepted
+            ? [
+                ...history,
+                message("user", text, now + 3, ["next", 4, next], {
+                  __openclaw: { id: "next", seq: 4, idempotencyKey: next },
+                }),
+              ]
+            : history;
+          const settledRow = accepted ? { ...row, status: "done", lastRunId: next } : row;
+          if (accepted) {
+            await gateway.resolveDeferred("chat.send", { runId: next, status: "started" });
+            const stop = page.getByRole("button", { name: "Stop", exact: true });
+            await stop.waitFor();
+            await gateway.setHistoryMessages(settledHistory);
+            await gateway.setSessionRow(settledRow);
+            await gateway.emitChatFinal({ runId: next, text: "The summary is ready." });
+            await stop.waitFor({ state: "hidden" });
+          } else {
+            await gateway.resolveDeferred("chat.send", {
+              __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
+            });
+            const failure = page.locator('.chat-send-status[data-send-state="failed"]');
+            await failure.waitFor();
+            await assertRetired();
+            await failure.getByRole("button", { name: "Discard", exact: true }).click();
+            await failure.waitFor({ state: "hidden" });
+          }
+          await assertRetired();
+          await page.addInitScript(
+            ({ scopes, messages, session }) => {
+              document.addEventListener(
+                "DOMContentLoaded",
+                () => {
+                  const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway;
+                  mock?.setOperatorScopes(scopes);
+                  mock?.setHistoryMessages(messages);
+                  mock?.setSessionRow(session);
+                },
+                { once: true },
+              );
+            },
+            { scopes: sessionWrite, messages: settledHistory, session: settledRow },
+          );
+          await page.reload();
+          if (accepted) {
+            await thread.getByText(text, { exact: true }).waitFor();
+          }
+          await assertRetired();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         },
       );
     },

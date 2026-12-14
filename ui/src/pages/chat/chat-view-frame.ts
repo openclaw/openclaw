@@ -1,4 +1,3 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, merge } from "solid-js";
 import type {
   SessionsCatalogReadResult,
@@ -17,15 +16,11 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
-import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
-import { readRetiredOutboxFailureRuns } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiConversationIdentity,
-} from "../../lib/sessions/session-key.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
@@ -65,7 +60,7 @@ export type ChatProps = Omit<
   | "startupLabel"
   | "retryAt"
   | "failureActionsRunId"
-  | "isFailureRetired"
+  | "failureRetirement"
   | "questionPrompts"
   | "agents"
   | "queuedMessageAction"
@@ -268,40 +263,7 @@ export function createChatViewFrame(
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
-  const retiredFailureRuns = createMemo(() => {
-    const sendBoundaries = new Set(
-      historyState
-        ? readRetiredOutboxFailureRuns(
-            historyState,
-            resolveUiConversationIdentity(historyState, props.sessionKey),
-          )
-        : [],
-    );
-    for (const item of queue) {
-      if (item.supersededFailureRunId) {
-        sendBoundaries.add(item.supersededFailureRunId);
-      }
-    }
-    const retired = new Set<string>();
-    const failures: string[] = [];
-    for (const entry of props.messages) {
-      const message = asNullableRecord(entry);
-      const runId = asNullableRecord(message?.openclawRunError)?.runId;
-      if (typeof runId === "string") {
-        failures.push(runId);
-      }
-      if ((typeof runId === "string" && sendBoundaries.delete(runId)) || isRealUserInput(message)) {
-        for (const failure of failures) {
-          retired.add(failure);
-        }
-        failures.length = 0;
-      }
-    }
-    for (const runId of sendBoundaries) {
-      retired.add(runId);
-    }
-    return retired;
-  });
+  const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
     loading: props.loading && !placementStartup,
@@ -320,7 +282,7 @@ export function createChatViewFrame(
     failureActionsRunId: props.runActive
       ? undefined
       : chatFailureRunId(props.runError, props.selectedSession),
-    isFailureRetired: (runId) => retiredFailureRuns().has(runId),
+    failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
     onOpenImage: openImage,

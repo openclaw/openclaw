@@ -1,4 +1,5 @@
 import {
+  INLINE_PROVIDER_FAILURE_TITLES,
   readProviderModelsTitle,
   readRequestFailureId,
   readTypedProviderInlineTitle,
@@ -22,7 +23,25 @@ export function requestedFailureRecoveries(presentation: RunFailurePresentation 
   return presentation ? (presentation.recoveries ?? []) : (["retry"] as const);
 }
 
-export function readRetiredChatFailureTitle(failure: RunFailureNotice, repeatCount?: number) {
+export function readCapabilityDependentInlineTitle(failure: RunFailureNotice) {
+  if (
+    !failure.summaryAsTitle &&
+    failure.cause?.code === "free_tier_client_restricted" &&
+    failure.cause.rateLimitResetAt === undefined
+  ) {
+    return INLINE_PROVIDER_FAILURE_TITLES.free_tier_client_restricted;
+  }
+  return undefined;
+}
+
+export function readRetiredChatFailureTitle(
+  failure: RunFailureNotice,
+  repeatCount?: number,
+  retainedInline?: boolean,
+) {
+  if (retainedInline) {
+    return readCapabilityDependentInlineTitle(failure);
+  }
   if (usesProviderModelRecovery(failure) || failure.cause?.rateLimitResetAt !== undefined) {
     return undefined;
   }
