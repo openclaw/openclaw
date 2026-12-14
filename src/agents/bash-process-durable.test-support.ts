@@ -592,9 +592,10 @@ void it("reports a restored finished follow-up without trying to cancel it", asy
       assert.equal(adopted.terminalStatus, source.terminalStatus);
       assert.equal(adopted.exitCode, 7);
       assert.match(adopted.aggregated, /worker ready/);
+      assert.equal(restored?.startedByTaskRunId, taskRunId, "saved terminal task link");
+      assert.equal(adopted.startedByTaskRunId, taskRunId, "restored terminal task link");
       const notice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));
-      assert.match(notice ?? "", /- printf worker \(code 7\)/);
-      assert.equal(restored?.startedByTaskRunId, taskRunId);
+      assert.match(notice ?? "", /- Durable background \(code 7\)/);
     } finally {
       subagentRuns.clear();
     }
