@@ -82,6 +82,7 @@ const canonicalBuiltInSources = new Set<string>(
 );
 const formAwareEqualsAssignmentPatterns = new WeakSet<ResolvedRedactPattern>();
 let defaultResolvedPatterns: ResolvedRedactPattern[] | undefined;
+let consolePatterns: ResolvedRedactPattern[] | undefined;
 let warnedInvalidPatterns = false;
 
 const FORM_BODY_KEY_OBFUSCATION_RE = new RegExp(
@@ -617,6 +618,10 @@ function redactAppSpecificPasswords(text: string): string {
   );
 }
 
+function resolveConsolePatterns() {
+  return (consolePatterns ??= resolvePatterns(backendPatterns.alwaysOnText));
+}
+
 function resolveConfigRedaction(): RedactOptions {
   const cfg = readLoggingConfig();
   return {
@@ -643,7 +648,7 @@ export function redactSensitiveText(text: string, options?: RedactOptions): stri
   const patterns = config.patterns;
   if (Array.isArray(patterns) && patterns.length > 0) {
     return redactText(exactRedacted, resolvePatterns(patterns), {
-      independentPatterns: resolvePatterns(backendPatterns.alwaysOnText),
+      independentPatterns: resolveConsolePatterns(),
     });
   }
   return redactSensitiveTextWithOptions(exactRedacted, config);
@@ -1085,6 +1090,10 @@ export function redactLogRecordForTransport(
   let inputChars: number | undefined;
   try {
     const resolved = tail?.redaction ?? resolveRedactOptions();
+    const independentPatterns =
+      !tail && resolved.patterns !== defaultResolvedPatterns ? resolveConsolePatterns() : undefined;
+    const isConsoleStructuralField = (field: RedactionField) =>
+      field.path.length === 1 && CONSOLE_STRUCTURAL_FIELDS.has(field.key);
     const { json, origins } = serializeRedactionRecord(
       record,
       ({ key, path, objectPath }) =>
@@ -1099,7 +1108,18 @@ export function redactLogRecordForTransport(
         [
           [{ patterns: resolved.patterns }],
           [
-            { patterns: preparationPatterns },
+            {
+              patterns: preparationPatterns,
+              visitMatches(input, pattern, visit) {
+                const text =
+                  !tail && pattern.source === "URL query assignments" && input.includes("\\")
+                    ? input.replace(/\\(\\|[nrt])/gu, (escape) =>
+                        escape === "\\\\" ? escape : "  ",
+                      )
+                    : input;
+                visitRedactMatches(text, pattern, visit);
+              },
+            },
             {
               patterns: resolved.patterns,
               ...(resolved.patterns === defaultResolvedPatterns ? { couldMatch } : {}),
@@ -1108,10 +1128,22 @@ export function redactLogRecordForTransport(
         ],
         prepareRedactionCapture,
         tail ? getLegacyFieldRecordEdits : () => [],
-        (field) => getFieldRecordEdits(field, resolved.mode),
+        (field) => {
+          const edits = getFieldRecordEdits(field, resolved.mode);
+          if (
+            !independentPatterns ||
+            field.isKey ||
+            !field.string ||
+            edits.length > 0 ||
+            isConsoleStructuralField(field)
+          ) {
+            return edits;
+          }
+          return collectTextPatternEdits(field.value, independentPatterns);
+        },
         (field) => getTextRecordEdits(field, resolved.mode, tail !== undefined),
         (field, currentValue) =>
-          (field.path.length === 1 && CONSOLE_STRUCTURAL_FIELDS.has(field.key)) ||
+          isConsoleStructuralField(field) ||
           (resolved.patterns === defaultResolvedPatterns && !couldMatch(currentValue)),
         tail?.message,
       ),
