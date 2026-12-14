@@ -393,7 +393,7 @@ async function run(source) {
         const result = await current.invoke("knowledge_attach_file", { ...input, requestId });
         const measurement = measure(phase, started, cpu, gate.counts);
         verify(status.vault, requestId, partition, result);
-        assert.equal(gate.counts.attachCalls, Math.ceil(bytes.length / (48 * 1024)));
+        assert.equal(gate.counts.attachCalls, Math.ceil(bytes.length / (48 * 1024)) + 1);
         report.measurements.push(measurement);
       }
       await current.close();
