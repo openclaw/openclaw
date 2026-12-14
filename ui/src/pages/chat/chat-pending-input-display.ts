@@ -115,24 +115,29 @@ export type PendingInputDisplayOptions = {
   canResend?: boolean;
 };
 
+export function pendingInputSetupStatus(input: PendingInput, options: PendingInputDisplayOptions) {
+  if (input.state !== "queued" || !input.runId || input.steerNow) {
+    return undefined;
+  }
+  return options.workerSetupPending
+    ? "waitingForWorkerSetup"
+    : options.workspaceSyncPendingRunIds?.includes(input.runId)
+      ? "waitingForWorkspaceSync"
+      : undefined;
+}
+
 export function preparePendingInputItems(
   inputs: ChatPendingInputsPage["items"],
   preparation: PendingInputPreparation,
-  { workspaceSyncPendingRunIds = [], workerSetupPending, canResend }: PendingInputDisplayOptions,
+  options: PendingInputDisplayOptions,
 ): ChatItem[] {
   const items: ChatItem[] = [];
   for (const input of inputs) {
     if (input.endCause === "revoked" || (input.state !== "queued" && input.state !== "cancelled")) {
       continue;
     }
-    let pendingStatus: PendingInputStatus = input.state;
-    if (
-      input.state === "queued" &&
-      input.runId &&
-      (workerSetupPending || workspaceSyncPendingRunIds.includes(input.runId))
-    ) {
-      pendingStatus = workerSetupPending ? "waitingForWorkerSetup" : "waitingForWorkspaceSync";
-    }
+    const pendingStatus: PendingInputStatus =
+      pendingInputSetupStatus(input, options) ?? input.state;
     const retired = isDismissablePendingInput(input)
       ? {
           id: input.id,
@@ -145,7 +150,7 @@ export function preparePendingInputItems(
       ).flatMap((item) =>
         preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
           status: pendingStatus,
-          canResend,
+          canResend: options.canResend,
           key: `pending-input:${input.id}:state`,
           timestamp: input.acceptedAt,
           endCause: input.endCause,

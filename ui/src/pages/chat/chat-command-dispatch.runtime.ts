@@ -2,6 +2,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
@@ -187,6 +188,9 @@ export async function dispatchCapturedChatSlashCommand(
     const message = buildLocalUserMessage(
       {
         text: args,
+        sender:
+          resolveCurrentUserIdentity(host.hello, target.client.instanceId, host.selfUser) ??
+          undefined,
         attachments,
         runId: pendingRunId,
         steerTargetRunId,

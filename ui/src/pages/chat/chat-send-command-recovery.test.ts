@@ -14,6 +14,7 @@ import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { groupsOf, messagesOf } from "./chat-thread-fixtures.test-support.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
@@ -40,6 +41,7 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     };
     const host = makeChatHost({
       chatMessage: "/steer correction",
+      selfUser: { id: "viewer", name: "Viewer" },
       sessionKey: "main",
       hello: {
         ...sessionMutationGatewayHello(),
@@ -70,6 +72,17 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     });
     await handleSendChat(host);
     const cached = host.chatMessages;
+    if (mode === "history first") {
+      const earlier = {
+        ...steer.items[0]!,
+        id: "previous",
+        runId: "other",
+        acceptedAt: 0,
+        message: { role: "user", content: "earlier" },
+      };
+      const items = buildItems({ messages: cached, pendingInputs: [earlier, ...steer.items] });
+      expect(messagesOf(groupsOf(items))).toEqual([earlier.message, input.message]);
+    }
     const reopen = () => {
       const pane = makeChatHost({
         client: host.client,
@@ -94,6 +107,7 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
       expect(items.filter((item) => item.kind === "group")).toHaveLength(1);
     }
     if (mode === "local") {
+      expect(cached[0]).toMatchObject({ __openclaw: { senderId: "viewer" } });
       const original = {
         role: "user",
         content: "original",
