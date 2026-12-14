@@ -388,7 +388,7 @@ it("recovers a mixed-persistence group on the same instance without replay", asy
   const a = f.instance();
   await a.run(() => register("unrelated"));
   const { db } = openOpenClawStateDatabase({ env: f.state.env });
-  const ids = ["memory-choice", "durable-choice"];
+  const ids: [string, string] = ["memory-choice", "durable-choice"];
   db.exec(`CREATE TRIGGER reject_discord_mixed_insert
     BEFORE INSERT ON plugin_state_entries
     WHEN NEW.plugin_id = 'discord' AND NEW.namespace = 'discord.components'
@@ -414,7 +414,9 @@ it("recovers a mixed-persistence group on the same instance without replay", asy
       .all();
   expect(rows()).toEqual([{ entry_key: "durable-choice" }]);
   expect(
-    await a.run(async () => getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled),
+    await a.run(
+      async () => getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled,
+    ),
   ).toBe(true);
   db.exec(`CREATE TRIGGER reject_discord_mixed_delete
     BEFORE DELETE ON plugin_state_entries
@@ -430,9 +432,10 @@ it("recovers a mixed-persistence group on the same instance without replay", asy
   } finally {
     db.exec("DROP TRIGGER reject_discord_mixed_delete");
   }
-  expect(
-    await a.run(() => Promise.all(ids.map((id) => resolveComponent({ id })))),
-  ).toMatchObject([{ id: ids[0] }, null]);
+  expect(await a.run(() => Promise.all(ids.map((id) => resolveComponent({ id }))))).toMatchObject([
+    { id: ids[0] },
+    null,
+  ]);
   expect(rows()).toEqual([]);
   expect(await a.run(() => resolveComponent({ id: ids[0] }))).toBeNull();
   await a.dispose();

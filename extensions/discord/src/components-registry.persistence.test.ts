@@ -146,7 +146,7 @@ it.each([false, true])(
 it("reopens sibling cleanup for a confirmed memory-only component", async () => {
   const components = store<DiscordComponentEntry>();
   persistence().persistentComponentStore = components;
-  const ids = ["memory-only", "durable"];
+  const ids: [string, string] = ["memory-only", "durable"];
   const persist = components.register;
   vi.spyOn(components, "register").mockImplementation(async (id, row) => {
     if (id === ids[0]) {
@@ -155,9 +155,7 @@ it("reopens sibling cleanup for a confirmed memory-only component", async () => 
     await persist(id, row);
   });
   await register(
-    ids.map((id) =>
-      button(id, { consumptionGroupId: "mixed", consumptionGroupEntryIds: ids }),
-    ),
+    ids.map((id) => button(id, { consumptionGroupId: "mixed", consumptionGroupEntryIds: ids })),
   );
   expect(await components.lookup(ids[0])).toBeUndefined();
   expect(await components.lookup(ids[1])).toMatchObject({ entry: { id: ids[1] } });
