@@ -103,6 +103,7 @@ function remainingStreamText(
       owner: part.assistantMessageIndex,
       text: part.text,
       remainder: remainderOf(part),
+      ranges: part.delivery?.status === "pending" ? part.delivery.captionRanges : undefined,
     };
   });
   const starts = spans.map((span) => span.from);
@@ -181,14 +182,28 @@ function remainingStreamText(
     }
     offset = end;
   }
-  const missing = spans.map(({ from, end, text, remainder }) => {
+  const missing = spans.map(({ from, end, text, remainder, ranges }) => {
+    if (ranges && remainder !== undefined) {
+      const source = text.match(/\S/gu) ?? [];
+      if (
+        ranges.flatMap(([lo, hi]) => source.slice(lo, hi)).join("") ===
+        remainder.replace(/\s+/gu, "")
+      ) {
+        return ranges
+          .flatMap(([lo, hi]) => chars.slice(from + lo, from + hi))
+          .join("")
+          .trim();
+      }
+    }
     if (remainder !== undefined) {
-      if (!text.endsWith(remainder)) {
+      const at = text.lastIndexOf(remainder);
+      if (at < 0 || (!text.endsWith(remainder) && text.indexOf(remainder) !== at)) {
         return remainder;
       }
-      const length = Array.from(remainder.replace(/\s+/gu, "")).length;
+      const count = (value: string) => Array.from(value.replace(/\s+/gu, "")).length;
+      const begin = from + count(text.slice(0, at));
       return chars
-        .slice(end - length, end)
+        .slice(begin, begin + count(remainder))
         .join("")
         .trim();
     }
@@ -220,6 +235,7 @@ function resolveSelfReplyParts(
     );
     parts.push({
       ...reply,
+      assistantMessageIndex: blocks.at(-1)?.assistantMessageIndex,
       mediaUrls: reply.mediaUrls?.filter(
         (url) => !replaced.has(normalizeMediaReferenceForComparison(url)),
       ),

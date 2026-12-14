@@ -122,11 +122,12 @@ async function prepareSessionEventDelivery(
     const { payload, ...delivery } = params;
     const destination = { channel, to, accountId, threadId, mirror: false };
     if (params.replyKind !== "final") {
-      return routeReply({
-        ...params,
-        ...destination,
-        onFinalDelivery: retained?.record(payload, params.replyKind),
-      });
+      const record = retained?.record(payload, params.replyKind);
+      const result = await routeReply({ ...params, ...destination, onFinalDelivery: record });
+      if (result.suppressed) {
+        record?.({ status: "rejected" });
+      }
+      return result;
     }
     const { createStructuredOutboundPayloadPlan, resolveOutboundPayloadMirrorText } =
       await import("../../infra/outbound/payloads.js");

@@ -222,17 +222,18 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     ]);
     expect(calls[1]).not.toHaveProperty("mediaUrls");
   });
-  it.each(["confirmed", "vetoed", "rewritten", "partial"])(
+  it.each(["confirmed", "vetoed", "rewritten", "partial", "middle confirmed", "middle vetoed"])(
     "intersects a pending final caption with a %s stream",
     async (mode) => {
       const text = "alpha beta gamma";
-      const captionRemainder = mode === "rewritten" ? "edited" : "beta gamma";
+      const middle = mode.startsWith("middle");
+      const captionRemainder = middle ? "beta" : mode === "rewritten" ? "edited" : "beta gamma";
       const stream = text
         .split(" ")
         .map((word) =>
           block(
             word,
-            mode === "vetoed" && word !== "alpha"
+            (mode === "vetoed" || mode === "middle vetoed") && word !== "alpha"
               ? rejected
               : mode === "partial" && word === "gamma"
                 ? undefined
@@ -245,7 +246,9 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
           ...upload,
           text,
           assistantMessageIndex: 5,
-          delivery: { ...pending, route: undefined, mediaRoutes: [route], captionRemainder },
+          delivery: middle
+            ? { ...pending, mediaRoutes: [], captionRemainder }
+            : { ...pending, route: undefined, mediaRoutes: [route], captionRemainder },
         },
       ]);
       expect(calls).toMatchObject(
@@ -257,6 +260,31 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       );
     },
   );
+  it.each(["confirmed", "vetoed"])("keeps a %s block out of a disjoint caption", async (mode) => {
+    const text = "First middle last";
+    const calls = await retry(
+      text,
+      [block("First", mode === "confirmed" ? sent : rejected, 5)],
+      [
+        {
+          ...upload,
+          text,
+          assistantMessageIndex: 5,
+          delivery: {
+            ...pending,
+            route: undefined,
+            mediaRoutes: [route],
+            captionRemainder: "First last",
+            captionRanges: [
+              [0, 5],
+              [11, 15],
+            ],
+          },
+        },
+      ],
+    );
+    expect(calls).toMatchObject([{ message: "last" }]);
+  });
   it.each(["the rest", "updated ending"])(
     "resumes a streamed caption with %s",
     async (captionRemainder) => {
@@ -463,16 +491,19 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(calls).toEqual([]);
   });
 
-  it("preserves the order of an unsent block and a later final", async () => {
-    const text = "Verification passed",
-      earlier = "Artifact A is ready";
-    const calls = await retry(
-      text,
-      [block(earlier, undefined, 5)],
-      [{ text, assistantMessageIndex: 6 }],
-    );
-    expect(calls).toMatchObject([{ message: earlier }, { message: text }]);
-  });
+  it.each(["explicit", "terminal"])(
+    "preserves the order of an unsent block and a later %s final",
+    async (mode) => {
+      const text = "Verification passed",
+        earlier = "Artifact A is ready";
+      const calls = await retry(
+        text,
+        [block(earlier, undefined, 5), ...(mode === "terminal" ? [block(text, undefined, 6)] : [])],
+        mode === "terminal" ? [] : [{ text, assistantMessageIndex: 6 }],
+      );
+      expect(calls).toMatchObject([{ message: earlier }, { message: text }]);
+    },
+  );
   it.each(["missing", "confirmed", "vetoed", "held"])(
     "recovers independent text (%s)",
     async (mode) => {

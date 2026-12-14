@@ -952,12 +952,14 @@ test.for([
   "plugin veto",
   "empty rewrite",
   "text rewrite",
+  "adapter decline",
   "media only",
 ] as const)("retains a follow-up through a command exit (%s)", async (mode, { signal }) => {
   const key = "agent:main:retained-command";
   const runId = "command-followup";
   const emptied = mode === "empty rewrite";
   const rewrite = emptied || mode === "text rewrite";
+  const declined = mode === "adapter decline";
   const otherChat = mode === "other destination";
   await seedOrigin(key);
   const owner = SessionFollowupCompletion.bind({
@@ -980,7 +982,7 @@ test.for([
     })?.();
   owner.markAccepted(runId);
   const answer = "Command finished";
-  if (mode === "media only" || rewrite) {
+  if (mode === "media only" || rewrite || declined) {
     setRuntimeConfigSnapshot({
       ...config,
       agents: {
@@ -990,6 +992,9 @@ test.for([
     });
     vi.spyOn(routedReplies, "routeReply").mockImplementation(
       async ({ onFinalDelivery, channel, to }) => {
+        if (declined) {
+          return { ok: true, delivered: false, suppressed: true };
+        }
         onFinalDelivery?.({ status: "confirmed", route: { channel, to } });
         return { ok: true, delivered: true };
       },
@@ -1019,7 +1024,7 @@ test.for([
       });
       initializeGlobalHookRunner(registry);
     }
-    if (rewrite) {
+    if (rewrite || declined) {
       await params.onBlockReply?.({ text: "Command" });
       await params.onBlockReplyFlush?.({ reason: "message_end" });
     } else if (mode === "media only") {
@@ -1063,6 +1068,8 @@ test.for([
   if (mode === "plugin veto") {
     expect(routedReplies.routePreparedReply).not.toHaveBeenCalled();
     expect(reply?.finalParts).toMatchObject([{ delivery: { status: "rejected" } }]);
+  } else if (declined) {
+    expect(reply?.streamedParts?.[0]?.delivery).toEqual({ status: "rejected" });
   } else if (mode === "text rewrite") {
     expect(reply?.streamedParts).toMatchObject([
       { sourceText: "Command", approvedText: "Revised" },
