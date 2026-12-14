@@ -90,6 +90,16 @@ const fixtures = {
     assistant("notice", "first", { provider: "openclaw", model: "delivery-notice" }),
     assistant("unfinished", "notice", { stopReason: "toolUse" }),
   ],
+  completedDuringTool: [
+    header,
+    assistant("first", null),
+    { ...call, parentId: "first" },
+    assistant("reply", "call", {
+      provider: "openclaw",
+      model: "delivery-mirror",
+      openclawDeliveryMirror: { kind: "subagent-completion-direct" },
+    }),
+  ],
   pendingTail: [header, assistant("first", null), pending],
   resetTail: [
     header,
@@ -261,6 +271,12 @@ it.each(Object.entries(fixtures))(
         expect(planned).not.toBeNull();
         if (!planned || !expected) {
           throw new Error("missing source");
+        }
+        if (name === "completedDuringTool" && forkFrom === "last-completed") {
+          expect(planned.branchEntries).toMatchObject([
+            { id: "first" },
+            { id: "reply", parentId: "first" },
+          ]);
         }
         if (name === "linear") {
           expect(JSON.stringify(planned.branchEntries)).not.toContain("x".repeat(64 * 1024));

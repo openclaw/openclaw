@@ -19,6 +19,7 @@ import {
   type SessionControllerSteerResult,
 } from "../../../sessions/session-controller.steer.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND } from "../../../shared/transcript-only-openclaw-assistant.js";
 import { sessionDeliveryChannel } from "../../../utils/delivery-context.read.js";
 import {
   isGatewayMessageChannel,
@@ -232,6 +233,7 @@ async function sendSubagentAnnounceDirectlyBound(
         ...sessionEntryViewPrecondition(requesterEntry),
         idempotencyKey: params.directIdempotencyKey,
         text: trustedCompletionEvent.result,
+        deliveryMirror: { kind: SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND },
         assertCurrent: () => {
           params.signal?.throwIfAborted();
           if (!isCompletionAdmissionAllowed()) {

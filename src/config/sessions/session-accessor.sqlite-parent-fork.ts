@@ -12,7 +12,11 @@ import {
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { derivePromptTokens, normalizeUsage } from "../../agents/usage.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
-import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  isOpenClawDeliveryMirrorAssistantMessage,
+  isOpenClawSubagentCompletionMirrorAssistantMessage,
+  OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 import type {
   SessionParentForkDecision,
   ForkSessionFromParentTranscriptParams,
@@ -288,7 +292,7 @@ export function resolveParentForkSourceTranscript(
   );
   let branchEntries =
     forkFrom === "last-completed"
-      ? visibleBranchEntries.slice(0, findLastCompletedForkIndex(visibleBranchEntries) + 1)
+      ? selectCompletedForkEntries(visibleBranchEntries)
       : visibleBranchEntries;
   if (forkFrom === "last-completed" && !hasForkHistory(branchEntries, forkFrom)) {
     branchEntries = [];
@@ -328,8 +332,8 @@ export function resolveParentForkSourceTranscript(
   };
 }
 
-function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
-  return entries.findLastIndex((entry) => {
+function selectCompletedForkEntries(entries: readonly TranscriptEvent[]) {
+  const cutoff = entries.findLastIndex((entry) => {
     if (!isRecord(entry)) {
       return false;
     }
@@ -344,6 +348,21 @@ function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number
       message.stopReason !== "toolUse"
     );
   });
+  const completed = entries.slice(0, cutoff + 1);
+  for (let i = cutoff + 1; i < entries.length; i++) {
+    const entry = entries[i];
+    if (
+      isRecord(entry) &&
+      entry.type === "message" &&
+      isOpenClawDeliveryMirrorAssistantMessage(entry.message) &&
+      isOpenClawSubagentCompletionMirrorAssistantMessage(entry.message)
+    ) {
+      const parent = completed.at(-1);
+      const parentId = isRecord(parent) && typeof parent.id === "string" ? parent.id : null;
+      completed.push({ ...entry, parentId });
+    }
+  }
+  return completed;
 }
 
 function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {

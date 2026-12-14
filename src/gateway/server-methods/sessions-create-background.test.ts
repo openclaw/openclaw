@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, assert, expect, it, onTestFinished } from "vitest";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { taskCompletionEvents } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { deliverSubagentAnnouncement } from "../../agents/subagents/announce/subagent-announce-delivery.js";
@@ -8,8 +8,10 @@ import { getSubagentRunByRunId } from "../../agents/subagents/registry/subagent-
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  forkSessionFromParentTranscript,
   loadSessionEntry,
   loadTranscriptEvents,
+  persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
@@ -140,18 +142,37 @@ it.each([
         });
       await deliver();
       await deliver();
-      const events = await loadTranscriptEvents({
-        agentId,
-        sessionKey: key,
-        storePath,
-        sessionId: entry.sessionId,
-      });
-      const messages = events.filter(
-        (event) => isIndexedSessionEntry(event) && event.type === "message",
-      );
+      const readMessages = async (chat: string, sessionId: string) => {
+        const events = await loadTranscriptEvents({
+          agentId,
+          sessionKey: chat,
+          sessionId,
+          storePath,
+        });
+        return events.filter((event) => isIndexedSessionEntry(event) && event.type === "message");
+      };
+      const messages = await readMessages(key, entry.sessionId);
       expect(messages).toMatchObject([
         { message: { role: "assistant", content: [{ type: "text", text: result }] } },
       ]);
+      await persistSessionTranscriptTurn(
+        { agentId, sessionKey: key, sessionId: entry.sessionId, storePath },
+        {
+          cwd: state.workspaceDir,
+          messages: [{ message: { role: "user", content: "Order B", timestamp: Date.now() } }],
+        },
+      );
+      const next = "agent:main:dashboard:next";
+      const fork = await forkSessionFromParentTranscript({
+        agentId,
+        parentEntry: entry,
+        parentSessionKey: key,
+        sessionKey: next,
+        storePath,
+        forkFrom: "last-completed",
+      });
+      assert(fork.status === "created");
+      expect(await readMessages(next, fork.transcript.sessionId)).toEqual(messages);
     }
   });
 });
