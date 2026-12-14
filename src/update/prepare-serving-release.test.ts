@@ -58,6 +58,7 @@ async function selectedRelease(nested = false) {
         "const commit = process.env.GIT_COMMIT;",
         'fs.writeFileSync("dist/build-info.json", JSON.stringify({commit, buildId: commit}));',
         'fs.writeFileSync("dist/index.js", "console.log(" + JSON.stringify(commit) + ")");',
+        'fs.copyFileSync("dist/index.js", "dist/entry.js");',
       ].join("\n"),
     );
     await git("add", "build.cjs");
@@ -770,7 +771,7 @@ describe("preparing the selected Git release", () => {
       const fixture = await selectedRelease(nested);
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
-      if (invoker === "checkout") {
+      if (invoker === "checkout" || invoker === "nested retry") {
         await fs.mkdir(path.dirname(entry));
         await fs.copyFile(
           new URL("../../release-launcher-forward.mjs", import.meta.url),
@@ -819,6 +820,7 @@ describe("preparing the selected Git release", () => {
         }
         expect(await readTrial()).toBeNull();
         expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
+        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
       }
       if (localPin) {
         const exitCode = process.exitCode;
@@ -854,6 +856,9 @@ describe("preparing the selected Git release", () => {
           "openclaw",
         ]);
         expect(await fs.realpath(legacySlot)).toBe(previous);
+        if (invoker === "nested retry") {
+          expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(fixture.servingSha);
+        }
         for (const [release, sha] of [
           [previous, fixture.servingSha],
           [path.resolve(fixture.prefix, trial.target), fixture.targetSha],
