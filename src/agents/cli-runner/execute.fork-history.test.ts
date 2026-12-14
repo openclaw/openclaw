@@ -325,6 +325,9 @@ it.for([
       tail + "\n" + retryCaptions.at(-1)!.caption.reference,
     );
     expect(history?.freshForkImageContext).toContain(earlier ? "First correction" : "Original");
+    if (tool) {
+      expect(history?.freshForkImageContext).toContain(retryCaptions[0]!.caption.content);
+    }
   },
 );
 

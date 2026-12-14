@@ -617,7 +617,7 @@ function renderFreshForkImages(label: string, messages: ForkCaption[], keepTail 
     0,
   );
   let extra = maxChars - reserved;
-  for (const caption of keepTail ? captions.toReversed() : captions) {
+  for (const caption of captions) {
     caption.content = fitCaption(caption.content, perCaption + extra);
     extra -= Math.max(0, caption.content.length - perCaption);
   }
