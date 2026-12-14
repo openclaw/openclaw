@@ -59,13 +59,13 @@ function readPromptBlock(
   return { id, body };
 }
 
-async function reviewExecResponse(value: string | Record<string, string>) {
+async function reviewExecResponse(value: string | Record<string, string>, host = input.host) {
   const { reviewer, complete } = createReviewerHarness();
   complete.mockResolvedValueOnce({
     stopReason: "stop",
     content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
   });
-  return reviewer(input);
+  return reviewer({ ...input, host });
 }
 
 function expectSanitizedFailure(
@@ -82,6 +82,38 @@ function expectSanitizedFailure(
 }
 
 describe("parseExecAutoReviewResponse", () => {
+  it.each([
+    ["gateway", "confirm-authorization", "low", "ask"],
+    ["gateway", "confirm-authorization", "medium", "ask"],
+    ["gateway", "confirm-authorization", "high", "deny"],
+    ["gateway", "confirm-authorization", "unknown", "deny"],
+    ["gateway", "deny", "medium", "deny"],
+  ] as const)("routes %s %s with %s risk to %s", async (host, decision, risk, outcome) => {
+    const rationale = "Could not verify authorization from the operator's request.";
+    await expect(
+      reviewExecResponse({ decision, risk, rationale, user_authorization: "unknown" }, host),
+    ).resolves.toEqual({
+      decision: outcome,
+      ...(outcome === "ask" ? { approvalScope: "one-shot" } : {}),
+      risk,
+      rationale,
+      userAuthorization: "unknown",
+    });
+  });
+
+  it.each(["node", "codex-app-server"] as const)(
+    "uses the unsupported-response fallback for a Gateway verdict on %s",
+    async (host) => {
+      await expect(
+        reviewExecResponse({ decision: "confirm-authorization", risk: "medium" }, host),
+      ).resolves.toEqual({
+        decision: "ask",
+        risk: "unknown",
+        rationale: "exec reviewer returned an unsupported response",
+      });
+    },
+  );
+
   it("preserves optional user authorization without changing decision routing", async () => {
     const userAuthorization = "high";
     for (const [decision, risk, outcome] of [
@@ -155,6 +187,20 @@ describe("parseExecAutoReviewResponse", () => {
 });
 
 describe("createModelExecAutoReviewer", () => {
+  it.each([
+    ["gateway", true],
+    ["node", false],
+    ["codex-app-server", false],
+  ] as const)(
+    "advertises authorization confirmation for %s only when supported",
+    async (host, supported) => {
+      const { reviewer, complete } = createReviewerHarness();
+      await reviewer({ ...input, host });
+      const prompt = complete.mock.calls[0]?.[0].context.systemPrompt;
+      expect(prompt?.includes('"decision":"allow|deny|ask|confirm-authorization"')).toBe(supported);
+    },
+  );
+
   it("labels host-added names separately in the request the model sees", async () => {
     const { reviewer, complete } = createReviewerHarness();
     await reviewer({
@@ -244,7 +290,9 @@ describe("createModelExecAutoReviewer", () => {
       );
       expect(complete.mock.calls[0]?.[0]).toMatchObject({
         context: {
-          systemPrompt: expect.stringContaining('"decision":"allow|deny|ask"'),
+          systemPrompt: expect.stringContaining(
+            '"decision":"allow|deny|ask|confirm-authorization"',
+          ),
           messages: [{ content: expect.stringContaining("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN") }],
         },
         options: {

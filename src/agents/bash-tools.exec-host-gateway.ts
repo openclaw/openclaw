@@ -516,24 +516,6 @@ export async function processGatewayAllowlist(
             reason: EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING,
           }
         : dispatchEligibility;
-  const approvalAllowAlwaysPersistence =
-    params.approvalTransport ||
-    mutableFileApprovalRequiresOneShot ||
-    (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
-      ? ONE_SHOT_ALLOW_ALWAYS
-      : allowAlwaysPersistence;
-  const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
-    ask: hostAsk,
-    allowAlwaysPersistence: approvalAllowAlwaysPersistence,
-  });
-  const approvalUnavailableDecisions = resolveExecApprovalUnavailableDecisions({
-    ask: hostAsk,
-    allowAlwaysPersistence: approvalAllowAlwaysPersistence,
-  });
-  const unavailableDecisionRequestParams =
-    approvalUnavailableDecisions.length > 0
-      ? { unavailableDecisions: approvalUnavailableDecisions }
-      : {};
   if (requiresAsk) {
     const bindApprovalExecution = (execCommand: string | undefined) =>
       params.approvalTransport?.bindExecution({
@@ -597,6 +579,7 @@ export async function processGatewayAllowlist(
       (params.autoReview === true && hostAsk !== "always" && !canAutoReviewApprovalMiss) ||
       requiresAllowlistPlanApproval ||
       requiresHeredocApproval;
+    let oneShotReviewApproval = false;
     if (canAutoReviewApprovalMiss) {
       const reviewer = params.autoReviewer ?? defaultExecAutoReviewer;
       bindApprovalExecution(approvedEnforcedCommand);
@@ -706,6 +689,7 @@ export async function processGatewayAllowlist(
           };
         }
         case "ask":
+          oneShotReviewApproval = decision.approvalScope === "one-shot";
           break;
         default:
           throw new Error("Unsupported exec auto-review decision", {
@@ -721,6 +705,16 @@ export async function processGatewayAllowlist(
       return denyHeadlessApproval();
     }
 
+    const approvalAllowAlwaysPersistence =
+      oneShotReviewApproval ||
+      params.approvalTransport ||
+      mutableFileApprovalRequiresOneShot ||
+      (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
+        ? ONE_SHOT_ALLOW_ALWAYS
+        : allowAlwaysPersistence;
+    const approvalPolicy = { ask: hostAsk, allowAlwaysPersistence: approvalAllowAlwaysPersistence };
+    const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions(approvalPolicy);
+    const unavailableDecisions = resolveExecApprovalUnavailableDecisions(approvalPolicy);
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
     const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({
@@ -732,7 +726,7 @@ export async function processGatewayAllowlist(
         host: "gateway",
         security: hostSecurity,
         ask: hostAsk,
-        ...unavailableDecisionRequestParams,
+        ...(unavailableDecisions.length > 0 ? { unavailableDecisions } : {}),
         commandHighlighting: params.commandHighlighting,
         warningText: params.warnings.join("\n").trim() || undefined,
         agentId: params.agentId,

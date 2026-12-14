@@ -86,6 +86,10 @@ export function createWorkerExecApprovalOwner(params: {
       assertCurrent();
       const decision = await review(input);
       assertCurrent();
+      if (decision.decision === "ask") {
+        const { approvalScope: _approvalScope, ...wireDecision } = decision;
+        return { operation: "review", binding, decision: wireDecision };
+      }
       return { operation: "review", binding, decision };
     }
     if (request.operation === "request") {
