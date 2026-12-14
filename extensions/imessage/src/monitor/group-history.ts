@@ -15,22 +15,21 @@ export function createIMessageGroupHistory() {
   const owner = Symbol("imessage-group-history");
   const buffered = new Map<
     string,
-    { id: number; chatId: number; sender: string; edits?: Map<number, string> }
+    { id: number; chatId: number; edits?: Map<string, Map<number, string>> }
   >();
 
   function buffer(message: Record<string, unknown>) {
-    const { guid, id, chat_id, sender } = message;
+    const { guid, id, chat_id } = message;
     if (
       typeof guid !== "string" ||
       typeof id !== "number" ||
       typeof chat_id !== "number" ||
-      typeof sender !== "string" ||
       message.is_from_me ||
       buffered.has(guid)
     ) {
       return undefined;
     }
-    buffered.set(guid, { id, chatId: chat_id, sender: normalizeIMessageHandle(sender) });
+    buffered.set(guid, { id, chatId: chat_id });
     return () => buffered.delete(guid);
   }
 
@@ -47,9 +46,10 @@ export function createIMessageGroupHistory() {
         original.id === message.id &&
         message.chat_id != null &&
         (original.chatId === 0 || original.chatId === message.chat_id) &&
-        original.sender === normalizeIMessageHandle(message.sender ?? "")
+        message.sender
       ) {
-        const text = original.edits.get(message.chat_id) ?? original.edits.get(original.chatId);
+        const edits = original.edits.get(normalizeIMessageHandle(message.sender));
+        const text = edits?.get(message.chat_id) ?? edits?.get(original.chatId);
         if (text !== undefined) {
           edit({ ...message, text });
         }
@@ -74,14 +74,15 @@ export function createIMessageGroupHistory() {
     if (
       original &&
       original.id === message.id &&
-      (original.chatId === 0 || original.chatId === message.chat_id) &&
-      original.sender === sender
+      (original.chatId === 0 || original.chatId === message.chat_id)
     ) {
       original.edits ??= new Map();
+      const edits = original.edits.get(sender) ?? new Map<number, string>();
       if (message.chat_id === 0) {
-        original.edits.clear();
+        edits.clear();
       }
-      original.edits.set(message.chat_id, message.text);
+      edits.set(message.chat_id, message.text);
+      original.edits.set(sender, edits);
     }
     const rows = new Set(histories.get(key));
     for (const window of retained) {
