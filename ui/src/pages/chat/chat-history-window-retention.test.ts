@@ -100,7 +100,10 @@ it.each(
     expect(result.projection.messages.length).toBeLessThanOrEqual(CHAT_RESIDENT_ENTRY_TARGET);
     expect(
       1 +
-        result.projection.messages.reduce((weight, message) => weight + messageWeight(message), 0),
+        result.projection.messages.reduce<number>(
+          (weight, message) => weight + messageWeight(message),
+          0,
+        ),
     ).toBeLessThanOrEqual(CHAT_RESIDENT_WEIGHT_TARGET);
     expect(result.pagination).toBe(pagination);
     expect(result.pagination.segments?.flatMap((page) => page.sources)).not.toContain(

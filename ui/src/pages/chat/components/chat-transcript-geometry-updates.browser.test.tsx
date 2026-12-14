@@ -257,7 +257,7 @@ it.each(["older", "newer"] as const)(
     const visible = (message: (typeof messages)[number]) => {
       const element = bubble(message);
       const row = element?.closest<HTMLElement>(".chat-virtual-row");
-      if (!row || row.dataset.preparedRow === "true") {
+      if (!element || !row || row.dataset.preparedRow === "true") {
         return false;
       }
       const bounds = element.getBoundingClientRect();

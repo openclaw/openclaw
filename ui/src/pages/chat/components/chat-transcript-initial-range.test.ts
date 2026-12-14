@@ -39,7 +39,7 @@ function createInitialRangeFixture(
     measureRows = () => false,
     rowsMeasured = () => true,
     ...options
-  }: Partial<VirtualizerOptions<HTMLDivElement, HTMLElement>> & {
+  }: Omit<Partial<VirtualizerOptions<HTMLDivElement, HTMLElement>>, "rangeExtractor"> & {
     element?: HTMLDivElement | null;
     rangeExtractor?: ConstructorParameters<typeof TranscriptInitialRange>[2];
     invalidate?: () => void;

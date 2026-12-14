@@ -333,7 +333,7 @@ describe("full tail after a long live turn", () => {
       const entry = {
         ...terminalEntry,
         message: another,
-        identity: { ...terminalEntry.identity!, id: another.__openclaw.id },
+        identity: { ...terminalEntry.identity!, id: another.__openclaw.id ?? null },
       };
       projection = {
         ...projection,
