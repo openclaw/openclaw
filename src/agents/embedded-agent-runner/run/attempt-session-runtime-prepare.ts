@@ -304,6 +304,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       (tools, refresh) => prepareSessionPublicationToolListing({ ...toolScope(), tools, refresh }),
       () => (forkPin ? forkPin.tools : readSessionPinnedTools(toolScope())),
       (tools) => readSessionToolReservations(forkPin ?? toolScope(), tools),
+      forkPin ? undefined : () => toolScope().snapshot,
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;

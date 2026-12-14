@@ -67,7 +67,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
   let readToolPin: (() => readonly SessionToolDefinition[] | undefined) | undefined;
   let readReservations: ((tools: AnyAgentTool[]) => Set<string> | undefined) | undefined;
+  let readBindings:
+    | (() => { bindings?: ReadonlyMap<string, string | undefined>; requesterChanged: boolean })
+    | undefined;
   let legacyRefusalAliases: ReadonlySet<string> | undefined;
+  const search = input.preparedToolBase.toolSearchConfig;
+  const deferredBySelector =
+    !input.preparedToolBase.codeModeControlsEnabledForRun &&
+    search.mode === "tools" &&
+    (search.include || search.exclude)
+      ? createToolSearchSelectionMatcher(search)
+      : undefined;
   const restorePinPlacement = (tools: AnyAgentTool[]) => {
     const definitions = catalogRef?.current ? readToolPin?.() : undefined;
     let names: Set<string> | undefined;
@@ -95,6 +105,22 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
         if (currentName !== name) {
           (aliases ??= new Set()).add(name);
+        }
+      }
+    }
+    if (!definitions && catalogRef?.current && deferredBySelector) {
+      const saved = readBindings?.();
+      if (saved?.bindings && !saved.requesterChanged) {
+        const available = indexSessionTools(tools);
+        for (const [name, identity] of saved.bindings) {
+          const match = identity ? available.get(identity) : undefined;
+          if (
+            match &&
+            getPluginToolMeta(match)?.mcp &&
+            !deferredBySelector({ source: "mcp", name })
+          ) {
+            (names ??= new Set()).add(match.name);
+          }
         }
       }
     }
@@ -410,10 +436,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       pin: NonNullable<typeof pinToolListing>,
       readPinnedTools?: () => readonly SessionToolDefinition[] | undefined,
       readLegacyNames?: typeof readReservations,
+      readSavedBindings?: typeof readBindings,
     ) => {
       pinToolListing = pin;
       readToolPin = readPinnedTools;
       readReservations = readLegacyNames;
+      readBindings = readSavedBindings;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       const restored = restorePinPlacement(tools);
       let catalogChanged = restored.aliasesRequireRefresh;

@@ -35,6 +35,7 @@ import {
   readReservedMcpNames,
   readSessionPinnedTools,
   readSessionToolReservations,
+  readSessionToolSnapshot,
 } from "../session-prompt-state.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -288,6 +289,7 @@ async function installPin(catalog: LiveCatalog, pin: ReturnType<typeof toolPin>)
     (listing) => listing,
     () => readSessionPinnedTools(pin),
     (inventory) => readSessionToolReservations(pin, inventory),
+    () => readSessionToolSnapshot(pin),
   );
   return () =>
     prepareSessionToolSurface({
@@ -314,6 +316,7 @@ const mcpPinModes = [
   "verified-direct-model-route",
   "verified-direct-requester",
   "verified-search-policy",
+  "selectors-policy",
   "selectors",
   "suffix",
   "legacy",
@@ -334,6 +337,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const offlineRebuild = mode === "legacy-direct-offline-policy";
   const rebuilt = offlineRebuild || scopeChanged || mode === "legacy-policy";
   const direct = mode.includes("-direct");
+  const explicitSelectors = mode.startsWith("selectors");
   const calls: string[] = [];
   const both = weatherTools(calls, "weather-probe", "weather.probe");
   const initial = mode === "suffix" ? both : weatherTools(calls, "weather.probe");
@@ -347,7 +351,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const options = {
     allow: null,
     clientTools: [],
-    toolSearch: direct ? (false as const) : mode === "selectors" ? selectors : undefined,
+    toolSearch: direct ? (false as const) : explicitSelectors ? selectors : undefined,
   };
   let routeKey = "mcp-alias-pin";
   let toolPolicy = "same-policy";
@@ -360,7 +364,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   ) => {
     const available = originalAvailable && !legacy && !scopeChanged;
     calls.length = 0;
-    const directCalls = mode === "selectors" && available ? 11 : 1;
+    const directCalls = explicitSelectors && available ? 11 : 1;
     const { agent } = captureAgent(listed, {
       streamFn: wrapStreamFnTrimToolCallNames(
         createTurnSequenceStream([
