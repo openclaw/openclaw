@@ -428,11 +428,13 @@ describe("gateway server chat lifecycle", () => {
     },
   );
 
-  test.each([true, false])(
-    "chat.send reports a terminal failure before saving it to history (replay conflict=%s)",
-    async (replayConflict) => {
+  test.each(["replay", "failure", "timeout"] as const)(
+    "chat.send reports a terminal failure before saving it to history (%s)",
+    async (failureType) => {
+      const replayConflict = failureType === "replay";
+      const timeout = failureType === "timeout";
       await withMainSessionStore(async () => {
-        const runId = `idem-held-failure-notice-${replayConflict}`;
+        const runId = `idem-held-failure-notice-${failureType}`;
         const copy =
           "I couldn't start your request because the conversation changed. Please send your message again.";
         const reader = await openBrowser();
@@ -487,9 +489,12 @@ describe("gateway server chat lifecycle", () => {
         runEmbeddedAgent.mockRejectedValueOnce(
           replayConflict
             ? new SessionReplayAdmissionConflictError()
-            : new FailoverError("The selected model does not support Ultrafast.", {
-                reason: "format",
-              }),
+            : new FailoverError(
+                timeout
+                  ? "Synthetic provider request timed out."
+                  : "The selected model does not support Ultrafast.",
+                { reason: timeout ? "timeout" : "format" },
+              ),
         );
         mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
         const shown = replayConflict
@@ -514,7 +519,11 @@ describe("gateway server chat lifecycle", () => {
               ? { state: "error", errorMessage: copy }
               : {
                   stream: "notice",
-                  data: { phase: "chat_error", message: expect.any(String) },
+                  data: {
+                    phase: "chat_error",
+                    message: expect.any(String),
+                    ...(timeout ? { error: { errorKind: "timeout" } } : {}),
+                  },
                 },
           );
           expect(terminals).toHaveLength(replayConflict ? 1 : 0);
@@ -528,9 +537,15 @@ describe("gateway server chat lifecycle", () => {
           release.resolve();
           expect((await observed).payload).toMatchObject({ state: "error" });
           if (historyReady) {
-            expect((await historyReady).payload).toMatchObject({
+            const terminal = (await historyReady).payload;
+            expect(terminal).toMatchObject({
               errorMessage: asOptionalRecord(feedback?.data)?.message,
+              ...(timeout ? { errorKind: "timeout" } : {}),
             });
+            const detail = asOptionalRecord(asOptionalRecord(feedback?.data)?.error);
+            for (const key of ["errorKind", "errorDetail", "stopReason"]) {
+              expect(detail?.[key]).toEqual(terminal?.[key]);
+            }
             expect(await readNotices(ws)).toHaveLength(1);
           }
           if (replayConflict) {

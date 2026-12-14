@@ -45,6 +45,7 @@ import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
 type ChatPanePresentation = () => boolean;
+type ChatFailureFeedback = Pick<ChatEventPayload, "errorKind" | "errorDetail" | "stopReason">;
 const MAX_REMEMBERED_TERMINAL_RECOVERY_CLAIMS = 64;
 function refreshChatEventHistory(
   state: ChatPageHost,
@@ -316,6 +317,7 @@ function applyPageGatewayEvent(
       handleChatGatewayEvent(
         state,
         {
+          ...(payload.data.error as ChatFailureFeedback),
           ...payload,
           sessionKey: payload.sessionKey,
           state: "error",

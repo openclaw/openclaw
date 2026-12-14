@@ -15,13 +15,27 @@ vi.mock("./chat-live-events.runtime.ts", async (importOriginal) => {
   return importOriginal();
 });
 
-async function harness() {
+async function harness(activeRunId?: string) {
   const { makeChatHost } = await import("./chat-host.test-support.ts");
   const { handlePageGatewayEvent } = await import("./chat-state-events.ts");
+  const { sessionListResult } = await import("../../test-helpers/chat-model.ts");
+  const sessionKey = "agent:main:main";
   const host = makeChatHost({
-    sessionKey: "agent:main:main",
+    sessionKey,
     connectionEpoch: 1,
     requestHandlers: { "chat.history": { messages: [], sessionId: "selected-session" } },
+    sessionsResult: activeRunId
+      ? sessionListResult(0, [
+          {
+            key: sessionKey,
+            kind: "direct",
+            updatedAt: 1,
+            hasActiveRun: true,
+            activeRunIds: [activeRunId],
+            status: "running",
+          },
+        ])
+      : null,
   });
   const state = Object.assign(host, {
     currentSessionId: "selected-session",
@@ -222,16 +236,20 @@ it.each([
   { label: "visible error", dismissed: false, errorKind: undefined },
   { label: "dismissed error", dismissed: true, errorKind: undefined },
   { label: "dismissed timeout", dismissed: true, errorKind: "timeout" },
+  { label: "visible rate limit", dismissed: false, errorKind: "rate_limit" },
 ] as const)(
   "shows settled failure feedback without reading history before its terminal ($label)",
   async ({ dismissed, errorKind }) => {
     pendingImport.release();
-    const pane = await harness();
     const runId = "run-held-failure-history";
+    const pane = await harness(runId);
+    const { getChatSessionProjection } = await import("./history-merge.ts");
     const message =
       errorKind === "timeout"
         ? "The AI service timed out."
-        : "The selected model does not support Ultrafast.";
+        : errorKind === "rate_limit"
+          ? "The provider rate limit was reached."
+          : "The selected model does not support Ultrafast.";
     pane.chat(runId, "delta", "");
     await vi.waitFor(() => expect(pane.state.chatRunId).toBe(runId));
     const request = vi.spyOn(pane.state.client!, "request");
@@ -243,7 +261,11 @@ it.each([
       seq: 2,
       ts: 2,
       stream: "notice",
-      data: { phase: "chat_error", message },
+      data: {
+        phase: "chat_error",
+        message,
+        error: { errorKind, stopReason: errorKind === "timeout" ? "timeout" : undefined },
+      },
     });
     await vi.waitFor(() =>
       expect(pane.state.chatRunError).toMatchObject({ runId, summary: message }),
@@ -251,6 +273,18 @@ it.each([
     expect(pane.state.chatRunId).toBeNull();
     expect(pane.state.guardianNotices).toEqual([]);
     expect(historyReads()).toHaveLength(0);
+    const expectFailureStatus = () => {
+      expect(getChatSessionProjection(pane.state).runs[runId]).toMatchObject({
+        status: errorKind === "timeout" ? "timeout" : "error",
+        ...(errorKind ? { errorKind } : {}),
+        ...(errorKind === "timeout" ? { stopReason: "timeout" } : {}),
+      });
+      expect(pane.state.sessionsResult?.sessions[0]).toMatchObject({
+        status: errorKind === "timeout" ? "timeout" : "failed",
+        hasActiveRun: false,
+      });
+    };
+    expectFailureStatus();
     if (dismissed) {
       const { dismissChatRunError } = await import("./run-lifecycle.ts");
       dismissChatRunError(pane.state);
@@ -263,6 +297,7 @@ it.each([
       state: "error",
       errorMessage: message,
       ...(errorKind ? { errorKind } : {}),
+      ...(errorKind === "timeout" ? { stopReason: "timeout" } : {}),
     };
     pane.send("chat", terminal);
     await vi.waitFor(() => expect(historyReads()).toHaveLength(1));
@@ -273,6 +308,7 @@ it.each([
       expect(pane.state.chatRunError).toMatchObject({ runId, summary: message });
     }
     expect(pane.state.chatRunId).toBeNull();
+    expectFailureStatus();
     pane.send("chat", terminal);
     await vi.dynamicImportSettled();
     expect(historyReads()).toHaveLength(1);

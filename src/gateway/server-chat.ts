@@ -557,7 +557,15 @@ export function createAgentEventHandler({
                     ...terminalPayload,
                     ts: timestamp,
                     stream: "notice",
-                    data: { phase: "chat_error", message: payload.errorMessage },
+                    data: {
+                      phase: "chat_error",
+                      message: payload.errorMessage,
+                      error: {
+                        errorKind: payload.errorKind,
+                        errorDetail: payload.errorDetail,
+                        stopReason: payload.stopReason,
+                      },
+                    },
                   },
                   { ...terminalDelivery, targetConnIds },
                 );

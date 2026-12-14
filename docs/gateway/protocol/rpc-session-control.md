@@ -172,6 +172,8 @@ a terminal result no longer blocks a new request.
 
 - `sessions.create.surface` optionally accepts `"plugin-dock"` for an operator-created conversation owned by a plugin dock. It persists the immutable `createdSurface` marker; `createdVia`, the authenticated human creator, sharing, and sandbox policies retain their ordinary operator behavior. Omitting it keeps the existing creation behavior. Trusted spawn and other internal creation contracts cannot be replaced by this option. Adopting an existing session preserves its original creation surface and provenance.
 
+- Early failure feedback carries the canonical public `errorKind`, `errorDetail`, and `stopReason` in `data.error`, without an assistant transcript message. Control UI uses the same failure classification immediately, including timeout status, rather than recording a generic failure that a later terminal cannot replace.
+
 ### Active-only human steering
 
 This surface is disabled by default. Set `gateway.sessionControl.steeringEnabled`
