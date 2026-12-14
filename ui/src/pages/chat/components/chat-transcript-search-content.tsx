@@ -141,11 +141,11 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     }
                     pendingReveal = undefined;
                     const { match } = first;
-                    const { range } = match.inlineClips?.[0] ?? match;
+                    const { range } = match.mathClips?.[0] ?? match;
                     let { clip } = match;
                     let { rect } = first;
-                    if (match.inlineClips) {
-                      for (const part of match.inlineClips) {
+                    if (match.mathClips) {
+                      for (const part of match.mathClips) {
                         revealInlineInScrollRegion(part.clip, part.range);
                       }
                       clip = clip?.parentElement?.closest(".markdown-table__viewport") ?? null;

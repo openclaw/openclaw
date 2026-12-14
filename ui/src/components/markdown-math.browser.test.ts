@@ -398,21 +398,27 @@ describe("Control UI lazy LaTeX rendering", () => {
     );
   });
 
-  it("reveals the visible equation segment when a match continues into prose", async () => {
-    const tex = String.raw`\text{${"Opening balance ".repeat(18)}25 ms}`;
-    const content = String.raw`\(${tex}\) elapsed.`;
+  const wideLabel = " measured against the calibrated reference interval".repeat(8);
+  it.each([
+    [
+      "25 ms elapsed",
+      "25 ms",
+      String.raw`\(\text{${"Opening balance ".repeat(18)}25 ms}\) elapsed.`,
+    ],
+    ["tail elapsed", "tail", String.raw`\(\text{${wideLabel.trimStart()}}tail\) elapsed.`],
+  ])("reveals the equation segment of %s", async (query, label, content) => {
     const host = mount(content);
     host.className = "chat-text";
     host.style.width = "180px";
     await typeset(host);
     await document.fonts.ready;
     const viewport = host.querySelector<HTMLElement>(".markdown-math-inline-group")!;
-    const search = compileTranscriptSearch("25 ms elapsed");
+    const search = compileTranscriptSearch(query);
     expect(search.matches!({ role: "assistant", content })).toBe(true);
     const matcher = search.highlightMatcher!;
     const match = matcher.firstMatch(host)!;
     expect(match.clip).toBe(viewport);
-    expect(match.range.toString().replaceAll("\u00a0", " ")).toBe("25 ms");
+    expect(match.range.toString().replaceAll("\u00a0", " ")).toBe(label);
     expect(match.range.getBoundingClientRect().left).toBeGreaterThan(
       viewport.getBoundingClientRect().right,
     );
@@ -428,44 +434,58 @@ describe("Control UI lazy LaTeX rendering", () => {
         )
         .join("")
         .replaceAll("\u00a0", " "),
-    ).toBe("25 ms elapsed");
+    ).toBe(query);
   });
 
-  const wideLabel = " measured against the calibrated reference interval".repeat(8);
   it.each([
-    ["Rate x = 25 ms", "25 ms", String.raw`Rate \(x = \text{25 ms${wideLabel}}\)`],
+    ["Rate x = 25 ms", "25 ms", String.raw`Rate \(x = \text{25 ms${wideLabel}}\)`, 2],
+    ["Rate 25 ms", "25 ms", String.raw`Rate \(\text{ 25 ms${wideLabel}}\)`, 1],
     [
       "25 ms then 40 ms",
       "40 ms",
       String.raw`\(\text{${wideLabel.trimStart()} 25 ms}\) then \(\text{40 ms${wideLabel}}\)`,
+      2,
     ],
-  ])("reveals each equation scroll group for %s", async (query, label, content) => {
-    const host = mount(content);
-    host.className = "chat-text";
-    host.style.width = "180px";
-    await typeset(host);
-    await document.fonts.ready;
-    const groups = host.querySelectorAll<HTMLElement>(".markdown-math-inline-group");
-    expect(groups).toHaveLength(2);
-    const viewport = groups[1]!;
-    const target = compileTranscriptSearch(label).highlightMatcher!.firstMatch(host)!;
-    viewport.scrollLeft = viewport.scrollWidth;
-    expect(target.range.getBoundingClientRect().right).toBeLessThan(
-      viewport.getBoundingClientRect().left,
-    );
-    const match = compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
-    for (const { range, clip } of match.inlineClips ?? [match]) {
-      if (clip) {
-        revealInlineInScrollRegion(clip, range);
+    [
+      "25 ms then 40 ms",
+      "40 ms",
+      String.raw`\[\text{${wideLabel.trimStart()} 25 ms}\]
+
+then \(\text{40 ms${wideLabel}}\)`,
+      2,
+    ],
+  ])(
+    "reveals each equation scroll group for %s (case %#)",
+    async (query, label, content, clipCount) => {
+      const host = mount(content);
+      host.className = "chat-text";
+      host.style.width = "180px";
+      await typeset(host);
+      await document.fonts.ready;
+      const groups = host.querySelectorAll<HTMLElement>(
+        `.markdown-math-inline-group, ${leafTag}[data-display="true"]`,
+      );
+      expect(groups).toHaveLength(clipCount);
+      const viewport = groups[groups.length - 1]!;
+      const target = compileTranscriptSearch(label).highlightMatcher!.firstMatch(host)!;
+      viewport.scrollLeft = viewport.scrollWidth;
+      expect(target.range.getBoundingClientRect().right).toBeLessThan(
+        viewport.getBoundingClientRect().left,
+      );
+      const match = compileTranscriptSearch(query).highlightMatcher!.firstMatch(host)!;
+      for (const { range, clip } of match.mathClips ?? [match]) {
+        if (clip) {
+          revealInlineInScrollRegion(clip, range);
+        }
       }
-    }
-    expect(target.range.getBoundingClientRect().left).toBeGreaterThanOrEqual(
-      viewport.getBoundingClientRect().left - 1,
-    );
-    expect(target.range.getBoundingClientRect().right).toBeLessThanOrEqual(
-      viewport.getBoundingClientRect().right + 1,
-    );
-  });
+      expect(target.range.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        viewport.getBoundingClientRect().left - 1,
+      );
+      expect(target.range.getBoundingClientRect().right).toBeLessThanOrEqual(
+        viewport.getBoundingClientRect().right + 1,
+      );
+    },
+  );
 
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
     const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;

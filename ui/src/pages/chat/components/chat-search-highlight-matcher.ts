@@ -27,6 +27,8 @@ const BLOCK_SELECTOR =
   "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
 const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button";
 const IMAGE_BARRIER = "￼";
+const MATH_SCROLL_REGION =
+  ".markdown-math-inline-group, openclaw-markdown-math[data-display='true']";
 
 function readableNode(node: Node): number {
   if (getRenderedMarkdownMathSource(node.parentNode)) {
@@ -270,17 +272,17 @@ function matchText(
   return [...matched.values()];
 }
 
-type InlineRevealRange = { range: Range; clip: Element };
-type FindMatch = { range: Range; clip: Element | null; inlineClips?: InlineRevealRange[] };
+type MathRevealRange = { range: Range; clip: Element };
+type FindMatch = { range: Range; clip: Element | null; mathClips?: MathRevealRange[] };
 
-function inlineRevealRanges(matches: NodeMatches[]): InlineRevealRange[] {
-  const ranges: InlineRevealRange[] = [];
+function mathRevealRanges(matches: NodeMatches[]): MathRevealRange[] {
+  const ranges: MathRevealRange[] = [];
   for (const {
     node,
     matches: [match],
     clip,
   } of matches) {
-    if (!match || !clip?.classList.contains("markdown-math-inline-group")) {
+    if (!match || !clip?.matches(MATH_SCROLL_REGION)) {
       continue;
     }
     const previous = ranges.at(-1);
@@ -359,7 +361,10 @@ function matchesFor(
       if (part) {
         matchText(
           glyphs,
-          new RegExp((prefix ? "^" : "") + part.source + (suffix ? "(?=\\s*$)" : ""), part.flags),
+          new RegExp(
+            (prefix ? "(?<=^\\s*)" : "") + part.source + (suffix ? "(?=\\s*$)" : ""),
+            part.flags,
+          ),
           equationRange,
           mixed,
         );
@@ -407,21 +412,27 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
         const matches = matchesFor(projection, pattern, range, projection === content.rendered);
         const [match] = matches;
         const measured = match !== undefined;
+        const clip = match?.clip ?? null;
+        const glyphsWithinSourceMatch =
+          projection === content.rendered &&
+          clip?.matches(MATH_SCROLL_REGION) &&
+          first?.range.isPointInRange(range.startContainer, range.startOffset) &&
+          first.range.isPointInRange(range.endContainer, range.endOffset);
         if (
           !range.collapsed &&
           (!first ||
             (measured && !firstMeasured) ||
             (measured === firstMeasured &&
-              range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0))
+              (glyphsWithinSourceMatch ||
+                range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0)))
         ) {
-          const clip = match?.clip ?? null;
           first = { range, clip };
           if (
             content.rendered &&
-            clip?.classList.contains("markdown-math-inline-group") &&
+            clip?.matches(MATH_SCROLL_REGION) &&
             matches.at(-1)?.clip !== clip
           ) {
-            first.inlineClips = inlineRevealRanges(matches);
+            first.mathClips = mathRevealRanges(matches);
           }
           firstMeasured = measured;
         }
