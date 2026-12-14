@@ -2,6 +2,7 @@ package ai.openclaw.app.wear
 
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.node.parseJsonParamsObject
+import ai.openclaw.app.voice.REALTIME_AGENT_CONSULT_TOOL
 import ai.openclaw.app.voice.RealtimeAgentCoordinator
 import ai.openclaw.app.voice.RealtimeAgentSession
 import ai.openclaw.app.voice.requestPhoneRealtimeSessionWithLanguageFallback
@@ -119,6 +120,7 @@ internal class WearRealtimeTalkController(
 
   private var playbackEndsAtMillis = 0L
   private var replyPendingSessionId: String? = null
+  private var userTurnAwaitingReply = false
 
   // The relay owns full text; the public snapshot is only its bounded wire projection.
   private var conversation = emptyList<WearRealtimeTalkEntry>()
@@ -140,6 +142,7 @@ internal class WearRealtimeTalkController(
           if (
             sessionId == activeSession.relaySessionId &&
             replyPendingSessionId != activeSession.relaySessionId &&
+            !userTurnAwaitingReply &&
             _snapshot.value.status == WearRealtimeTalkStatus.THINKING
           ) {
             updateActiveState(ActiveTalkState.Listening)
@@ -408,7 +411,9 @@ internal class WearRealtimeTalkController(
         synchronized(lifecycleStateLock) {
           if (!isCurrent(owner, currentSessionId) || replyPendingSessionId != currentSessionId) return
           replyPendingSessionId = null
-          if (_snapshot.value.status == WearRealtimeTalkStatus.THINKING) updateIdleStateIfCurrent(owner, currentSessionId)
+          if (_snapshot.value.status == WearRealtimeTalkStatus.THINKING && !userTurnAwaitingReply) {
+            updateIdleStateIfCurrent(owner, currentSessionId)
+          }
         }
       }
 
@@ -417,6 +422,7 @@ internal class WearRealtimeTalkController(
         synchronized(lifecycleStateLock) {
           if (isCurrent(owner, currentSessionId)) {
             replyPendingSessionId = null
+            userTurnAwaitingReply = false
             if (turnCancelled) realtimeAgentCoordinator.handleTurnCancelled()
           }
         }
@@ -509,6 +515,7 @@ internal class WearRealtimeTalkController(
       upsertConversation(role, text, final)
       if (role == WearRealtimeTalkRole.USER && final) {
         updateActiveState(ActiveTalkState.Thinking)
+        userTurnAwaitingReply = true
       }
     }
   }
@@ -522,12 +529,14 @@ internal class WearRealtimeTalkController(
       if (!isCurrent(owner, activeSessionId)) return
       val callId = obj["callId"].asStringOrNull() ?: return
       val name = obj["name"].asStringOrNull() ?: return
-      realtimeAgentCoordinator.handleToolCall(
-        callId = callId,
-        name = name,
-        args = obj["args"],
-        forced = obj["forced"].asBooleanOrNull() == true,
-      )
+      val handled =
+        realtimeAgentCoordinator.handleToolCall(
+          callId = callId,
+          name = name,
+          args = obj["args"],
+          forced = obj["forced"].asBooleanOrNull() == true,
+        )
+      if (handled && name == REALTIME_AGENT_CONSULT_TOOL) userTurnAwaitingReply = false
     }
   }
 
@@ -776,6 +785,7 @@ internal class WearRealtimeTalkController(
   }
 
   private fun updateActiveState(state: ActiveTalkState) {
+    if (state != ActiveTalkState.Thinking) userTurnAwaitingReply = false
     setSnapshot(
       _snapshot.value.copy(
         active = true,
@@ -863,6 +873,7 @@ internal class WearRealtimeTalkController(
     playbackIdleJob = null
     playbackEndsAtMillis = 0L
     replyPendingSessionId = null
+    userTurnAwaitingReply = false
   }
 
   private fun resetLocked() {

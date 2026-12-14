@@ -16,6 +16,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
+internal const val REALTIME_AGENT_CONSULT_TOOL = "openclaw_agent_consult"
+
 internal data class RealtimeAgentSession(
   val relaySessionId: String,
   val sessionKey: String,
@@ -569,7 +571,7 @@ internal class RealtimeAgentCoordinator(
 
   private companion object {
     const val TAG = "RealtimeAgent"
-    const val AGENT_CONSULT_TOOL = "openclaw_agent_consult"
+    const val AGENT_CONSULT_TOOL = REALTIME_AGENT_CONSULT_TOOL
     const val AGENT_CONTROL_TOOL = "openclaw_agent_control"
     const val TOOL_CALL_TIMEOUT_MILLIS = 15_000L
     const val MAX_CACHED_COMPLETIONS = 128

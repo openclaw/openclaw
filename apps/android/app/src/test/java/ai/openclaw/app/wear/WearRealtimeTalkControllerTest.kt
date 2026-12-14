@@ -1014,6 +1014,128 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `an old consult settling keeps agent working for a newer question`() =
+    runTest {
+      val submitResponses = mutableMapOf<String, CompletableDeferred<String>>()
+      val controller =
+        consultTalkController(
+          submit = { _, callId -> CompletableDeferred<String>().also { submitResponses[callId] = it }.await() },
+        )
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      var consults = 0
+
+      fun submittingConsult(label: String): String {
+        val callId = "call-${++consults}"
+        controller.handleGatewayEvent("talk.event", USER_TURN)
+        controller.handleGatewayEvent("talk.event", consultToolCall(callId))
+        runCurrent()
+        controller.handleGatewayEvent("talk.event", relayAudio())
+        runCurrent()
+        finishWatchPlayback()
+        controller.handleGatewayEvent("chat", consultCompletion("run-$consults", "final", "Done"))
+        runCurrent()
+        assertTrue(label, callId in submitResponses)
+        assertEquals(label, WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+        return callId
+      }
+
+      fun replyStartsAndEnds(label: String) {
+        controller.handleGatewayEvent("talk.event", relayAudio())
+        runCurrent()
+        assertEquals(label, WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+        finishWatchPlayback()
+        assertEquals(label, WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      }
+
+      submittingConsult("submit failed").let { old ->
+        controller.handleGatewayEvent("talk.event", USER_TURN)
+        submitResponses.getValue(old).completeExceptionally(IllegalStateException("gateway offline"))
+        runCurrent()
+        assertEquals("submit failed", WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+        replyStartsAndEnds("submit failed")
+      }
+
+      submittingConsult("accepted without delivery").let { old ->
+        controller.handleGatewayEvent("talk.event", USER_TURN)
+        submitResponses.getValue(old).complete("""{"ok":true}""")
+        runCurrent()
+        assertEquals("accepted without delivery", WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+        controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"clear","reason":"barge-in"}""")
+        runCurrent()
+        assertEquals("accepted without delivery", WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      }
+
+      submittingConsult("newer question steers the agent").let { old ->
+        controller.handleGatewayEvent("talk.event", USER_TURN)
+        controller.handleGatewayEvent(
+          "talk.event",
+          """{"relaySessionId":"relay-1","type":"toolCall","callId":"control-1","name":"openclaw_agent_control","args":{"text":"stop","mode":"cancel"}}""",
+        )
+        runCurrent()
+        submitResponses.getValue(old).complete("""{"ok":true}""")
+        runCurrent()
+        assertEquals("newer question steers the agent", WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+        replyStartsAndEnds("newer question steers the agent")
+      }
+
+      submittingConsult("newer question starts its own consult").let { old ->
+        controller.handleGatewayEvent("talk.event", USER_TURN)
+        val newer = "call-${++consults}"
+        controller.handleGatewayEvent("talk.event", consultToolCall(newer))
+        runCurrent()
+        submitResponses.getValue(old).complete("""{"ok":true}""")
+        runCurrent()
+        assertEquals("newer question starts its own consult", WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+        controller.handleGatewayEvent("chat", consultCompletion("run-$consults", "final", "Done"))
+        runCurrent()
+        submitResponses.getValue(newer).completeExceptionally(IllegalStateException("gateway offline"))
+        runCurrent()
+        assertEquals("newer question starts its own consult", WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      }
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `the silent end of an old consult reply keeps agent working for a newer question`() =
+    runTest {
+      val controller = consultTalkController()
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+
+      controller.handleGatewayEvent("talk.event", consultToolCall("call-1"))
+      runCurrent()
+      controller.handleGatewayEvent("chat", consultCompletion("run-1", "final", "Done"))
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent("talk.event", USER_TURN)
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"audioDone"}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent("talk.event", relayAudio())
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `a consult takes over the wait from the question it answers`() =
+    runTest {
+      val controller = consultTalkController(toolCall = { "{}" }, submit = { _, _ -> """{"ok":true}""" })
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+
+      controller.handleGatewayEvent("talk.event", USER_TURN)
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      controller.handleGatewayEvent("talk.event", consultToolCall("call-1"))
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
   fun `a cancelled turn ends its consults before their requests settle`() =
     runTest {
       val toolCallResponses = mutableListOf<CompletableDeferred<String>>()
@@ -1024,10 +1146,9 @@ class WearRealtimeTalkControllerTest {
           submit = { _, _ -> CompletableDeferred<String>().also(submitResponses::add).await() },
         )
       assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
-      val userTurn = """{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Question","final":true}"""
       val cancelledResult = consultResult("call-1", result = """{"status":"cancelled","message":"OpenClaw cancelled this consult before completion. Do not restart it."}""")
 
-      controller.handleGatewayEvent("talk.event", userTurn)
+      controller.handleGatewayEvent("talk.event", USER_TURN)
       controller.handleGatewayEvent("talk.event", consultToolCall("call-1"))
       runCurrent()
       assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
@@ -1578,6 +1699,9 @@ private fun CoroutineScope.consultTalkController(
     )
   return controller
 }
+
+private const val USER_TURN =
+  """{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Question","final":true}"""
 
 private const val TURN_CANCELLED_CLEAR =
   """{"relaySessionId":"relay-1","type":"clear","talkEvent":{"type":"turn.cancelled","turnId":"turn-1","payload":{"reason":"client-cancelled"},"final":true}}"""
