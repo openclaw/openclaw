@@ -149,7 +149,9 @@ it("keeps the verified legacy unit selected throughout transaction staging", asy
     sourcePath: legacy,
   });
   const guard = vi.spyOn(systemdScope, "assertNoSystemGatewayOwnership");
-  const check = async () => assertGatewayServiceUpdateCurrent();
+  const check = async () => {
+    assertGatewayServiceUpdateCurrent();
+  };
   await expect(
     stageSystemdService({
       ...installArgs,
