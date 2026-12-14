@@ -1234,6 +1234,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   }
 
   startTurn(input: OpenClawRuntimeTurnInput): CompleteAcpRuntimeTurn {
+    let nativeCancelled = false;
     const withTurnDiagnostics = <T>(command: AcpxAgentCommand | undefined, run: () => Promise<T>) =>
       this.withCodexWrapperDiagnostics({
         command,
@@ -1271,6 +1272,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             const signal = resolveBridgeSession(input.handle)?.native ? input.signal : undefined;
             let deadline: NodeJS.Timeout | undefined;
             const cancelPrompt = () => {
+              nativeCancelled = true;
               deadline = setTimeout(() => {
                 const record = generation.records.get(recordId);
                 const worker = record?.pid ? this.liveWorkers.get(record.pid) : undefined;
@@ -1324,7 +1326,11 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         async *[Symbol.asyncIterator](): AsyncIterator<AcpRuntimeEvent> {
           const { command, turn } = await turnPromise;
           try {
-            yield* turn.events;
+            for await (const event of turn.events) {
+              if (!nativeCancelled) {
+                yield event;
+              }
+            }
           } catch (error) {
             if (!isGenericInternalAcpError(error)) {
               throw error;
@@ -1336,6 +1342,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       result: turnPromise.then(({ command, turn }) =>
         withTurnDiagnostics(command, async (): Promise<AcpRuntimeTurnResult> => {
           const result = await turn.result;
+          if (nativeCancelled && result.status === "completed") {
+            return { status: "cancelled", stopReason: "cancelled" };
+          }
           if (
             result.status !== "failed" ||
             !isCodexAcpCommand(command) ||
