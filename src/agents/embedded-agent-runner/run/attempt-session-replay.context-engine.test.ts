@@ -349,7 +349,8 @@ it("adds recorded tool-failure guidance once to a settled-tool continuation afte
     },
     { interruptedTurn: false, admittedReceipt: true },
   );
-  const [, , , previousRequest, continuationRequest] = requests;
+  const previousRequest = requests[3];
+  const continuationRequest = requests[4];
   assert(
     previousRequest && continuationRequest && requests.length === 5,
     "Expected the resumed requests and one continuation request",
