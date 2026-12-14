@@ -29,7 +29,10 @@ it("fills an initially short transcript when its first geometry settles without 
   const historyRequest = vi.fn(() => olderPage.promise);
   const { pane, state } = createTestChatPane({
     client: createGatewayBrowserClientFixture({
-      request: (method) => (method === "chat.history" ? historyRequest() : Promise.resolve({})),
+      request: (method) =>
+        method === "chat.history"
+          ? historyRequest()
+          : Promise.resolve(method === "models.list" ? { models: [] } : {}),
     }),
   });
   pane.paneId = "history-initial-geometry";
