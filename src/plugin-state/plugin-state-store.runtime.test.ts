@@ -12,6 +12,7 @@ import * as mutationAdmission from "../infra/sqlite-worker-operation-admission.j
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import type { OpenClawConfig, OpenClawPluginToolContext } from "../plugin-sdk/plugin-entry.js";
 import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
+import { createPluginStateKeyedStore as createPublishedPluginStateKeyedStore } from "../plugin-sdk/plugin-state-store-runtime.js";
 import {
   createPluginStateKeyedStoreForTests,
   createPluginStateKeyedStoreV2ForTests,
@@ -367,7 +368,7 @@ describe("plugin-state-store.authority", () => {
       const email = "visitor@example.test";
       const previous = { expiresAt: Date.now() + 60_000 };
       const renewed = { expiresAt: previous.expiresAt + 60_000 };
-      const action = store.withCurrent!({
+      const action = store.withCurrent({
         assertCurrent: authority === "manager" ? assertInvocationCurrent : () => {},
       });
       await (authority === "plugin" ? action : store).register(email, previous);
@@ -487,7 +488,7 @@ describe("plugin-state-store.published-caller", () => {
       const runtime = createPluginStateRuntimeStores("caller-owner", () => {});
       const inspector = runtime.openKeyedStore<string>(options);
       await inspector.register("key", "before");
-      const published = createPluginStateKeyedStore<string>(
+      const published = createPublishedPluginStateKeyedStore<string>(
         "caller-owner",
         options,
         assertCallerCurrent,
@@ -530,9 +531,9 @@ describe("plugin-state-store.published-caller", () => {
     async (operation, { state }) => {
       let current = true;
       const options = { namespace: "legacy-caller", maxEntries: 10, env: state.env };
-      const inspector = createPluginStateKeyedStore<string>("caller-owner", options);
+      const inspector = createPublishedPluginStateKeyedStore<string>("caller-owner", options);
       await inspector.register("key", "before");
-      const store = createPluginStateKeyedStore<string>("caller-owner", options, () => {
+      const store = createPublishedPluginStateKeyedStore<string>("caller-owner", options, () => {
         if (!current) {
           throw new Error("Caller authority expired");
         }
