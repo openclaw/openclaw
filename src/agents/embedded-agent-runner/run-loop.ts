@@ -15,6 +15,10 @@ import type { FailoverReason } from "../failover/signal.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
+import {
+  persistedUserTurnKey,
+  turnHoldsToolFailureInstruction,
+} from "../tool-outcome-instructions.js";
 import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
@@ -481,7 +485,10 @@ export async function runPreparedEmbeddedLoop(
         accumulatedReplayState = normalizedAttempt.replayState;
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
-          sessionPromptState.continueFromCurrentTranscript({ unsettledTail: true });
+          sessionPromptState.continueFromCurrentTranscript({
+            unsettledTail: true,
+            transcript: normalizedAttempt.attempt.messagesSnapshot,
+          });
           recordRunRetry(runRetryBudget, "progress_continuation");
           continue;
         }
@@ -547,7 +554,11 @@ export async function runPreparedEmbeddedLoop(
                 params.modelRun !== true &&
                 params.promptMode !== "none",
               includeToolFailureInstruction:
-                sessionPromptState.activePrompt.includeToolFailureInstruction,
+                sessionPromptState.activePrompt.includeToolFailureInstruction &&
+                !turnHoldsToolFailureInstruction(
+                  attempt.messagesSnapshot,
+                  persistedUserTurnKey(params.userTurnTranscriptRecorder),
+                ),
             },
           );
           return providerReview.finish(supersededContinuation);
