@@ -116,6 +116,9 @@ export async function buildTalkTranscriptionCatalog(
         transports: ["gateway-relay"],
         brains: ["none"],
       };
+      if (provider.local === true) {
+        entry.local = true;
+      }
       if (provider.models?.length) {
         entry.models = [...provider.models];
       }

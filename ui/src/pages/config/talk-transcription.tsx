@@ -106,7 +106,9 @@ function TalkProviderPicker(props: {
             provider,
           ),
         ),
-        group: t("talkPage.revamp.groupCloud"),
+        group: t(
+          provider.local === true ? "talkPage.revamp.groupLocal" : "talkPage.revamp.groupCloud",
+        ),
       })),
       {
         value: MEDIA_UNDERSTANDING,

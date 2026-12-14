@@ -508,6 +508,7 @@ export type SpeechProviderPlugin = {
 export type RealtimeTranscriptionProviderPlugin = {
   id: RealtimeTranscriptionProviderId;
   label: string;
+  local?: true;
   aliases?: string[];
   defaultModel?: string;
   models?: readonly string[];

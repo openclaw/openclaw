@@ -959,9 +959,26 @@ describe("Talk settings page revamp", () => {
     const schema = {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
-    const { page } = await readyTalk({ schema });
+    const { page } = await readyTalk({
+      schema,
+      catalogRequest: (_, catalog) => ({
+        ...catalog,
+        transcription: {
+          providers: [
+            { id: "acme", label: "Acme", local: true, configured: false },
+            { id: "deepgram", label: "Deepgram", configured: true },
+          ],
+        },
+      }),
+    });
     page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
     await waitForSolid(() => expect(stt(page)).toBeDefined());
+    expect(stt(page)?.params.options).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: "acme", group: t("talkPage.revamp.groupLocal") }),
+        expect.objectContaining({ value: "deepgram", group: t("talkPage.revamp.groupCloud") }),
+      ]),
+    );
     cleanupSolid();
     document.body.replaceChildren();
     const old = await readyTalk();

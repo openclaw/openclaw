@@ -475,6 +475,7 @@ const enSettings = {
       voice: "Voice",
       customCommand: "Custom command…",
       groupCloud: "Cloud",
+      groupLocal: "Local",
       groupConfigured: "Configured",
       program: "Program",
       arguments: "Arguments (one per line)",
