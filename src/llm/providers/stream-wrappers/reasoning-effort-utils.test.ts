@@ -1,5 +1,6 @@
 // Reasoning effort utility tests cover provider reasoning effort normalization.
 import { describe, expect, it } from "vitest";
+import { ALL_THINKING_LEVELS } from "../../../auto-reply/thinking.shared.js";
 import { mapThinkingLevelToReasoningEffort } from "./reasoning-effort-utils.js";
 
 describe("mapThinkingLevelToReasoningEffort", () => {
@@ -21,5 +22,24 @@ describe("mapThinkingLevelToReasoningEffort", () => {
 
   it.each(["minimal"] as const)("passes through %s unchanged", (level) => {
     expect(mapThinkingLevelToReasoningEffort(level)).toBe(level);
+  });
+
+  it("maps logical Hyper like Ultra and keeps every other level unchanged", () => {
+    expect(
+      Object.fromEntries(
+        ALL_THINKING_LEVELS.map((level) => [level, mapThinkingLevelToReasoningEffort(level)]),
+      ),
+    ).toEqual({
+      off: "none",
+      minimal: "minimal",
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "xhigh",
+      adaptive: "medium",
+      max: "xhigh",
+      ultra: "xhigh",
+      hyper: "xhigh",
+    });
   });
 });

@@ -112,6 +112,9 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           "Muse does not support adaptive reasoning; choose a fixed thinking level.",
         );
       }
+      if (params.thinkLevel === "hyper") {
+        throw museRefusal("Muse does not support Hyper thinking; choose a fixed thinking level.");
+      }
       const target = params.sessionTarget;
       if (!target?.sessionId || !target.sessionKey || !target.storePath) {
         throw new Error("Muse requires an exact OpenClaw transcript target.");

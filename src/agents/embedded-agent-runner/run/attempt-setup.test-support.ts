@@ -29,6 +29,7 @@ export function createAttemptSetupFixture(
     }),
     prepStages: createStageTimingTracker(Date.now),
     proactiveSubagentOrchestration: false,
+    hyperThinking: false,
     ...overrides,
   };
 }

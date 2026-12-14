@@ -103,11 +103,12 @@ export type EmbeddedAttemptSetup = Awaited<ReturnType<typeof prepareEmbeddedAtte
 
 export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.initialize");
-  // Ultra is a logical orchestration mode, not a provider effort. Preserve it for
+  // Ultra and Hyper are logical harness modes, not provider efforts. Preserve them for
   // prompt/status surfaces, then lower only at agent-core and provider boundaries.
   const providerThinkingLevel = mapThinkingLevelForProvider(params.thinkLevel, params.model);
   const agentCoreThinkingLevel = mapThinkingLevel(providerThinkingLevel);
   const proactiveSubagentOrchestration = params.thinkLevel === "ultra";
+  const hyperThinking = params.thinkLevel === "hyper";
   // Proxy bootstrap must happen before timeout tuning so the timeouts wrap the
   // active EnvHttpProxyAgent instead of being replaced by a bare proxy dispatcher.
   ensureGlobalUndiciEnvProxyDispatcher();
@@ -236,6 +237,7 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     emitPrepStageSummary,
     getCurrentAttemptPluginMetadataSnapshot,
     getProviderRuntimeHandle,
+    hyperThinking,
     prepStages,
     proactiveSubagentOrchestration,
     providerThinkingLevel,

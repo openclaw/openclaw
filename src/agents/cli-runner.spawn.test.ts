@@ -933,18 +933,21 @@ describe("runCliAgent spawn path", () => {
     },
   );
 
-  it("passes the prepared native effort for Ultra to the CLI backend", async () => {
-    mockSuccessfulCliRun(CLAUDE_OK_JSONL);
-    const resolveExecutionArgs = vi.fn(({ baseArgs }) => baseArgs);
+  it.each(["ultra", "hyper"] as const)(
+    "passes the prepared native effort for %s to the CLI backend",
+    async (thinkLevel) => {
+      mockSuccessfulCliRun(CLAUDE_OK_JSONL);
+      const resolveExecutionArgs = vi.fn(({ baseArgs }) => baseArgs);
 
-    await executePreparedCliRun({
-      ...buildPreparedCliRunContext({ thinkLevel: "ultra", resolveExecutionArgs }),
-      providerThinkingLevel: "high",
-    });
+      await executePreparedCliRun({
+        ...buildPreparedCliRunContext({ thinkLevel, resolveExecutionArgs }),
+        providerThinkingLevel: "high",
+      });
 
-    const resolveArgsInput = requireRecord(mockCallArg(resolveExecutionArgs), "resolved args");
-    expect(resolveArgsInput.thinkingLevel).toBe("high");
-  });
+      const resolveArgsInput = requireRecord(mockCallArg(resolveExecutionArgs), "resolved args");
+      expect(resolveArgsInput.thinkingLevel).toBe("high");
+    },
+  );
 
   it("captures a runtime artifact while preserving a strict CLI shim invocation", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-cli-strict-artifact-"));

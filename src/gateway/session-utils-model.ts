@@ -165,10 +165,12 @@ function resolveGatewayModelThinkingFacts(
       providerPolicySource: params.providerPolicySource,
     });
     const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
-    // A harness-only Ultra choice must not invent an unsupported Off default.
-    // An explicit Ultra default remains valid even without native effort controls.
+    // A harness-only Ultra or Hyper choice must not invent an unsupported Off default.
+    // An explicit harness default remains valid even without native effort controls.
     thinkingDefault =
-      thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
+      thinkingProfile.levels.some(({ id }) => id !== "ultra" && id !== "hyper") ||
+      resolved === "ultra" ||
+      resolved === "hyper"
         ? resolved
         : undefined;
   }

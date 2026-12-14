@@ -104,6 +104,8 @@ export type ModelCatalogCompatConfig = {
   thinkingLevels?: string[];
   /** Offers the `adaptive` level, which lets the model choose its own effort. */
   adaptiveThinking?: boolean;
+  /** Offers the harness-only `hyper` level, which runs the hyper-think runner on Ultra hosts. */
+  hyperThinking?: boolean;
   /** Thinking stays on even when the row says `reasoning: false` (the route cannot turn it off). */
   thinkingRequired?: boolean;
   /** Display labels per level, e.g. `{ low: "on" }` for a binary thinking switch. */

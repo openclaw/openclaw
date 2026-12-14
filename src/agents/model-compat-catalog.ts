@@ -110,6 +110,7 @@ export function resolveCatalogOwnedModelCompat(params: {
         "defaultThinkingLevel",
         "thinkingLevels",
         "adaptiveThinking",
+        "hyperThinking",
         "thinkingRequired",
         "thinkingLevelLabels",
       ] as const

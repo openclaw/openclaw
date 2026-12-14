@@ -95,7 +95,7 @@ export async function prepareWorkerTurnModel(params: {
     provider: params.modelRef.provider,
     model: params.modelRef.model,
     catalog:
-      params.turn.thinkLevel === "ultra"
+      params.turn.thinkLevel === "ultra" || params.turn.thinkLevel === "hyper"
         ? overlayConfiguredModelCatalog({
             catalog: loadManifestModelCatalog({
               config: params.turn.config ?? {},

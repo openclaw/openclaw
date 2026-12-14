@@ -11,7 +11,7 @@ export function mapThinkingLevelToReasoningEffort(thinkingLevel: ThinkLevel): Re
   if (thinkingLevel === "adaptive") {
     return "medium";
   }
-  if (thinkingLevel === "max" || thinkingLevel === "ultra") {
+  if (thinkingLevel === "max" || thinkingLevel === "ultra" || thinkingLevel === "hyper") {
     return "xhigh";
   }
   return thinkingLevel;

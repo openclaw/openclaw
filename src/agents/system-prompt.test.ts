@@ -933,6 +933,14 @@ describe("system prompt memory and runtime cache boundary", () => {
       ],
     ],
     [
+      "hyper toggles",
+      { toolNames: ["exec", "sessions_spawn"], proactiveSubagentOrchestration: true },
+      { proactiveSubagentOrchestration: false, hyperThinking: true },
+      [["## Execution Bias"], ["## Hyper Thinking"]],
+      [["Ultra active"], ["## Hyper Thinking"]],
+      [["## Hyper Thinking", "python3 -m hyperthink"], ["Ultra active"]],
+    ],
+    [
       "elevated-level changes",
       {
         toolNames: ["exec"],
