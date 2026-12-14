@@ -43,7 +43,6 @@ export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
   queueModePendingHistory?: boolean;
-  resumedFromPause?: ReadonlySet<string>;
   canDispatch?: () => boolean;
   expectedLeafEntryId?: string | null;
   pendingSettings?: Promise<boolean>;

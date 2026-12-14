@@ -155,11 +155,10 @@ export function finishChatDeliveryAdmission(
     return "failed";
   }
   const scope = resolveUiConversationIdentity(host, queueSessionKey, current.agentId);
-  const pausedRows = parkedChatQueueRows(host, scope);
   if (
     current.sendState === "held" ||
     isQueuedMessageBeingEdited(host, current.id) ||
-    (pausedRows?.has(current.id) && pausedRows !== options?.resumedFromPause)
+    parkedChatQueueRows(host, scope)?.has(current.id)
   ) {
     return "pending";
   }
