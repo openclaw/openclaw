@@ -33,6 +33,22 @@ export function registerAlreadyCurrentUpdateTests() {
 
     it.each([
       {
+        name: "a partial publication despite another plugin refusal",
+        result: pluginResult({
+          changed: true,
+          status: "warning",
+          reloadTargets: [{ pluginId: "example", installHash: "1".repeat(64) }],
+          npm: {
+            changed: true,
+            outcomes: [{ pluginId: "other", status: "error", message: "refused" }],
+          },
+        }),
+        changed: true,
+        detail: "refused",
+        settles: false,
+        exitCode: 0,
+      },
+      {
         name: "an unchanged retry after a failed core-update reload",
         result: pluginResult({ reloadTargets: [] }),
         changed: true,
@@ -224,6 +240,10 @@ export function registerAlreadyCurrentUpdateTests() {
           expect(record?.after.version).toBe("2026.11.21");
           expect(plugins?.status).toBe("pending");
           expect(plugins?.endedAtMs).toBeUndefined();
+          if (expected.detail === "refused") {
+            expect(plugins?.pluginActivationIds).toEqual(["example"]);
+            expect(plugins?.failureFacts).toHaveLength(1);
+          }
         } else {
           expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         }

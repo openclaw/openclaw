@@ -368,11 +368,15 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
-it.each(["loaded", "changed again", "registration failed"] as const)(
+it.each(["loaded", "changed again", "registration failed", "unrelated failure"] as const)(
   "settles a pending plugin repair only after a clean restart (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-repair-");
+    const loaded = outcome === "loaded" || outcome === "unrelated failure";
     const registry = createEmptyPluginRegistry();
+    if (outcome === "unrelated failure") {
+      registry.plugins.push(createPluginRecord({ id: "other", status: "error" }));
+    }
     registry.plugins.push(
       createPluginRecord({
         id: "example",
@@ -384,7 +388,14 @@ it.each(["loaded", "changed again", "registration failed"] as const)(
     await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
     await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
     const run = await writes.createUpdateRunAsync({ trigger: "api" });
-    await writes.recordUpdateRunStepAsync(run.runId, { step: "plugins", status: "pending" });
+    await writes.recordUpdateRunStepAsync(run.runId, {
+      step: "plugins",
+      status: "pending",
+      pluginActivationIds:
+        outcome === "unrelated failure" || outcome === "registration failed"
+          ? ["example"]
+          : undefined,
+    });
     await writes.finishUpdateRunAsync(run.runId, {
       status: "skipped",
       reason: "already-current",
@@ -407,18 +418,16 @@ it.each(["loaded", "changed again", "registration failed"] as const)(
     await bootReady();
     await Promise.all(backgroundWork);
     expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
-      outcome === "loaded"
-        ? []
-        : [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })],
+      loaded ? [] : [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })],
     );
     const retry = await getUpdateRunAsync(run.runId);
     expect(retry?.steps.find(({ step }) => step === "plugins")?.status).toBe(
-      outcome === "loaded" ? "completed" : "pending",
+      loaded ? "completed" : "pending",
     );
   },
 );
 
-it.each(["recovers", "downgrade", "still draining", "uncertain", "partial"] as const)(
+it.each(["recovers", "other", "downgrade", "draining", "uncertain", "partial"] as const)(
   "settles plugin activation without reinstalling (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-retry-");
@@ -429,7 +438,12 @@ it.each(["recovers", "downgrade", "still draining", "uncertain", "partial"] as c
       trigger: "cli",
       before: { version: outcome === "downgrade" ? "2099.1.1" : "2026.1.1" },
     });
-    const recovered = outcome === "recovers" || outcome === "downgrade";
+    const recovered = outcome === "recovers" || outcome === "downgrade" || outcome === "other";
+    if (outcome === "other") {
+      const registry = createEmptyPluginRegistry();
+      registry.plugins.push(createPluginRecord({ id: "other", status: "error" }));
+      vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(registry);
+    }
     if (outcome === "downgrade") {
       await writes.recordUpdateRunStepAsync(run.runId, {
         step: "plugins",
@@ -468,7 +482,7 @@ it.each(["recovers", "downgrade", "still draining", "uncertain", "partial"] as c
         pluginIds: outcome === "partial" ? ["other"] : ["example"],
       }))
       .mockRejectedValueOnce(refusal);
-    if (outcome === "still draining") {
+    if (outcome === "draining") {
       reload.mockRejectedValueOnce(refusal);
     }
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);

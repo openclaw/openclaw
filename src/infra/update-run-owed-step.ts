@@ -89,7 +89,8 @@ export function selectUpdateOwedSteps(runs: readonly UpdateRunRecord[]): UpdateO
 
 // Newest first: a verified settlement supersedes older handoffs, but an
 // intervening attempt that did not activate plugins cannot cancel one.
-export function hasPendingPluginActivation(runs: readonly UpdateRunRecord[]): boolean {
+export function pendingPluginActivation(runs: readonly UpdateRunRecord[]): string[] | undefined {
+  let pending: Set<string> | undefined;
   for (const run of runs) {
     if (!updateRunOwesSteps(run)) {
       continue;
@@ -100,7 +101,7 @@ export function hasPendingPluginActivation(runs: readonly UpdateRunRecord[]): bo
           step.step === `${OWED_STEP_PREFIX}plugin-convergence` && step.status === "completed",
       )
     ) {
-      return false;
+      break;
     }
     const plugins = run.steps.find((step) => step.step === "plugins");
     // A successful core switch can still leave the old plugin generation serving.
@@ -110,10 +111,13 @@ export function hasPendingPluginActivation(runs: readonly UpdateRunRecord[]): bo
         (plugins?.status === "failed" &&
           (run.status === "succeeded" || run.reason === "already-current")))
     ) {
-      return true;
+      pending ??= new Set();
+      for (const id of plugins.pluginActivationIds ?? []) {
+        pending.add(id);
+      }
     }
   }
-  return false;
+  return pending && [...pending];
 }
 
 export function owesAutomaticPluginRetry(

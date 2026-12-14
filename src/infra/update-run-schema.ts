@@ -189,6 +189,7 @@ const version = z.object({
 });
 
 const UpdateRunStepSchema = z.object({
+  pluginActivationIds: z.array(text).optional(),
   step: text,
   status: z.enum(UPDATE_RUN_STEP_STATUSES),
   startedAtMs: timestamp.optional(),

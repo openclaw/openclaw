@@ -39,7 +39,7 @@ import type {
 } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import {
-  hasPendingPluginActivation,
+  pendingPluginActivation,
   UPDATE_OWED_STEP_HISTORY,
 } from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -167,26 +167,31 @@ export async function prepareUpdate(params: {
     });
     // Repairs can replace serving code even when a removed install leaves no reload target.
     // A no-op disk pass cannot prove the serving Gateway loaded an earlier repair.
-    const pluginsChanged =
-      plugins?.changed === true ||
-      (converged &&
-        hasPendingPluginActivation(
-          await listUpdateRunsAsync(
-            { limit: UPDATE_OWED_STEP_HISTORY, excludeRunIds: [params.runId] },
-            { env },
-            { current: true },
-          ),
-        ));
-    const needsActivation = converged && pluginsChanged;
+    const pending = pendingPluginActivation(
+      await listUpdateRunsAsync(
+        { limit: UPDATE_OWED_STEP_HISTORY, excludeRunIds: [params.runId] },
+        { env },
+        { current: true },
+      ),
+    );
+    // Publication and convergence are independent: another plugin may have been refused.
+    const pluginsChanged = plugins?.changed === true || (converged && pending !== undefined);
     await recordStep(
-      needsActivation
-        ? { ...step, status: "pending", endedAtMs: undefined }
+      pluginsChanged
+        ? {
+            ...step,
+            status: "pending",
+            endedAtMs: undefined,
+            pluginActivationIds: [
+              ...new Set([...(pending ?? []), ...(step.pluginActivationIds ?? [])]),
+            ],
+          }
         : { ...step, settlePluginConvergence: converged && !plugins?.reloadTargets?.length },
     );
     await finishRun({
       status: "skipped",
       reason: "already-current",
-      ...(needsActivation
+      ...(pluginsChanged
         ? { after: { version: serving.version, buildId: serving.selection?.capture.release.build } }
         : {}),
     });
@@ -872,6 +877,9 @@ export async function runPluginMaintenance(params: {
       status: failed ? "failed" : "completed",
       startedAtMs,
       endedAtMs: Date.now(),
+      ...(plugins?.reloadTargets?.length
+        ? { pluginActivationIds: plugins.reloadTargets.map((target) => target.pluginId) }
+        : {}),
       ...(retry ? { failureFacts: [retry.fact] } : {}),
       ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),
     },

@@ -111,12 +111,7 @@ export function schedulePluginMaintenance(): void {
         }
         getAsyncWorkSignal()?.throwIfAborted();
         step.endedAtMs = Date.now();
-        settlePluginConvergence =
-          result.converged &&
-          activated &&
-          !getActivePluginRegistry()?.plugins.some(
-            (plugin) => plugin.activated && plugin.status === "error",
-          );
+        settlePluginConvergence = result.converged && activated;
       } catch (error) {
         if (getAsyncWorkSignal()?.aborted) {
           return;
@@ -138,6 +133,21 @@ export function schedulePluginMaintenance(): void {
       }
       const { lastRun } = await getUpdateRunStatusAsync();
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
+      // A confirmed reload is its own receipt. For a restart, only a load error
+      // on a repaired plugin vetoes activation. Older handoffs may have no IDs.
+      const repaired = pluginStep?.pluginActivationIds;
+      if (
+        settlePluginConvergence &&
+        pluginIds.length === 0 &&
+        getActivePluginRegistry()?.plugins.some(
+          (plugin) =>
+            plugin.activated &&
+            plugin.status === "error" &&
+            (!repaired?.length || repaired.includes(plugin.id)),
+        )
+      ) {
+        settlePluginConvergence = false;
+      }
       // A compatible downgrade may finish plugin maintenance before the release boots.
       const preparedBeforeBoot =
         lastRun?.status === "succeeded" &&
