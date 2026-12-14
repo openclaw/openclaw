@@ -22,6 +22,7 @@ import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import {
   buildSourceModelFields,
   findUnwritableProviderReason,
+  mergeProviderModels,
   mergeProviders,
   mergeWithExistingProviderSecrets,
   normalizeProviderMapKeys,
@@ -226,6 +227,7 @@ async function resolveProvidersForModelsJson(params: {
   context: PreparedModelsConfigContext;
   authStore?: AuthProfileStore;
   discoveredProviderPluginIds: Map<string, string>;
+  configuredOnlyModelIds: Map<string, Set<string>>;
 }): Promise<Record<string, ProviderConfig>> {
   const { context } = params;
   const { agentDir, env } = context;
@@ -241,6 +243,11 @@ async function resolveProvidersForModelsJson(params: {
   const sourceModelFields = buildSourceModelFields(explicitProviders);
   if (cfg.models?.mode === "replace") {
     return mergeProviders({ implicit: {}, explicit: explicitProviders });
+  }
+  for (const [id, provider] of Object.entries(normalizeProviderMapKeys(explicitProviders))) {
+    if (provider.models?.length) {
+      params.configuredOnlyModelIds.set(id, new Set(provider.models.map((model) => model.id)));
+    }
   }
   const implicitProviders = await resolveImplicitProviders({
     agentDir,
@@ -260,6 +267,7 @@ async function resolveProvidersForModelsJson(params: {
     providerDiscoveryEntriesOnly: context.providerDiscoveryEntriesOnly === true,
     onProviderCatalogOutcome: context.onProviderCatalogOutcome,
     discoveredProviderPluginIds: params.discoveredProviderPluginIds,
+    configuredOnlyModelIds: params.configuredOnlyModelIds,
   });
   return mergeProviders({
     implicit: implicitProviders,
@@ -310,24 +318,44 @@ function withCustomContextWindows(id: string, provider: ProviderConfig): Provide
   };
 }
 
-function resolveProvidersForMode(params: {
-  mode: NonNullable<ModelsConfig["mode"]>;
-  existingParsed: unknown;
-  providers: Record<string, ProviderConfig>;
-  secretRefManagedProviders: ReadonlySet<string>;
-}): Record<string, ProviderConfig> {
-  if (params.mode !== "merge") {
-    return params.providers;
-  }
-  const existing = params.existingParsed;
-  if (!isRecord(existing) || !isRecord(existing.providers)) {
-    return params.providers;
-  }
-  return mergeWithExistingProviderSecrets({
-    nextProviders: params.providers,
-    existingProviders: existing.providers as Record<string, ExistingProviderConfig>,
-    secretRefManagedProviders: params.secretRefManagedProviders,
+function readExistingProviders(parsed: unknown): Record<string, ExistingProviderConfig> {
+  return isRecord(parsed) && isRecord(parsed.providers)
+    ? (parsed.providers as Record<string, ExistingProviderConfig>)
+    : {};
+}
+
+function reconcilePluginModels(
+  id: string,
+  saved: ProviderConfig,
+  current: ProviderConfig,
+  previousOnly: Set<string>,
+  configuredOnly: Set<string> | undefined,
+) {
+  const configured = new Map(current.models?.map((model) => [model.id, model]));
+  const retained = saved.models.filter((row) => {
+    if (!isRecord(row) || typeof row.id !== "string" || previousOnly.has(row.id)) {
+      return false;
+    }
+    const model = configured.get(row.id);
+    if (
+      !modelTransportRoutesPhysicallyMatch(
+        { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
+        { api: model?.api ?? current.api, baseUrl: model?.baseUrl ?? current.baseUrl },
+      )
+    ) {
+      return false;
+    }
+    configuredOnly?.delete(row.id);
+    return true;
   });
+  const { models } = mergeProviderModels({ ...saved, models: retained }, current, {
+    providerId: id,
+    modelIdMatching: "exact",
+  });
+  const positions = new Map(saved.models.map((row, index) => [row?.id, index]));
+  return models.toSorted(
+    (a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
+  );
 }
 
 export async function planOpenClawModelsJson(params: {
@@ -340,10 +368,12 @@ export async function planOpenClawModelsJson(params: {
   const { context } = params;
   const { cfg, agentDir, env } = context;
   const discoveredProviderPluginIds = new Map<string, string>();
+  const configuredOnlyModelIds = new Map<string, Set<string>>();
   const providers = await resolveProvidersForModelsJson({
     context,
     ...(params.authStore ? { authStore: params.authStore } : {}),
     discoveredProviderPluginIds,
+    configuredOnlyModelIds,
   });
 
   if (Object.keys(providers).length === 0) {
@@ -379,62 +409,57 @@ export async function planOpenClawModelsJson(params: {
     (await (context.pluginMetadataSnapshot && providerPolicyManifestRegistry
       ? withPluginMetadataSnapshotScope(context.pluginMetadataSnapshot, normalize)
       : normalize())) ?? providers;
-  const existingPluginCatalogs = params.pluginCatalogs ?? [];
-  const generatedCatalogProviders: Record<string, unknown> = {};
-  for (const { pluginId, contents } of existingPluginCatalogs) {
+  const selected = mode === "merge" ? getProviderCatalogRefresh()?.providerIds : undefined;
+  const updates = selected ? { ...normalizedProviders } : normalizedProviders;
+  const generatedCatalogProviders: Record<string, ExistingProviderConfig> = {};
+  for (const { pluginId, contents } of params.pluginCatalogs ?? []) {
     const catalog = safeParseJsonRecord(contents);
     if (!catalog || !isRecord(catalog.providers)) {
       continue;
     }
-    Object.assign(
-      generatedCatalogProviders,
-      filterGeneratedPluginModelCatalogProviders({
-        catalogPluginId: pluginId,
-        config: context.cfg,
-        parsedCatalog: catalog,
-        pluginMetadataSnapshot: context.pluginMetadataSnapshot,
-        providers: catalog.providers,
-      }),
-    );
-  }
-  const selected = mode === "merge" ? getProviderCatalogRefresh()?.providerIds : undefined;
-  const updates = selected ? { ...normalizedProviders } : normalizedProviders;
-  if (selected) {
-    for (const [id, saved] of Object.entries(normalizeProviderMapKeys(generatedCatalogProviders))) {
-      const current = updates[id];
-      if (
-        !current ||
-        selected.includes(id) ||
-        discoveredProviderPluginIds.has(id) ||
-        !isRecord(saved) ||
-        !Array.isArray(saved.models) ||
-        !saved.models.length
-      ) {
+    const accepted = filterGeneratedPluginModelCatalogProviders({
+      catalogPluginId: pluginId,
+      config: context.cfg,
+      parsedCatalog: catalog,
+      pluginMetadataSnapshot: context.pluginMetadataSnapshot,
+      providers: readExistingProviders(catalog),
+    });
+    for (const [id, saved] of Object.entries(normalizeProviderMapKeys(accepted))) {
+      generatedCatalogProviders[id] = saved;
+      if (!Array.isArray(saved?.models)) {
         continue;
       }
-      const configured = new Map(current.models?.map((model) => [model.id, model]));
-      if (
-        saved.models.every((row) => {
-          if (!isRecord(row) || typeof row.id !== "string") {
-            return false;
-          }
-          const model = configured.get(row.id);
-          return modelTransportRoutesPhysicallyMatch(
-            { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
-            { api: model?.api ?? current.api, baseUrl: model?.baseUrl ?? current.baseUrl },
-          );
-        })
+      const current = updates[id];
+      const prior = isRecord(catalog.configuredOnlyModelIds) && catalog.configuredOnlyModelIds[id];
+      const previousOnly = new Set<string>(Array.isArray(prior) ? prior : []);
+      if (!current && previousOnly.size) {
+        const models = saved.models.filter((row) => !previousOnly.has(row?.id));
+        generatedCatalogProviders[id] = { ...saved, models };
+      } else if (
+        current &&
+        selected &&
+        !selected.includes(id) &&
+        !discoveredProviderPluginIds.has(id)
       ) {
-        delete updates[id];
+        const models = reconcilePluginModels(
+          id,
+          saved,
+          current,
+          previousOnly,
+          configuredOnlyModelIds.get(id),
+        );
+        updates[id] = { ...current, models };
       }
     }
   }
-  const mergedProviders = resolveProvidersForMode({
-    mode,
-    existingParsed: { providers: generatedCatalogProviders },
-    providers: updates,
-    secretRefManagedProviders,
-  });
+  const mergedProviders =
+    mode === "merge"
+      ? mergeWithExistingProviderSecrets({
+          nextProviders: updates,
+          existingProviders: generatedCatalogProviders,
+          secretRefManagedProviders,
+        })
+      : updates;
   const finalizeProviders = (candidateProviders: Record<string, ProviderConfig>) => {
     const normalized =
       normalizeProviderCatalogModelsForConfig(candidateProviders) ?? candidateProviders;
@@ -486,17 +511,33 @@ export async function planOpenClawModelsJson(params: {
     pluginCatalog[providerId] = provider;
   }
   const pluginCatalogWrites = Object.fromEntries(
-    Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => [
-      encodePluginModelCatalogRelativePath(pluginId),
-      `${JSON.stringify({ generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY, providers: catalogProviders }, null, 2)}\n`,
-    ]),
+    Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => {
+      const origins: Record<string, string[]> = {};
+      for (const id of Object.keys(catalogProviders)) {
+        const ids = configuredOnlyModelIds.get(id);
+        if (ids?.size) {
+          origins[id] = [...ids];
+        }
+      }
+      const catalog = {
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        providers: catalogProviders,
+        ...(Object.keys(origins).length ? { configuredOnlyModelIds: origins } : {}),
+      };
+      return [
+        encodePluginModelCatalogRelativePath(pluginId),
+        `${JSON.stringify(catalog, null, 2)}\n`,
+      ];
+    }),
   );
-  const rootProviders = resolveProvidersForMode({
-    mode,
-    existingParsed: params.existingParsed,
-    providers: splitRootProviders,
-    secretRefManagedProviders,
-  });
+  const rootProviders =
+    mode === "merge"
+      ? mergeWithExistingProviderSecrets({
+          nextProviders: splitRootProviders,
+          existingProviders: readExistingProviders(params.existingParsed),
+          secretRefManagedProviders,
+        })
+      : splitRootProviders;
   if (mode === "merge") {
     for (const [id, declared] of Object.entries(splitRootProviders)) {
       const provider = rootProviders[id];

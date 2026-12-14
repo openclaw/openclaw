@@ -90,6 +90,7 @@ type ImplicitProviderParams = {
   onProviderCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
   sourceModelFields?: SourceModelFields;
   discoveredProviderPluginIds?: Map<string, string>;
+  configuredOnlyModelIds?: Map<string, Set<string>>;
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
@@ -321,6 +322,12 @@ async function resolvePluginImplicitProviders(
           (selectedProviderIds && !selectedProviderIds.has(normalizeProviderId(providerId)))
         ) {
           continue;
+        }
+        const configuredOnly = ctx.configuredOnlyModelIds?.get(providerId);
+        if (configuredOnly) {
+          for (const model of implicitProvider.models ?? []) {
+            configuredOnly.delete(model.id);
+          }
         }
         const existing =
           discovered[providerId] ??

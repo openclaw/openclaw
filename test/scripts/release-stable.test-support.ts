@@ -398,7 +398,6 @@ process.exit(expected.exit ?? 0);
   };
 }
 
-// Shape written by probeCapabilities before strict publication removed waiver support.
 export const legacyCapabilities = (closeoutResolvesWaivers: boolean) => ({
   parentSyncsBetaDistTag: false,
   parentSweepsStaleChildren: false,

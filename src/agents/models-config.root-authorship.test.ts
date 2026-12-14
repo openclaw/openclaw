@@ -244,6 +244,27 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
   expect(ids(providers["cached-fixture"])).toEqual(["native-model", "discovered"]);
 });
 
+it("applies config edits without losing unrelated discovery on scoped refresh", async () => {
+  const discovered = modelDefinition("discovered");
+  const removed = modelDefinition("removed");
+  const added = modelDefinition("added");
+  const publish = async (models: ModelProviderConfig["models"], selected: string) => {
+    const config = configForProviders({ fixture: { ...native, models }, custom: manualProvider });
+    await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
+      refresh: true,
+      providerIds: [selected],
+    });
+    const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+    assert(saved);
+    return ids(JSON.parse(saved.contents).providers.fixture).toSorted();
+  };
+  discoverProviders.mockResolvedValue([discovery({ ...native, models: [discovered] })]);
+  expect(await publish([removed], "fixture")).toEqual(["discovered", "removed"]);
+  discoverProviders.mockResolvedValue([]);
+  expect(await publish([added], "custom")).toEqual(["added", "discovered"]);
+  expect(await publish([], "custom")).toEqual(["discovered"]);
+});
+
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {
   discoverProviders.mockResolvedValue([discovery(native, ["fixture-alias"])]);
 
