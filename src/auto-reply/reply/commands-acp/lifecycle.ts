@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getAcpSessionManager } from "../../../acp/control-plane/manager.js";
-import { resolveAcpSessionResolutionError } from "../../../acp/control-plane/manager.utils.js";
+import {
+  resolveAcpSessionResolutionError,
+  resolveAcpSessionTarget,
+} from "../../../acp/control-plane/manager.utils.js";
 import { cleanupFailedAcpSpawn } from "../../../acp/control-plane/spawn.js";
 import {
   isAcpEnabledByPolicy,
@@ -40,7 +43,10 @@ import {
 } from "../../../sessions/session-controller.stop.js";
 import { stopSubagentsForRequester } from "../abort-operation.js";
 import { formatAbortReplyText, resolveAbortReplyOutcome } from "../abort.js";
-import { resolveChatOperatorAuthority } from "../acp-same-chat-authority.js";
+import {
+  resolveBoundChatOperatorAuthority,
+  resolveChatOperatorAuthority,
+} from "../acp-same-chat-authority.js";
 import { prepareChannelRunAdmission } from "../channel-run-admission.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandlerResult, HandleCommandsParams } from "../commands-types.js";
@@ -404,7 +410,13 @@ export async function handleAcpSteerAction(
             inputProvenance: ctx.InputProvenance,
             sameChatOperatorAuthority:
               parsed.value.sessionToken === undefined
-                ? resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority)
+                ? resolveBoundChatOperatorAuthority({
+                    ctx,
+                    authority: resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority),
+                    isTargetSession: (bound) =>
+                      resolveAcpSessionTarget({ cfg: params.cfg, sessionKey: bound }).sessionKey ===
+                      sessionKey,
+                  })
                 : undefined,
             requester: {
               channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,

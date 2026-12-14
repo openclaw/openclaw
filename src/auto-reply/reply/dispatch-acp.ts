@@ -33,7 +33,6 @@ import {
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
-import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
@@ -60,6 +59,7 @@ import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
+import { resolveBoundChatOperatorAuthority } from "./acp-same-chat-authority.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
   collectDescribedImageAttachmentIndexes,
@@ -626,7 +626,6 @@ export async function tryDispatchAcpReplyCore(
       },
       isActive: isTurnActive,
     });
-    const chatBinding = readConversationBindingRouteFacts(params.ctx);
     const toolLoopback = createAcpTurnToolLoopback({
       admittedRunContext: turnAdmission,
       runId: requestId,
@@ -639,13 +638,13 @@ export async function tryDispatchAcpReplyCore(
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
       toolsAllow: params.toolsAllow,
       inputProvenance: params.ctx.InputProvenance,
-      sameChatOperatorAuthority:
-        !resolveCommandTurnTargetSessionKey(params.ctx) &&
-        chatBinding?.kind === "agent" &&
-        (chatBinding.targetSessionKey === sessionKey ||
-          chatBinding.targetSessionKey === canonicalSessionKey)
-          ? params.chatOperatorAuthority
-          : undefined,
+      sameChatOperatorAuthority: resolveCommandTurnTargetSessionKey(params.ctx)
+        ? undefined
+        : resolveBoundChatOperatorAuthority({
+            ctx: params.ctx,
+            authority: params.chatOperatorAuthority,
+            isTargetSession: (bound) => bound === sessionKey || bound === canonicalSessionKey,
+          }),
       requester: {
         channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
         accountId: effectiveDispatchAccountId,

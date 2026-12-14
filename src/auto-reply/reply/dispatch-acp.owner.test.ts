@@ -53,6 +53,7 @@ import { claimInboundDedupe, resetInboundDedupe } from "./inbound-dedupe.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const steerTargets = vi.hoisted(() => new Set<string>());
+const missingSteerTargets = vi.hoisted(() => new Set<string>());
 
 // mock-isolation: `/acp steer --session` resolves its target through a hosted Gateway.
 vi.mock("../../agents/tools/in-process-gateway.js", async (importOriginal) => {
@@ -64,12 +65,15 @@ vi.mock("../../agents/tools/in-process-gateway.js", async (importOriginal) => {
     ): ReturnType<typeof actual.bindAgentToolGatewayRequest> => {
       const call = actual.bindAgentToolGatewayRequest(...args);
       return (async (request: Parameters<typeof call>[0]) => {
-        const key = asOptionalRecord(request.params)?.key;
-        return request.method === "sessions.resolve" &&
-          typeof key === "string" &&
-          steerTargets.has(key)
-          ? { key, agentId: "work" }
-          : await call(request);
+        const params = asOptionalRecord(request.params);
+        const key = params?.key ?? params?.sessionId ?? params?.label;
+        if (request.method !== "sessions.resolve" || typeof key !== "string") {
+          return await call(request);
+        }
+        if (steerTargets.has(key)) {
+          return { key, agentId: "work" };
+        }
+        return missingSteerTargets.has(key) ? {} : await call(request);
       }) as typeof call;
     },
   };
@@ -689,16 +693,26 @@ it.each(["acp", "ordinary"] as const)("resets the explicit %s target", async (ta
 
 type LoopbackOwnerScenario = {
   owner: "admin" | "write" | "none";
-  effective: "same" | "write" | "admin";
-  route: "bound" | "steer" | "steer-other";
+  effective: "same" | "write" | "admin" | "none";
+  route:
+    | "bound"
+    | "steer"
+    | "steer-other"
+    | "steer-unbound"
+    | "steer-rebound"
+    | "steer-unresolved-token";
   denyAutomations?: true;
-  expected: "allowed" | "refused" | "not-offered";
+  expected: "allowed" | "refused" | "not-offered" | "rejected";
 };
 
 const loopbackOwnerScenarios: Array<[string, LoopbackOwnerScenario]> = [
   [
     "a bound chat owner",
     { owner: "admin", effective: "same", route: "bound", expected: "allowed" },
+  ],
+  [
+    "a bound chat owner whose effective authority comes from reply options defaults",
+    { owner: "admin", effective: "none", route: "bound", expected: "allowed" },
   ],
   [
     "a bound chat non-owner",
@@ -709,16 +723,40 @@ const loopbackOwnerScenarios: Array<[string, LoopbackOwnerScenario]> = [
     { owner: "admin", effective: "write", route: "bound", expected: "refused" },
   ],
   [
+    "an owner context beside a distinct authority with equal scopes",
+    { owner: "admin", effective: "admin", route: "bound", expected: "refused" },
+  ],
+  [
     "an effective owner without an owner context",
     { owner: "none", effective: "admin", route: "bound", expected: "refused" },
+  ],
+  [
+    "a bound chat without any owner authority",
+    { owner: "none", effective: "none", route: "bound", expected: "refused" },
   ],
   [
     "a same-chat steer owner",
     { owner: "admin", effective: "same", route: "steer", expected: "allowed" },
   ],
   [
+    "a same-chat steer owner whose effective authority comes from reply options defaults",
+    { owner: "admin", effective: "none", route: "steer", expected: "allowed" },
+  ],
+  [
     "a cross-chat steer owner",
     { owner: "admin", effective: "same", route: "steer-other", expected: "refused" },
+  ],
+  [
+    "a tokenless steer owner redirected from an unbound chat",
+    { owner: "admin", effective: "same", route: "steer-unbound", expected: "refused" },
+  ],
+  [
+    "a tokenless steer owner whose chat was rebound to another session",
+    { owner: "admin", effective: "same", route: "steer-rebound", expected: "rejected" },
+  ],
+  [
+    "a steer owner whose unresolved token falls back to the bound session",
+    { owner: "admin", effective: "same", route: "steer-unresolved-token", expected: "refused" },
   ],
   [
     "a bound chat owner whose policy denies automations",
@@ -842,18 +880,21 @@ it.each(loopbackOwnerScenarios)(
           boundAt: 1,
           conversation,
         };
+        let current: SessionBindingRecord | null =
+          scenario.route === "steer-unbound" ? null : binding;
         const adapter: SessionBindingAdapter = {
           channel: "webchat",
           accountId: "default",
-          listBySession: (key) => (key === sessionKey ? [binding] : []),
-          inspectByConversation: () => binding,
-          resolveByConversation: () => binding,
-          resolveByConversationAsync: async () => binding,
+          listBySession: (key) => (current?.targetSessionKey === key ? [current] : []),
+          inspectByConversation: () => current,
+          resolveByConversation: () => current,
+          resolveByConversationAsync: async () => current,
           touchAsync: async () => {},
         };
         registerSessionBindingAdapter(adapter);
         try {
           steerTargets.add(otherSessionKey);
+          missingSteerTargets.add("loopback-missing");
           for (const key of [sessionKey, otherSessionKey]) {
             await manager.initializeSession({
               cfg,
@@ -875,12 +916,22 @@ it.each(loopbackOwnerScenarios)(
             },
             inspection: await getSessionBindingService().inspectByConversationAsync(conversation),
           });
+          if (scenario.route === "steer-rebound") {
+            current = {
+              ...binding,
+              bindingId: "loopback-rebound-route",
+              boundAt: 2,
+              targetSessionKey: otherSessionKey,
+            };
+          }
           const steer =
-            scenario.route === "steer"
-              ? "/acp steer check automations"
-              : scenario.route === "steer-other"
-                ? `/acp steer --session ${otherSessionKey} check automations`
-                : undefined;
+            scenario.route === "steer-other"
+              ? `/acp steer --session ${otherSessionKey} check automations`
+              : scenario.route === "steer-unresolved-token"
+                ? "/acp steer --session loopback-missing check automations"
+                : scenario.route === "bound"
+                  ? undefined
+                  : "/acp steer check automations";
           const ctx = buildChannelInboundEventContext({
             channel: "webchat",
             accountId: "default",
@@ -896,6 +947,9 @@ it.each(loopbackOwnerScenarios)(
               ? { kind: "text-slash", name: "acp", body: steer, authorized: true }
               : undefined,
           });
+          if (scenario.route === "steer-unbound") {
+            Object.assign(ctx, { CommandTargetSessionKey: sessionKey });
+          }
           const admin = createTestOperatorAuthority({
             profileId: "operator",
             scopes: ["operator.admin"],
@@ -917,11 +971,14 @@ it.each(loopbackOwnerScenarios)(
               ? ownerAuthority
               : scenario.effective === "write"
                 ? write
-                : createTestOperatorAuthority({
-                    profileId: "operator",
-                    scopes: ["operator.admin"],
-                  });
+                : scenario.effective === "admin"
+                  ? createTestOperatorAuthority({
+                      profileId: "operator",
+                      scopes: ["operator.admin"],
+                    })
+                  : undefined;
           const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+          let rejection: unknown;
           try {
             await withPluginRuntimeRegistryScope(registryBuilder.registry, () =>
               dispatchInboundMessage({
@@ -933,10 +990,18 @@ it.each(loopbackOwnerScenarios)(
                   : undefined,
               }),
             );
+          } catch (error) {
+            rejection = error;
           } finally {
             dispatcher.markComplete();
             await dispatcher.waitForIdle();
           }
+          if (scenario.expected === "rejected") {
+            expect(rejection).toMatchObject({ code: "SESSION_WORK_START_CHANGED" });
+            expect(outcomes).toEqual([]);
+            return;
+          }
+          expect(rejection).toBeUndefined();
           expect({ outcomes, details }).toEqual({
             outcomes: [
               {
@@ -949,6 +1014,7 @@ it.each(loopbackOwnerScenarios)(
           expect(model).not.toHaveBeenCalled();
         } finally {
           steerTargets.clear();
+          missingSteerTargets.clear();
           await disposeAcpSessionManagerInstance(manager, "test-complete");
           testing.resetAcpSessionManagerForTests();
           unregisterAcpRuntimeBackend(backendId);
