@@ -117,12 +117,13 @@ async function scanLaunchdDir(params: {
       continue;
     }
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
-    const executionMarker = detectLaunchdGatewayExecutionMarker(plist);
+    const legacy = isLegacyLabel(label);
+    const legacyLabel = isLegacyLabel(labelFromName) || legacy;
+    const executionMarker = detectLaunchdGatewayExecutionMarker(plist, legacy);
     if (executionMarker === "maintenance") {
       continue;
     }
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
-    const legacyLabel = isLegacyLabel(labelFromName) || isLegacyLabel(label);
     const marker =
       label === params.managedLabel || serviceMarker
         ? "openclaw"
@@ -137,7 +138,7 @@ async function scanLaunchdDir(params: {
       sourcePath: fullPath,
       scope: params.scope,
       marker,
-      legacy: marker !== "openclaw" || isLegacyLabel(label),
+      legacy: marker !== "openclaw" || legacy,
       managedGateway: marker === "openclaw" && (serviceMarker || executionMarker === "openclaw"),
       extra:
         params.scope === "system" ||

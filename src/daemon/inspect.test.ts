@@ -409,6 +409,14 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
     "env-cd",
     '/usr/bin/env -S "--chdir=%h/current/openclaw node dist/entry.js gateway"\nWorkingDirectory=%h/clawdbot',
   );
+  await writeCommand(
+    "bun",
+    "bun --cwd %h/current/openclaw ./dist/entry.js gateway\nWorkingDirectory=%h/clawdbot",
+  );
+  await writeCommand(
+    "changed-dir",
+    "/bin/sh -c 'cd /srv/clawdbot && exec node dist/entry.js gateway run'",
+  );
   await writeCommand("alias", "/opt/openclaw-tools/bin/clawdbot gateway");
   await writeCommand("child", "/bin/sh -c '/srv/current/start || /opt/clawdbot gateway'");
   await fs.mkdir(path.join(home, "apps"));
@@ -429,10 +437,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
 
   const managed = await expectProjections(home, {
     managed: unitLabels(
-      "alias clawdbot-upgraded env-cd openclaw-gateway-dev openclaw-gateway openclaw@ rescue runtime-options shell-cd shell vendor-gateway",
+      "alias bun clawdbot-upgraded env-cd openclaw-gateway-dev openclaw-gateway openclaw@ rescue runtime-options shell-cd shell vendor-gateway",
     ),
     extras: unitLabels(
-      "alias clawdbot-gateway clawdbot-upgraded env-cd env openclaw@ rescue runtime-options shell-cd shell vendor-gateway",
+      "alias bun clawdbot-gateway clawdbot-upgraded env-cd env openclaw@ rescue runtime-options shell-cd shell vendor-gateway",
     ),
     selected: unitLabels("rescue clawdbot-gateway clawdbot-upgraded vendor-gateway"),
     selector: "OPENCLAW_SYSTEMD_UNIT",
@@ -637,11 +645,7 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   for (const [label, args] of [
     [
       "org.example.shell",
-      [
-        "/bin/sh",
-        "-c",
-        "clawdbot gateway status || exec openclaw --profile rescue gateway >>/tmp/gw.log",
-      ],
+      ["/bin/bash", "-c", "/usr/bin/openclaw gateway run > >(tee -a /tmp/gw.log)"],
     ],
     [
       "org.example.env",
@@ -675,6 +679,11 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   ] as const) {
     await writePlist(label, [...args]);
   }
+  await writePlist("org.example.gateway", [
+    "node",
+    "/opt/openclaw/lib/node_modules/clawdbot/dist/entry.js",
+    "gateway",
+  ]);
   await writePlist("org.example.program", ["/usr/bin/alias", "gateway"], "/usr/bin/openclaw");
   await writePlist("org.example.argv-alias", undefined, "/usr/bin/node");
   await write(
@@ -706,11 +715,11 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   await expectProjections(home, {
     managed: scopedLabels(
       "ai.openclaw.gateway org.example.global",
-      "ai.openclaw.gateway ai.openclaw.gateway.dev org.example.direct-wrapper org.example.env org.example.program org.example.rescue org.example.shell org.example.wrapped",
+      "ai.openclaw.gateway ai.openclaw.gateway.dev org.example.direct-wrapper org.example.env org.example.gateway org.example.program org.example.rescue org.example.shell org.example.wrapped",
     ),
     extras: scopedLabels(
       "ai.openclaw.gateway org.example.global",
-      "com.clawdbot.gateway org.example.direct-wrapper org.example.env org.example.program org.example.rescue org.example.shell org.example.wrapped",
+      "com.clawdbot.gateway org.example.direct-wrapper org.example.env org.example.gateway org.example.program org.example.rescue org.example.shell org.example.wrapped",
     ),
     selected: [
       "org.example.rescue",

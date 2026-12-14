@@ -76,22 +76,23 @@ function classifyGatewayCommand(
   const stages = compound ? splitTopLevelStages(command) : [command];
   let result: GatewayCommand = "unknown";
   let unresolved = false;
-  let cwd = directory;
   for (const [index, stage] of stages.entries()) {
     const { words: inner, unsupported } = parseShellWords(stage, Infinity);
-    if (unsupported) {
-      return "unknown";
-    }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
-    const { args: argv, directory: stageDirectory } = unwrapGatewayCommand(inner, cwd);
-    if (argv[0] === "cd" || argv[0] === "pushd" || argv[0] === "popd" || argv[0] === "chdir") {
-      cwd = undefined;
-      continue;
-    }
+    const { args: argv, directory: stageDirectory } = unwrapGatewayCommand(
+      inner,
+      index === 0 ? directory : undefined,
+    );
     const job = classifyGatewayArgv(argv, stageDirectory, environment);
-    if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
+    if (typeof job === "object" && job.marker === "openclaw") {
+      return job;
+    }
+    if (unsupported) {
+      return "unknown";
+    }
+    if (!compound) {
       return job;
     }
     unresolved ||= job === "unknown";
@@ -101,7 +102,10 @@ function classifyGatewayCommand(
       result = job;
     }
   }
-  return unresolved && typeof result === "object" ? "unknown" : result;
+  if (unresolved && typeof result === "object") {
+    return detectCommandTextMarker(command) === "openclaw" ? { marker: "openclaw" } : "unknown";
+  }
+  return result;
 }
 
 function classifyGatewayArgv(
@@ -124,8 +128,9 @@ function classifyGatewayArgv(
   const subcommand = resolveGatewayCommandPath(argv)?.[1];
   const entry = args[entryIndex]!;
   const usesPath = entryIndex === 0 && !entry.includes("/") && process.platform !== "win32";
+  const changesDirectory = args.slice(1, entryIndex).some((arg) => /^--cwd(?:=|$)/u.test(arg));
   const script =
-    !usesPath && workingDirectory && !path.isAbsolute(entry)
+    !usesPath && !changesDirectory && workingDirectory && !path.isAbsolute(entry)
       ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
       : entry;
   const maintenance = subcommand !== undefined && subcommand !== "run";
@@ -179,6 +184,11 @@ function detectGatewayEntrypointMarker(
   return legacyHint ? "clawdbot" : null;
 }
 
+function detectCommandTextMarker(text: string): Marker | null {
+  const normalized = normalizeLowercaseStringOrEmpty(text);
+  return EXTRA_MARKERS.find((marker) => normalized.includes(marker)) ?? null;
+}
+
 export function detectGatewayCommandMarker(
   args: string[],
   environment?: unknown,
@@ -189,11 +199,7 @@ export function detectGatewayCommandMarker(
   if (typeof command === "string") {
     return command === "maintenance" ? command : null;
   }
-  if (command.marker) {
-    return command.marker;
-  }
-  const text = normalizeLowercaseStringOrEmpty(hint ?? args.join("\n"));
-  return EXTRA_MARKERS.find((marker) => text.includes(marker)) ?? null;
+  return command.marker ?? detectCommandTextMarker(hint ?? args.join("\n"));
 }
 
 export function isCurrentOrUnreadableGateway(pid: number): boolean {
@@ -264,6 +270,7 @@ export function areSystemdCommandsMaintenance(commands: readonly SystemdExecutio
 
 export function detectLaunchdGatewayExecutionMarker(
   plist: Record<string, unknown>,
+  legacyLabel = false,
 ): Marker | "maintenance" | null {
   const args = plist.ProgramArguments;
   if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
@@ -276,11 +283,14 @@ export function detectLaunchdGatewayExecutionMarker(
     typeof plist.Program === "string" ? [plist.Program, ...args.slice(1)] : args;
   const layout = resolveGeneratedEnvWrapperLayout(programArguments);
   const command = layout ? programArguments.slice(layout.commandStartIndex) : programArguments;
-  return detectGatewayCommandMarker(
+  const marker = detectGatewayCommandMarker(
     command,
     plist.EnvironmentVariables,
     typeof plist.WorkingDirectory === "string" ? plist.WorkingDirectory : undefined,
   );
+  return marker === "clawdbot" && !legacyLabel
+    ? detectCommandTextMarker(command.join("\n"))
+    : marker;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {
