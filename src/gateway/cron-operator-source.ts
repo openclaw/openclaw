@@ -196,7 +196,7 @@ type CronSourceCapture = {
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
   patch: CronJobPatch;
-  replaceRemovedDevice?: boolean;
+  ownerDeviceAction?: "resume" | "replace";
   capture: T;
   context: GatewayRequestContext;
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
@@ -205,7 +205,8 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (!previous) {
     return params.capture;
   }
-  if (params.replaceRemovedDevice) {
+  const replaceRemovedDevice = params.ownerDeviceAction === "replace";
+  if (replaceRemovedDevice) {
     const original = previous.source.snapshot.openclawIdPrincipal;
     const replacement = fresh?.snapshot.openclawIdPrincipal;
     if (
@@ -234,9 +235,10 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   const controlOnly =
     !params.job.requiresOperatorSource &&
     !processDefinition &&
-    Object.keys(params.patch).every((key) =>
-      ["schedule", "enabled", "description", "displayName"].includes(key),
-    );
+    (params.ownerDeviceAction === "resume" ||
+      Object.keys(params.patch).every((key) =>
+        ["schedule", "enabled", "description", "displayName"].includes(key),
+      ));
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
     !participantControl &&
@@ -251,10 +253,10 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     previous.source.snapshot.openclawIdPrincipal,
     fresh?.snapshot.openclawIdPrincipal,
   );
-  if (sameRequester && !controlOnly && !params.replaceRemovedDevice) {
+  if (sameRequester && !controlOnly && !replaceRemovedDevice) {
     return params.capture;
   }
-  if (fresh && sameRequester && (sameDevice || params.replaceRemovedDevice)) {
+  if (fresh && sameRequester && (sameDevice || replaceRemovedDevice)) {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
     return {
       ...params.capture,

@@ -263,7 +263,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       | undefined;
     let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
-    let replaceRemovedDevice = false;
+    let ownerDeviceAction: "resume" | "replace" | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     let captureNativeStreamSource: boolean;
@@ -465,21 +465,28 @@ export const cronHandlers: GatewayRequestHandlers = {
           patch.payload.message !== undefined &&
           candidate.expectedConfigRevision === resolveCronJobConfigRevision(nextJob);
         if (!currentJob.enabled && (nextJob.enabled || reviewed)) {
-          replaceRemovedDevice = await cronDeviceSignInEnded({
+          const removed = await cronDeviceSignInEnded({
             job: currentJob,
             context,
             signal,
             sourceGuard: sessionMutationCommitGuard,
           });
-          if (replaceRemovedDevice && !reviewed) {
+          if (removed && !reviewed) {
             const message = currentJob.pendingOwnerProfileId
               ? "Finish the ownership transfer before authorizing this automation."
               : operatorRefusalText("automation-review-required", "resume this automation");
             respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
             return;
           }
+          if (removed) {
+            ownerDeviceAction = "replace";
+          } else if (nextJob.enabled) {
+            ownerDeviceAction = "resume";
+          }
         }
-        keepExecutionSource = !replaceRemovedDevice;
+        if (ownerDeviceAction !== "resume") {
+          keepExecutionSource = ownerDeviceAction !== "replace";
+        }
       }
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||
@@ -489,7 +496,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.streamOperatorSource,
       );
       const captureSource =
-        replaceRemovedDevice ||
+        ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
@@ -549,7 +556,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           operatorCapture = retainCronControlSource({
             job: currentJob,
             patch,
-            replaceRemovedDevice,
+            ownerDeviceAction,
             capture: operatorCapture,
             context,
           });
@@ -685,7 +692,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                   );
                 }
               }
-              if (replaceRemovedDevice && lockedJob.pendingOwnerProfileId) {
+              if (ownerDeviceAction === "replace" && lockedJob.pendingOwnerProfileId) {
                 throw new TypeError(
                   "Finish the ownership transfer before authorizing this automation.",
                 );

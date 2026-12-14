@@ -116,7 +116,7 @@ it("requires the owner to review paused work before replacing a removed device",
           "cron.add",
           {
             name: "Garden",
-            enabled: true,
+            enabled: false,
             schedule: { kind: "every", everyMs: 3_600_000 },
             sessionTarget: "isolated",
             wakeMode: "now",
@@ -126,13 +126,25 @@ it("requires the owner to review paused work before replacing a removed device",
           { client: a.client, context, hasCurrentClientAuthority: capture.isCurrent },
         );
         const read = async () => expectDefined(await cron.readJob(id), "saved job");
-        const update = (patch: unknown, expectedConfigRevision?: string) =>
+        const update = (patch: unknown, expectedConfigRevision?: string, client = b.client) =>
           dispatchGatewayRequestInProcess(
             "cron.update",
             { id, patch, expectedConfigRevision },
-            { client: b.client, context, hasCurrentClientAuthority: capture.isCurrent },
+            { client, context, hasCurrentClientAuthority: capture.isCurrent },
           );
+        const initial = await read();
+        expect(initial.operatorSource?.source.snapshot.scopes).toEqual(["operator.admin"]);
+        await update({ enabled: true }, resolveCronJobConfigRevision(initial), {
+          ...a.client,
+          connect: { ...a.client.connect, scopes: ["operator.write"] },
+          internal: { ...a.client.internal, controlUiAdmin: undefined },
+        });
         const active = await read();
+        expect(active.operatorSource?.source.snapshot).toMatchObject({
+          scopes: ["operator.write"],
+          controlUiAdmin: false,
+          automationAdmin: false,
+        });
         peers.delete(original.peerKey);
         await update(
           { enabled: true, payload, description: "Notes" },
@@ -161,6 +173,8 @@ it("requires the owner to review paused work before replacing a removed device",
         });
         try {
           expect(restored?.authority.openclawIdPrincipal).toEqual(editor);
+          expect(restored?.authority.scopes).toEqual(["operator.write"]);
+          expect(restored?.authority.grant.owner).toBe(false);
         } finally {
           restored?.release();
         }
