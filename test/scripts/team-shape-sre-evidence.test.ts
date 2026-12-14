@@ -1593,3 +1593,46 @@ it("does not reuse row baselines across a replaced connection", () => {
   expect(next.missingBaseline).toBe(true);
   expect(() => receipts.assertComplete()).toThrow("missing session row baseline");
 });
+
+it("does not count a completed warmup receipt round toward the first measured round", () => {
+  const receipts = createTeamStressFanoutReceipts(1, []);
+  receipts.trackForeground(["foreground"]);
+  receipts.observe(0, "session.message", {
+    sessionKey: "foreground",
+    messageId: "warmup",
+    message: { role: "assistant", content: [{ type: "text", text: "warmup" }] },
+  });
+  receipts.observe(0, "sessions.changed", { sessionKey: "foreground" });
+  receipts.endRound();
+  receipts.trackForeground(["foreground"]);
+  expect(() => receipts.endRound()).toThrow("missing foreground session.message");
+});
+
+it("joins cron and profile shutdown at cutoff even if another control rejects", async () => {
+  const cron = Promise.withResolvers<void>();
+  const allocation = Promise.withResolvers<void>();
+  const retained = Promise.withResolvers<void>();
+  const settled: string[] = [];
+  const cutoff = settleSreCutoff({
+    cpu: Promise.reject(new Error("cpu failed")),
+    diagnostics: undefined,
+    resources: undefined,
+    telemetry: undefined,
+    preload: true,
+    recorder: undefined,
+    cron: cron.promise,
+    allocation: allocation.promise,
+    retained: retained.promise,
+  }).catch((error) => {
+    settled.push("cutoff");
+    return error;
+  });
+  cron.resolve();
+  allocation.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(settled).toEqual([]);
+  retained.resolve();
+  expect(await cutoff).toBeInstanceOf(AggregateError);
+  expect(settled).toEqual(["cutoff"]);
+});

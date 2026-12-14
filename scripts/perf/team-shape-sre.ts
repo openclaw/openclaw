@@ -411,7 +411,7 @@ export async function settleSreCutoff(
   operations: Record<
     "cpu" | "diagnostics" | "resources" | "telemetry" | "preload" | "recorder",
     unknown
-  >,
+  > & { cron?: unknown; allocation?: unknown; retained?: unknown },
 ): Promise<void> {
   const settled = await Promise.allSettled(Object.values(operations));
   const failures = settled.flatMap((result) =>

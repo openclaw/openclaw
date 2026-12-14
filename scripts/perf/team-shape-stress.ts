@@ -368,13 +368,17 @@ export function stressRunDurationProblem(run: unknown, requestedMs: unknown): st
   return undefined;
 }
 
+export function isUntracedStressTiming(options: { workerHeapSnapshot?: unknown }, mode: string) {
+  return mode === "timing" && options.workerHeapSnapshot === false;
+}
+
 export function selectSreBaseline(
   source: unknown,
   current: SreCampaign,
   arm: SreArm,
 ): UsabilityMeasurements {
   const key = runKey(arm);
-  if (arm.mode !== "timing")
+  if (!isUntracedStressTiming(current.options, arm.mode))
     throw new Error("--sre-baseline: timing anchors require an untraced timing arm");
   const reject = (reason: string): never => {
     throw new Error(`--sre-baseline: ${key}: ${reason}`);
@@ -390,6 +394,7 @@ export function selectSreBaseline(
   if (provenanceProblem) return reject(provenanceProblem);
   const options = source.options;
   if (
+    !isUntracedStressTiming(options, arm.mode) ||
     options.sreTargets !== true ||
     options.smoke !== false ||
     !noFault(options) ||
@@ -783,16 +788,17 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         : ["candidate"];
       for (const side of order) {
         const arm = { mode, control, pair: pair + 1, side };
+        const untracedTiming = isUntracedStressTiming(options, mode);
         const runName = runKey(arm);
         const selectedBuild = builds[control ? "base" : side]!;
         if (!(await stressBuildMatches(selectedBuild)))
           throw new Error(`Gateway build is unverifiable or changed before ${runName}`);
-        if (options.sreTargets && !options.smoke && mode === "timing") {
+        if (options.sreTargets && !options.smoke && untracedTiming) {
           const problem = sreProvenanceProblem(manifest, arm);
           if (problem) throw new Error(`SRE provenance preflight: ${problem}`);
         }
         let baseline =
-          baselineSource !== undefined && mode === "timing"
+          baselineSource !== undefined && untracedTiming
             ? selectSreBaseline(baselineSource, manifest, arm)
             : options.smoke || !noFault(manifest.options)
               ? {}
@@ -950,7 +956,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             storm: options.refusedCallStorm,
             preload,
             probes: options.sreTargets,
-            durationMs: !options.smoke && mode === "timing" ? options.durationMs : undefined,
+            durationMs: !options.smoke && untracedTiming ? options.durationMs : undefined,
           },
         );
         if (issue) {
@@ -968,7 +974,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         );
         if (runMeasurements) {
           measurements[runName] = runMeasurements;
-          if (!options.smoke && mode === "timing") {
+          if (!options.smoke && untracedTiming) {
             if (baseline === undefined) {
               try {
                 selectSreBaseline(manifest, manifest, arm);
@@ -985,7 +991,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             path.join(options.output, "campaign.json"),
             JSON.stringify(manifest, null, 2),
           );
-          if (options.smoke || mode !== "timing") {
+          if (options.smoke || !untracedTiming) {
             console.log(`OBSERVATIONS ONLY ${runName}: smoke or profiled run; no timing verdict`);
           } else {
             console.log(formatUsabilityTargets(`USABILITY TARGETS ${runName}`, targets[runName]!));

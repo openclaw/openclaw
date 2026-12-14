@@ -24,6 +24,7 @@ import {
   comparisonProblem,
   evaluateStressRun,
   selectSreBaseline,
+  isUntracedStressTiming,
   stressBuildDigest,
 } from "../../scripts/perf/team-shape-stress.ts";
 import {
@@ -1036,6 +1037,20 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
     },
   };
   expect(selectSreBaseline(source, current, arm)).toMatchObject(m);
+  const profiledOptions = { ...options, workerHeapSnapshot: true };
+  expect(isUntracedStressTiming(options, "timing")).toBe(true);
+  expect(isUntracedStressTiming(profiledOptions, "timing")).toBe(false);
+  expect(isUntracedStressTiming(options, "allocation")).toBe(false);
+  expect(() =>
+    selectSreBaseline(
+      { ...source, options: profiledOptions },
+      { ...current, options: profiledOptions },
+      arm,
+    ),
+  ).toThrow("untraced timing");
+  expect(() => selectSreBaseline({ ...source, options: profiledOptions }, current, arm)).toThrow(
+    "--sre-baseline",
+  );
   expect(() => selectSreBaseline(source, current, { ...arm, mode: "allocation" })).toThrow(
     "untraced timing",
   );

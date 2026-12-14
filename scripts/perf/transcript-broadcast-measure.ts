@@ -5037,37 +5037,43 @@ async function runRound(
           runId = created.runId;
           current.turns.get(index + 1)!.runId = runId;
         } else {
-          await rpc(client, scenario === "chat.send" ? "chat.send" : "agent", {
-            sessionKey,
-            message,
-            deliver: false,
-            idempotencyKey: runId,
-            ...(chatAttachmentContent
-              ? {
-                  attachments: [
-                    {
-                      type: "file",
-                      mimeType: "text/plain",
-                      fileName: "synthetic-attachment.txt",
-                      origin: "paste",
-                      content: chatAttachmentContent,
-                    },
-                  ],
-                }
-              : {}),
-            ...(image
-              ? {
-                  attachments: [
-                    {
-                      type: "file",
-                      mimeType: "image/png",
-                      fileName: "synthetic-noise.png",
-                      content: encodePngRgba(image, 256, 128).toString("base64"),
-                    },
-                  ],
-                }
-              : {}),
-          });
+          await rpc(
+            client,
+            scenario === "chat.send" || (soakScenario && values["usability-probes"])
+              ? "chat.send"
+              : "agent",
+            {
+              sessionKey,
+              message,
+              deliver: false,
+              idempotencyKey: runId,
+              ...(chatAttachmentContent
+                ? {
+                    attachments: [
+                      {
+                        type: "file",
+                        mimeType: "text/plain",
+                        fileName: "synthetic-attachment.txt",
+                        origin: "paste",
+                        content: chatAttachmentContent,
+                      },
+                    ],
+                  }
+                : {}),
+              ...(image
+                ? {
+                    attachments: [
+                      {
+                        type: "file",
+                        mimeType: "image/png",
+                        fileName: "synthetic-noise.png",
+                        content: encodePngRgba(image, 256, 128).toString("base64"),
+                      },
+                    ],
+                  }
+                : {}),
+            },
+          );
         }
         timing.acknowledgedMs = performance.now() - turnStarted;
         if (timing.receivedRunId && timing.receivedRunId !== runId) {
@@ -6783,6 +6789,7 @@ try {
       ),
     );
   }
+  teamStressFanout?.endRound();
   const listWarmup: Array<{ phase: string; client: number; durationMs: number }> = [];
   if (sessionRowChurnSeconds && listIntervalMs) {
     for (const phase of ["first", "repeated"]) {
@@ -7053,6 +7060,7 @@ try {
   let idleDiagnostics: ReturnType<ReturnType<typeof startGatewayBenchDiagnostics>> | undefined;
   const retainedProfilePath = path.join(output, "retained.heapprofile");
   let retainedProfileStartedAt: number | undefined;
+  let retainedProfileStoppedAt: number | undefined;
   if (soakScenario) {
     await sampleMemory(values["oldgen-workload"] && values["team-stress-retention-sampling"]);
   }
@@ -8210,6 +8218,23 @@ try {
     teamStressTelemetryActive = false;
     flushTeamStressRpcMinute();
   }
+  const pendingCron = stressCronJobId
+    ? rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } }).then((job) => {
+        if (!isRecord(job) || job.enabled !== false)
+          throw new Error("stress cron did not acknowledge disabled scheduling at cutoff");
+      })
+    : undefined;
+  const pendingAllocation = soakAllocationPath
+    ? controlGatewayProfile(gateway, "heap", "stop", soakAllocationPath).then(() => {
+        measuringWholeSoakAllocation = false;
+      })
+    : undefined;
+  const pendingRetained =
+    retainedProfileStartedAt !== undefined
+      ? controlGatewayProfile(gateway, "heap", "stop", retainedProfilePath).then(() => {
+          retainedProfileStoppedAt = Date.now();
+        })
+      : undefined;
   const pendingCpu = wholeSoakCpuBefore ? readGatewayCpuUsage(gateway) : undefined;
   const pendingDiagnostics = finishWholeWorkloadDiagnostics?.();
   const pendingResources =
@@ -8229,6 +8254,9 @@ try {
     telemetry: pendingTelemetry,
     preload: pendingPreload,
     recorder: sreCutoffSaved,
+    cron: pendingCron,
+    allocation: pendingAllocation,
+    retained: pendingRetained,
   });
   const wholeSoakCpuAfter = await pendingCpu;
   const wholeWorkloadDiagnostics = await pendingDiagnostics;
@@ -8368,8 +8396,6 @@ try {
   }
   let wholeSoakAllocation;
   if (soakAllocationPath) {
-    await controlGatewayProfile(gateway, "heap", "stop", soakAllocationPath);
-    measuringWholeSoakAllocation = false;
     const profile = readGatewayHeapProfile(soakAllocationPath, {
       samplingIntervalBytes: soakSamplingIntervalBytes,
     });
@@ -8396,7 +8422,6 @@ try {
     await sampleMemory();
     await sampleMemory(true);
     if (retainedProfileStartedAt !== undefined) {
-      await controlGatewayProfile(gateway, "heap", "stop", retainedProfilePath);
       const { sampledAllocatedBytes, topAllocationSites, ...profile } = readGatewayHeapProfile(
         retainedProfilePath,
         { includeCollectedObjects: false },
@@ -8404,7 +8429,7 @@ try {
       retainedProfile = {
         ...profile,
         startedAtEpochMs: retainedProfileStartedAt,
-        stoppedAtEpochMs: Date.now(),
+        stoppedAtEpochMs: retainedProfileStoppedAt,
         sampledRetainedBytes: sampledAllocatedBytes,
         topRetainedSites: topAllocationSites,
       };
@@ -8442,7 +8467,6 @@ try {
   let cronRuns;
   if (stressCronJobId) {
     const history = await rpc(sender, "cron.runs", { id: stressCronJobId, limit: 200 });
-    await rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } });
     if (
       !isRecord(history) ||
       !Array.isArray(history.entries) ||
@@ -8452,7 +8476,10 @@ try {
       throw new Error("stress cron history is missing or contains a failed run");
     }
     cronRuns = history.entries.filter(
-      (entry: { runAtMs?: number }) => (entry.runAtMs ?? 0) >= measurementStartedAt,
+      (entry: { runAtMs?: number }) =>
+        typeof entry.runAtMs === "number" &&
+        entry.runAtMs >= measurementStartedAt &&
+        entry.runAtMs <= workloadCutoffAt,
     );
     if (durationMs >= 60_000 && !cronRuns.length) {
       throw new Error("stress cron did not complete during the measured soak");
