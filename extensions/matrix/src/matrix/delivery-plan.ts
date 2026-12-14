@@ -185,7 +185,7 @@ function assertPlanIdentity(plan: MatrixDeliveryPlan, params: MatrixDeliveryTarg
   if (
     plan.queueId !== params.identity.queueId ||
     plan.partIndex !== params.identity.partIndex ||
-    plan.partCount > params.identity.partCount ||
+    plan.partCount !== params.identity.partCount ||
     plan.accountId !== (params.accountId ?? "") ||
     plan.roomId !== params.roomId ||
     plan.transactionScopeId !== params.transactionScopeId ||
@@ -210,12 +210,33 @@ function endpointPrefix(dispatch: MatrixMessageWireDispatch): string {
 export function createMatrixPlannedEvents(params: {
   identity: MatrixDeliveryIdentity;
   events: readonly Omit<MatrixPreparedEvent, "transactionId">[];
-  transactionVariant?: string;
 }): MatrixPreparedEvent[] {
   return params.events.map((event, index) => ({
     ...event,
-    transactionId: transactionId(params.identity, index, params.transactionVariant),
+    transactionId: transactionId(params.identity, index),
   }));
+}
+
+function storedPlanMatches(existing: MatrixDeliveryPlan, plan: MatrixDeliveryPlan): boolean {
+  if (plan.partialDelivery) {
+    return (
+      existing.partialDelivery === plan.partialDelivery &&
+      existing.endpointPrefix === plan.endpointPrefix &&
+      existing.events.length === plan.events.length &&
+      existing.events.every(
+        (event, index) => event.transactionId === plan.events[index]?.transactionId,
+      )
+    );
+  }
+  const canonical = (value: MatrixDeliveryPlan) =>
+    JSON.stringify(value, (_key, nested: unknown) =>
+      nested && typeof nested === "object" && !Array.isArray(nested)
+        ? Object.fromEntries(
+            Object.entries(nested).toSorted(([left], [right]) => left.localeCompare(right)),
+          )
+        : nested,
+    );
+  return canonical(existing) === canonical(plan);
 }
 
 export function resolveMatrixDurableDeliveryIdentity(params: {
@@ -306,7 +327,7 @@ export async function persistMatrixDeliveryPlan(
     if (!existing) {
       return plan;
     }
-    if (JSON.stringify(existing) !== JSON.stringify(plan)) {
+    if (!storedPlanMatches(existing, plan)) {
       throw new MatrixDeliveryPlanInvariantError(
         "Matrix durable delivery plan no longer matches the prepared event batch",
       );
@@ -325,7 +346,7 @@ export async function persistMatrixDeliveryPlan(
   }
   if (!registered) {
     const existing = await loadMatrixDeliveryPlan(params);
-    if (!existing || JSON.stringify(existing) !== JSON.stringify(plan)) {
+    if (!existing || !storedPlanMatches(existing, plan)) {
       if (registrationError !== undefined && !existing) {
         throw registrationError;
       }
@@ -357,33 +378,35 @@ async function loadQueuePlans(queueId: string): Promise<MatrixDeliveryPlan[]> {
     }
     plans.push(plan);
   }
-  return plans;
+  return plans.toSorted((left, right) => left.partIndex - right.partIndex);
 }
 
 function assertCompletePartTopology(
   plans: readonly MatrixDeliveryPlan[],
-  expectedPartCount: number | undefined,
+  attachmentCount: number,
 ): void {
   if (plans.length === 0) {
     throw new MatrixDeliveryPlanInvariantError(
       "Matrix ambiguous delivery has no persisted event plan",
     );
   }
-  const orderedPlans = [...plans].toSorted((left, right) => left.partIndex - right.partIndex);
-  const partCount = orderedPlans[0]!.partCount;
+  const partCount = plans[0]!.partCount;
   const storedPrefix =
-    (expectedPartCount === undefined || partCount === expectedPartCount) &&
-    orderedPlans.every((plan, index) => plan.partIndex === index && plan.partCount === partCount);
+    partCount === (attachmentCount || 1) &&
+    plans.every((plan, index) => plan.partIndex === index && plan.partCount === partCount);
   const complete = plans.length === partCount;
   const partialPrefix =
-    plans.length < partCount && orderedPlans.some((plan) => isMatrixMissingAttachmentPlan(plan));
+    plans.length < partCount && plans.some((plan) => isMatrixMissingAttachmentPlan(plan));
   const attachmentPartsValid =
-    expectedPartCount === undefined ||
-    orderedPlans.every(
-      (plan) =>
-        isMatrixMissingAttachmentPlan(plan) ||
-        plan.events.some((event) => event.receiptKind === "media" || event.receiptKind === "voice"),
-    );
+    attachmentCount === 0
+      ? !plans.some((plan) => isMatrixMissingAttachmentPlan(plan))
+      : plans.every(
+          (plan) =>
+            isMatrixMissingAttachmentPlan(plan) ||
+            plan.events.some(
+              (event) => event.receiptKind === "media" || event.receiptKind === "voice",
+            ),
+        );
   if (!storedPrefix || !attachmentPartsValid || (!complete && !partialPrefix)) {
     throw new MatrixDeliveryPlanInvariantError(
       "Matrix ambiguous delivery has an incomplete event plan",
@@ -413,7 +436,7 @@ export async function reconcileMatrixUnknownSend(
     const plans = await loadQueuePlans(ctx.queueId);
     assertCompletePartTopology(
       plans,
-      resolveSendableOutboundReplyParts(ctx.payloads[0]!).mediaUrls.length || undefined,
+      resolveSendableOutboundReplyParts(ctx.payloads[0]!).mediaUrls.length,
     );
     return await withResolvedMatrixSendClient(
       { cfg: ctx.cfg, accountId: ctx.accountId },
@@ -421,9 +444,8 @@ export async function reconcileMatrixUnknownSend(
         const transactionScopeId = await requireTransactionScope(client);
         const roomId = await resolveMatrixRoomId(client, ctx.to);
         const wireEventType = await client.getMessageWireEventType(roomId);
-        const orderedPlans = [...plans].toSorted((left, right) => left.partIndex - right.partIndex);
         const results = new Map<string, MatrixReceiptEvent>();
-        for (const plan of orderedPlans) {
+        for (const plan of plans) {
           assertPlanIdentity(plan, {
             identity: plan,
             accountId: ctx.accountId,
@@ -464,9 +486,9 @@ export async function reconcileMatrixUnknownSend(
         const receipt = createMatrixSendReceipt({
           roomId,
           events: [...results.values()],
-          threadId: resolveMatrixThreadRootId(orderedPlans[0]!.events[0]!.content),
+          threadId: resolveMatrixThreadRootId(plans[0]!.events[0]!.content),
         });
-        if (orderedPlans.some((plan) => isMatrixMissingAttachmentPlan(plan))) {
+        if (plans.some((plan) => isMatrixMissingAttachmentPlan(plan))) {
           return {
             status: "unresolved",
             retryable: false,

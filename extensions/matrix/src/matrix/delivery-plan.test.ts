@@ -72,6 +72,18 @@ function events(deliveryIdentity = identity(), body = "durable hello") {
   });
 }
 
+function stagedTransactionId(deliveryIdentity: ReturnType<typeof identity>, eventIndex: number) {
+  const digest = createHash("sha256")
+    .update(deliveryIdentity.queueId)
+    .update("\0")
+    .update(String(deliveryIdentity.partIndex))
+    .update("\0")
+    .update(String(eventIndex))
+    .update("\0missing-attachment")
+    .digest("base64url");
+  return `oc_${digest}`;
+}
+
 function planTarget(deliveryIdentity = identity()) {
   return {
     identity: deliveryIdentity,
@@ -83,7 +95,7 @@ function planTarget(deliveryIdentity = identity()) {
 }
 
 function persistEvents(
-  plannedEvents: ReturnType<typeof events>,
+  plannedEvents: ReadonlyArray<ReturnType<typeof events>[number]>,
   target = planTarget(),
   partialDelivery?: "missing-attachment",
 ) {
@@ -115,8 +127,12 @@ async function persist(
       receiptKind: params.receiptKind ?? ("text" as const),
       content: { msgtype: "m.text", body },
     })),
-    ...(params.partialDelivery ? { transactionVariant: "missing-attachment" } : {}),
   });
+  if (params.partialDelivery) {
+    plannedEvents.forEach((event, index) => {
+      event.transactionId = stagedTransactionId(deliveryIdentity, index);
+    });
+  }
   return await persistEvents(
     plannedEvents,
     {
@@ -490,9 +506,12 @@ it("fails closed when stored part counts disagree", async () => {
 
 it("rejects a shortened part count without a terminal fallback", async () => {
   const plan = await persist({ queueId: "queue-shrunk", partIndex: 0, partCount: 1 });
+  await expect(loadMatrixDeliveryPlan(planTarget(identity("queue-shrunk", 0, 2)))).rejects.toThrow(
+    "no longer matches the active delivery target",
+  );
   await expect(
     persistEvents(plan.events, planTarget(identity("queue-shrunk", 0, 2))),
-  ).rejects.toThrow("no longer matches the prepared event batch");
+  ).rejects.toThrow("no longer matches the active delivery target");
 });
 
 it("fails closed when recovery expects more parts than the stored plan count", async () => {
@@ -566,6 +585,97 @@ it("replays a one-part stored partial plan and settles partial", async () => {
   expect(client.sendMessage.mock.calls.map((call) => call[2])).toEqual(
     plan.events.map((event) => event.transactionId),
   );
+});
+
+it("fails closed for text-only payloads outside a single ordinary part", async () => {
+  await seedPlan(
+    await persist({
+      queueId: "queue-text-partial-prefix",
+      partIndex: 0,
+      partCount: 2,
+      partialDelivery: "missing-attachment",
+    }),
+  );
+  await seedPlan(
+    await persist({
+      queueId: "queue-text-partial-one",
+      partIndex: 0,
+      partCount: 1,
+      partialDelivery: "missing-attachment",
+    }),
+  );
+  await persist({ queueId: "queue-text-two-parts", partIndex: 0, partCount: 2 });
+  await persist({ queueId: "queue-text-two-parts", partIndex: 1, partCount: 2 });
+
+  for (const queueId of [
+    "queue-text-partial-prefix",
+    "queue-text-partial-one",
+    "queue-text-two-parts",
+  ]) {
+    await expectUnresolved(queueId, "incomplete event plan");
+  }
+  expect(client.sendMessage).not.toHaveBeenCalled();
+});
+
+it("replays a staged partial plan stored with a different key order", async () => {
+  const plan = await persist({
+    queueId: "queue-reordered-fallback",
+    partIndex: 0,
+    partCount: 2,
+    bodies: ["answer", "[File not found.]"],
+    partialDelivery: "missing-attachment",
+  });
+  const reordered = {
+    ...Object.fromEntries(Object.entries(plan).toReversed()),
+    events: plan.events.map((event) => Object.fromEntries(Object.entries(event).toReversed())),
+  };
+  await replaceStoredPlan(plan.queueId, new TextEncoder().encode(JSON.stringify(reordered)));
+
+  const result = await reconcileMatrixUnknownSend(
+    reconciliationContext("queue-reordered-fallback", 2),
+  );
+  expect(result).toMatchObject({ status: "unresolved", retryable: false });
+  expect(result.status === "unresolved" ? result.error : "").toContain(
+    "attachment was not delivered",
+  );
+  expect(client.sendMessage.mock.calls.map((call) => call[2])).toEqual(
+    plan.events.map((event) => event.transactionId),
+  );
+});
+
+it("fails closed when a staged partial plan replay selects a different endpoint", async () => {
+  await seedPlan(
+    await persist({
+      queueId: "queue-partial-route",
+      partIndex: 0,
+      partCount: 2,
+      partialDelivery: "missing-attachment",
+    }),
+  );
+  client.sendMessage.mockImplementationOnce(
+    async (roomId, _content, transactionId, beforeWireDispatch) => {
+      await beforeWireDispatch?.(dispatch(roomId, transactionId ?? "missing", "v4"));
+      return "$must-not-send";
+    },
+  );
+
+  await expect(
+    reconcileMatrixUnknownSend(reconciliationContext("queue-partial-route", 2)),
+  ).resolves.toMatchObject({
+    status: "unresolved",
+    retryable: false,
+    error: expect.stringContaining("no longer matches the prepared event batch"),
+  });
+});
+
+it("accepts a stored ordinary plan with a different key order", async () => {
+  const plan = await persist({ queueId: "queue-reordered" });
+  const reordered = Object.fromEntries(Object.entries(plan).toReversed());
+  await replaceStoredPlan(plan.queueId, new TextEncoder().encode(JSON.stringify(reordered)));
+
+  await expect(
+    persistEvents(plan.events, planTarget(identity("queue-reordered"))),
+  ).resolves.toEqual(plan);
 });
 
 it("fails closed when a stored partial prefix has a gap", async () => {
@@ -645,12 +755,13 @@ it.each(["scope-1", "old-scope"])(
           partCount,
           scope,
           body: `part ${partIndex}`,
+          receiptKind: "media",
         }),
       );
     }
     await persist({ queueId: "queue-keep" });
 
-    const result = await reconcileMatrixUnknownSend(reconciliationContext("queue-many"));
+    const result = await reconcileMatrixUnknownSend(reconciliationContext("queue-many", partCount));
     if (scope === "scope-1") {
       const messageIds = plans.map((plan) => `$${plan.events[0]!.transactionId}`);
       expect(result).toMatchObject({
@@ -661,7 +772,7 @@ it.each(["scope-1", "old-scope"])(
           platformMessageIds: messageIds,
           parts: messageIds.map((platformMessageId, index) => ({
             platformMessageId,
-            kind: "text",
+            kind: "media",
             index,
           })),
         },
