@@ -38,21 +38,6 @@ export function isLlmOperatorAuthorizationError(error: unknown): error is Error 
 }
 
 /** Host reload/retirement refusals: the completion never ran and a fresh plugin operation may retry. */
-export function getLlmRuntimeLifecycleFailureKind(error: unknown) {
-  if (error instanceof AsyncWorkScopeClosedError) {
-    return "work-scope-closed";
-  }
-  if (error instanceof PluginInventoryRetiredError) {
-    return "plugin-inventory-retired";
-  }
-  return (
-    getPreparedModelRuntimePluginLifecycleFailureKind(error) ??
-    (error instanceof PreparedModelRuntimeOwnerNotPublishedError && error.admissionBlocked
-      ? "runtime-admission-blocked"
-      : undefined)
-  );
-}
-
 export function isLlmRuntimeLifecycleFailure(error: unknown): error is Error {
   return getLlmRuntimeLifecycleFailureKind(error) !== undefined;
 }
@@ -67,4 +52,19 @@ export function withLlmRuntimeLifecycleErrors<P, R>(
         ? createLlmCompleteError("LLM_RUNTIME_LIFECYCLE", error.message, error)
         : error;
     });
+}
+
+export function getLlmRuntimeLifecycleFailureKind(error: unknown) {
+  if (error instanceof AsyncWorkScopeClosedError) {
+    return "work-scope-closed";
+  }
+  if (error instanceof PluginInventoryRetiredError) {
+    return "plugin-inventory-retired";
+  }
+  return (
+    getPreparedModelRuntimePluginLifecycleFailureKind(error) ??
+    (error instanceof PreparedModelRuntimeOwnerNotPublishedError && error.admissionBlocked
+      ? "runtime-admission-blocked"
+      : undefined)
+  );
 }
