@@ -57,6 +57,8 @@ public struct OpenClawChatStatus: Sendable {
     public var compactText: String?
     public var tone: Tone
     public var systemImage: String?
+    /// A provider whose brand mark leads the sentence instead of a symbol, when the status is about that provider.
+    public var providerMark: String?
     /// With `.progress`: how much is done, from 0 to 1, drawn as a ring in the spinner's place.
     public var progress: Double?
     public var action: Action?
@@ -73,6 +75,7 @@ public struct OpenClawChatStatus: Sendable {
         compactText: String? = nil,
         tone: Tone,
         systemImage: String? = nil,
+        providerMark: String? = nil,
         progress: Double? = nil,
         action: Action? = nil,
         clearing: Clearing = .byOwner,
@@ -86,6 +89,7 @@ public struct OpenClawChatStatus: Sendable {
         self.compactText = compactText
         self.tone = tone
         self.systemImage = systemImage
+        self.providerMark = providerMark
         self.progress = progress
         self.action = action
         self.clearing = clearing
@@ -105,6 +109,7 @@ extension OpenClawChatStatus: Equatable {
         lhs.id == rhs.id && lhs.priority == rhs.priority && lhs.text == rhs.text &&
             lhs.truncatable == rhs.truncatable && lhs.compactText == rhs.compactText &&
             lhs.tone == rhs.tone && lhs.systemImage == rhs.systemImage && lhs.progress == rhs.progress &&
+            lhs.providerMark == rhs.providerMark &&
             lhs.action?.title == rhs.action?.title && lhs.clearing == rhs.clearing
     }
 }
@@ -117,6 +122,8 @@ public enum OpenClawChatStatusPriority {
     /// A line that stands in the composer's place, such as a removed workspace: it gives way only to the
     /// connection.
     public static let composerReplacement = 65
+    /// A failed reply left the chat in a state the next message would run into.
+    public static let runBlocked = 50
     /// The cloud session is getting the update it needs before the next reply.
     public static let preparingSession = 20
     /// The cloud session's disk is critically full.

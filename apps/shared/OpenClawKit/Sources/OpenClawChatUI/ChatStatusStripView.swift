@@ -146,6 +146,7 @@ struct ChatStatusStripView: View {
 
     private static func markID(_ status: OpenClawChatStatus) -> String {
         if status.tone == .progress { return status.progress == nil ? "progress" : "progress-ring" }
+        if let provider = status.providerMark { return "provider-\(provider)" }
         return self.symbol(status)
     }
 
@@ -163,6 +164,8 @@ struct ChatStatusStripView: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(OpenClawChatTheme.muted)
+            } else if let provider = status.providerMark {
+                ChatProviderMark(providerID: provider)
             } else if status.tone == .critical {
                 Image(systemName: Self.symbol(status))
                     .foregroundStyle(OpenClawChatTheme.danger)
