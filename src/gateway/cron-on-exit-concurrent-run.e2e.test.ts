@@ -10,6 +10,7 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { deleteTestEnvValue } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
@@ -18,9 +19,8 @@ it.skipIf(process.platform === "win32")(
   "runs a watched exit after a concurrent Run Now settles through the Gateway",
   { timeout: 120_000 },
   async ({ signal }) => {
-    const options = kernelGatewayTestStateOptions("cron-exit-concurrent-run");
     await withOpenClawTestState(
-      { ...options, env: { ...options.env, OPENCLAW_SKIP_CRON: undefined } },
+      kernelGatewayTestStateOptions("cron-exit-concurrent-run"),
       async (state) => {
         const receipts = await openFixtureReceiptChannel();
         const firstEntered = createDeferredCore();
@@ -31,13 +31,16 @@ it.skipIf(process.platform === "win32")(
         let jobId = "";
         let firstReplied = false;
         const fixture = createChatFixture("cron-exit-concurrent-run", {
-          configure: (config) => ({
-            ...config,
-            agents: { ...config.agents, entries: { main: {} } },
-            plugins: { slots: { memory: "none" } },
-            tools: { profile: "coding", codeMode: false, toolSearch: false },
-            cron: { enabled: true, triggers: { enabled: false } },
-          }),
+          configure: (config) => {
+            deleteTestEnvValue("OPENCLAW_SKIP_CRON");
+            return {
+              ...config,
+              agents: { ...config.agents, entries: { main: {} } },
+              plugins: { slots: { memory: "none" } },
+              tools: { profile: "coding", codeMode: false, toolSearch: false },
+              cron: { enabled: true, triggers: { enabled: false } },
+            };
+          },
           onEvent: ({ event, payload }) => {
             const value = asOptionalRecord(payload);
             if (event === "cron" && value?.action === "finished" && value.jobId === jobId) {
@@ -78,6 +81,9 @@ process.exit(0);
 `,
             );
             await fixture.start();
+            expect(await fixture.client.request("cron.status", {})).toMatchObject({
+              enabled: true,
+            });
             const job = await fixture.client.request<{ id: string }>("cron.add", {
               name: "Concurrent watched exit",
               agentId: "main",
