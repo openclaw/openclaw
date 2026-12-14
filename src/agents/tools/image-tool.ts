@@ -22,6 +22,8 @@ import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js"
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
+import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
+import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
@@ -162,6 +164,16 @@ function resolveImageModelConfigForTool(params: {
     return decision.kind === "keep" ? decision.ref : null;
   };
 
+  const catalog =
+    params.preparedModelRuntime &&
+    (readCapturedPreparedModelRuntimeCatalog(params.preparedModelRuntime) ??
+      params.preparedModelRuntime.modelCatalog);
+  const primaryVisionModelId =
+    primary &&
+    !isMinimaxVlmProvider(primary.provider) &&
+    modelSupportsVision(findModelInCatalog(catalog?.entries ?? [], primary.provider, primary.model))
+      ? primary.model
+      : undefined;
   const providerVisionFromConfig =
     primary &&
     resolveProviderVisionModelFromConfig({
@@ -179,17 +191,20 @@ function resolveImageModelConfigForTool(params: {
           capability: "image",
           includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
         });
+  const resolvePrimaryCandidate = (modelId: string, configuredRef?: string | null) =>
+    primary?.provider === "openai"
+      ? resolveImplicitOpenAiImageCandidate(modelId)
+      : (configuredRef ?? `${primary?.provider}/${modelId}`);
   const primaryCandidates = !primary
     ? []
-    : providerVisionFromConfig || primaryModelId
-      ? [
-          primary.provider === "openai"
-            ? resolveImplicitOpenAiImageCandidate(primaryModelId ?? "")
-            : (providerVisionFromConfig ?? `${primary.provider}/${primaryModelId}`),
-        ]
-      : isMinimaxVlmProvider(primary.provider)
-        ? [`${primary.provider}/MiniMax-VL-01`]
-        : [];
+    : [
+        ...(primaryVisionModelId ? [resolvePrimaryCandidate(primaryVisionModelId)] : []),
+        ...(providerVisionFromConfig || primaryModelId
+          ? [resolvePrimaryCandidate(primaryModelId ?? "", providerVisionFromConfig)]
+          : isMinimaxVlmProvider(primary.provider)
+            ? [`${primary.provider}/MiniMax-VL-01`]
+            : []),
+      ];
 
   const rawAutoCandidates = resolveAutoMediaKeyProviders({
     cfg: params.cfg,

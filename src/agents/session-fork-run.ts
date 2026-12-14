@@ -1,7 +1,7 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
 import { expectDefined } from "@openclaw/normalization-core";
 import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
@@ -72,6 +72,7 @@ import {
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
+import { parseToolSurfaceCheckpoint } from "./embedded-agent-runner/session-tool-checkpoint.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
@@ -319,25 +320,27 @@ export async function readSessionForkPin(
     includeEntry: true,
   });
   reader.assertCurrent();
-  const data = isIndexedSessionEntry(event) && event.type === "custom" ? event.data : undefined;
-  const route = isRecord(data) ? parseSystemPromptRouteKey(data.routeKey) : undefined;
+  const data =
+    isIndexedSessionEntry(event) && event.type === "custom"
+      ? parseToolSurfaceCheckpoint(event.data)
+      : undefined;
+  const route = parseSystemPromptRouteKey(data?.routeKey);
   const historyId =
     entries.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? null;
   if (
-    !isRecord(data) ||
+    !data ||
     typeof data.prefix !== "string" ||
-    !Array.isArray(data.tools) ||
     data.historyId !== historyId ||
     route?.provider !== model.provider ||
     route.model !== model.model
   ) {
     return undefined;
   }
-  // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
-  const tools = data.tools as SessionForkPin["tools"];
   return {
     prefix: data.prefix,
-    tools,
+    tools: data.tools,
+    unresolvedToolNames: data.unresolvedToolNames,
+    reservedNodeNames: data.reservedNodeNames,
     ...(typeof route.personalProfile === "string"
       ? { personalProfile: route.personalProfile }
       : {}),
