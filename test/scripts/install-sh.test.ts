@@ -3387,9 +3387,10 @@ JS
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         rm "$HOME/loaded" "$HOME/.local/bin/openclaw" "$repo/dist/entry.js"
         mkdir -p "$HOME/Library/LaunchAgents"
-        touch "$repo/openclaw.mjs" "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
+        touch "$repo/openclaw.mjs" "$HOME/saved.plist"
+        ln -s "$HOME/saved.plist" "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
-        rm "$HOME/Library/LaunchAgents/ai.openclaw.gateway.plist"
+        rm "$HOME/saved.plist"
         bounded_probe_output() { echo '{'; }
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         exit 0

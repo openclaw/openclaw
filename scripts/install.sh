@@ -4050,7 +4050,7 @@ function runtime() {
     const label = process.env.OPENCLAW_LAUNCHD_LABEL?.trim() ||
       "ai.openclaw." + (profile && profile.toLowerCase() !== "default" ? profile : "gateway");
     if (!/^[a-z0-9._-]+$/i.test(label) ||
-        fs.lstatSync(process.env.HOME + "/Library/LaunchAgents/" + label + ".plist", {throwIfNoEntry:false})) process.exit(1);
+        fs.existsSync(process.env.HOME + "/Library/LaunchAgents/" + label + ".plist")) process.exit(1);
     const options = {encoding:"utf8", timeout:Number(seconds) * 1000};
     for (const domain of ["gui/" + process.getuid(), "system"]) {
       const probe = spawnSync("launchctl", ["print", domain + "/" + label], options);
