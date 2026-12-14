@@ -15,10 +15,13 @@ import {
   retainGatewayDeviceRevocation,
 } from "../../gateway/device-revocation.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { runWithOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
+import { readGatewayRequestMutationAuthority } from "../../gateway/server-methods/session-mutation-guards.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
@@ -838,3 +841,133 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   await expect(stopping).rejects.toThrow("Stopped model work");
   expect(mocks.complete).toHaveBeenCalledTimes(5);
 });
+
+it.each(["tool", "recovery"] as const)(
+  "keeps an independent %s source ahead of a pending action's invalid request",
+  async (source) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const profile = ensureProfileForEmail("independent-model-reader@example.test");
+      setUserProfileRole(profile.id, "reader");
+      const config: OpenClawConfig = {
+        ...cfg,
+        agents: { ...cfg.agents, entries: { main: {}, work: {} } },
+        gateway: {
+          roles: {
+            default: "reader",
+            definitions: {
+              reader: {
+                agents: ["work"],
+                sessions: { others: "none" },
+                scopes: ["operator.write"],
+                modelPolicy: { sourceAgent: "work", allow: ["test-provider/allowed"] },
+              },
+            },
+          },
+        },
+      };
+      const context = createContext([], () => config);
+      const client = createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] });
+      const independent = new AbortController();
+      const device = captureGatewayDeviceRevocation(context, {}, () => true);
+      const captured = await prepareGatewayOperatorRunAuthority({
+        client,
+        context,
+        hasCurrentClientAuthority: device.isCurrent,
+        invocationAuthority: {
+          signal: independent.signal,
+          assertCurrent: () => independent.signal.throwIfAborted(),
+        },
+      });
+      if (!captured) {
+        throw new Error("independent operator admission was unavailable");
+      }
+      const outer = new AbortController();
+      const outerAuthority = readGatewayRequestMutationAuthority({
+        req: { type: "req", id: "outer-action", method: "plugins.sessionAction" },
+        client,
+        signal: outer.signal,
+      });
+      const llm = createRuntimeLlmFacade(() => config);
+      const target = { agentId: "work", sessionKey: "agent:work:independent" };
+      const invoke = () => llm.complete({ messages: [] });
+      const run = () =>
+        withPluginRuntimeGatewayRequestScope(
+          {
+            context,
+            client: { ...client, internal: { operatorRunAuthority: captured.authority } },
+            signal: independent.signal,
+            pluginId: "knowledge",
+            isWebchatConnect: () => true,
+          },
+          () =>
+            source === "tool"
+              ? withGatewayToolCallerIdentity(
+                  { ...target, operatorAuthority: captured.authority },
+                  invoke,
+                )
+              : runWithPluginSessionWorkAuthority(
+                  {
+                    target: { ...target, sessionId: "independent" },
+                    signal: independent.signal,
+                    assertCurrent: () => independent.signal.throwIfAborted(),
+                    assertToolAllowed: () => {},
+                    pluginId: "knowledge",
+                    context,
+                  },
+                  () =>
+                    runWithOperatorToolGatewayAuthority(
+                      {
+                        authenticatedUserProfile: client.authenticatedUserProfile,
+                        scopes: ["operator.write"],
+                        operatorRunAuthority: captured.authority,
+                        signal: independent.signal,
+                        assertCurrent: () => independent.signal.throwIfAborted(),
+                      },
+                      invoke,
+                    ),
+                ),
+        );
+      try {
+        expect((await withWork(run)).agentId).toBe("work");
+        const result = await withWork(() =>
+          withPluginRuntimeGatewayRequestScope(
+            {
+              context,
+              client,
+              signal: outer.signal,
+              pluginId: "knowledge",
+              isWebchatConnect: () => true,
+            },
+            () =>
+              withSessionActionModelScope(
+                {
+                  pluginId: "knowledge",
+                  target,
+                  captureOperator: async () => {
+                    outerAuthority.assertCurrent();
+                    return captureAmbientGatewayOperatorAuthority({
+                      missingBindingError: () => new Error("outer binding unavailable"),
+                      retainInherited: true,
+                    });
+                  },
+                },
+                async () => {
+                  outer.abort(new Error("outer action request ended"));
+                  expect(() => outerAuthority.assertCurrent()).toThrow(
+                    "outer action request ended",
+                  );
+                  expect(independent.signal.aborted).toBe(false);
+                  return run();
+                },
+              ),
+          ),
+        );
+        expect(result).toMatchObject({ agentId: "work", audit: { sessionKey: target.sessionKey } });
+        expect(mocks.complete).toHaveBeenCalledTimes(2);
+      } finally {
+        captured.release();
+        device.release();
+      }
+    });
+  },
+);

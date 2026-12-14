@@ -5,22 +5,20 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
-import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
-import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
+import {
+  captureRuntimeLlmInvocationSource,
+  type RuntimeLlmInvocationSource,
+} from "./runtime-llm-invocation-source.js";
 import type {
   LlmCompleteCaller,
   LlmCompleteParams,
   LlmCompleteResult,
 } from "./runtime-llm.types.js";
-import {
-  captureSessionActionModelScope,
-  type CapturedSessionActionModelScope,
-} from "./session-action-model-scope.js";
 
 type CompletionOperatorSource = {
   agentBinding?: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string };
@@ -47,11 +45,8 @@ export function bindLlmOperatorAuthority(
     params: LlmCompleteParams,
     source: CompletionOperatorSource,
   ) => Promise<LlmCompleteResult>,
-): (
-  params: LlmCompleteParams,
-  target?: CapturedSessionActionModelScope,
-) => Promise<LlmCompleteResult> {
-  return (input, capturedTarget) => {
+): (params: LlmCompleteParams, source?: RuntimeLlmInvocationSource) => Promise<LlmCompleteResult> {
+  return (input, capturedSource) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
       if (hostCaller?.kind === "context-engine") {
@@ -62,12 +57,8 @@ export function bindLlmOperatorAuthority(
           bindModelExecution: () => undefined,
         });
       }
-      const borrowed = readPluginSessionWorkAuthority();
-      const caller = getGatewayToolCallerIdentity();
-      const action =
-        !borrowed && !caller
-          ? (capturedTarget ?? captureSessionActionModelScope(hostCaller?.id))
-          : undefined;
+      const { borrowed, caller, action } =
+        capturedSource ?? captureRuntimeLlmInvocationSource(hostCaller?.id);
       const requestedAgentId = normalizeOptionalString(params.agentId);
       const selected =
         requestedAgentId && action?.target?.agentId === normalizeAgentId(requestedAgentId)
