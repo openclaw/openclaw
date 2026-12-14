@@ -4,7 +4,6 @@ import { vi } from "vitest";
 type Preparer = NonNullable<EmbeddedRunAttemptParamsV2["prepareAssistantTranscriptMessage"]>;
 export type AssistantTranscriptMessage = Parameters<Preparer>[0];
 
-/** Observe calls without erasing the historical-or-live input subtype. */
 export function createObservedTranscriptPreparer(mediaUrls?: string[]) {
   const prepareSpy = vi.fn();
   const prepareAssistantTranscriptMessage: Preparer = (message, sourceText) => {

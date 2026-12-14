@@ -7,12 +7,8 @@ export type PathExchangeResult =
   | { status: "exchanged"; route: string }
   | { status: "unavailable"; reason: string };
 
-/** Generous for a cold interpreter start on old hardware; the call itself is one system call. */
 const EXCHANGE_TOOL_TIMEOUT_MS = 30_000;
 
-// Node has no binding for `renameat2(RENAME_EXCHANGE)` (Linux) or
-// `renamex_np(RENAME_SWAP)` (macOS), so a short-lived tool makes the one call.
-// 2 is the exchange flag of both calls; -100 is Linux's AT_FDCWD.
 const NODE_FFI_SCRIPT = `
 const [first, second] = process.argv.slice(1);
 try {
@@ -35,7 +31,6 @@ function run(argv) {
     throw new Error("renamex_np refused the exchange");
   }
 }`;
-// The system call number is per architecture; perl's own build names the one it runs as.
 const PERL_SCRIPT = `
 use Config;
 my %number = (x86_64 => 316, aarch64 => 276);
@@ -45,7 +40,6 @@ syscall($renameat2, -100, $ARGV[0], -100, $ARGV[1], 2) == 0 or die "renameat2: $
 
 type ExchangeRoute = { name: string; file: string; args: string[] };
 
-/** Whether this platform has an exchange call; `exchangePaths` can still report `unavailable`. */
 export const supportsPathExchange = () =>
   process.platform === "darwin" || process.platform === "linux";
 
@@ -54,7 +48,6 @@ function exchangeRoutes(first: string, second: string): ExchangeRoute[] {
     return [];
   }
   const routes: ExchangeRoute[] = [];
-  // Known without loading the module, whose experimental warning belongs in no update output.
   if (!process.versions.bun && process.allowedNodeEnvironmentFlags.has("--experimental-ffi")) {
     routes.push({
       name: "node:ffi",
@@ -74,14 +67,12 @@ function exchangeRoutes(first: string, second: string): ExchangeRoute[] {
   return routes;
 }
 
-/** Resolves with why the tool failed, or undefined when it ran and exited cleanly. */
 function runExchangeTool(route: ExchangeRoute): Promise<string | undefined> {
   return new Promise((resolve) => {
     try {
       execFile(
         route.file,
         route.args,
-        // An empty environment: no NODE_OPTIONS or PERL5OPT preload can stall or change the tool.
         { timeout: EXCHANGE_TOOL_TIMEOUT_MS, killSignal: "SIGKILL", env: {} },
         (error, _stdout, stderr) => {
           const said = stderr.trim().split("\n").at(-1)?.slice(0, 200);
@@ -100,13 +91,6 @@ const identityOf = async (target: string) => {
   return `${stat.dev}:${stat.ino}`;
 };
 
-/**
- * Atomically exchange two existing paths on one filesystem: no instant has either
- * path missing. A tool's exit code is not trusted; the paths' identities decide.
- * `unavailable` means nothing changed, and is how a platform, a missing tool, or
- * a filesystem without the operation reports. Throws only when the paths ended
- * in neither state, which another writer caused.
- */
 export async function exchangePaths(first: string, second: string): Promise<PathExchangeResult> {
   let before: readonly [string, string];
   try {

@@ -29,7 +29,6 @@ export type SessionActorCommittedWireOutcome<Value> = Omit<CommittedOutcome<Valu
   };
 };
 
-/** The command retains this exact preimage until native settlement completes. */
 export function projectSessionActorCommittedOutcome<
   Value extends SessionActorPhaseResults[SessionActorPhase],
 >(
@@ -41,7 +40,6 @@ export function projectSessionActorCommittedOutcome<
   if (reusePreparedAppendMessage) {
     const snapshot = receipt.transcript.append?.value.snapshot;
     const result = snapshot?.ok && snapshot.value.result;
-    // The append kernel omits result.message only when it used the caller's prepared body.
     if (result && result.appended && "messageId" in result && result.message === undefined) {
       for (const [index, row] of (receipt.transcript.appendedEvents ?? []).entries()) {
         const { event } = row;
@@ -54,7 +52,6 @@ export function projectSessionActorCommittedOutcome<
       }
     }
   }
-  // Initialization retains entry aliases; turn results are detached by the phase owner.
   if (
     receipt.transcript.append?.initialEntry ||
     receipt.postimage.target !== reference?.target ||
@@ -74,7 +71,6 @@ export function projectSessionActorCommittedOutcome<
           removed: Object.keys(base).filter((key) => !Object.hasOwn(entry, key)),
         }
       : undefined;
-  // Full and list publications share the canonical entry's immutable fields.
   let entryMetadataReferences: number[] | undefined;
   const entryMetadata = receipt.entryMetadata?.map((metadata, index) => {
     const key = receipt.postimage.target.sessionKey;
@@ -122,7 +118,6 @@ export function restoreSessionActorCommittedOutcome<Value>(
     if (!reference) {
       throw new Error("Session actor receipt entry reference is unavailable");
     }
-    // The command retains this frozen preimage; settlement and observers only read it.
     const delta = receipt.entryDelta;
     const entry = delta
       ? { ...reference.entry!, ...Object.fromEntries(delta.values) }
@@ -148,6 +143,19 @@ export function restoreSessionActorCommittedOutcome<Value>(
   if (!receipt.postimage.target) {
     throw new Error("Session actor receipt target is unavailable");
   }
+  for (const { event } of receipt.transcript.appendedEvents ?? []) {
+    if (
+      !isRecord(event) ||
+      event.type !== "custom" ||
+      event.customType !== "openclaw.system-prompt"
+    ) {
+      continue;
+    }
+    const { data } = event;
+    if (isRecord(data) && typeof data.prefix === "string" && data.renderedPrefix === data.prefix) {
+      data.renderedPrefix = data.prefix;
+    }
+  }
   // SAFETY: The full receipt carries the target; an admitted preimage supplies it for a reference.
   return outcome as CommittedOutcome<Value>;
 }
@@ -172,13 +180,11 @@ function collectAppendedEvents(
     if (!payload) {
       return undefined;
     }
-    // Borrow replace-only payloads until native receipt capture detaches them.
     events.push({ rawSeq, event: payload.event, serializedBytes: payload.serializedBytes });
   }
   return events;
 }
 
-/** Assemble a receipt; the backend owns capturing its postimage before publication. */
 export function createSessionActorCommittedOutcome<
   Value extends SessionActorPhaseResults[SessionActorPhase],
 >(params: {

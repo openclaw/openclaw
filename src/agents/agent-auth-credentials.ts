@@ -1,4 +1,3 @@
-/** Converts auth-profile credentials into agent runtime credential maps. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -22,7 +21,6 @@ type AgentOAuthCredential = Pick<
   "type" | "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
 >;
 
-/** Credential value shape consumed by agent runtimes after auth-profile normalization. */
 type AgentCredential = ApiKeyCredential | AgentOAuthCredential;
 export type AgentCredentialMap = Record<string, AgentCredential>;
 
@@ -33,7 +31,6 @@ type ResolveAgentCredentialMapOptions = {
 
 const AGENT_SECRET_REF_CONFIGURED_MARKER = "openclaw-secret-ref-configured";
 
-/** Records only credential modes whose secret material is usable by a prepared runtime owner. */
 export function resolveUsableAgentCredentialModes(
   credentials: Readonly<AuthStorageData>,
 ): PreparedAgentCredentialModes {
@@ -90,7 +87,6 @@ function convertAuthProfileCredentialToAgent(
     }
     const key = normalizeOptionalString(cred.type === "api_key" ? cred.key : cred.token);
     if (!key) {
-      // A configured ref proves existence, never authority to resolve its secret here.
       const ref = cred.type === "api_key" ? cred.keyRef : cred.tokenRef;
       return parseSecretRef(ref) !== null && options?.includeSecretRefPlaceholders === true
         ? { type: "api_key", key: AGENT_SECRET_REF_CONFIGURED_MARKER }
@@ -122,7 +118,6 @@ function convertAuthProfileCredentialToAgent(
   return null;
 }
 
-/** Build one canonically selected credential per normalized provider. */
 export function resolveAgentCredentialMapFromStore(
   store: AuthProfileStore,
   options?: ResolveAgentCredentialMapOptions,
@@ -136,8 +131,6 @@ export function resolveAgentCredentialMapFromStore(
     if (credentials[provider]) {
       continue;
     }
-    // Discovery must not grow a second auth policy: explicit order, provider
-    // aliases, eligibility, and automatic preference all belong to this resolver.
     const profileIds = resolveAuthProfileOrder({
       cfg: options?.config,
       store,

@@ -90,7 +90,6 @@ it.each([
 ] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
   const { replyOperation } = createMockReplyOperation();
   state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
-    // The person's message joins the automatic run, then the provider rejects it.
     markReplyOperationUserReplyAccepted(replyOperation, "result-required");
     throw new FailoverError(failure.message, { reason: failure.reason });
   });
@@ -146,6 +145,45 @@ it.each([
     ]);
   },
 );
+
+it("records a started harness failure's own explanation in chat history", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const notice = "Fixture ACP could not complete this turn because permission was not granted.";
+    state.runWithModelFallbackMock.mockResolvedValueOnce({
+      result: {
+        payloads: [
+          {
+            text: `${notice} Note: some tool actions may have already been executed.`,
+            isError: true,
+          },
+        ],
+        meta: { error: { kind: "incomplete_turn", message: "internal harness detail", notice } },
+      },
+      provider: "acp-fixture",
+      model: "fixture-model",
+      attempts: [],
+    });
+    const result = await runRawTurn({
+      ...createRunAgentTurnParams(createFollowupRun(target)),
+      sessionKey: target.sessionKey,
+    });
+    const [terminal] = terminalEvents(result.runId);
+    assert(terminal);
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: { runId: result.runId, summary: notice },
+    });
+  });
+});
 
 it("records a revoked queued request for the owner without channel delivery", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -293,7 +331,6 @@ it.each([
 );
 
 it("keeps the provider reset hint when the chain summary exceeds the length guard", async () => {
-  // Ordinary provider text must survive the length guard that rejects raw HTML/JSON.
   const hint = "You've hit your session limit \u00b7 resets 6:20pm (Europe/London)";
   const message =
     `All models failed (3): anthropic/claude-opus-5: ${hint} (unknown) | ` +
@@ -359,7 +396,6 @@ it("quietly cancels when restart admission refuses an active turn", async () => 
       provider: "openai",
       model: "fixture",
     });
-    // The admission fence closes before the shutdown owner aborts the turn.
     markGatewayRestartDraining();
     throw new GatewayDrainingError();
   });
@@ -402,7 +438,6 @@ it.each([
   const continueStalledTurn = vi.fn(() => continuing);
   const runState: ReplyOperationRunState = {
     continueStalledTurn,
-    // The queued continuation retains the original invocation's options.
     ...(!continuing
       ? { replyCompletion: { expectation: "required" as const, outcome: "pending" as const } }
       : {}),

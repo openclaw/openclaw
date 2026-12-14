@@ -41,7 +41,6 @@ function reportInvalidHeartbeatActiveHours(cfg: OpenClawConfig, warnings: string
     if (result.success) {
       return;
     }
-    // Removing an invalid override exposes inherited hours or unrestricted execution.
     for (const issue of result.error.issues) {
       const field = issue.path.map(String);
       const value = JSON.stringify(getConfigValueAtPath(heartbeat, field));
@@ -71,7 +70,6 @@ function repairNullAgentWorkspaces(cfg: OpenClawConfig, changes: string[]): void
   }
 }
 
-/** Normalize pre-admission config through core, plugin setup, channel, and secret-ref migrations. */
 export async function normalizeCompatibilityConfigValues(
   raw: unknown,
   options: {
@@ -90,7 +88,6 @@ export async function normalizeCompatibilityConfigValues(
   const warnings: string[] = [];
   const reserved = migrateReservedMcpServerNames(raw, options.sourceRaw);
   changes.push(...reserved.changes);
-  // Account promotion creates the private candidate used by the mutable core passes.
   let next = seedMissingDefaultAccountsFromSingleAccountBase(reserved.config, changes);
   const setup = await runPluginSetupConfigMigrations({ config: next });
   next = setup.config;

@@ -107,6 +107,8 @@
     <string name="notification_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Risposta di OpenClaw"</string>
     <string name="notification_reply_failed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Risposta non inviata"</string>
     <string name="notification_reply_failed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Tocca di nuovo Invia per riprovare a inviare il messaggio."</string>
+    <string name="notification_reply_choose_chat" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Scegli la chat originale e inserisci di nuovo la tua risposta."</string>
+    <string name="notification_reply_gateway_offline" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Riconnetti il Gateway di questa chat sul telefono."</string>
     <string name="notification_phone_changed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Apri OpenClaw per rispondere"</string>
     <string name="notification_phone_changed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Il tuo telefono preferito è cambiato. Apri l\'app per ricaricare la sessione prima di rispondere."</string>
     <string name="tile_label" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"OpenClaw"</string>

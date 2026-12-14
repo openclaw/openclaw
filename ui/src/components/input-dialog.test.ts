@@ -1,18 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGatewayHarness } from "../app/overlays-access.test-support.ts";
-import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
+import { findButton } from "../test-helpers/dom-probe.ts";
+import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { showInputDialog } from "./input-dialog.tsx";
 
-let restoreDialogPolyfill: () => void;
-
-const findButton = (label: string) =>
-  [...document.body.querySelectorAll("button")].find(
-    (candidate) => candidate.textContent?.trim() === label,
-  )!;
 const dialogInput = () =>
   document.body.querySelector<HTMLInputElement>('openclaw-modal-dialog input[name="value"]')!;
 const dialog = () => document.body.querySelector("openclaw-modal-dialog");
@@ -49,13 +44,8 @@ const REQUIRED = {
 } as const;
 
 describe("showInputDialog", () => {
-  beforeEach(() => {
-    restoreDialogPolyfill = installDialogPolyfill();
-  });
-
   afterEach(() => {
     document.body.replaceChildren();
-    restoreDialogPolyfill();
   });
 
   it.each(["dismissal", "owner abort"])("cancels and removes the dialog on %s", async (reason) => {

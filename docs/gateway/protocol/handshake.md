@@ -307,6 +307,7 @@ infer support from the protocol version or method list. Examples:
   [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).
 - `chat-send-routing-contract`: chat send routing; see
   [Session control](/gateway/protocol/rpc-session-control).
+- `ios-agent-finished-v1`: opt-in agent completion alerts for the [iOS app](/platforms/ios#agent-finished-alerts).
 - `control-ui-browser-focus`: bundled Control UI focus routing; omitted for
   configured UI roots or a disabled Control UI.
 
@@ -326,6 +327,13 @@ unsupported capability declarations.
 | `ultrafast`                | Accepts the explicit `"ultrafast"` value. Without it, session responses/events project it as Fast (`true`) for released decoders; stored selection and execution are unchanged. |
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
+
+Clients advertising `session-editor-attachment-warnings` can receive
+`editorAttachmentsIncomplete: true` in `sessions.fork` and `sessions.rewind` results.
+Show the notice with the restored draft and its surviving attachments. The Gateway
+omits the field for other clients and for complete results. It restores stored files within the
+receiving composer’s file and frame limits. The current upload policy applies when
+the person sends the draft.
 
 For one-shot `agent` requests with `modelRun: true`, a client can declare
 `model-run-output` in `connect.params.caps`. If `hello-ok.features.events`

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -105,7 +106,6 @@ async function validateCatalogSchemaValue(
     schemaName === "inputSchema"
       ? resolveAgentToolExecutionSchema(entry.tool, entry.parameters)
       : entry.outputSchema;
-  // MCP input schemas let a call by name fail before the server with its schema in the error.
   const mcpInput = entry.source === "mcp" && schemaName === "inputSchema";
   if (entry.source !== "openclaw" && !mcpInput) {
     return undefined;
@@ -128,7 +128,6 @@ async function validateCatalogSchemaValue(
     });
   } catch (error) {
     if (mcpInput) {
-      // The server owns its schema; one OpenClaw cannot compile still reaches the server.
       return undefined;
     }
     throw markToolContractFailure(
@@ -150,7 +149,6 @@ async function assertCatalogInputMatchesSchema(
 }
 
 async function assertCatalogOutputSchemaIsValid(entry: ToolSearchCatalogEntry): Promise<void> {
-  // Compile before execution so a bad contract cannot follow a successful side effect.
   await validateCatalogSchemaValue(entry, "outputSchema", undefined);
 }
 
@@ -169,7 +167,6 @@ async function assertCatalogOutputMatchesSchema(
     }
     return;
   }
-  // Failed operations carry an error result, not the tool's successful output.
   if ("isError" in result && result.isError === true) {
     return;
   }
@@ -191,6 +188,13 @@ async function assertCatalogOutputMatchesSchema(
 function sanitizeToolCallIdPart(value: string): string {
   const safe = value.trim().replace(/[^A-Za-z0-9_.:-]+/g, "_");
   return safe.slice(0, 120) || "call";
+}
+
+function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
+  if (entry.source === "mcp" && entry.mcp?.closedWorld) {
+    return Boolean(entry.mcp.instructions);
+  }
+  return entry.source !== "openclaw";
 }
 
 export class ToolSearchRuntime {
@@ -237,14 +241,11 @@ export class ToolSearchRuntime {
     const limit = readToolSearchLimit(options?.limit, this.config);
     const entries = visibleCatalogEntries(catalog, options);
     const compactEntry = (entry: ToolSearchCatalogEntry) => {
-      if (entry.source !== "openclaw" && options?.parentToolCallId) {
+      if (options?.parentToolCallId && entryTaintsDiscovery(entry)) {
         this.observeNetworkContent(options.parentToolCallId);
       }
       return compactToolSearchCatalogEntry(entry);
     };
-    // A query that is exactly a tool name or id is a request for that tool, not
-    // a description of one. BM25 alone can rank a shorter entry that merely
-    // mentions the word above it, and the limit then drops the tool asked for.
     const spelling = query.trim();
     const exact = spelling.toLowerCase();
     const exactIdEntry = entries.find((entry) => entry.id === spelling);
@@ -253,17 +254,21 @@ export class ToolSearchRuntime {
       : entries.filter(
           (entry) => entry.name.toLowerCase() === exact || entry.id.toLowerCase() === exact,
         );
-    // An unambiguous exact lookup never needs schema traversal or a BM25 index.
     if (limit === 1 && exactMatches.length === 1) {
       return exactMatches.slice(0, limit).map(compactEntry);
     }
     const index = getToolSearchLexicalIndex(catalog.entries, entries);
-    // Resolve shared positions only against this search's effective catalog.
-    const hits = scoreLexical(index, tokenizeQuery(query));
+    const terms = tokenizeQuery(query);
+    const hits = scoreLexical(index.text, terms);
+    const nameScores = new Map(
+      scoreLexical(index.names, terms)
+        .filter((hit) => hit.literalMatches > 1)
+        .map((hit) => [hit.value, hit.score * hit.literalMatches]),
+    );
+    for (const hit of hits) {
+      hit.score += nameScores.get(hit.value) ?? 0;
+    }
     const exactMatchSet = new Set(exactMatches);
-    // A tool whose name is a stopword ("do") tokenizes to nothing and so never
-    // reaches the ranking at all. Naming it exactly is still an unambiguous
-    // request for it, which the previous scorer honored.
     const exactEntries = exactMatches.filter(
       (entry) => !hits.some((hit) => entries[hit.value] === entry),
     );
@@ -276,7 +281,7 @@ export class ToolSearchRuntime {
             (a, b) =>
               Number(exactMatchSet.has(entries[b.value]!)) -
                 Number(exactMatchSet.has(entries[a.value]!)) ||
-              Number(b.matchedLiteral) - Number(a.matchedLiteral) ||
+              Number(b.literalMatches > 0) - Number(a.literalMatches > 0) ||
               b.score - a.score ||
               entries[a.value]!.id.localeCompare(entries[b.value]!.id),
           ).map((hit) => entries[hit.value]!)
@@ -299,7 +304,7 @@ export class ToolSearchRuntime {
       ...options,
       codeModeSkills: this.ctx.codeModeSkills,
     });
-    if (entry.source !== "openclaw" && options?.parentToolCallId) {
+    if (options?.parentToolCallId && entryTaintsDiscovery(entry)) {
       this.observeNetworkContent(options.parentToolCallId);
     }
     return describeToolSearchCatalogEntry(entry);
@@ -311,17 +316,78 @@ export class ToolSearchRuntime {
   callExactId = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
     await this.callEntry(id, input, options, "direct", "exact-id");
 
-  callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) => {
-    return projectToolResultValue((await this.callEntry(id, input, options, "value")).result);
-  };
+  callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) =>
+    this.projectValue((await this.callEntry(id, input, options, "value")).result);
 
-  callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) => {
-    return projectToolResultValue(
-      (await this.callEntry(id, input, options, "value", "exact-id")).result,
-    );
-  };
+  callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
+    this.projectValue((await this.callEntry(id, input, options, "value", "exact-id")).result);
 
-  /** A suspended cell keeps its runtime; each exec/wait row takes only new accepted images. */
+  private readonly toolResultText = new Map<string, string | null>();
+  private toolResultTextBytes = 0;
+
+  private projectValue(result: AgentToolResult<unknown>) {
+    const value = projectToolResultValue(result);
+    const json = JSON.stringify(value);
+    if (typeof json !== "string") {
+      return value;
+    }
+    const text = collectTextContentBlocks(result.content).join("\n");
+    const bytes = Buffer.byteLength(text);
+    const aggregated = isRecord(value) ? value.aggregated : undefined;
+    const own =
+      text &&
+      bytes < Buffer.byteLength(json) &&
+      this.toolResultTextBytes + bytes <= TOOL_RESULT_TEXT_MAX_BYTES &&
+      (typeof aggregated !== "string" || text.includes(aggregated.trim()))
+        ? text
+        : null;
+    const key = fingerprintToolValue(json);
+    const known = this.toolResultText.get(key);
+    const next = known === undefined || known === own ? own : null;
+    if (next !== null && known === undefined) {
+      this.toolResultTextBytes += bytes;
+    }
+    this.toolResultText.set(key, next);
+    return value;
+  }
+
+  ownToolText(json: string): string | undefined {
+    const own = this.toolResultText.get(fingerprintToolValue(json));
+    if (own !== undefined || this.toolResultText.size === 0) {
+      return own ?? undefined;
+    }
+    const root = parseJsonContainer(json);
+    if (root === undefined) {
+      return undefined;
+    }
+    let replaced = false;
+    const render = (value: unknown): string => {
+      if (typeof value !== "object" || value === null) {
+        return JSON.stringify(value);
+      }
+      const text =
+        value === root
+          ? undefined
+          : this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)));
+      if (text) {
+        replaced = true;
+        return parseJsonContainer(text) === undefined ? JSON.stringify(text) : text;
+      }
+      return Array.isArray(value)
+        ? `[${value.map(render).join(",")}]`
+        : `{${Object.entries(value)
+            .map(([key, entry]) => `${JSON.stringify(key)}:${render(entry)}`)
+            .join(",")}}`;
+    };
+    const rendered = render(root);
+    return replaced ? rendered : undefined;
+  }
+
+  clearToolText(): void {
+    this.toolResultText.clear();
+    this.toolResultTextBytes = 0;
+  }
+
   drainValueDeliveryImages(toolCallId: string): AgentToolResult<unknown>["content"] | undefined {
     if (this.valueDeliveryImages.length === 0) {
       return undefined;
@@ -351,7 +417,6 @@ export class ToolSearchRuntime {
     return id ? this.recalledMemory.has(id) : this.recalledMemory.size > 0;
   }
 
-  /** Structured controls settle in one reply. Code Mode can still resume a cell. */
   clearControlInvocation(parentToolCallId: string): void {
     this.networkInvocations.delete(parentToolCallId);
     this.recalledMemory.delete(parentToolCallId);
@@ -396,11 +461,6 @@ export class ToolSearchRuntime {
     });
   };
 
-  /**
-   * Runs the result middleware over an MCP guest snapshot. Tool results are
-   * `{ content, structuredContent?, isError? }`; other operations carry arbitrary JSON,
-   * which round-trips through a text block so the same middleware can see it.
-   */
   private readonly applyMiddlewareToMcpGuestValue = async (
     guest: unknown,
     event: Omit<AgentToolResultMiddlewareEvent, "result">,
@@ -452,7 +512,6 @@ export class ToolSearchRuntime {
     this.pluginRuntimeRefresh.assertCurrent();
     catalog.callCount += 1;
     const validateInput = this.options.validateInput && entry.source === "openclaw";
-    // MCP input is checked after hooks, like native input, but never coerced.
     const validateMcpInput = this.options.validateInput && entry.source === "mcp";
     const normalizedInput = validateInput
       ? coerceToolExecutionArguments(
@@ -489,7 +548,6 @@ export class ToolSearchRuntime {
       });
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
     let excludeNetworkContent = false;
-    // Reuse only this call's accepted snapshot; outer schema validation must still run.
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
     let frameDelivery: ComputerFrameDelivery | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
@@ -501,7 +559,6 @@ export class ToolSearchRuntime {
         this.recalledMemory.add(parentToolCallId);
       }
       let candidate = rawResult;
-      // Projection failure cannot revoke delivery already committed by the producer.
       this.sourceReplyCell.observe(candidate);
       const refusal = readToolExecutionRefusal(candidate);
       excludeNetworkContent ||= Boolean(refusal);
@@ -516,8 +573,6 @@ export class ToolSearchRuntime {
         }
         await assertCatalogOutputMatchesSchema(entry, candidate);
       }
-      // Catalog calls bypass the session tool_result hook, so apply the operator's
-      // middleware once here for every source before guest serialization.
       if (candidate !== acceptedSnapshot) {
         const failureKind = resolveToolResultFailureKind(candidate);
         const middlewareEvent = {
@@ -527,9 +582,6 @@ export class ToolSearchRuntime {
           cwd: readStringValue(asOptionalRecord(candidate.details)?.cwd),
           isError: failureKind !== undefined,
         };
-        // MCP guests read an owned snapshot, not the model-facing result; scrub it too
-        // (one middleware pass per view). Detach it first: the model-facing result can share
-        // objects with it, and middleware may mutate by reference.
         const guestBefore =
           entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
         const update = await this.applyToolResultMiddleware({
@@ -548,7 +600,6 @@ export class ToolSearchRuntime {
           }).result;
         }
         if (guestBefore !== undefined) {
-          // Never drop the owned guest projection when only one view was rewritten.
           setMcpCodeModeGuestResult(candidate, guestAfter ? guestAfter.value : guestBefore);
         }
       }
@@ -557,7 +608,6 @@ export class ToolSearchRuntime {
           ? candidate
           : snapshotToolSearchTargetTranscriptResult(candidate);
       await assertCatalogOutputMatchesSchema(entry, snapshot, executedOutputSelection);
-      // Hook rewrites must also satisfy the result type advertised to the caller.
       if (callerOutputSelection && callerOutputSelection.value !== executedOutputSelection?.value) {
         await assertCatalogOutputMatchesSchema(entry, snapshot, callerOutputSelection);
       }
@@ -605,7 +655,6 @@ export class ToolSearchRuntime {
       try {
         return await execute();
       } catch (error) {
-        // Guest code can catch page-controlled errors and return their text.
         excludeNetworkContent ||=
           getBeforeToolCallFailureDisposition(error) !== undefined ||
           isTrustedToolExecutionPreflightError(error) ||
@@ -629,7 +678,6 @@ export class ToolSearchRuntime {
               }
               executedInput = asOptionalRecord(structuredClone(finalInput));
               if (outputVariants) {
-                // Retain the prepared primitive, not an input object the tool can mutate.
                 executedOutputSelection = captureToolOutputSelection(
                   outputVariants.inputProperty,
                   finalInput,
@@ -643,7 +691,6 @@ export class ToolSearchRuntime {
       if (
         result === acceptedResult &&
         completedCatalogReadResults.get(invocation) === acceptedResult &&
-        // Retrying the whole attempt also requires the direct tool's blind-retry classification.
         isAgentToolReplaySafe(entry.tool)
       ) {
         this.completedReadCalls++;
@@ -676,7 +723,6 @@ export class ToolSearchRuntime {
           : {}),
       };
     } finally {
-      // Nested executors can reject after raw success; only outer acceptance owns the summary.
       finalizeToolTerminalPresentation({
         toolCallId,
         runId: this.ctx.runId,
@@ -691,16 +737,13 @@ export class ToolSearchRuntime {
   }
 }
 
-/** Preserve programmatic values while protecting the model-facing control output. */
 export function formatToolSearchControlResult<T>(
   payload: T,
   runtime: ToolSearchRuntime | undefined,
   options: {
     parentToolCallId?: string;
     terminalBatchStatus?: "waiting" | "completed" | "failed";
-    /** Model-facing projection of payload; details keep the full payload. */
     modelPayload?: unknown;
-    /** A target's own blocks, shown in place of the serialized payload. */
     modelContent?: AgentToolResult<unknown>["content"];
   } = {},
 ): AgentToolResult<T> {
@@ -722,7 +765,6 @@ export function formatToolSearchControlResult<T>(
     details: payload,
   };
   if (networkContent) {
-    // The control tool has no static source; finalization reads this per-call fact.
     attachInternalToolResultContentSource(result, "network");
   } else if (runtime?.hasRecalledMemory(options.parentToolCallId)) {
     attachInternalToolResultContentSource(result, "untrusted-memory");
@@ -730,11 +772,9 @@ export function formatToolSearchControlResult<T>(
   const terminal =
     options.terminalBatchStatus !== "waiting" &&
     runtime?.takeTerminalTargetBatch(options.parentToolCallId) === true;
-  // A failed guest cannot revoke an already completed tool's explicit terminal outcome.
   return terminal ? copyInternalToolResultState(result, { ...result, terminate: true }) : result;
 }
 
-/** Keep dynamic failures rejected without exposing network-controlled error text. */
 export function formatToolSearchControlError(
   error: unknown,
   runtime: ToolSearchRuntime | undefined,
@@ -752,14 +792,27 @@ export function formatToolSearchControlError(
   return protectNetworkToolExecutionError(error, "Tool Search call failed.", signal);
 }
 
+const TOOL_RESULT_TEXT_MAX_BYTES = 1024 * 1024;
+
+function fingerprintToolValue(json: string): string {
+  return createHash("sha256").update(json).digest("base64url");
+}
+
+function parseJsonContainer(text: string): unknown {
+  if (!/^[[{]/.test(text)) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {
   return isRecord(result) && "details" in result ? result.details : result;
 }
 
-/**
- * Project a target result into the value Code Mode guests receive. Output
- * contracts validate the raw details; only the guest value gains error text.
- */
 function projectToolResultValue(result: AgentToolResult<unknown>): unknown {
   if (!isRecord(result) || !("details" in result)) {
     return result;
@@ -769,7 +822,6 @@ function projectToolResultValue(result: AgentToolResult<unknown>): unknown {
   if (refusal?.kind === "gated") {
     return { ...(isRecord(details) ? details : {}), message: refusal.reason };
   }
-  // An explicit error can explain itself only in model-facing text; keep that reason.
   if (result.isError !== true || hasErrorMessage(details)) {
     return withTextGuidance(details, result.content);
   }
@@ -786,7 +838,6 @@ function projectToolResultValue(result: AgentToolResult<unknown>): unknown {
   return isRecord(details) ? { ...details, message } : details;
 }
 
-/** Text may add `next` guidance beside a tool's details payload; a Code Mode value keeps it. */
 function withTextGuidance(details: unknown, content: AgentToolResult<unknown>["content"]): unknown {
   const [block] = content;
   if (!isRecord(details) || details.next !== undefined || content.length !== 1) {

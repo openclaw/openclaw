@@ -15,6 +15,7 @@ openclaw gateway status --deep
 openclaw config validate
 openclaw channels status
 openclaw models status
+openclaw models auth list --provider <id>
 openclaw channels logs --channel <id>
 ```
 
@@ -27,6 +28,7 @@ Check these signatures without guessing:
 - invalid config or schema errors (`config validate` names the exact key and line);
 - degraded SecretRef owners — report the owner, never ids or values;
 - expired or rejected channel authentication (`channels status` per account);
+- provider HTTP 401/403 on model or media requests: the error's `auth source:` line names the credential used, and with the Gateway running `models auth list --provider <id>` notes an environment key hidden by a saved profile. A saved profile wins over the environment variable, so a stale saved key keeps failing after the environment key is changed; route to `add-model-provider` (Replace a key);
 - `EADDRINUSE`, a second gateway listener, or service/config port mismatch (`lsof -nP -iTCP:<port> -sTCP:LISTEN`);
 - gateway crash loops: read the last startup stack in the gateway log; a schema-valid config rules out schema rejection, not a port, dependency, or runtime failure. Report the first supported cause or the unresolved crash.
 

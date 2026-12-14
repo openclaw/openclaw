@@ -75,8 +75,6 @@ export function isOllamaCompatProvider(model: {
     return true;
   }
 
-  // Allow remote/LAN Ollama OpenAI-compatible endpoints when the provider id
-  // itself indicates Ollama usage (for example "my-ollama").
   const providerHintsOllama = providerId.includes("ollama");
   const isOllamaPort = parsed.port === "11434";
   const isOllamaCompatPath = parsed.pathname === "/" || /^\/v1\/?$/i.test(parsed.pathname);
@@ -138,15 +136,12 @@ function normalizeOllamaThinkValue(
     return value;
   }
   if (value === "max") {
-    // Verified full-effort Cloud families accept native max. Keep the shipped
-    // high fallback for local and model-specific contracts without that tier.
     return nativeMax ? "max" : "high";
   }
   if (value === "minimal") {
     return "low";
   }
   if (value === "xhigh" || value === "adaptive") {
-    // Without discovered tiers, preserve the legacy high mapping.
     return "high";
   }
   return undefined;
@@ -157,8 +152,6 @@ function supportsNativeOllamaMax(
   baseUrl: string | undefined,
   providerId?: string,
 ): boolean {
-  // Gate on the server receiving the request, not where the model runs: ollama.com
-  // accepts max, but Ollama 0.21.2 and earlier reject it, also when relaying `:cloud`.
   const sendsToOllamaCloud =
     normalizeProviderId(providerId ?? "") === OLLAMA_CLOUD_PROVIDER_ID ||
     isOllamaCloudOrigin(baseUrl);
@@ -169,8 +162,6 @@ function shouldForwardNativeOllamaThink(
   model: ProviderRuntimeModel | undefined,
   think: OllamaThinkValue,
 ): boolean {
-  // Ollama accepts top-level `think` as the native chat contract, but rejects
-  // truthy values for models known not to expose thinking support.
   return think === false || model?.reasoning !== false;
 }
 
@@ -187,7 +178,6 @@ export function resolveOllamaThink(
     model,
   );
   const requested = normalizeOllamaThinkValue(level, nativeMax, model);
-  // Off is also the implicit agent default; keep the configured value in that case.
   const candidates = level === "off" ? [configured, requested] : [requested, configured];
   return candidates.find(
     (think) => think !== undefined && shouldForwardNativeOllamaThink(model, think),

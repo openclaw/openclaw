@@ -1,4 +1,3 @@
-/** Prepares the credential attempts a harness-authorized isolated completion may use. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";

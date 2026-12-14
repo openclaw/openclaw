@@ -30,6 +30,7 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
@@ -38,7 +39,6 @@ import {
   scheduleFollowupDrainAfterReplyOperationClear,
   type RunReplyAgentParams,
 } from "./agent-runner-core.js";
-import { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
 import type { MessageInjectionRuntimeReason } from "./message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
@@ -47,6 +47,7 @@ import {
   scheduleFollowupDrain,
   type FollowupRun,
 } from "./queue.js";
+import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -106,6 +107,20 @@ function resolveAcceptedSteerRunId(params: ActiveReplySteerParams): string {
   );
 }
 
+export function yieldPlanFollowupToQueuedInput(
+  followupRun: FollowupRun,
+  activeReplyOperation: ReplyOperation | undefined,
+): boolean {
+  return (
+    activeReplyOperation !== undefined &&
+    followupRun.currentInboundEventKind !== "room_event" &&
+    (!followupRun.run.inputProvenance ||
+      followupRun.run.inputProvenance.kind === "external_user") &&
+    !hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation) &&
+    supersedeReplyPlanFollowup(activeReplyOperation)
+  );
+}
+
 export async function runActiveReplySteer(
   params: ActiveReplySteerParams,
 ): Promise<"handled" | ReplyPayload> {
@@ -122,16 +137,11 @@ export async function runActiveReplySteer(
   const isInboundUserMessage =
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
-  // Steer against the operation that owns THIS session's run slot. A native
-  // command continuation whose slot adoption was skipped still
-  // carries a source-keyed reservation; steering by its stale sessionId
-  // would miss the live target run.
   const activeReplyOperation = params.providedReplyOperation;
   const activeReplyKey = activeReplyOperation?.key;
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
     : undefined;
-  // Keep an attached backend fixed across admission; startup has no backend yet.
   const backendAtArrival = activeController?.attachment?.backend;
   let injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
   const isCurrentOwner = () =>
@@ -151,6 +161,7 @@ export async function runActiveReplySteer(
   if (!parked) {
     return "handled";
   }
+  retainQueuedHistory(followupRun);
   const mailbox = expectDefined(followupRun.controllerInput, "Parked steer source").mailbox;
   const owner = mailbox.owner.active;
   if (owner) {
@@ -192,10 +203,15 @@ export async function runActiveReplySteer(
     parked.fallback();
     custodyFinished = true;
     const queueCapRejected = recordFollowupAdmission(reason);
+    const supersededPlanFollowup =
+      !queueCapRejected &&
+      isCurrentOwner() &&
+      yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),
       ...(error ? { error: error.slice(0, 512) } : {}),
+      ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
       disposition: queueCapRejected ? "skipped-queue-cap" : "followup-policy",
       channel:
         followupRun.originatingChannel ??
@@ -208,7 +224,6 @@ export async function runActiveReplySteer(
     await touchActiveSessionEntry();
     return "handled";
   };
-  // The native receipt owns settlement after handoff, even if a finalizer fails.
   let nativeOutcome: Promise<ReplyMessageInjectionOutcome> | undefined;
   let replayForbidden = false;
   try {
@@ -238,17 +253,12 @@ export async function runActiveReplySteer(
     }
     const steerSessionId = activeReplyOperation.sessionId;
     if (!backendAtArrival) {
-      // The exact operation survived startup; capture its first available backend
-      // before policy preparation can yield or replace that attachment.
       injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
     }
     if (!injectionTarget) {
       return await fallback("injection_unavailable");
     }
     assertReadCurrent();
-    // A different participant's ordinary guild message owns a separate task.
-    // Native acceptance consumes steering, so it cannot later be replayed if
-    // the model answers only the newest request. Keep custody in the FIFO queue.
     if (
       isInboundUserMessage &&
       (followupRun.originatingChannel ?? followupRun.run.messageProvider) === "discord" &&
@@ -281,7 +291,6 @@ export async function runActiveReplySteer(
           disableTools: followupRun.disableTools === true,
         })
       : undefined;
-    // Like the other joins, only host-recorded human ingress may borrow the active turn's authority.
     const collaborativeCaller =
       inboundCaller &&
       readReplyInputChannel(inboundCaller) &&
@@ -315,9 +324,6 @@ export async function runActiveReplySteer(
                 run: followupRun.run,
                 sessionEntry: params.sessionEntry,
               }),
-              selectedRoute: { provider: followupRun.run.provider, model: followupRun.run.model },
-              fallbackAvailability: resolveModelFallbackOptions(followupRun.run)
-                .modelFallbackAvailability,
             }
           : undefined,
     });
@@ -374,8 +380,15 @@ export async function runActiveReplySteer(
     const text = followupRun.prompt;
     const queueIdentity = resolveAcceptedSteerRunId(params);
     const steerNow = { target: injectionTarget, queueIdentity };
+    const context = followupRun.currentInboundContext;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
-      currentInboundContext: followupRun.currentInboundContext,
+      currentInboundContext:
+        followupRun.pendingGroupHistory?.active && context
+          ? {
+              ...context,
+              consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
+            }
+          : context,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(
@@ -425,7 +438,6 @@ export async function runActiveReplySteer(
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
         : {}),
-      // Omission inherits the captured execution; followup custody keeps the incoming setting.
       ...(steeringAuthority.continuationKind
         ? {}
         : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
@@ -458,12 +470,9 @@ export async function runActiveReplySteer(
         finalization.outcome.runtimeReason,
       );
     }
-    // Accepted or indeterminate input cannot be abandoned for replay, even
-    // when the source's later adoption callback rejects.
     parked.consume("consumed");
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
-      // The runtime's error describes its receipt transport; the sender needs only the outcome.
       diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
@@ -495,8 +504,6 @@ export async function runActiveReplySteer(
   } finally {
     try {
       if (!custodyFinished) {
-        // Do not race cancellation against an in-flight native write: rejection
-        // of its receipt leaves acceptance unknown and therefore forbids replay.
         if (nativeOutcome) {
           try {
             const outcome = await nativeOutcome;
@@ -509,8 +516,6 @@ export async function runActiveReplySteer(
           parked.consume("consumed");
         } else {
           parked.fallback();
-          // Exceptional pre-handoff cleanup retains the queued input only when the
-          // controller did not retire it; cancelled input keeps its terminal outcome.
           const source = followupRun.controllerInput;
           if (source && !source.retirementRequested && !isFollowupRunAborted(followupRun)) {
             recordFollowupAdmission();

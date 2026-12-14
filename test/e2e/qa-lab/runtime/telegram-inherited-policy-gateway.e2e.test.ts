@@ -111,7 +111,6 @@ test.each(["allowlist", "open"] as const)(
             await expect
               .poll(() => updates.pendingPolls.size, { timeout: 30_000 })
               .toBeGreaterThan(0);
-            // Synchronize on the actual denial before checking that no downstream work happened.
             if (groupPolicy === "allowlist") {
               sendInbound(FORBIDDEN_SENDER, REJECTED_MARKER);
               await expect.poll(() => gateway?.logs(), { timeout: 30_000 }).toContain(REJECTION);

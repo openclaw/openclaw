@@ -149,6 +149,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         };
       const nodeContext: NodeEventContext = {
         deps: context.deps,
+        agentFinishedPushVersions: context.nodeRegistry.agentFinishedPushVersions,
         broadcast: context.broadcast,
         nodeSendToSession: context.nodeSendToSession,
         nodeSubscribe: bindSubscription("nodeSubscribe"),

@@ -303,6 +303,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
   mode: "install" | "update";
   dryRun: boolean;
   prepareOnly?: boolean;
+  publishDependenciesOnly?: boolean;
   copyErrorPrefix: string;
   hasDeps: boolean;
   sourceHardlinks?: "package-manager" | "reject";
@@ -363,7 +364,6 @@ export async function installPluginDirectoryIntoExtensions(params: {
     stagedArtifactDir: string,
   ) => {
     try {
-      // Consent must bind to the staged bytes, never their mutable source tree.
       await review?.({
         pluginId: params.pluginId,
         ...(params.mode === "update" ? { currentArtifactDir: targetDir } : {}),
@@ -371,14 +371,14 @@ export async function installPluginDirectoryIntoExtensions(params: {
         mode: params.mode,
       });
     } catch (error) {
-      // installPackageDir converts hook failures into results; retain the typed rejection.
       artifactConsentFailure = { error };
       throw error;
     }
   };
   const packageInstallParams = {
     sourceDir: params.sourceDir,
-    targetDir,
+    targetDir: params.publishDependenciesOnly ? path.join(targetDir, "node_modules") : targetDir,
+    publishDependenciesOnly: params.publishDependenciesOnly,
     mode: params.mode,
     timeoutMs: params.timeoutMs,
     workTimeoutMs: params.workTimeoutMs,
@@ -389,7 +389,6 @@ export async function installPluginDirectoryIntoExtensions(params: {
     omitOpenClawHostDependency: true,
     sourceHardlinks: params.sourceHardlinks ?? "reject",
     depsLogMessage: params.depsLogMessage,
-    // Acceptance reviews the inert staged copy before npm prepares its dependencies.
     afterCopy: async (stagedDir: string) => {
       await params.afterCopy?.(stagedDir);
       if (!params.prepareOnly) {
@@ -402,7 +401,6 @@ export async function installPluginDirectoryIntoExtensions(params: {
       if (postInstallResult) {
         return postInstallResult;
       }
-      // The last check sees npm's and the dependency scan's result, right before publication.
       await reviewStagedArtifact(
         params.prepareOnly ? params.onPluginArtifactInspect : params.onBeforePluginArtifactCommit,
         installedDir,

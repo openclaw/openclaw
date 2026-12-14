@@ -53,9 +53,6 @@ export const afterClearByOperation = controllerState.afterClearByOperation;
 export const successorBarrierStartsByOperation = controllerState.successorBarrierStartsByOperation;
 export const successorBarrierGroupsByOperation = controllerState.successorBarrierGroupsByOperation;
 
-// Mailbox-only producers allocate this state without loading operation lifecycle
-// runtime. Publish cleanup with the storage owner so a completed test file cannot
-// retain reservations that block the next file's FIFO admission.
 if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
   Object.assign(globalThis, {
     [Symbol.for("openclaw.sessionControllerTestApi")]: {

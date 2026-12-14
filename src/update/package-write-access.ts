@@ -4,7 +4,6 @@ import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { resolvePrefix } from "./store.js";
 
-/** Read-only admission shared by discovery and the final update preparation check. */
 export async function canWriteUpdatePackage(
   root: string,
   installKind: string,

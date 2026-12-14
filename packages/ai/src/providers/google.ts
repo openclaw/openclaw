@@ -14,7 +14,6 @@ export const { stream: streamGoogle, streamSimple: streamSimpleGoogle } =
       const optionsHeaders = resolveOpencodeSessionHeaders(model, options);
       const httpOptions = buildGoogleHttpOptions(model, optionsHeaders, "generative-ai");
 
-      // Authentication is resolved before construction; the SDK also retains the host fetch policy.
       const resolvedApiKey = apiKey
         ? getAiTransportHost().resolveSecretSentinel(apiKey)
         : undefined;

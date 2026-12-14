@@ -12,7 +12,6 @@ export function withSessionEntryMaintenance<T>(
   return withDoctorSqliteMaintenanceLock({ env, operation: "session entry test", run });
 }
 
-/** Seed one raw session row so Doctor sees the entry exactly as stored. */
 export function seedSessionEntry(
   env: NodeJS.ProcessEnv,
   key: string,

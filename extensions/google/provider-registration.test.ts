@@ -55,6 +55,7 @@ function normalizeVideo(overrides: Partial<Model>) {
 
 describe("buildGoogleProvider createStreamFn", () => {
   it("keeps transport unloaded through registration and selection until the first stream", async () => {
+    expect(provider.supportsSystemPromptCacheBoundary).toBe(true);
     const vertex = createStream();
     const generativeAi = createStream({
       provider: "google",
@@ -194,8 +195,6 @@ describe("Google catalog transport defaults", () => {
       { baseUrl, scope: "model-endpoint", api: undefined },
       ...apis.flatMap((api) =>
         ["provider", "model"]
-          // Catalog routes admit a provider-wide API that matches the catalog row;
-          // AI Studio selects Interactions per model (or by the Gemini default).
           .filter(
             (scope) =>
               !(scope === "provider" && api === "google-interactions" && baseUrl === endpoints[0]),
@@ -221,8 +220,6 @@ describe("Google catalog transport defaults", () => {
           ? [{ ...flash, api, baseUrl, id: "gemini-3.8-flash" }]
           : [],
     };
-    // Core overrides already applied the effective endpoint; the catalog row
-    // carries no API, so the provider hook alone decides the transport.
     const resolved = provider.normalizeResolvedModel?.({
       provider: "google",
       modelId: catalogModel.id,

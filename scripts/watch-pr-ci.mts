@@ -36,7 +36,6 @@ const RunListItemSchema = z.object({
   check_suite_id: optionalNumber,
   event: optionalString,
   head_sha: optionalString,
-  // Do not discard malformed members: that could make an ambiguous association unique.
   pull_requests: optional(
     z.array(z.object({ number: z.number().int().positive(), head: z.object({ sha: z.string() }) })),
   ),
@@ -99,7 +98,6 @@ const GH_READ_OPTIONS = {
   stdio: ["ignore", "pipe", "pipe"],
   timeout: 60_000,
 } satisfies Parameters<typeof execGhJson>[1];
-// Adapted from Node's MIT-licensed util.stripVTControlCharacters implementation.
 const ANSI_ESCAPE_SEQUENCE = new RegExp(
   "[\\u001B\\u009B][[\\]()#;?]*" +
     "(?:(?:(?:(?:;[-a-zA-Z\\d\\/#&.:=?%@~_]+)*" +
@@ -181,11 +179,6 @@ const isAutoResponse = (check: RollupCheck) =>
     .replaceAll(/[^a-z0-9]+/gu, " ")
     .trim() === "auto response";
 
-// Run identity for supersession; undefined when any id is missing so ambiguous
-// nodes are never dropped (fails toward FAILING, never toward false GREEN).
-// These databaseIds are GraphQL Int fields, but GitHub serializes Actions-scale
-// 64-bit values in them (live-verified; no fullDatabaseId exists on these types).
-// If GitHub ever nulls them, filtering degrades to pre-supersession behavior.
 function checkRunIdentity(check: RollupCheck) {
   if (check.kind !== "CheckRun") {
     return undefined;
@@ -197,8 +190,6 @@ function checkRunIdentity(check: RollupCheck) {
   }
   return { runId, workflowId, event: check.checkSuite?.workflowRun?.event };
 }
-// Strict recency ordering for same-name checks: newest run wins; within one run
-// (rerun attempts reuse the run id) the newest check-run id wins.
 const newerJob = (a: JobIdentity, b: JobIdentity) =>
   a.runId !== b.runId ? a.runId > b.runId : a.checkId > b.checkId;
 
@@ -213,7 +204,6 @@ export function classifyRollup(
     0,
     (rollup?.contexts?.totalCount ?? rawNodes.length) - rawNodes.length,
   );
-  // An ignored cancellation must not supersede another check with the same name.
   const relevantNodes = rawNodes.filter((check) => !isOptionalCancelledCheck(check));
   const isReconciledPlaceholder = (check: RollupCheck) =>
     check.databaseId !== undefined &&
@@ -240,15 +230,11 @@ export function classifyRollup(
   }
   let supersededCount = 0;
   let reconciledCount = 0;
-  // GitHub CLI deduplicates same-name checks within a workflow/event on the shared SHA.
-  // Unique jobs, including cancellations, need exact same-PR run/suite replacement proof.
   const nodes = relevantNodes.filter((check) => {
     const identity = checkRunIdentity(check);
     if (!identity) {
       return true;
     }
-    // A shared head can belong to different PR bases. Only event-bound run/suite
-    // evidence permits replacing an older graph before new job names appear.
     const replaced = replacement?.get(identity.runId);
     if (
       replaced !== undefined &&
@@ -259,7 +245,6 @@ export function classifyRollup(
       supersededCount += 1;
       return false;
     }
-    // Proof covers the queued observation, not a later name or outcome of the same ID.
     if (isReconciledPlaceholder(check)) {
       reconciledCount += 1;
       supersededCount += 1;
@@ -267,8 +252,6 @@ export function classifyRollup(
     }
     if (check.name && typeof check.databaseId === "number") {
       const best = bestByJob.get(`${identity.workflowId}:${identity.event ?? ""}:${check.name}`);
-      // A removed placeholder cannot hide a verified sibling that changed in this
-      // attempt. Uncovered earlier attempts and newer runs retain normal supersession.
       const changedAlias = reconciledChecks.has(check.databaseId);
       if (
         best &&
@@ -331,8 +314,6 @@ export function classifyRollup(
         supersededCount,
       };
     }
-    // A refresh can invalidate every alias proof. Unknown outcomes still block,
-    // even when no placeholder was removed from this snapshot.
     const hasUnresolvedChecks = checks.some(
       (check) =>
         pendingEvidence.has(check) ||
@@ -344,8 +325,6 @@ export function classifyRollup(
     if (hasUnresolvedChecks) {
       return { verdict: "PENDING", pendingCount, failingNames: [], supersededCount };
     }
-    // GitHub's aggregate permanently counts superseded cancellations. With full visibility,
-    // an all-green newest-run set is green; main() also requires the attached run to succeed.
     return { verdict: "GREEN", pendingCount, failingNames: [], supersededCount };
   }
   return { verdict: "PENDING", pendingCount, failingNames: [], supersededCount };
@@ -367,7 +346,6 @@ function readPr(
   readMetadata: ReturnType<typeof createPrMetadataReader>,
   deadline?: number,
 ) {
-  // Repository resolution and metadata share one read budget, including diagnostics.
   const readDeadline = Date.now() + ghReadOptions(deadline).timeout;
   const metadata = readMetadata(pr, ["state", "mergeable", "headRefOid", "url"], () =>
     ghReadOptions(readDeadline),
@@ -398,7 +376,6 @@ const readRun = (repo: string, runId: number, deadline?: number) =>
   RunStatusSchema.parse(
     execGhJson(`run view ${runId} --repo ${repo} --json status,conclusion`.split(" "), {
       ...ghReadOptions(deadline),
-      // Revalidate changing run status instead of reusing a cached snapshot.
       env: { ...process.env, OCTOPOOL_FRESH: "1" },
     }),
   );
@@ -449,8 +426,6 @@ function readQueuedPlaceholderEvidence(
     return reconciled;
   }
   const runPath = `repos/${repo}/actions/runs/${attached.id}`;
-  // Request current evidence through the shared gh seam; the final run read must
-  // not deliberately reuse the snapshot from before job collection.
   const readEvidence = (endpoint: string) =>
     execGhJson(["api", endpoint, "-H", "Cache-Control: max-age=0"], ghReadOptions(deadline));
   const readCompletedRun = () => CompletedRunSchema.parse(readEvidence(runPath));
@@ -464,8 +439,6 @@ function readQueuedPlaceholderEvidence(
   }
   const jobs: z.infer<typeof AttemptJobSchema>[] = [];
   let totalCount: number | undefined;
-  // Attempt-specific pagination is bounded like the rollup; incomplete or duplicate
-  // pages cannot establish that no active/failed same-name sibling exists.
   for (let page = 1; page <= 10; page += 1) {
     const response = AttemptJobsPageSchema.parse(
       readEvidence(`${runPath}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`),
@@ -510,14 +483,10 @@ function readQueuedPlaceholderEvidence(
     ) {
       continue;
     }
-    // One request per alias can outlive a poll or exhaust API quota. Oversized
-    // groups stay pending; partial verification never proves supersession.
     if (aliases.length > remainingAliasReads) {
       console.log("WARN queued-alias evidence exceeds the per-poll request budget");
       continue;
     }
-    // The list can copy executed steps onto queued aliases, including ones absent
-    // from GraphQL. Prove the entire group unexecuted before dropping any visible ID.
     const unexecuted = aliases.every((alias) => {
       remainingAliasReads -= 1;
       const direct = AttemptJobSchema.parse(readEvidence(`repos/${repo}/actions/jobs/${alias.id}`));
@@ -530,14 +499,11 @@ function readQueuedPlaceholderEvidence(
       );
     });
     if (unexecuted) {
-      // The refreshed rollup can reveal an alias omitted from the first snapshot.
       for (const alias of aliases) {
         reconciled.set(alias.id, name);
       }
     }
   }
-  // Reruns reuse a run ID. Evidence from the completed attempt cannot authorize
-  // completion after a newer attempt starts while the job pages are being read.
   const current = readCompletedRun();
   if (JSON.stringify(current) !== JSON.stringify(run)) {
     return new Map<number, string>();
@@ -599,7 +565,6 @@ function readPrRollup(
   const pendingEvidence = new Set<RollupCheck>();
   const ciBound =
     boundToPr(run) && run.workflow_id !== undefined && run.check_suite_id !== undefined;
-  // Successful non-CI run evidence is refreshed each poll: reruns reuse run IDs.
   const workflowRuns = new Map<number, RunListItem>();
   const readWorkflowRun = (id: number, cache = workflowRuns) => {
     let evidence = cache.get(id);
@@ -615,7 +580,6 @@ function readPrRollup(
   let nextPage = initial;
   while (true) {
     const pr = nextPage ?? readRollup(deadline).page;
-    // Any metadata work below requires a new observation on the next iteration.
     nextPage = undefined;
     const blocked = precheck(pr, args.headSha, true);
     if (blocked !== null) {
@@ -626,8 +590,6 @@ function readPrRollup(
     }
     replacement.clear();
     const knownRuns = runs.size + workflowRuns.size;
-    // Pending evidence belongs only to these exact observations, never a later
-    // check state or a different workflow/event sharing its run ID.
     pendingEvidence.clear();
     const checks = (pr.statusCheckRollup?.contexts?.nodes ?? []).filter(
       (check) => !isOptionalCancelledCheck(check),
@@ -641,8 +603,6 @@ function readPrRollup(
         check.conclusion === "CANCELLED" &&
         check.checkSuite?.databaseId !== undefined
       ) {
-        // Matrix placeholders have no same-name successor. Require a complete,
-        // successful newer run of this workflow, bound to the same PR and head.
         let successor: { runId: number; suiteId: number } | undefined;
         for (const node of checks) {
           const next = checkRunIdentity(node);
@@ -659,8 +619,6 @@ function readPrRollup(
         if (successor) {
           const nextId = successor.runId;
           const next = readWorkflowRun(nextId);
-          // Old-run identity is stable across reruns. Retain it across polls so
-          // backlogs larger than one metadata budget can make bounded progress.
           const previous = readWorkflowRun(identity.runId, runs);
           if (!next || !previous) {
             pendingEvidence.add(check);
@@ -693,8 +651,6 @@ function readPrRollup(
       ) {
         continue;
       }
-      // The attachment page is not history. Resolve only rollup-referenced IDs,
-      // caching even unbound results so repeated jobs/polls do not multiply reads.
       let previous = runs.get(identity.runId);
       if (!previous) {
         if (reads.remaining === 0) {
@@ -722,8 +678,6 @@ function readPrRollup(
         });
       }
     }
-    // Metadata reads can span a push or new checks. Reobserve before deciding;
-    // any newly referenced IDs are resolved within the same watcher deadline.
     if (runs.size + workflowRuns.size === knownRuns) {
       if (pendingEvidence.size > 0) {
         console.log(`STATUS evidence=PENDING deferred-checks=${pendingEvidence.size}`);
@@ -751,7 +705,6 @@ export async function pollUntilDeadline<T>({
   deadline: number | (() => number);
   interval: number;
   poll: () => T | undefined | Promise<T | undefined>;
-  // One-shot callers keep the deadline as the evidence-read budget, not a wait.
   once?: boolean;
   now?: () => number;
   wait?: (milliseconds: number) => Promise<void>;
@@ -770,7 +723,6 @@ export async function pollUntilDeadline<T>({
 }
 function retry(phase: string, error: unknown) {
   const message = (error instanceof Error ? error.message : String(error)).replaceAll(/\s+/gu, " ");
-  // Revoked proxy credentials cannot recover while this process keeps polling.
   if (/\bProxy Authentication Required\b/iu.test(message)) {
     throw new Error(
       `PROXY-AUTH-FAILED phase=${phase} status=407 hint="Restart the watcher in an active run to obtain a new proxy grant."`,
@@ -873,7 +825,6 @@ async function main(argv = process.argv.slice(2)) {
   let lastState = "NONE";
   let lastPending: number | "unknown" = 0;
   let pendingLabel = "pending";
-  // Reuse the previous poll's request shape, never its check state.
   let detailedPoll = false;
   const watchResult = await pollUntilDeadline({
     deadline: () => watchDeadline,
@@ -926,7 +877,6 @@ async function main(argv = process.argv.slice(2)) {
               `STATUS rollup=${lastState === "SUCCESS" ? "green" : "pending"} github_rollup=${lastState} github_pending=${lastPending}`,
             );
             if (lastState === "SUCCESS" && run.status === "completed") {
-              // The run read can span a push or newly published checks on the same head.
               const current = readRollup(watchDeadline, false).page;
               const moved = precheck(current, args.headSha, true);
               if (moved !== null) {
@@ -976,8 +926,6 @@ async function main(argv = process.argv.slice(2)) {
             watchDeadline,
           );
           if (reconciled.size > 0) {
-            // The evidence scan may span pushes or new checks. Reobserve the PR
-            // before applying proof, then retain the ordinary final CI-run check.
             observed = readPrRollup(args, attachment, watchDeadline, reads, readRollup, reconciled);
             if ("exitCode" in observed) {
               return observed.exitCode;

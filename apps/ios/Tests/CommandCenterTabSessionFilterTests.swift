@@ -224,6 +224,36 @@ struct CommandCenterTabSessionFilterTests {
                 == manualLabel)
     }
 
+    @Test func `main key classification preserves title fallbacks`() {
+        let mainKeys = [
+            "main", "  main\n", "agent:main:main", "agent:work:main",
+            "\tagent:é:main\r\n", "agent:e\u{0301}:main", "agent:中:main",
+            "agent:😀:main", "agent: :main", "agent:a\nb:main", "agent:a\u{2028}b:main",
+            "agent:a:\u{0301}b:main", "agent:a:main\u{200B}",
+        ]
+        let otherKeys = [
+            "", "Main", "MAIN", "agent::main", "agent:main", "agent:a:",
+            "Agent:a:main", "agent:a:Main", "agent:a:b:main", "agent:a:main:thread:1",
+            "prefix:agent:a:main", "agent:a:main:suffix", "agent:\u{0301}a:main",
+            "agent:a:main\u{0301}", "agent:a:mai",
+        ]
+        for key in mainKeys + otherKeys {
+            let isMain = mainKeys.contains(key)
+            var session = OpenClawChatSessionEntry(key: key)
+            session.derivedTitle = "Derived topic"
+            #expect(
+                SessionPresentation.title(session, includesRoutingFallback: false) ==
+                    (isMain ? nil : "Derived topic"),
+                "Key: \(key.debugDescription)")
+            #expect(
+                SessionPresentation.title(session) ==
+                    (isMain ? "Main chat" : "Derived topic"),
+                "Key: \(key.debugDescription)")
+            session.label = "Named topic"
+            #expect(SessionPresentation.title(session) == "Named topic")
+        }
+    }
+
     @Test func `the main session and pending dashboard sessions never show their raw key`() {
         #expect(SessionPresentation.title(OpenClawChatSessionEntry(key: "agent:main:main")) == "Main chat")
         #expect(SessionPresentation.title(OpenClawChatSessionEntry(key: "main")) == "Main chat")

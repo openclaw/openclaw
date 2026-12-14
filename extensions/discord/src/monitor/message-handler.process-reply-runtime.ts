@@ -120,7 +120,6 @@ export function createDiscordMessageReplyRuntime(params: {
         logTypingFailure({ log: logVerbose, channel: "discord", target: deliverChannelId, error });
       },
       keepaliveIntervalMs: params.shouldDisableCoreTypingKeepalive ? undefined : 0,
-      // Discord can keep long tool-heavy replies alive, but not forever.
       maxDurationMs: 20 * 60_000,
     }));
 
@@ -129,8 +128,6 @@ export function createDiscordMessageReplyRuntime(params: {
     agentId: route.agentId,
     channel: "discord",
     accountId: route.accountId,
-    // The core lifecycle reaches this callback only after reply admission.
-    // Silent pre-dispatch outcomes therefore never allocate or emit feedback.
     typingCallbacks: {
       onReplyStart: () => getTypingFeedback().onReplyStart(),
       onIdle: () => typingFeedback?.onIdle?.(),

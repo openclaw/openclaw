@@ -123,7 +123,6 @@ export function registerModalLifecycleHandler(params: {
           (metadata.sessionKey === routing.sessionKey ||
             metadata.sessionKey.startsWith(`${routing.sessionKey}:thread:`))
         ) {
-          // Preserve an exact thread only after its base is bound to this Enterprise workspace.
           return { ...routing, sessionKey: metadata.sessionKey };
         }
         return routing;

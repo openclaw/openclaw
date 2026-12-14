@@ -7,11 +7,16 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { createDedicatedNodeLeaseAttestations } from "./dedicated-node-lease-attestations.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import {
   WorkerEnvironmentServiceError,
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { createWorkerReconcileTrace } from "./environment-operation.js";
+import {
+  NodeWorkerReconnectExpiredError,
+  withNodeWorkerReconnectWindow,
+} from "./node-worker-provisioning-reconnect.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
 import { createPreparedWorkerRefresh } from "./prepared-worker-refresh.js";
@@ -92,6 +97,71 @@ export function createWorkerProviderLifecycle(
   });
   const machineCatalog = createWorkerMachineCatalog(options);
 
+  const recoverDisconnectedNode = (environmentId: string, ownerEpoch: number) =>
+    options.withLock(environmentId, async () => {
+      const record = store.get(environmentId);
+      const wait = options.waitForRetainedNode;
+      if (
+        !record ||
+        record.ownerEpoch !== ownerEpoch ||
+        record.state !== "attached" ||
+        record.destroyRequestedAtMs !== null ||
+        !record.nodeDeviceId ||
+        !record.leaseId ||
+        record.providerId === DEVICE_WORKER_PROVIDER_ID ||
+        record.sharedHost !== false ||
+        record.retention ||
+        !wait
+      ) {
+        return undefined;
+      }
+      const { nodeDeviceId, leaseId } = record;
+      const provider = providerFor(record.providerId);
+      const assertCurrent = () => {
+        options.ownerSignal.throwIfAborted();
+        requireCurrentOwner(record);
+      };
+      let lost = false;
+      try {
+        await withNodeWorkerReconnectWindow({
+          signal: options.ownerSignal,
+          wait: (signal) => wait(nodeDeviceId, { signal, assertCurrent }),
+          onDisconnect: async (signal) => {
+            const observation = await dedicatedLeases.inspect(
+              record,
+              provider,
+              lifecycleLease(record, leaseId),
+              signal,
+            );
+            if (observation?.status === "unknown" || observation?.status === "destroyed") {
+              lost = true;
+              throw new Error(ORPHANED_LEASE_ERROR);
+            }
+          },
+        });
+        return "reconnected" as const;
+      } catch (error) {
+        assertCurrent();
+        if (!lost && !(error instanceof NodeWorkerReconnectExpiredError)) {
+          throw serviceError(
+            "provider_failure",
+            "Cloud worker reconnection could not be checked. Retry Stop cloud worker.",
+          );
+        }
+        await finishDestroy(
+          await store.requestDestroy({
+            environmentId,
+            state: record.state,
+            terminalState: "failed",
+            lastError: "Cloud worker did not reconnect before lease retirement",
+            assertCurrent,
+          }),
+          provider,
+        );
+        return "retired" as const;
+      }
+    });
+
   const expirePrepared = async (record: WorkerEnvironmentRecord) =>
     record.preparation?.consumedAtMs === null && record.preparation.expiresAtMs <= now()
       ? store.requestDestroy({
@@ -146,7 +216,6 @@ export function createWorkerProviderLifecycle(
       current.destroyRequestedAtMs === null &&
       (current.state === "provisioning" || current.state === "bootstrapping")
     ) {
-      // The old allocation may exist. Resolve and destroy it without replaying provision.
       const requested = await store.requestDestroy({
         environmentId: current.environmentId,
         state: current.state,
@@ -207,13 +276,10 @@ export function createWorkerProviderLifecycle(
       }
       executionMode = requestedExecutionMode;
       if (executionMode && !provider.supportedExecutionModes?.includes(executionMode)) {
-        // Current provider metadata cannot disprove allocation by an earlier attempt.
         throw new Error(
           `Worker provider ${provider.id} does not support ${executionMode} placement`,
         );
       }
-      // Grants are issued after allocation. Reserve the core policy's maximum now,
-      // including the connection wait that starts after the bootstrap command exits.
       const nodeBootstrapTimeoutMs = provider.requiresNodeEnrollment
         ? MAX_NODE_BOOTSTRAP_TIMEOUT_MS
         : undefined;
@@ -269,8 +335,6 @@ export function createWorkerProviderLifecycle(
         });
       }
       if (record.retention && record.resourceReceipt && wakeRetained) {
-        // An explicit retry re-admits source and caller authority before reopening compute.
-        // Background provisioning retains custody but never supplies wake authority.
         await retained.resumeProvision(
           record,
           () => {
@@ -331,8 +395,6 @@ export function createWorkerProviderLifecycle(
         if (provider.prepareProvision && typeof preparedProvision !== "function") {
           throw new Error("Worker provider preparation must return an allocation operation");
         }
-        // Preparation and allocation share one timeout and settlement owner. Only a
-        // fresh requested row proves there was no earlier allocation to clean up.
         record =
           current.state === "requested"
             ? await (provisioningTransition = move(
@@ -359,13 +421,9 @@ export function createWorkerProviderLifecycle(
       receipts.assertWorkerResourceReceiptMatch(record.resourceReceipt, lease.resourceReceipt);
     } catch (error) {
       attemptOpen = false;
-      // A provider timeout can precede delivery of its committed provisioning transition.
-      // Join that write, without joining provider work that may still be blocked.
       if (provisioningTransition) {
         try {
           const transitioned = await provisioningTransition;
-          // A later receipt write belongs to this attempt; do not replace it with
-          // the earlier transition snapshot when the provider eventually fails.
           record = record.resourceReceipt ? record : transitioned;
         } catch (transitionError) {
           if (transitionError !== closedAttempt) {
@@ -377,8 +435,6 @@ export function createWorkerProviderLifecycle(
       if (types.WorkerProviderError.isCleanupIndeterminate(error)) {
         return preserveIndeterminateProvisionCleanup(record, error);
       }
-      // A cancelled attempt may already own a paid allocation, even when its late
-      // provider error looks permanent. Keep it available for canonical teardown.
       cancellation?.assertActive();
       if (types.WorkerProviderError.isCleanupComplete(error)) {
         return await finishConfirmedProvisionCleanup(record, error);
@@ -388,7 +444,6 @@ export function createWorkerProviderLifecycle(
       const permanent =
         error instanceof types.WorkerProviderError ||
         (error instanceof WorkerEnvironmentServiceError && error.code === "invalid_profile");
-      // A current refusal cannot disprove allocation by an earlier attempt.
       const terminalFailure =
         record.state === "requested" ||
         (provisioningTransition !== undefined &&
@@ -408,7 +463,6 @@ export function createWorkerProviderLifecycle(
         `Worker provider ${!terminalFailure ? "operation failed" : permanent ? "rejected profile" : "preparation failed"}: ${detail}`,
       );
     } finally {
-      // A replay keeps its durable owner after timeout; this invocation must still close.
       attemptOpen = false;
       if (startStatuses.delete(record.environmentId)) {
         sessionChanges.emit({ all: true, scope: "worker-environments" });
@@ -416,7 +470,6 @@ export function createWorkerProviderLifecycle(
       projectOperation?.close();
       enrollmentOperation?.close();
     }
-    // A timeout can happen after allocation; retain the same operation id for safe replay.
     const patch = {
       leaseId: lease.leaseId,
       sharedHost: lease.sharedHost === true,
@@ -464,8 +517,6 @@ export function createWorkerProviderLifecycle(
     let installation = preparedInstallation;
     if (!installation) {
       try {
-        // A persisted provisioning row can represent an allocation whose response was lost.
-        // Replay the idempotent provider operation before packaging can terminalize that lease.
         installation = await options.prepareInstallation(
           check.requireInstall(bootstrapping),
           workSignal,
@@ -507,8 +558,6 @@ export function createWorkerProviderLifecycle(
       record.preparation?.purpose === "reserve" &&
       record.preparation.consumedAtMs === null
     ) {
-      // Only the refresh owner can return this reserve to ready. Once its queue
-      // has settled (or the Gateway restarted), uncertainty retires the lease.
       record =
         (await store.requestPreparedDestroy({
           environmentId: record.environmentId,
@@ -547,7 +596,6 @@ export function createWorkerProviderLifecycle(
         }
       } catch {
         workSignal.throwIfAborted();
-        // Provider inspection and the state-specific path below retain their existing retry policy.
       }
     }
     let provider: types.WorkerProvider;
@@ -570,8 +618,6 @@ export function createWorkerProviderLifecycle(
       record.resourceReceipt &&
       (record.destroyRequestedAtMs !== null || record.state === "destroying")
     ) {
-      // A completed delete may no longer expose live inspection labels. Retry the exact
-      // recorded cleanup, whose provider result owns confirmation, not an inventory miss.
       await finishDestroy(record, provider, workSignal).catch(() => undefined);
       return;
     }
@@ -593,8 +639,6 @@ export function createWorkerProviderLifecycle(
       if (teardownExpected) {
         await finishDestroy(record, provider).catch(() => undefined);
       }
-      // A paired device may be offline without losing its lease. Keep that authoritative
-      // holding state out of the unknown/orphan path until pairing itself is removed.
       return;
     }
     record = await dedicatedLeases.reconcileSharedHost(
@@ -609,7 +653,6 @@ export function createWorkerProviderLifecycle(
       return;
     }
     if (!record.sshEndpoint || record.state === "attached") {
-      // Failed upgrades retain the old receipt and exact lease for recovery.
       await runtimeRefresher
         .refresh(record, provider, currentBundle, workSignal, beforeProvision)
         .catch(async (error: unknown) => {
@@ -619,7 +662,6 @@ export function createWorkerProviderLifecycle(
       return;
     }
     if (record.state === "draining") {
-      // Draining without destroy intent is durable provider-loss cleanup.
       record = await stopOwner(record);
       await move(record, "orphaned", { lastError: record.lastError ?? ORPHANED_LEASE_ERROR });
       return;
@@ -635,8 +677,6 @@ export function createWorkerProviderLifecycle(
         cancellation?.assertActive();
         let installation = currentBundle;
         try {
-          // Bundle identity is local and canonical for both install channels. A matching admitted
-          // receipt must not depend on npm registry availability during routine reconciliation.
           installation ??= await options.prepareInstallation("bundle", workSignal);
         } catch (error) {
           workSignal.throwIfAborted();
@@ -665,8 +705,6 @@ export function createWorkerProviderLifecycle(
         const bootstrapping =
           record.state === "bootstrapping" ? record : await move(record, "bootstrapping");
         if (cancellation && bootstrapping.ownerEpoch !== record.ownerEpoch) {
-          // Rebootstrap retires the admitted owner. Transfer cancellation synchronously
-          // to the committed epoch before a child can run under that new authority.
           await cancellation.close();
           cancellation = createWorkerProvisionCancellation(
             store,
@@ -698,7 +736,6 @@ export function createWorkerProviderLifecycle(
   };
 
   const reconcileRecord: typeof reconcileRecordOwned = async (record, signal, retain, before) => {
-    // First readiness publishes a positive epoch; later maintenance has its own owner.
     if (
       record.state !== "bootstrapping" ||
       record.ownerEpoch !== 0 ||
@@ -751,8 +788,6 @@ export function createWorkerProviderLifecycle(
       yieldInspection: (environmentId, providerId) =>
         dedicatedLeases.yieldPreparedInspection(environmentId, providerFor(providerId)),
       confirmLease: async (record, signal) => {
-        // Provisioning or maintenance already took custody of this exact node lease.
-        // Restored reserves have no process-local observation and must inspect first.
         const provider = providerFor(record.providerId);
         if (dedicatedLeases.signal(record.environmentId, provider)) {
           return;
@@ -790,6 +825,7 @@ export function createWorkerProviderLifecycle(
     }),
     destroy,
     reclaim,
+    recoverDisconnectedNode,
     identityResolverFor,
     ...machineCatalog,
     providerFor,

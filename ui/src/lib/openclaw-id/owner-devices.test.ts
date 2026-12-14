@@ -10,7 +10,6 @@ import type { OpenClawIdOwnerDevice, OpenClawIdPeopleLink } from "./types.ts";
 // mock-isolation: the owner device key comes from each test instead of browser storage.
 vi.mock("./device-key.ts", () => ({ loadOwnerDeviceSigner: vi.fn() }));
 
-// A listed owner device `name`, approved by the device `approvedBy` (or the kit: "root").
 function device(name: string, approvedBy: string): OpenClawIdOwnerDevice {
   return {
     devicePub: `ed25519:${name}`,

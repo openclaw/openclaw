@@ -36,8 +36,6 @@ export async function restartGatewayChannels(options: {
     channelReloadTargets,
     scheduleRecoveryRestart,
   } = options;
-  // Suppressed and normal reloads share fallback selection so stale account
-  // ids always reach the wholesale path that evicts their old runtime.
   const collectChannelAccountTargets = async (): Promise<Array<[ChannelKind, string]>> => {
     const targets: Array<[ChannelKind, string]> = [];
     for (const [channel, accountIds] of restartChannelAccounts) {

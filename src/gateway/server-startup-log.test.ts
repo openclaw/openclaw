@@ -28,8 +28,6 @@ function createManifestRecord(
   };
 }
 
-// Provider thinking owns a dedicated suite. Startup logging only needs its
-// fixture-level default while proving configured modes and banner composition.
 vi.mock("../agents/model-thinking-default.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/model-thinking-default.js")>()),
   resolveThinkingDefault: modelMocks.resolveThinkingDefault,
@@ -125,6 +123,10 @@ describe("gateway startup log", () => {
         expect(info).toHaveBeenCalledWith(
           "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
         );
+        if (version === VERSION) {
+          expect(warn).not.toHaveBeenCalled();
+          return;
+        }
         expect(warn).toHaveBeenCalledExactlyOnceWith(
           expect.stringContaining(
             `PATH CLI ${version} at ${root} differs from this Gateway ${VERSION} at `,
@@ -143,6 +145,17 @@ describe("gateway startup log", () => {
     expect(warn.mock.calls).toContainEqual([
       "security warning: dangerous config flags enabled: hooks.gmail.allowUnsafeExternalContent=true. Run `openclaw security audit`.",
     ]);
+  });
+
+  it("warns when security audit suppressions are configured", async () => {
+    const { warn } = await startup({
+      cfg: { security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } } },
+    });
+
+    expect(warn.mock.calls).toContainEqual([
+      "security warning: security.audit.suppressions configured (1); audit output is filtered. Run `openclaw security audit --json` to review suppressedFindings.",
+    ]);
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("dangerous config flags enabled");
   });
 
   it("warns when a configured channel has no owning plugin", async () => {

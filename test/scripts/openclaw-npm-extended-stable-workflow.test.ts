@@ -159,7 +159,6 @@ it("bounds every git fetch operation", () => {
 });
 
 it("serializes source-check oxlint shards on the delivered 32-class host", () => {
-  // The 2026-09-01 probe and 2026.11.5-beta.1 logs both report 8 CPUs/31 GiB.
   const env = { ...sourceStep("Check source, test types, and architecture").env, CI: "true" };
   expect(
     resolveOxlintShardConcurrency({
@@ -255,8 +254,6 @@ it("binds intentional Plugin SDK release changes to the reported digest", () => 
     inputRef("plugin_sdk_api_acknowledgement"),
   );
   expect(trustedToolingCheckout.with?.ref).toBe("${{ github.workflow_sha }}");
-  // Corepack resolves packageManager from its working directory before pnpm
-  // receives command flags. The trusted tooling checkout must own both calls.
   expectText(
     preflightDiff.run,
     [
@@ -418,6 +415,7 @@ it("requires and authenticates the plugin npm run before an extended-stable core
 
 it("reads stable carry notes from the pinned publisher with the frozen candidate as fallback", () => {
   const provenance = publishingStep("Verify prepared tarball provenance");
+  expect(provenance.run).toContain("scripts/check-release-stable-carry.mts --fetch-history");
   expect(provenance.run).toContain(
     '"$current_selector_ref" trusted-workflow trusted-workflow "$GITHUB_WORKSPACE"',
   );
@@ -488,6 +486,7 @@ exit "$CHECK_STATUS"
 set -euo pipefail
 [[ ! -e .release-harness ]]
 printf '%s\\n' "node $*" >> "$TRACE"
+printf '%s\\n' "\${OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE:-} \${GOMAXPROCS:-} \${GOMEMLIMIT:-}" > "$TRACE.limits"
 exit "$CHECK_STATUS"
 `,
     { mode: 0o755 },
@@ -504,13 +503,21 @@ exit "$CHECK_STATUS"
         RUNNER_TEMP: join(root, "temp"),
         SOURCE_STAGE: stage,
         TRACE: trace,
+        OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE: "",
+        GOMAXPROCS: "1",
+        GOMEMLIMIT: "2GiB",
         PROBE_STATUS: String(probeStatus),
         CHECK_STATUS: String(checkStatus),
       },
     },
   );
   expect(existsSync(join(root, ".release-harness"))).toBe(true);
-  return { result, calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [] };
+  const limits = `${trace}.limits`;
+  return {
+    result,
+    calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [],
+    limits: existsSync(limits) ? readFileSync(limits, "utf8").trim() : undefined,
+  };
 }
 
 it("partitions the complete source inventory across five isolated workers", () => {
@@ -525,12 +532,14 @@ it("partitions the complete source inventory across five isolated workers", () =
   sourceStages.forEach((stage, index) => {
     const run = runSourceWorker(stage, "  --stage <name>\n");
     expect(run.result.status, run.result.stderr).toBe(0);
+    if (stage.startsWith("lint-")) {
+      expect(run.limits).toBe(stage === "lint-core" ? "1 1 2GiB" : "1 2GiB");
+    }
     expect(run.calls).toEqual(["check --help", ...expected[index]!]);
     for (const command of run.calls.filter((call) => call.includes("--only="))) {
       selections.push(parseShardRunnerArgs(command.split(" ")).only);
     }
   });
-  // Check actual checkout targets through the canonical selector on both runner classes.
   for (const memoryGiB of [15, 31]) {
     const shards = createOxlintShards({
       env: { CI: "true", OPENCLAW_OXLINT_SHARD_CONCURRENCY: "1" },
