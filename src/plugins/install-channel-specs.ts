@@ -262,15 +262,14 @@ async function resolveNewestCompatibleBetaChannelVersion(params: {
     },
     { validateOpenClawPackageInstallCompatibility },
   ] = await Promise.all([import("./install-npm-metadata.js"), import("./package-compat.js")]);
-  const isCompatible = (resolution: NpmSpecResolution) => {
-    const error = validateOpenClawPackageInstallCompatibility({
+  const validate = (resolution: NpmSpecResolution) =>
+    validateOpenClawPackageInstallCompatibility({
       currentHostVersion: hostVersion,
       pluginId: params.packageName,
       packageMetadata: resolution.packageOpenClaw,
     });
-    return !error || !canResolveAroundCompatibilityError(error);
-  };
-  if (isCompatible(params.selected)) {
+  const selectedError = validate(params.selected);
+  if (!selectedError || !canResolveAroundCompatibilityError(selectedError)) {
     return null;
   }
   return await findNewestCompatibleNpmResolution({
@@ -278,8 +277,13 @@ async function resolveNewestCompatibleBetaChannelVersion(params: {
     belowVersion: params.selected.version,
     isCandidate: (version) =>
       !isPrereleaseSemverVersion(version) || resolvePrereleaseChannel(version) === "beta",
-    isCompatible,
+    isCompatible: (resolution) => !validate(resolution),
     timeoutMs: params.timeoutMs,
+    onInspectFailure: (spec, error, category) => {
+      if (category === "metadata-env") {
+        throw new NpmChannelResolutionError(`Could not resolve ${spec}: ${error}`);
+      }
+    },
   });
 }
 

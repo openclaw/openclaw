@@ -199,7 +199,7 @@ export async function findNewestCompatibleNpmResolution(params: {
   isCompatible: (resolution: NpmSpecResolution) => boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
-  onInspectFailure?: (spec: string, error: string) => void;
+  onInspectFailure?: (spec: string, error: string, category?: "metadata-env") => void;
 }): Promise<NpmSpecResolution | null> {
   const versions = await loadNpmPackageVersions({
     packageName: params.packageName,
@@ -223,7 +223,7 @@ export async function findNewestCompatibleNpmResolution(params: {
       signal: params.signal,
     });
     if (!metadataResult.ok) {
-      params.onInspectFailure?.(spec, metadataResult.error);
+      params.onInspectFailure?.(spec, metadataResult.error, metadataResult.category);
       continue;
     }
     if (params.isCompatible(metadataResult.metadata)) {
