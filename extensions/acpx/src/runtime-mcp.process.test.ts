@@ -15,7 +15,9 @@ import {
   createTestGate,
   createHeldCall,
   fixtureSession,
-  mcpServers,
+  bridgedMcpServers,
+  bridgeTokens,
+  userMcpServers,
   withProcessRuntime,
   type RuntimeHandle,
 } from "./runtime-process.test-support.js";
@@ -91,7 +93,7 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
             agentRegistry: createAgentRegistry({ overrides: { [agent]: configuredCommand } }),
             pluginToolsMcpBridgeEnabled: true,
             openclawToolsMcpBridgeEnabled: true,
-            mcpServers: mcpServers(),
+            mcpServers: userMcpServers,
           }),
         );
       let runtime = createRuntime();
@@ -111,10 +113,14 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
           const results = await Promise.all(
             handles.map((handle) => promptJson(runtime, handle, "show context", handle.agentId!)),
           );
-          for (const [index, result] of results.entries()) {
-            expect(reconnected ? result.loadedMcpServers : result.mcpServers).toEqual(
-              bridge || catalog ? [] : mcpServers(["main", "work"][index]!),
-            );
+          const received = results.map((result) =>
+            reconnected ? result.loadedMcpServers : result.mcpServers,
+          );
+          for (const servers of received) {
+            expect(servers).toEqual(bridge || catalog ? [] : bridgedMcpServers());
+          }
+          if (!bridge && !catalog) {
+            expect(new Set(received.flatMap(bridgeTokens)).size).toBe(4);
           }
         };
         await verify();

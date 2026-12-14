@@ -13,7 +13,9 @@ import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plu
 import type { OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeAll, expect, it, type TestContext } from "vitest";
 import {
-  mcpServers,
+  bridgedMcpServers,
+  bridgeTokens,
+  userMcpServers,
   withProcessRuntime,
   type RuntimeHandle,
   type OwnerRuntimeOptions,
@@ -204,6 +206,7 @@ it.for(["global", "shared-project"])(
       async ({ state, cfg, directory, store, restart, manager: initialManager }) => {
         let manager = initialManager;
         const handles: RuntimeHandle[] = [];
+        const tokens: string[] = [];
         const target = (agentId?: string) => ({ cfg, sessionKey, agentId });
         const turn = (handle: RuntimeHandle, text: string) =>
           prompt(
@@ -227,7 +230,8 @@ it.for(["global", "shared-project"])(
             );
             const first = await turn(handle, `${agentId}-first`);
             expect(first).toMatchObject({ history: [`${agentId}-first`] });
-            expect(first.mcpServers).toEqual(mcpServers(agentId, expectedSessionKey));
+            expect(first.mcpServers).toEqual(bridgedMcpServers());
+            tokens.push(...bridgeTokens(first.mcpServers));
             await manager.setSessionRuntimeMode({ ...target(agentId), runtimeMode: "review" });
             await manager.setSessionConfigOption({
               ...target(agentId),
@@ -243,6 +247,7 @@ it.for(["global", "shared-project"])(
           }
           expect(handles[0]!.acpxRecordId).not.toBe(handles[1]!.acpxRecordId);
           expect(handles[0]!.backendSessionId).not.toBe(handles[1]!.backendSessionId);
+          expect(new Set(tokens).size).toBe(4);
           manager = await restart();
           const readWorkState = () => readPeer(directory, handles[1]!.backendSessionId!);
           const workState = await readWorkState();
@@ -295,7 +300,7 @@ it.for(["global", "shared-project"])(
           ),
           pluginToolsMcpBridgeEnabled: true,
           openclawToolsMcpBridgeEnabled: true,
-          mcpServers: mcpServers(),
+          mcpServers: userMcpServers,
         };
       },
       ownerConfig(["main", "work"], true),

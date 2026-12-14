@@ -27,6 +27,7 @@ import {
   resolveToolsMcpSessionContext,
 } from "./agent-session-env.js";
 import {
+  type OpenClawToolsMcpToolId,
   resolveOpenClawToolsMcpSystemAgentApproval,
   resolveOpenClawToolsMcpSystemAgentSurface,
   resolveOpenClawToolsMcpToolSelection,
@@ -43,11 +44,13 @@ export { OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV } from "./agent-session-env.js
 export async function resolveOpenClawToolsForMcp(
   params: {
     agentId?: string;
+    agentSessionKey?: string;
     config?: OpenClawConfig;
+    selection?: OpenClawToolsMcpToolId[];
   } = {},
 ): Promise<AnyAgentTool[]> {
-  const selection = resolveOpenClawToolsMcpToolSelection();
-  const agentSessionKey = resolveOpenClawToolsMcpAgentSessionKey();
+  const selection = params.selection ?? resolveOpenClawToolsMcpToolSelection();
+  const agentSessionKey = params.agentSessionKey ?? resolveOpenClawToolsMcpAgentSessionKey();
   const tools = selection.map((tool) => {
     if (tool === "openclaw") {
       return createSystemAgentTool({

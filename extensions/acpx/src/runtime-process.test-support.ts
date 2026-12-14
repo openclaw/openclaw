@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createAgentRegistry, createFileSessionStore } from "acpx/runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { expect } from "vitest";
 import type { resolveAcpxPluginConfig } from "./config.js";
 import { AcpxRuntime } from "./runtime.js";
 
@@ -70,16 +71,29 @@ export function fixtureSession(sessionKey: string, mode: "persistent" | "oneshot
   return { sessionKey, agent: "fixture", mode };
 }
 
-export function mcpServers(agentId?: string, sessionKey = "shared") {
-  return ["openclaw-plugin-tools", "openclaw-tools", "user-server"].map((name) => {
-    const scoped = agentId !== undefined && name !== "user-server";
-    return {
+export const userMcpServers = [
+  { name: "user-server", command: process.execPath, args: ["server.mjs"], env: [] },
+];
+
+export function bridgedMcpServers() {
+  return [
+    ...userMcpServers,
+    ...["openclaw-plugin-tools", "openclaw-tools"].map((name) => ({
       name,
       command: process.execPath,
-      args: scoped ? ["server.mjs", "--openclaw-agent-id", agentId] : ["server.mjs"],
-      env: scoped ? [{ name: "OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY", value: sessionKey }] : [],
-    };
-  });
+      args: expect.arrayContaining([expect.stringMatching(/tools-bridge-shim\.m?js$/)]),
+      env: expect.arrayContaining([
+        { name: "OPENCLAW_TOOLS_BRIDGE_SOCKET", value: expect.any(String) },
+        { name: "OPENCLAW_TOOLS_BRIDGE_TOKEN", value: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      ]),
+    })),
+  ];
+}
+
+export function bridgeTokens(servers: Array<{ env: Array<{ name: string; value: string }> }>) {
+  return servers.flatMap((server) =>
+    server.env.filter((entry) => entry.name === "OPENCLAW_TOOLS_BRIDGE_TOKEN").map((e) => e.value),
+  );
 }
 
 export async function withProcessRuntime(

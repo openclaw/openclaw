@@ -2,10 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatPluginConfigIssue } from "openclaw/plugin-sdk/extension-shared";
-import {
-  resolvePackageRuntimeProcessEntrypointUrl,
-  resolveRuntimeWorkerArgv,
-} from "openclaw/plugin-sdk/process-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import {
   isRecord,
@@ -22,8 +18,8 @@ import type {
 export { type ResolvedAcpxPluginConfig } from "./config-schema.js";
 
 const MANAGED_MCP_BRIDGES = [
-  ["pluginToolsMcpBridge", "openclaw-plugin-tools", "pluginToolsServe"],
-  ["openClawToolsMcpBridge", "openclaw-tools", "openclawToolsServe"],
+  ["pluginToolsMcpBridge", "openclaw-plugin-tools"],
+  ["openClawToolsMcpBridge", "openclaw-tools"],
 ] as const;
 
 function isAcpxPluginRoot(dir: string): boolean {
@@ -140,34 +136,15 @@ function resolveHostPackageRoot(argv1: string | undefined): string | null {
   }
 }
 
-function resolveManagedToolsMcpServerConfig(
-  entryPoint: "pluginToolsServe" | "openclawToolsServe",
-  moduleUrl: string = import.meta.url,
-): McpServerConfig {
-  const pluginRoot = resolveAcpxPluginRoot(moduleUrl);
-  const openClawRoot = resolveOpenClawRoot(pluginRoot);
-  const entry = resolvePackageRuntimeProcessEntrypointUrl(entryPoint, openClawRoot);
-  return {
-    command: process.execPath,
-    args: resolveRuntimeWorkerArgv(entry),
-  };
-}
-
 function resolveConfiguredMcpServers(params: {
   mcpServers?: Record<string, McpServerConfig>;
   pluginToolsMcpBridge: boolean;
   openClawToolsMcpBridge: boolean;
-  moduleUrl?: string;
 }): Record<string, McpServerConfig> {
   const resolved = { ...params.mcpServers };
   for (const [flag, name] of MANAGED_MCP_BRIDGES) {
     if (params[flag] && resolved[name]) {
       throw new Error(`mcpServers.${name} is reserved when ${flag}=true`);
-    }
-  }
-  for (const [flag, name, entryPoint] of MANAGED_MCP_BRIDGES) {
-    if (params[flag]) {
-      resolved[name] = resolveManagedToolsMcpServerConfig(entryPoint, params.moduleUrl);
     }
   }
   return resolved;
@@ -189,7 +166,6 @@ export function resolveAcpxPluginConfig(params: {
   rawConfig: unknown;
   workspaceDir?: string;
   stateDir?: string;
-  moduleUrl?: string;
 }): ResolvedAcpxPluginConfig {
   const { rawConfig } = params;
   const parsed = AcpxPluginConfigSchema.safeParse(rawConfig === undefined ? {} : rawConfig);
@@ -208,7 +184,6 @@ export function resolveAcpxPluginConfig(params: {
     mcpServers: normalized.mcpServers,
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
-    moduleUrl: params.moduleUrl,
   });
   const agents = Object.fromEntries(
     Object.entries(normalized.agents ?? {}).map(([name, entry]) => {

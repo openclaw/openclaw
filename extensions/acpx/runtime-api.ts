@@ -3,6 +3,7 @@ export {
   ACPX_STALE_HANDLE,
   AcpRuntimeError,
   getAcpRuntimeBackend,
+  mintToolsBridgeMcpServer,
   tryDispatchAcpReplyHook,
   registerAcpRuntimeBackend,
   unregisterAcpRuntimeBackend,

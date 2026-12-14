@@ -22,17 +22,25 @@ import type { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   acquireStandalonePluginToolRegistry,
+  resolvePluginToolsSteps,
   type PluginToolRegistryAcquisition,
 } from "../plugins/tools.js";
 import { resolveToolsMcpAgentId, resolveToolsMcpSessionContext } from "./agent-session-env.js";
 import { createToolsMcpServer, serveRegisteredToolsMcpServer } from "./tools-stdio-server.js";
 
-export async function acquirePluginToolsForMcp(params: {
+function resolvePluginToolsMcpPolicy(params: {
   config: OpenClawConfig;
   agentId?: string;
-}): Promise<PluginToolRegistryAcquisition> {
+  sessionKey?: string;
+}) {
   const { config } = params;
-  const context = { config, ...resolveToolsMcpSessionContext(params) };
+  const context = {
+    config,
+    ...resolveToolsMcpSessionContext({
+      agentSessionKey: params.sessionKey,
+      agentId: params.agentId,
+    }),
+  };
   const effective = context.agentId
     ? resolveEffectiveToolPolicy({
         config,
@@ -61,21 +69,45 @@ export async function acquirePluginToolsForMcp(params: {
   const policies = steps?.map((step) => step.policy) ?? [profilePolicy, globalPolicy];
   const toolAllowlist = collectExplicitAllowlist(policies);
   const toolDenylist = collectExplicitDenylist(policies);
-  const acquisition = await acquireStandalonePluginToolRegistry({
-    context,
-    ...(toolAllowlist.length > 0 ? { toolAllowlist } : {}),
-    ...(toolDenylist.length > 0 ? { toolDenylist } : {}),
-    suppressNameConflicts: true,
-  });
+  return {
+    resolution: {
+      context,
+      ...(toolAllowlist.length > 0 ? { toolAllowlist } : {}),
+      ...(toolDenylist.length > 0 ? { toolDenylist } : {}),
+      suppressNameConflicts: true,
+    },
+    applyPolicy: (tools: AnyAgentTool[]) =>
+      steps
+        ? applyToolPolicyPipeline({ tools, toolMeta: getPluginToolMeta, warn: logWarn, steps })
+        : tools,
+  };
+}
+
+export async function acquirePluginToolsForMcp(params: {
+  config: OpenClawConfig;
+  agentId?: string;
+}): Promise<PluginToolRegistryAcquisition> {
+  const policy = resolvePluginToolsMcpPolicy(params);
+  const acquisition = await acquireStandalonePluginToolRegistry(policy.resolution);
   return {
     ...acquisition,
-    resolveTools: () => {
-      const tools = acquisition.resolveTools();
-      return steps
-        ? applyToolPolicyPipeline({ tools, toolMeta: getPluginToolMeta, warn: logWarn, steps })
-        : tools;
-    },
+    resolveTools: () => policy.applyPolicy(acquisition.resolveTools()),
   };
+}
+
+export async function resolveSessionPluginToolsForMcp(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  sessionKey: string;
+}): Promise<AnyAgentTool[]> {
+  const policy = resolvePluginToolsMcpPolicy(params);
+  const steps = resolvePluginToolsSteps(policy.resolution);
+  let step = steps.next();
+  while (!step.done) {
+    await step.value;
+    step = steps.next();
+  }
+  return policy.applyPolicy(step.value.filter((tool) => !tool.requiredClientCaps?.length));
 }
 
 export function createPluginToolsMcpServer(params: {

@@ -39,7 +39,7 @@ afterEach(() => vi.restoreAllMocks());
 function withFixture(run: Parameters<typeof withProcessRuntime>[1]) {
   return withProcessRuntime("acpx-admission", run, {
     openclawToolsMcpBridgeEnabled: true,
-    mcpServers: [{ name: "openclaw-tools", command: process.execPath, args: [], env: [] }],
+    mcpServers: [],
   });
 }
 
@@ -97,9 +97,9 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
         mcpServers: [
           {
             name: "openclaw-tools",
-            env: [
-              { name: "OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY", value: admissionTarget.sessionKey },
-            ],
+            env: expect.arrayContaining([
+              { name: "OPENCLAW_TOOLS_BRIDGE_TOKEN", value: expect.any(String) },
+            ]),
           },
         ],
       });
@@ -373,7 +373,7 @@ it("re-attaches a native session with each turn's Gateway tool server", async ()
     {
       args: ["--http-mcp"],
       openclawToolsMcpBridgeEnabled: true,
-      mcpServers: [{ ...userServer, name: "openclaw-tools" }, userServer],
+      mcpServers: [userServer],
     },
   );
 }, 25_000);

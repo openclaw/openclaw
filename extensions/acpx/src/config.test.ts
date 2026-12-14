@@ -1,15 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import {
-  resolveRuntimeProcessEntrypointUrl,
-  useAutoCleanupTempDirTracker,
-} from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveAcpxPluginConfig, resolveAcpxPluginRoot } from "./config.js";
 
-const runtimeArgs = process.versions.bun ? ["--no-install"] : [];
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const workspaceDir = path.resolve("/tmp/openclaw-acpx");
 const resolve = (
   rawConfig?: unknown,
@@ -79,62 +71,16 @@ it.each([
   );
 });
 
-it("injects the built-in plugin-tools MCP server only when explicitly enabled", () => {
-  const distEntry = path.resolve("dist/mcp/plugin-tools-serve.js");
-  expect(resolve({ pluginToolsMcpBridge: true }).mcpServers["openclaw-plugin-tools"]).toEqual({
-    command: process.execPath,
-    args: fs.existsSync(distEntry)
-      ? [...runtimeArgs, distEntry]
-      : [
-          ...runtimeArgs,
-          ...(process.versions.bun
-            ? []
-            : ["--import", resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href]),
-          path.resolve("src/mcp/plugin-tools-serve.ts"),
-        ],
-  });
-});
-
-it("launches managed bridges from the host package when acpx is an external package", () => {
-  const tmp = fs.realpathSync(tempDirs.make("openclaw-acpx-external-"));
-  const hostRoot = path.join(tmp, "lib", "node_modules", "openclaw");
-  fs.mkdirSync(path.join(hostRoot, "dist", "mcp"), { recursive: true });
-  fs.writeFileSync(path.join(hostRoot, "package.json"), JSON.stringify({ name: "openclaw" }));
-  fs.writeFileSync(path.join(hostRoot, "openclaw.mjs"), "");
-  fs.writeFileSync(path.join(hostRoot, "dist", "mcp", "plugin-tools-serve.js"), "");
-  fs.writeFileSync(path.join(hostRoot, "dist", "mcp", "openclaw-tools-serve.js"), "");
-  fs.mkdirSync(path.join(tmp, "bin"));
-  fs.symlinkSync(path.join(hostRoot, "openclaw.mjs"), path.join(tmp, "bin", "openclaw"));
-  const pluginRoot = path.join(tmp, "captures", "package-0", "node_modules", "@openclaw", "acpx");
-  fs.mkdirSync(path.join(pluginRoot, "dist"), { recursive: true });
-  fs.writeFileSync(
-    path.join(pluginRoot, "package.json"),
-    JSON.stringify({ name: "@openclaw/acpx" }),
+it("reserves managed bridge names without configuring a server command", () => {
+  expect(resolve({ pluginToolsMcpBridge: true, openClawToolsMcpBridge: true }).mcpServers).toEqual(
+    {},
   );
-  fs.writeFileSync(path.join(pluginRoot, "openclaw.plugin.json"), "{}");
-  const originalArgv = process.argv;
-  process.argv = [process.execPath, path.join(tmp, "bin", "openclaw"), "gateway"];
-  try {
-    const resolved = resolve(
-      { pluginToolsMcpBridge: true, openClawToolsMcpBridge: true },
-      {
-        moduleUrl: pathToFileURL(path.join(pluginRoot, "dist", "config.js")).href,
-      },
-    );
-
-    expect(resolved.mcpServers).toEqual({
-      "openclaw-plugin-tools": {
-        command: process.execPath,
-        args: [...runtimeArgs, path.join(hostRoot, "dist", "mcp", "plugin-tools-serve.js")],
-      },
-      "openclaw-tools": {
-        command: process.execPath,
-        args: [...runtimeArgs, path.join(hostRoot, "dist", "mcp", "openclaw-tools-serve.js")],
-      },
-    });
-  } finally {
-    process.argv = originalArgv;
-  }
+  expect(() =>
+    resolve({
+      pluginToolsMcpBridge: true,
+      mcpServers: { "openclaw-plugin-tools": { command: "node" } },
+    }),
+  ).toThrow("mcpServers.openclaw-plugin-tools is reserved when pluginToolsMcpBridge=true");
 });
 
 it("resolves the plugin root from shared dist chunk paths", () => {

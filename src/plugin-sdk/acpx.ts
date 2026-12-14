@@ -8,6 +8,7 @@ import { createLazyRuntimeMethod, createLazyRuntimeModule } from "../shared/lazy
 
 export { ACPX_STALE_HANDLE, AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
 export type { AcpRuntimeErrorCode } from "../acp/runtime/errors.js";
+export { mintToolsBridgeMcpServer, type ToolsBridgeServer } from "../mcp/tools-bridge-host.js";
 export {
   getAcpRuntimeBackend,
   registerAcpRuntimeBackend,

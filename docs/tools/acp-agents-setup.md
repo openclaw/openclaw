@@ -531,6 +531,11 @@ What this does:
   plugins.
 - Passes the active ACP session identity to plugin tool factories, so
   agent-scoped tools stay in that agent's namespace.
+- Serves the tools from the running Gateway, which already has the plugins
+  loaded. The ACP agent starts a small stdio relay that connects to the Gateway
+  over a private local socket, so the server answers within the MCP startup
+  deadlines of agents such as Antigravity. Each session gets its own token, and
+  the Gateway applies that session's tool policy.
 - Keeps the feature explicit and default-off.
 
 Security and trust notes:
@@ -557,7 +562,8 @@ openclaw config set plugins.entries.acpx.config.openClawToolsMcpBridge true
 What this does:
 
 - Injects a built-in MCP server named `openclaw-tools` into ACPX session
-  bootstrap.
+  bootstrap, served by the running Gateway the same way as the plugin-tools
+  bridge.
 - Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
 - Applies the session agent's tool profile and `tools.allow`/`tools.deny`
   (global and per-agent). A denial added while the session runs blocks the

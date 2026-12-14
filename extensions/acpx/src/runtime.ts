@@ -24,6 +24,7 @@ import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   ACPX_STALE_HANDLE,
   AcpRuntimeError,
+  mintToolsBridgeMcpServer,
   type AcpRuntime,
   type AcpRuntimeCapabilities,
   type AcpRuntimeErrorCode,
@@ -115,7 +116,6 @@ type AcpxMcpServer = AcpxMcpServers[number];
 
 const ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME = "openclaw-plugin-tools";
 const ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME = "openclaw-tools";
-const OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV = "OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY";
 const ACPX_IDLE_WORKER_TIMEOUT_MS = 15 * 60_000;
 const ACPX_MAX_IDLE_WORKERS = 4;
 const ACPX_NATIVE_CANCEL_GRACE_MS = 10_000;
@@ -475,14 +475,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
               return [...(target.mcpServers ?? [])];
             }
             if (target?.mcpServers) {
-              const replaced = new Set([
-                ...(this.pluginToolsMcpBridgeEnabled ? [ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME] : []),
-                ...(this.openclawToolsMcpBridgeEnabled
-                  ? [ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME]
-                  : []),
-              ]);
-              const configured = servers.filter((server) => !replaced.has(server.name));
-              const collision = configured.find((server) =>
+              const collision = servers.find((server) =>
                 target.mcpServers?.some((offered) => offered.name === server.name),
               );
               if (collision) {
@@ -491,7 +484,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                   `The acpx mcpServers setting defines "${collision.name}", the name OpenClaw uses for this turn's tools. Rename that server in plugins.entries.acpx.config.mcpServers.`,
                 );
               }
-              return [...configured, ...target.mcpServers];
+              return [...servers, ...target.mcpServers];
             }
             if (!this.managedToolsMcpBridgeEnabled) {
               return servers;
@@ -502,44 +495,25 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                 "ACP tool bridge has no session owner",
               );
             }
-            const sessionKey = target.sessionKey.trim();
-            if (
-              (!this.pluginToolsMcpBridgeEnabled && !this.openclawToolsMcpBridgeEnabled) ||
-              !sessionKey ||
-              !servers?.length
-            ) {
-              return servers;
-            }
-            let changed = false;
-            const nextServers = servers.map((server): AcpxMcpServer => {
-              const isManagedPluginTools =
-                this.pluginToolsMcpBridgeEnabled &&
-                server.name === ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME;
-              const isManagedOpenClawTools =
-                this.openclawToolsMcpBridgeEnabled &&
-                server.name === ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME;
-              if ((!isManagedPluginTools && !isManagedOpenClawTools) || !("command" in server)) {
-                return server;
-              }
-              changed = true;
-              const env = [
-                ...server.env.filter(
-                  (entry) => entry.name !== OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV,
-                ),
-                {
-                  name: OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV,
-                  value: sessionKey,
-                },
-              ];
-              return {
-                ...server,
-                env,
-                args: target.agentId
-                  ? [...server.args, "--openclaw-agent-id", target.agentId]
-                  : server.args,
-              };
-            });
-            return changed ? nextServers : servers;
+            const bridges = [
+              ...(this.pluginToolsMcpBridgeEnabled
+                ? ([[ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME, "plugin-tools"]] as const)
+                : []),
+              ...(this.openclawToolsMcpBridgeEnabled
+                ? ([[ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME, "openclaw-tools"]] as const)
+                : []),
+            ];
+            return [
+              ...servers,
+              ...bridges.map(([name, server]): AcpxMcpServer => ({
+                name,
+                ...mintToolsBridgeMcpServer({
+                  server,
+                  agentId: target.agentId,
+                  sessionKey: target.sessionKey,
+                }),
+              })),
+            ];
           },
           processLifecycle: {
             onBeforeSpawn: async (launch) => {
