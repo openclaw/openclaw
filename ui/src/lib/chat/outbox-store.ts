@@ -94,6 +94,14 @@ export function clearStoredComposerDraftInput(session: {
   return true;
 }
 
+function stripPrivateQueueRetirement(queue: ChatQueueItem[] | undefined, privateScope: boolean) {
+  for (const item of queue ?? []) {
+    if (item.supersededFailureRunId && (privateScope || isIncognitoSessionKey(item.sessionKey))) {
+      delete item.supersededFailureRunId;
+    }
+  }
+}
+
 function retireStoredIncognitoDrafts(store: StoredComposerState): boolean {
   let changed = false;
   const rows = [
@@ -101,9 +109,11 @@ function retireStoredIncognitoDrafts(store: StoredComposerState): boolean {
     ...Object.values(store.recovery).map((entry) => [entry.sourceScopeKey, entry.session] as const),
   ];
   for (const [key, session] of rows) {
-    if (isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey)) {
+    const privateScope = isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey);
+    if (privateScope) {
       changed = clearStoredComposerDraftInput(session) || changed;
     }
+    stripPrivateQueueRetirement(session.queue, privateScope);
   }
   return changed;
 }
@@ -383,6 +393,10 @@ export function readStoredOutboxStore(
       if (!session) {
         throw new Error("Invalid chat outbox record");
       }
+      stripPrivateQueueRetirement(
+        session.queue,
+        isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey),
+      );
       store.sessions[key] = session;
       observeDraftRevision(session.draftRevision);
       rememberDraftRevision(storage, target.key, key, session.draftRevision);
@@ -555,7 +569,8 @@ export function readProjectedOutboxStore(
 function normalizeOutboxFailureRetirements(retirements: Record<string, unknown>) {
   return Object.fromEntries(
     Object.entries(retirements).flatMap(([key, value]) => {
-      if (!parseStoredChatOutboxScope(key) || !Array.isArray(value)) {
+      const scope = parseStoredChatOutboxScope(key);
+      if (!scope || isIncognitoSessionKey(scope.sessionKey) || !Array.isArray(value)) {
         return [];
       }
       const runs = new Map<string, StoredFailureRetirement>();
@@ -717,6 +732,9 @@ export function applyStoredChatOutboxScope(
   scope: StoredChatOutboxScope,
 ): ChatQueueItem {
   const { agentId: _agentId, ...withoutAgentId } = item;
+  if (withoutAgentId.supersededFailureRunId && isIncognitoSessionKey(scope.sessionKey)) {
+    delete withoutAgentId.supersededFailureRunId;
+  }
   const agentId = scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId;
   return {
     ...withoutAgentId,

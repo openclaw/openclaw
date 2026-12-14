@@ -19,6 +19,7 @@ import {
 import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
 
 export { bindChatPaneRunRecovery } from "../chat-pane-run-recovery.ts";
+export { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 
 registerEnglishCatalog(registerChatSystemNoticeEnglish);
 

@@ -370,6 +370,8 @@ suite.define(() => {
     [1280, "live"],
     [1280, "rich"],
     [1280, "unknown"],
+    [1280, "private-snapshot"],
+    [1280, "private-live"],
   ] as const)(
     "preserves only observed inline failures when remote history advances at %s px (%s)",
     async (width, kind) => {
@@ -377,11 +379,13 @@ suite.define(() => {
         { viewport: { width, height: 850 }, locale: "en-US" },
         async ({ page }) => {
           const now = Date.now();
+          const privateChat = kind.startsWith("private-");
+          const key = privateChat ? "agent:main:dashboard:incognito-history-fixture" : sessionKey;
           const runId = "remote-history-failure";
           const remoteRun = "remote-history-send";
           const remoteText = "Please summarize the remaining work.";
           const row = {
-            key: sessionKey,
+            key,
             status: "failed",
             lastRunId: runId,
             lastRunError: freeTierTitle,
@@ -409,7 +413,7 @@ suite.define(() => {
           const done = { ...row, status: "done", lastRunId: remoteRun, lastRunError: undefined };
           const readScopes = ["operator.sessions.read"];
           const gateway = await installMockGateway(page, {
-            sessionKey,
+            sessionKey: key,
             featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
             operatorScopes: kind === "rich" ? ["operator.read", "operator.write"] : readScopes,
             sessions: [kind === "unknown" ? done : row],
@@ -417,36 +421,37 @@ suite.define(() => {
           });
           const thread = page.locator(".chat-thread");
           const notice = thread.locator('[data-run-failure="remote-history-failure"]');
-          const expected = kind === "snapshot" || kind === "live" ? 1 : 0;
+          const expected = kind === "rich" || kind === "unknown" ? 0 : 1;
+          const expectedMarker = privateChat ? 0 : expected;
           const markerCount = () =>
             page.evaluate(
-              (run) =>
-                Object.keys(sessionStorage)
-                  .filter((key) => key.startsWith("openclaw.control.chatComposer.v4:"))
+              ({ run, privateScope }) => {
+                const marker = JSON.stringify(privateScope ? run : { runId: run, inline: true });
+                return Object.keys(sessionStorage)
+                  .filter((entry) => entry.startsWith("openclaw.control.chatComposer.v4:"))
                   .reduce(
-                    (count, key) =>
-                      count +
-                      (sessionStorage.getItem(key) ?? "").split(
-                        JSON.stringify({ runId: run, inline: true }),
-                      ).length -
-                      1,
+                    (count, entry) =>
+                      count + (sessionStorage.getItem(entry) ?? "").split(marker).length - 1,
                     0,
-                  ),
-              runId,
+                  );
+              },
+              { run: runId, privateScope: privateChat },
             );
           const assertInline = async (where: string) => {
             await paragraph(page, partial).waitFor();
-            expect
-              .soft(await notice.getByText(freeTierTitle, { exact: true }).count(), where)
-              .toBe(expected);
-            expect(await notice.getByRole("button").count()).toBe(0);
+            const text = notice.getByText(freeTierTitle, { exact: true });
             if (expected) {
+              await text.waitFor();
+            }
+            expect.soft(await text.count(), where).toBe(expected);
+            expect(await notice.getByRole("button").count()).toBe(0);
+            if (expectedMarker) {
               await expect.poll(markerCount, { message: where + " stored evidence" }).toBe(1);
             } else {
               expect(await markerCount(), where + " stored evidence").toBe(0);
             }
           };
-          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
           if (kind === "rich") {
             const action = notice.getByRole("button", { name: "Open Models", exact: true });
             await action.waitFor();
@@ -463,9 +468,9 @@ suite.define(() => {
             expect(await notice.getByRole("button").count()).toBe(0);
           }
           expect(await markerCount()).toBe(0);
-          if (kind === "live") {
+          if (kind.endsWith("live")) {
             await gateway.emitGatewayEvent("session.message", {
-              sessionKey,
+              sessionKey: key,
               runId: remoteRun,
               message: input,
               messageId: "remote-input",
@@ -512,7 +517,13 @@ suite.define(() => {
           );
           await page.reload();
           await paragraph(page, answer).waitFor();
-          await assertInline("after browser reload");
+          if (privateChat) {
+            await paragraph(page, partial).waitFor();
+            expect(await notice.count()).toBe(0);
+            expect(await markerCount()).toBe(0);
+          } else {
+            await assertInline("after browser reload");
+          }
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         },
       );
@@ -967,6 +978,123 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });
+  it.each(["rich", "inline"] as const)(
+    "keeps Incognito %s retirement out of storage without losing submitted recovery",
+    async (display) => {
+      await suite.withPage({}, async ({ page }) => {
+        const key = "agent:main:dashboard:incognito-failure-fixture";
+        const runId = "synthetic-retired-private-failure";
+        const inline = display === "inline";
+        const title = inline ? freeTierTitle : "Couldn’t finish this reply";
+        const now = Date.now();
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          operatorScopes: inline ? ["operator.sessions.read"] : ["operator.read", "operator.write"],
+          sessions: [
+            {
+              key,
+              kind: "direct",
+              status: "failed",
+              lastRunId: runId,
+              lastRunError: title,
+              ...(inline ? { sharingRole: "member", invitedAccess: "send" } : {}),
+            },
+          ],
+          historyMessages: [
+            message("user", prompt, now - 3, ["input", 1, runId]),
+            message("assistant", partial, now - 2, ["partial", 2, runId]),
+            message("custom", title, now - 1, ["failure", 3, runId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: inline
+                ? { runId, summary: title, presentation: { title }, cause: freeTierCause }
+                : { runId, summary: title },
+            }),
+          ],
+          methodResponses: {
+            "chat.send": {
+              __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
+            },
+          },
+        });
+        const storageFacts = () =>
+          page.evaluate(
+            ({ failedRun, chatKey }) => {
+              const raw = Object.keys(sessionStorage)
+                .filter((entry) => entry.startsWith("openclaw.control.chatComposer.v4:"))
+                .map((entry) => sessionStorage.getItem(entry) ?? "");
+              const retirement = raw.some((value) =>
+                [failedRun, "legacy-private-hidden", "legacy-private-inline"].some((id) =>
+                  value.includes(JSON.stringify(id)),
+                ),
+              );
+              return {
+                retirement,
+                queued: raw.some(
+                  (value) =>
+                    value.includes(chatKey) && value.includes("A private submitted fixture"),
+                ),
+              };
+            },
+            { failedRun: runId, chatKey: key },
+          );
+        const notice = page.locator(".chat-run-failure-row").getByText(title, { exact: true });
+        const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
+        const assertProjection = async () => {
+          await paragraph(page, partial).waitFor();
+          await notice.waitFor({ state: inline ? "visible" : "hidden" });
+          expect(await page.locator(".chat-run-failure-row").getByRole("button").count()).toBe(0);
+        };
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await notice.waitFor();
+        await page.locator(".agent-chat__input textarea").fill("A private submitted fixture");
+        await page.getByRole("button", { name: "Send message" }).click();
+        await rejected.getByText("Not sent", { exact: true }).waitFor();
+        await assertProjection();
+        expect
+          .soft(await storageFacts(), "private queued row")
+          .toEqual({ retirement: false, queued: true });
+        await page.evaluate((chatKey) => {
+          const storeKey = Object.keys(sessionStorage).find(
+            (entry) =>
+              entry.startsWith("openclaw.control.chatComposer.v4:") &&
+              sessionStorage.getItem(entry)?.includes(chatKey),
+          );
+          if (!storeKey) {
+            throw new Error("Missing private submitted fixture");
+          }
+          const store = JSON.parse(sessionStorage.getItem(storeKey) ?? "{}");
+          const scopeKey = Object.keys(store.sessions).find((entry) =>
+            entry.startsWith(chatKey + "\u0000"),
+          );
+          if (!scopeKey) {
+            throw new Error("Missing private queue scope");
+          }
+          store.retiredFailureRuns = {
+            [scopeKey]: ["legacy-private-hidden", { runId: "legacy-private-inline", inline: true }],
+          };
+          sessionStorage.setItem(storeKey, JSON.stringify(store));
+        }, key);
+        await rejected.getByRole("button", { name: "Discard", exact: true }).click();
+        await rejected.waitFor({ state: "detached" });
+        await assertProjection();
+        expect
+          .soft(await storageFacts(), "private outbox after discard")
+          .toEqual({ retirement: false, queued: false });
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        await page.locator(".agent-chat__input textarea").fill("A private submitted fixture");
+        await page.getByRole("button", { name: "Send message" }).click();
+        await rejected.getByText("Not sent", { exact: true }).waitFor();
+        await page.reload();
+        await rejected.getByText("Not sent", { exact: true }).waitFor();
+        expect(await storageFacts(), "private submitted recovery after reload").toEqual({
+          retirement: false,
+          queued: true,
+        });
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      });
+    },
+  );
+
   it("keeps the first rejected and discarded failure dismissed after visiting 20 other chats", async () => {
     await suite.withPage({}, async ({ page }) => {
       const now = Date.now();

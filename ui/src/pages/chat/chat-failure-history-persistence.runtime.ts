@@ -1,4 +1,7 @@
-import type { SessionProjectionEntry } from "@openclaw/gateway-client/browser";
+import type {
+  SessionProjectionEntry,
+  SessionProjectionEvent,
+} from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import {
@@ -18,8 +21,12 @@ export function settleInlineChatFailures(
   state: ChatComposerScope,
   scope: StoredChatOutboxScope,
   entries: readonly SessionProjectionEntry[],
+  event: SessionProjectionEvent,
   decision: Map<string, boolean>,
 ): void {
+  if (event.type === "messagePersisted" && !isRealUserInput(event.message)) {
+    return;
+  }
   const boundary = entries.findLastIndex(
     ({ pending, message }) => !pending && isRealUserInput(message),
   );

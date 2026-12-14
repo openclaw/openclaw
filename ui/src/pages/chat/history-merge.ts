@@ -30,7 +30,7 @@ import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
-import { readChatFailureEvidence } from "./chat-failure-evidence.ts";
+import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
@@ -710,7 +710,10 @@ export function reduceChatSessionProjection(
     projection.messages !== current.messages &&
     (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted")
   ) {
-    readChatFailureEvidence(owner, scope.sessionKey ?? owner.sessionKey, scope.agentId)?.settle(
+    settleChatFailureEvidence(
+      owner,
+      scope.sessionKey ?? owner.sessionKey,
+      scope.agentId,
       projection.entries,
       preparedEvent,
     );
