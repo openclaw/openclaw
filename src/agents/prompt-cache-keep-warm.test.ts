@@ -2186,7 +2186,8 @@ describe("keep-warm eligibility", () => {
                                 ? 0
                                 : row.promptTokens - 10,
                             cacheWrite: 0,
-                            output: 5,
+                            // A summary answers in full; only pings are held to the output cap.
+                            output: params.cachedReply ? 300 : 5,
                           },
                   },
                 },

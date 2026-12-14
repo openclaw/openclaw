@@ -618,7 +618,7 @@ export function streamOpenAICompletionsRequest(
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             sawStreamDONE,
-            cacheWriteTtl: readCompletionsCacheWriteTtl(params),
+            cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );
         if (discardCandidate) {

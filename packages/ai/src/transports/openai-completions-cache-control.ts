@@ -37,11 +37,16 @@ export function resolveCompletionsCacheControl(
 /**
  * The lifetime the payload's Anthropic cache markers request: `ttl: "1h"` when every marker asks
  * for it, else the 5-minute ephemeral default, which then bounds the cached tail. Undefined when
- * the payload carries no marker.
+ * the payload carries no marker, or when the route's marker is system-only (OpenRouter Gemini
+ * caches for the provider's own window, not an Anthropic tier).
  */
 export function readCompletionsCacheWriteTtl(
   payload: Record<string, unknown>,
+  compat: Pick<ResolvedOpenAICompletionsCompat, "cacheControlSystemOnly">,
 ): "5m" | "1h" | undefined {
+  if (compat.cacheControlSystemOnly) {
+    return undefined;
+  }
   const tools = Array.isArray(payload.tools) ? payload.tools.filter(isRecord) : [];
   const blocks = (Array.isArray(payload.messages) ? payload.messages : [])
     .filter(isRecord)

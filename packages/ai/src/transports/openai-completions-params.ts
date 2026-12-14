@@ -226,6 +226,7 @@ export function assertCompletionsPrewarmable(
   if (
     reasoning?.enabled === true ||
     effortOn(reasoning?.effort) ||
+    (typeof reasoning?.max_tokens === "number" && reasoning.max_tokens > 0) ||
     effortOn(payload.reasoning_effort) ||
     thinking?.type === "enabled"
   ) {

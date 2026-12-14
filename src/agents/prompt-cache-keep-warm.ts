@@ -662,13 +662,12 @@ const MAX_PING_OUTPUT_TOKENS = 16;
 
 function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number): boolean {
   const read = usage?.cacheRead ?? 0;
-  return (
-    read > 0 &&
-    (usage?.cacheWrite ?? 0) <= read &&
-    read >= promptTokens / 2 &&
-    // A route that ignores the output cap would bill every ping as a full answer.
-    (usage?.output ?? 0) <= MAX_PING_OUTPUT_TOKENS
-  );
+  return read > 0 && (usage?.cacheWrite ?? 0) <= read && read >= promptTokens / 2;
+}
+
+/** A route that ignores a ping's output cap would bill every ping as a full answer. */
+function exceedsPingOutput(usage: NormalizedUsage | undefined): boolean {
+  return (usage?.output ?? 0) > MAX_PING_OUTPUT_TOKENS;
 }
 
 type SlotOutcome =
@@ -1178,7 +1177,13 @@ async function processCandidate(
       }
     }
   }
-  if (!readWarmPrefix(usage, series.promptTokens) || current !== candidate || signal.aborted) {
+  // A summary answers by design; only a ping is held to the output cap.
+  if (
+    !readWarmPrefix(usage, series.promptTokens) ||
+    (!summarize && exceedsPingOutput(usage)) ||
+    current !== candidate ||
+    signal.aborted
+  ) {
     return undefined;
   }
   const pings = series.pings + 1;
