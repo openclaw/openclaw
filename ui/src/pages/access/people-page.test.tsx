@@ -692,7 +692,7 @@ describe("Access page", () => {
     expect(button(container, "Add node")).toBeUndefined();
   });
 
-  it("debounces bursts, removes departed members, and does not poll", async () => {
+  it("coalesces bursts without postponing member removal and does not poll", async () => {
     const member = { accountId: "a", role: "viewer", peerKeys: [], email: "a@example.test" };
     const harness = await mountPage([
       linked({ invites: [], members: [member] }),
@@ -707,7 +707,7 @@ describe("Access page", () => {
     await vi.advanceTimersByTimeAsync(100);
     harness.emit();
     harness.emit();
-    await vi.advanceTimersByTimeAsync(249);
+    await vi.advanceTimersByTimeAsync(149);
     expect(reads()).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
     flush();
@@ -750,6 +750,7 @@ describe("Access page", () => {
     harness.emit();
     await vi.advanceTimersByTimeAsync(250);
     expect(reads).toBe(1);
+    harness.emit();
     held.resolve({ link: linked({ invites: [] }).link });
     await vi.advanceTimersByTimeAsync(0);
     flush();

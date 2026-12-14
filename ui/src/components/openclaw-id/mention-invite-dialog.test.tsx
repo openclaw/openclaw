@@ -249,15 +249,26 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(url()).toBeTruthy());
   const original = url();
-  vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
+  const open = vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
     throw new DOMException("Temporary device read failure", "UnknownError");
   });
   changed();
   await vi.waitFor(() => expect(button("Update list")).toBeDefined());
   expect(url()).toBeUndefined();
   expect(button("Retry")).toBeUndefined();
-  button("Update list")!.click();
+  const update = button("Update list")!;
+  update.focus();
+  open.mockImplementationOnce(() => {
+    throw new DOMException("Device read interrupted again", "UnknownError");
+  });
+  update.click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("Device read interrupted again"),
+  );
+  expect(document.activeElement).toBe(update);
+  update.click();
   await vi.waitFor(() => expect(url()).toBe(original));
+  expect(button("Close")?.matches(":focus")).toBe(true);
   expect(createInvite).toHaveBeenCalledOnce();
   link.ownerDevices = [];
   changed();
@@ -265,8 +276,10 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   expect(url()).toBeUndefined();
 });
 
-it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", async (action) => {
-  const link = await ownerLink();
+const recoveryCases = ["Mention them", "Close", "Claim", "Claim during Retry", "Unsupported"];
+
+it.each(recoveryCases)("same invite: %s", async (action) => {
+  let link = await ownerLink();
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
   const request = vi.fn(async (method: string, params?: unknown) => {
@@ -282,6 +295,14 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
         details: { code: "invite_publication_pending" },
       });
     }
+    if (action === "Unsupported") {
+      throw Object.assign(
+        new Error(
+          "action must be check_name, prepare, commit, publish, submit, register_invite, register_node_invite, rebind_* or unlink*",
+        ),
+        { details: { code: "malformed" } },
+      );
+    }
     return action === "Mention them" && ++retries === 1
       ? { status: "pending" }
       : { status: "ready", profileId: "placeholder-dana" };
@@ -290,9 +311,11 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
   const real = await realInvites();
   const clock = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 1, 12).getTime());
   let savedUrl = "";
+  let inviteId = "";
   createInvite.mockImplementation(async (...args: Parameters<typeof real.createInvite>) => {
     const invite = await real.createInvite(...args);
     savedUrl = invite.url;
+    inviteId = invite.registration.inviteId;
     return invite;
   });
   const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
@@ -308,7 +331,35 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   const copy = () => document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]');
+  if (action === "Unsupported") {
+    button("Retry")!.click();
+    await vi.waitFor(() => expect(button("Retry")).toBeUndefined());
+    const message = document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
+    expect(message).toMatch(/recover/i);
+    expect(message).not.toMatch(/refresh|reload|retry/i);
+    expect(document.activeElement).toBe(button("Close"));
+    expect(copy()).toBeNull();
+    button("Close")!.click();
+    await expect(done).resolves.toBeUndefined();
+    return;
+  }
   if (action !== "Mention them") {
+    const reserved = { ...link, invites: [{ inviteId, status: "pending" }] };
+    if (action === "Claim during Retry") {
+      request.mockImplementationOnce(async () => {
+        const previous = link;
+        link = reserved;
+        publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+        return { link: previous };
+      });
+      button("Retry")!.click();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("already in use"));
+      expect(authority).toHaveLength(1);
+      expect(copy()).toBeNull();
+      button("Close")!.click();
+      await expect(done).resolves.toBeUndefined();
+      return;
+    }
     if (action === "Claim") {
       resolvePerson.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
     }
@@ -316,10 +367,6 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
     const close = button("Close")!;
     close.focus();
     await vi.waitFor(() => expect(copy()).not.toBeNull());
-    const reserved = {
-      ...link,
-      invites: [{ inviteId: authority[1]!.inviteId, status: "pending" }],
-    };
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: () => writeText() } });
     const previousCopy = copy()!;
@@ -439,8 +486,15 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
     }
   };
   await expectActivityToKeepCopy();
-  button("Update list")!.click();
+  const update = button("Update list")!;
+  update.focus();
+  resolvePerson.mockRejectedValueOnce(new Error("Lookup interrupted again"));
+  update.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Lookup interrupted again"));
+  expect(document.activeElement).toBe(update);
+  update.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(button("Close")?.matches(":focus")).toBe(true);
   expect(authority).toHaveLength(3);
   await expectActivityToKeepCopy();
   peopleChanged({});

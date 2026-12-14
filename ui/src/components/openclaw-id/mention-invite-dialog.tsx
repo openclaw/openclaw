@@ -1,6 +1,6 @@
 import "../../pages/access/access-page.css";
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
-import { createSignal, latest, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -69,22 +69,35 @@ export function showMentionInviteDialog(params: {
       const [confirmAdmin, setConfirmAdmin] = createSignal(false);
       const [confirmMember, setConfirmMember] = createSignal(false);
       const [busy, setBusy] = createSignal(false);
-      const [error, setError] = createSignal<PeopleError | null>(null);
+      const [error, setError] = createSignal<(PeopleError & { retryUnsupported?: true }) | null>(
+        null,
+      );
       const [created, setCreated] = createSignal<{
         invite: CreatedInvite;
         person?: MentionPerson;
         lookup?: PeopleError | "refreshing";
       }>();
       const [peopleState, setPeopleState] = createSignal<PeopleError | "refreshing" | null>(null);
+      const readState = () => peopleState() ?? created()?.lookup;
       const readError = () => {
-        const state = peopleState() ?? created()?.lookup;
+        const state = readState();
         return state === "refreshing" ? null : state;
       };
+      const showUpdate = createMemo<boolean>((visible = false) => {
+        const state = readState();
+        return state === "refreshing" ? visible : Boolean(state);
+      });
       let emailInput: HTMLInputElement | undefined;
+      let updateButton: HTMLButtonElement | undefined;
       let closeButton: HTMLButtonElement | undefined;
       let retryButton: HTMLButtonElement | undefined;
       let mentionButton: HTMLButtonElement | undefined;
       const completionButton = () => (mentionButton?.isConnected ? mentionButton : closeButton);
+      const restoreFocusOnRemoval = (element: HTMLElement) => () => {
+        if (!modal.settled && element.contains(document.activeElement)) {
+          completionButton()?.focus();
+        }
+      };
       const inviteLink = createInviteLinkState(
         () => created()?.invite,
         error,
@@ -129,12 +142,18 @@ export function showMentionInviteDialog(params: {
         }
         if (phase !== "connected" || !selfUser || !client.recoveryScopeReady) {
           setOwnerBrowser(null);
+          if (phase !== "connected" && latest(error)?.retryUnsupported) {
+            const publication = latest(created)?.invite.publication;
+            if (publication && publication !== "ready") {
+              setError(inviteGuidance(publication, host.redact));
+            }
+          }
           return false;
         }
         return true;
       };
       const read = async (isCurrent: () => boolean) => {
-        if (latest(created)?.lookup) {
+        if (latest(readState)) {
           peopleCurrent = undefined;
           setPeopleState("refreshing");
         }
@@ -230,21 +249,52 @@ export function showMentionInviteDialog(params: {
         });
       };
       const retry = async (invite: CreatedInvite) => {
-        if (busy() || modal.settled || !latest(canManage) || !inviteLink.canUse()) {
+        const isCurrent = peopleCurrent;
+        if (
+          busy() ||
+          modal.settled ||
+          !isCurrent?.() ||
+          !latest(canManage) ||
+          !inviteLink.canUse()
+        ) {
           return;
         }
         setBusy(true);
-        setError(null);
         try {
           const request = host.bindRequest();
           const { link: current } = await request<{ link: Link }>("openclawId.people");
+          if (!isCurrent()) {
+            return;
+          }
           setLink(current);
+          const row = current.invites?.find(
+            (entry) => entry.inviteId === invite.registration.inviteId,
+          );
+          if (row && row.status !== "open") {
+            return;
+          }
+          setError(null);
           await retainInvite(
             await retryInvitePublication(request, current, params.client.gatewayUrl, invite),
           );
         } catch (failure) {
           if (!modal.settled) {
-            setError(peopleError(failure, { retryInvite: invite.publication }, (text) => text));
+            const issue = peopleError(failure, { retryInvite: invite.publication }, host.redact);
+            if (
+              peopleErrorCode(failure) === "malformed" &&
+              failure instanceof Error &&
+              failure.message.startsWith("action must be ") &&
+              failure.message.includes("register_invite") &&
+              !failure.message.includes("retry_invite_publication")
+            ) {
+              setError({
+                ...issue,
+                message: t("chat.mentions.inviteRecoveryUnsupported"),
+                retryUnsupported: true,
+              });
+            } else {
+              setError(issue);
+            }
           }
         } finally {
           finishAttempt();
@@ -301,13 +351,19 @@ export function showMentionInviteDialog(params: {
         >
           <div class="exec-approval-card chat-mention-invite__card">
             <h2 class="exec-approval-title">{t("chat.mentions.inviteTitle")}</h2>
-            <OperationError error={readError()} page>
-              <Show when={link()}>
-                <button type="button" class="btn btn--sm" onClick={() => void observer.refresh()}>
-                  {roleText("updateList")}
-                </button>
-              </Show>
-            </OperationError>
+            <OperationError error={readError()} page />
+            <Show when={link() && showUpdate()}>
+              <button
+                type="button"
+                class="btn btn--sm"
+                style={{ "align-self": "flex-start", "margin-block": "var(--space-2)" }}
+                ref={[(element) => (updateButton = element), elementRef(restoreFocusOnRemoval)]}
+                aria-disabled={readError() ? undefined : "true"}
+                onClick={() => latest(readError) && void observer.refresh()}
+              >
+                {roleText("updateList")}
+              </button>
+            </Show>
             <Show
               when={created()}
               fallback={
@@ -394,14 +450,7 @@ export function showMentionInviteDialog(params: {
                         : t("common.refreshing")}
                   </p>
                   <Show when={shareable()}>
-                    <div
-                      class="ocid-access__link-copy"
-                      ref={elementRef((row) => () => {
-                        if (!modal.settled && row.contains(document.activeElement)) {
-                          completionButton()?.focus();
-                        }
-                      })}
-                    >
+                    <div class="ocid-access__link-copy" ref={elementRef(restoreFocusOnRemoval)}>
                       <code class="ocid-access__url" title={made().invite.url}>
                         {made().invite.url}
                       </code>
@@ -431,6 +480,7 @@ export function showMentionInviteDialog(params: {
                         !made().person ||
                         peopleState() ||
                         inviteLink.ended() ||
+                        document.activeElement === updateButton ||
                         document.activeElement === closeButton
                       }
                     >
@@ -447,6 +497,7 @@ export function showMentionInviteDialog(params: {
                       when={
                         ownerBrowser() &&
                         made().invite.publication !== "ready" &&
+                        !error()?.retryUnsupported &&
                         !inviteLink.ended()
                       }
                     >

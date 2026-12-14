@@ -19,6 +19,8 @@ const catalog = {
       inviteCreated: "Invite link for {email}",
       inviteCopy: "Copy link",
       inviteRetry: "Retry invitation for {email}",
+      inviteRecoveryUnsupported:
+        "This version of OpenClaw can’t recover invitation links. Keep this dialog open while you update OpenClaw on the computer running this claw.",
       inviteShare:
         "Send this link privately. Anyone with it can request access, but only you can approve them. It expires {date}.",
       inviteMention: "Mention them",
