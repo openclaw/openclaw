@@ -1556,6 +1556,8 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
     jobs: [job],
     history: {
       "s-review": [
+        { ...userText("Check manually"), timestamp: reviewAt - 100 },
+        { ...statusLine("failed", "Manual check"), timestamp: reviewAt - 50 },
         scheduledReply(),
         { ...statusLine("failed", "Another run"), timestamp: nextReview },
       ],
@@ -1581,8 +1583,8 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
     "No recent runs to show.",
   );
   expect(statusText(failed)).toContain("On · 1 claim saved");
-  job.state.lastRunAtMs = nextReview;
-  expect(statusText(await render())).not.toContain("claim saved");
+  job.state.lastRunAtMs = nextReview + 100;
+  expect(statusText(await render())).toBe("On");
   job.state.lastRunAtMs = reviewAt;
   job.state.lastRunStatus = "skipped";
   expect(statusText(await render())).not.toContain("claim saved");

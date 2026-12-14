@@ -611,9 +611,13 @@ export async function loadScribes(
             })
           : undefined;
       const result = job ? (latest?.report ?? fallback?.result) : answer.result;
-      if (settledAt !== undefined && (skipped || latest || fallback?.result)) {
+      if (settledAt !== undefined) {
         const sentAt = messageTime(messages[sentIndex]);
-        if (!current || sentAt === undefined || sentAt <= settledAt) {
+        const superseded =
+          sentAt === undefined
+            ? Boolean(skipped || latest || fallback?.result)
+            : sentAt <= settledAt;
+        if (!current || superseded) {
           current = result;
         }
       }
