@@ -266,6 +266,7 @@ export type ChatItem =
   | {
       kind: "divider";
       key: string;
+      fallbackPhase?: "active" | "restored";
       systemEvent?: "info";
       label: string;
       icon?: IconName;

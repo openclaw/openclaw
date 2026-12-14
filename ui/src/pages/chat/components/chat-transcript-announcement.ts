@@ -18,9 +18,14 @@ registerChatComposerEnglish();
 
 registerChatMessageMetadataEnglish();
 
-export type TranscriptAnnouncement = {
+type AnnouncementPart = {
   key: string;
   text: string;
+};
+
+export type TranscriptAnnouncement = {
+  reply: AnnouncementPart | null;
+  fallback?: AnnouncementPart & { rowKey: string };
 };
 
 type ChatRenderItem = SystemEventRenderItem;
@@ -52,8 +57,8 @@ function assistantMessageAnnouncementText(message: unknown): string | null {
 export function latestTranscriptAnnouncement(
   items: readonly ChatRenderItem[],
   liveItem?: ChatRenderItem,
-): TranscriptAnnouncement | null {
-  const announcement = (key: string, text: string): TranscriptAnnouncement => ({
+): AnnouncementPart | null {
+  const announcement = (key: string, text: string): AnnouncementPart => ({
     key,
     text: truncateUtf16Safe(text, ANNOUNCEMENT_MAX_CHARS),
   });
@@ -133,19 +138,36 @@ export function latestTranscriptAnnouncement(
 }
 
 export class TranscriptAnnouncementState {
-  private key: string | null | undefined;
-  text = "";
+  private replyKey: string | null | undefined;
+  private fallbackKey?: string;
+  current: { text: string } | null = null;
 
-  sync(announcement: TranscriptAnnouncement | null, announce: boolean): void {
-    if (!announce && this.key === undefined) {
+  sync(
+    announcement: TranscriptAnnouncement | null,
+    announce: boolean,
+    prependedFallback: boolean,
+  ): void {
+    if (!announce && this.replyKey === undefined) {
       return;
     }
-    if (this.key === undefined || !announce) {
-      this.key = announcement?.key ?? null;
-      this.text = "";
-    } else if (announcement && announcement.key !== this.key) {
-      this.key = announcement.key;
-      this.text = announcement.text;
+    const reply = announcement?.reply;
+    const fallback = announcement?.fallback;
+    if (this.replyKey === undefined || !announce) {
+      this.replyKey = reply?.key ?? null;
+      this.fallbackKey = fallback?.key;
+      this.current = null;
+      return;
+    }
+    if (prependedFallback) {
+      this.fallbackKey = fallback?.key;
+    }
+    const newReply = reply && reply.key !== this.replyKey;
+    const newFallback = fallback && fallback.key !== this.fallbackKey;
+    if (newReply || newFallback) {
+      this.replyKey = reply?.key ?? this.replyKey;
+      this.fallbackKey = fallback?.key;
+      const text = [newFallback && fallback.text, newReply && reply.text].filter(Boolean).join(" ");
+      this.current = text ? { text: truncateUtf16Safe(text, ANNOUNCEMENT_MAX_CHARS) } : null;
     }
   }
 }

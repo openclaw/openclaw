@@ -738,7 +738,10 @@ export function projectChatTranscript(
       return transcript.render(
         transcriptRows,
         renderRow,
-        latestTranscriptAnnouncement(collapsedItems, liveItem),
+        {
+          reply: latestTranscriptAnnouncement(collapsedItems, liveItem),
+          fallback: transcriptChain.fallback,
+        },
         props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
