@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Loading, onCleanup, Show } from "solid-js";
+import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { IpLocation } from "../../components/ip-location.tsx";
@@ -9,7 +10,6 @@ import { Popover } from "../../components/solid/popover.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../lib/format.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { resolveIdentityHue } from "../../lib/identity-avatar.ts";
 import { projectPresenceConnections } from "../../lib/presence-connections.ts";
 import {
   presenceViewerActivity,
@@ -24,7 +24,7 @@ import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
-import { requestSessionUsage } from "../../lib/sessions/usage.ts";
+import { buildSessionUsageDateParams, requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { accessPageHref } from "../access/access-location.ts";
 import { roleName } from "../access/people-format.ts";
 import {
@@ -45,20 +45,62 @@ import {
 
 registerEnglishCatalog(registerActivityEnglish);
 
-/** The person's identity hue, shared with their avatar initials. */
-export function personHue(person: PresenceViewer): number {
-  return resolveIdentityHue({
-    identity: person.identity,
-    id: person.id,
-    name: person.name,
-    username: person.email,
+export function usePendingProfile(
+  reference: () => string | null,
+  online: () => ReadonlyMap<string, PresenceViewer>,
+) {
+  const context = useApplication();
+  const directory = sharedProfileDirectoryProjection(profileDirectory(context.gateway));
+  return createMemo(() => {
+    const ref = reference();
+    if (!ref) {
+      return undefined;
+    }
+    const profiles = directory.read();
+    let id = ref;
+    if (/^[0-9a-f]{8,32}$/.test(ref) && !online().has(ref) && !profiles.get(ref)) {
+      const matches = new Set<string>();
+      const consider = (candidate: string) => {
+        if (candidate.replaceAll("-", "").toLowerCase().startsWith(ref)) {
+          matches.add(profiles.get(candidate)?.id ?? candidate);
+        }
+      };
+      online().forEach((_, key) => consider(key));
+      profiles.result?.profiles?.forEach((profile) => consider(profile.id));
+      const match = matches.values().next().value;
+      if (matches.size !== 1 || !match) {
+        return undefined;
+      }
+      id = match;
+    }
+    const profile = profiles.get(id);
+    return online().get(profile?.id ?? id) ?? (profile && profilePresenceViewer(profile));
   });
 }
 
-function usePersonProfile(personId: () => string) {
+function usePersonProfile(personId: () => string | undefined) {
   const context = useApplication();
   const directory = sharedProfileDirectoryProjection(profileDirectory(context.gateway));
-  return createMemo(() => directory.read().get(personId()));
+  return createMemo(() => {
+    const id = personId();
+    return id ? directory.read().get(id) : undefined;
+  });
+}
+
+export function PersonProfileSkeleton() {
+  return (
+    <header class="activity-profile__header" aria-hidden="true">
+      <span class="activity-profile__avatar skeleton" />
+      <div class="activity-profile__identity">
+        <div class="activity-profile__name">
+          <span class="skeleton" />
+        </div>
+        <div class="activity-profile__presence">
+          <span class="skeleton skeleton-line" />
+        </div>
+      </div>
+    </header>
+  );
 }
 
 function Presence(props: { person: PresenceViewer; presentationRevision?: number }) {
@@ -190,6 +232,7 @@ export function PersonProfileHeader(props: {
     const current = profile();
     return props.person.name || !current ? props.person : profilePresenceViewer(current);
   };
+  const label = () => presenceViewerLabel(shown());
   const canManage = () =>
     context.config.current.openclawIdEnabled === true &&
     hasOperatorAdminAccess(gateway.read().snapshot.hello?.auth ?? null);
@@ -206,7 +249,9 @@ export function PersonProfileHeader(props: {
       <div class="activity-profile__identity">
         <div class="activity-profile__name-line">
           <h1 class="activity-profile__name">
-            {presenceViewerLabel(shown())}
+            <span class="activity-profile__label" title={label()}>
+              {label()}
+            </span>
             <Show when={role()}>
               {(current) => (
                 <span class="activity-profile__role" data-role={current()}>
@@ -304,7 +349,7 @@ function UsageSummary(props: { usage: PersonUsage; days: number }) {
   return <span class="activity-profile__usage-summary">{parts()}</span>;
 }
 
-function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
+function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
   const height = () => (props.phone ? 32 : 40);
   const curve = createMemo(() => usageCurve(props.usage.days, height()));
   const [hover, setHover] = createSignal<number | null>(null);
@@ -324,7 +369,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
     const point = index === null ? undefined : curve().points[index];
     return day && point && point.y !== null && !day.absent ? { day, point } : undefined;
   });
-  const gradientId = createMemo(() => `activity-profile-usage-${props.hue}-${height()}`);
+  const gradientId = `activity-profile-usage-${createUniqueId()}`;
   return (
     <>
       <div
@@ -348,7 +393,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
           aria-hidden="true"
         >
           <defs>
-            <linearGradient id={gradientId()} x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" class="activity-profile__curve-stop-top" />
               <stop offset="0.6" class="activity-profile__curve-stop-middle" />
               <stop offset="1" class="activity-profile__curve-stop-bottom" />
@@ -358,7 +403,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
             <path
               class="activity-profile__curve-area"
               d={curve().area}
-              fill={`url(#${gradientId()})`}
+              fill={`url(#${gradientId})`}
             />
             <path class="activity-profile__curve-line" d={curve().line} />
           </Show>
@@ -443,14 +488,14 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
 
 /** Tokens per day for one person; decorative, so hovering shows numbers and never filters. */
 export function PersonUsageBlock(props: {
-  person: PresenceViewer;
+  person: PresenceViewer | null;
   time: ActivityTimeFilter;
-  hue: number;
 }) {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
   const phone = createMediaQuery(ACTIVITY_PHONE_QUERY);
-  const profile = usePersonProfile(() => props.person.id);
+  const personId = createMemo(() => props.person?.id);
+  const profile = usePersonProfile(personId);
   const [collapsed, setCollapsed] = createSignal(
     loadSettings().activityProfileUsageCollapsed === true,
   );
@@ -467,25 +512,52 @@ export function PersonUsageBlock(props: {
   // One report covers every period; switching periods only slices it.
   const reportDates = periodDates(PERSON_USAGE_REPORT_DAYS, Date.now());
   const [attempt, setAttempt] = createSignal(0);
-  const personId = createMemo(() => props.person.id);
-  const report = createMemo(() => {
-    const current = client();
+  const report = createMemo(async () => {
+    const initialClient = client();
     const id = personId();
     attempt();
-    return current
-      ? requestSessionUsage(
-          current,
-          {
-            startDate: reportDates[0]!,
-            endDate: reportDates.at(-1)!,
-            scope: "instance",
-            timeZone: "local",
-          },
-          { projection: "overview", limit: 1 },
-        )
-          .then((result) => ({ creator: findPersonUsage(result, id) }))
-          .catch(() => null)
-      : undefined;
+    if (!initialClient || !id) {
+      return undefined;
+    }
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
+    try {
+      const creatorKey = JSON.stringify(["profile", id]);
+      const startDate = reportDates[0]!;
+      const endDate = reportDates.at(-1)!;
+      const result = await initialClient.request<ActivityUsageResult>("sessions.usage", {
+        projection: "activity",
+        creatorKey,
+        agentScope: "all",
+        groupBy: "instance",
+        startDate,
+        endDate,
+        ...buildSessionUsageDateParams("local"),
+      });
+      if (!active) {
+        return undefined;
+      }
+      const usage = findPersonUsage(result, id, reportDates);
+      if (usage) {
+        return usage;
+      }
+      const retry = await requestSessionUsage(
+        initialClient,
+        {
+          startDate,
+          endDate,
+          scope: "instance",
+          timeZone: "local",
+          creatorKey,
+        },
+        { projection: "overview", limit: 1 },
+      );
+      return findPersonUsage(retry, id, reportDates);
+    } catch {
+      return null;
+    }
   });
   const days = () => timeFilterDays(props.time);
   const failed = () => report() === null;
@@ -500,6 +572,11 @@ export function PersonUsageBlock(props: {
     setCollapsed(next);
     patchSettings({ activityProfileUsageCollapsed: next });
   }
+  const summaryPlaceholder = () => (
+    <span class="activity-profile__usage-summary" aria-hidden="true">
+      <span class="skeleton skeleton-line" />
+    </span>
+  );
   const reserved = () => (
     <>
       <div
@@ -510,11 +587,10 @@ export function PersonUsageBlock(props: {
     </>
   );
   return (
-    <Show when={client()}>
+    <Show when={client() || gateway.read().snapshot.phase === "connecting"}>
       <section
         class={["activity-profile__usage", { "activity-profile__usage--collapsed": collapsed() }]}
         aria-label={t("activity.profile.usage")}
-        style={{ "--activity-profile-hue": String(props.hue) }}
       >
         <div class="activity-profile__usage-head">
           <button
@@ -526,11 +602,11 @@ export function PersonUsageBlock(props: {
             {t("activity.profile.usage")}
             <Icon name="chevronDown" />
           </button>
-          <Loading fallback={<span class="activity-profile__usage-summary" />}>
+          <Loading on={personId()} fallback={summaryPlaceholder()}>
             <Show
               when={usage()}
               fallback={
-                <Show when={failed()}>
+                <Show when={failed()} fallback={summaryPlaceholder()}>
                   <span class="activity-profile__usage-summary activity-profile__usage-failed">
                     <span>{t("activity.profile.usageUnavailable")}</span>
                     <button
@@ -549,9 +625,9 @@ export function PersonUsageBlock(props: {
           </Loading>
         </div>
         <Show when={!collapsed()}>
-          <Loading fallback={reserved()}>
+          <Loading on={personId()} fallback={reserved()}>
             <Show when={usage()} fallback={reserved()}>
-              {(current) => <UsagePlot usage={current()} phone={phone()} hue={props.hue} />}
+              {(current) => <UsagePlot usage={current()} phone={phone()} />}
             </Show>
           </Loading>
         </Show>

@@ -11,6 +11,7 @@ import {
   chargeUsagePayload,
   USAGE_CACHE_READ_BYTES,
 } from "./session-cost-usage-expressions.js";
+import { writeForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import {
   decodeUsageCostPartition,
   USAGE_COST_PARTITION_SCOPE,
@@ -419,10 +420,14 @@ export function writeSessionCostUsageQuartersInDatabase(
   input: {
     quarters: readonly UsageCostQuarterBackfillRow[];
     usage: readonly SessionUsageRowsWrite[];
+    forkRecountCompletedAt?: number;
   },
 ): boolean {
   assertUsageQuarterWorker();
   return withSqliteDatabaseWriteScope(db, [USAGE_COST_ROLLUP_SCOPE], () => {
+    if (input.forkRecountCompletedAt !== undefined) {
+      writeForkRecountCompleteInDatabase(db, input.forkRecountCompletedAt);
+    }
     const kysely = getNodeSqliteKysely<CacheDatabase>(db);
     const current = input.usage.filter(
       (write) =>
