@@ -42,12 +42,11 @@ final class ChatReaderHistorySnapshot: Equatable {
         self.index = index
         index.confirmLocalRows(in: previous)
         index.confirmLocalRows(in: current)
-        let source = self.interrupted ?? previous
-        if let rows = self.restoringPrefix(in: current, previous: source, index: index) {
+        if let rows = self.restoringPrefix(in: current, previous: previous, index: index) {
             self.interrupted = nil
             return rows
         }
-        self.rememberConfirmedRows(in: current, previous: source, index: index)
+        self.rememberConfirmedRows(in: current, previous: self.interrupted ?? previous, index: index)
         return current
     }
 
@@ -189,9 +188,16 @@ final class ChatReaderHistorySnapshot: Equatable {
                 return nil
             }
         }
-        guard let boundary = previous.firstIndex(where: { index.position($0) == overlap }) else { return nil }
+        // An interrupted page retains only confirmed text. A live note can
+        // still anchor the next page if the reader just saw it on screen.
+        let source = self.interrupted ?? previous
+        let boundary = source.firstIndex { index.position($0) == overlap }
+        if boundary == nil {
+            guard self.interrupted != nil, self.messages[overlap].isTransientNarration,
+                  previous.contains(where: { index.position($0) == overlap }) else { return nil }
+        }
         let held = self.messages[..<overlap]
-        let latest = previous[..<boundary]
+        let latest = source[..<(boundary ?? source.endIndex)]
         if start > 0 {
             lazy var previousIDs = Set(previous.lazy.map(\.id))
             for row in current[..<start] where !row.isTransientNarration {

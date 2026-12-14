@@ -60,6 +60,10 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(late.presentation(current: [next, edited], deletionRevision: 0), [next, edited])
         XCTAssertEqual(held.presentation(current: [note], deletionRevision: 0), [note])
         let later = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Reply")], timestamp: 3)
+        let earlierPage = [later, edited, next, live]
+        XCTAssertEqual(late.presentation(current: earlierPage, deletionRevision: 0), earlierPage)
+        let handoff = late.presentation(current: [note], deletionRevision: 0, previous: earlierPage)
+        XCTAssertEqual(handoff, [edited, next, note])
         let withNote = [next, note, later]
         let inserted = ChatReaderHistorySnapshot(messages: [first, next, later], deletionRevision: 0)
         XCTAssertEqual(inserted.presentation(current: withNote, deletionRevision: 0), [first] + withNote)
