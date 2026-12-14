@@ -160,7 +160,6 @@ describe("command palette attachments", () => {
     expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(true);
     key(input, { key: "Enter" });
     expect(context.navigate).not.toHaveBeenCalled();
-    // The files chose Compose, not the person, so an empty draft goes back to Search.
     setInputValue(input, "");
     await palette.updateComplete;
     expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(false);
@@ -350,7 +349,6 @@ describe("command palette attachments", () => {
         },
       });
     }
-    // GIF admission is synchronous; PNG preparation is asynchronous.
     const candidate = limited
       ? new File(["image"], "oversized.gif", { type: "image/gif" })
       : image();
@@ -358,7 +356,6 @@ describe("command palette attachments", () => {
       outcome === "partial"
         ? [new File(["ok"], "small.png", { type: "image/png" }), candidate]
         : [candidate];
-    // The shell's real file/submit handoff is covered by its loading suite.
     const take = vi.fn(() => ({
       value: outcome === "ready" || outcome === "policy-delayed" ? "" : "Keep every image",
       selectionStart: 0,

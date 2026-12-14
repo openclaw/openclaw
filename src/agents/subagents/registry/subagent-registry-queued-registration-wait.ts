@@ -7,7 +7,6 @@ import {
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 
-/** Borrow cancellation's committed-state wake and the enclosing lifecycle's abort signals. */
 export async function waitForQueuedSubagentClaim(params: {
   assertCurrent: () => void;
   admission: OpenClawStateWorkerContext["admission"];
@@ -54,8 +53,6 @@ export async function waitForQueuedSubagentClaim(params: {
         }),
       );
       stops.push(subscribeSubagentRunChanges("persistence", check));
-      // Database subscriptions may synchronously report existing handles. Cleanup
-      // runs after subscription setup so that immediate settlement cannot leak one.
       stops.push(registerOpenClawStateDatabaseLifecycleListener(check));
       for (const signal of signals) {
         signal.addEventListener("abort", check, { once: true });

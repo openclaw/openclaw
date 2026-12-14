@@ -88,7 +88,6 @@ type SessionEntryCacheUpdate = { sessionKey: string } & (
   | { entry?: undefined; entryJson?: never }
 );
 
-/** Reuse only complete, current metadata; exact reads still own misses and invalid rows. */
 function readCachedExactSessionEntries(
   database: SessionEntryCacheDatabase,
   sessionKeys: readonly string[],
@@ -110,18 +109,15 @@ function readCachedExactSessionEntries(
     for (const sessionKey of new Set(sessionKeys)) {
       const key = toUSVString(sessionKey);
       const entry = cached.entries.get(key)!;
-      // Mutable reads own each raw key, including nested entry values.
       entries.set(sessionKey, validateDeliveryCanonicalSessionEntry(key, structuredClone(entry)));
     }
     return entries;
   } catch {
-    // Cohort conversion/validation failures retain the exact reader's per-key errors.
     sessionEntryCaches.delete(database.db);
     return undefined;
   }
 }
 
-/** Decode one admitted physical store without changing exact per-request error isolation. */
 export function readExactSessionEntryCandidatesInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   requests: readonly (readonly string[])[],
@@ -172,7 +168,6 @@ export function readExactSessionEntryCandidatesInDatabase(
   return requests.map((sessionKeys) => {
     const matches: ExactSessionEntry[] = [];
     for (const sessionKey of sessionKeys) {
-      // Folded candidates guard the exact target; they never become returned aliases.
       for (const candidate of validationKeys(sessionKey)) {
         const checked = readEntry(candidate);
         if (!checked.ok) {
@@ -191,7 +186,6 @@ export function readExactSessionEntryCandidatesInDatabase(
   });
 }
 
-/** Capture the preimage before a prepared write; settle its generation after commit. */
 export function prepareSessionEntryCacheWrite(database: OpenClawAgentDatabase) {
   const before =
     !readSessionActorTransactionState(database) &&
@@ -208,7 +202,6 @@ export function prepareSessionEntryCacheWrite(database: OpenClawAgentDatabase) {
   };
 }
 
-/** Bracket one accessor-owned row write so its publication cannot hide earlier raw DML. */
 export function trackSessionEntryCacheWrite(
   database: OpenClawAgentDatabase,
   write: () => void,
@@ -218,7 +211,6 @@ export function trackSessionEntryCacheWrite(
   return complete();
 }
 
-/** The transcript owner certifies only writes that leave node and participant metadata unchanged. */
 export function preserveSessionEntryCacheAcrossWrite(
   database: OpenClawAgentDatabase,
   write: () => void,
@@ -257,8 +249,6 @@ export function readSessionEntryCache(
     if (cached && cacheValidityTokensEqual(cached.validityToken, validityToken)) {
       return cached;
     }
-    // Only tracked publications identify changed rows. A generation gap can contain
-    // same-timestamp or owner-only edits; updated_at cannot validate a partial reload.
     const loaded = loadSessionEntrySnapshot(database, options.projection, prepared);
     for (const entry of loaded.entries.values()) {
       freezeJsonSnapshot(entry);
@@ -273,8 +263,6 @@ function advanceSessionEntryCacheGeneration(
   cached: SqliteSessionEntryCache,
   writeGeneration: SqliteSessionEntryCacheWriteGeneration,
 ): void {
-  // Advance only across the bracketed row write. A raw write before/after this bracket leaves
-  // a generation gap, while sibling writer receipts invalidate other-connection results.
   if (cached.validityToken.sessionNodesGeneration === writeGeneration.before) {
     cached.validityToken = {
       ...cached.validityToken,
@@ -296,8 +284,6 @@ function publishSqliteSessionEntryCacheUpsert(
   let sideMetadata: SessionEntrySideMetadata;
   let entry: SessionEntry | undefined;
   try {
-    // A tracked entry write leaves participants unchanged. Reuse only facts current
-    // before that write; raw DML and sibling writes still force an authoritative read.
     const retained =
       update.entry &&
       owner.validityToken.sessionNodesGeneration === writeGeneration.before &&
@@ -317,7 +303,6 @@ function publishSqliteSessionEntryCacheUpsert(
       ? projectSessionEntryCacheUpdate(update.entryJson, sideMetadata)
       : undefined;
   } catch {
-    // A failed derived projection must not roll back an authoritative write.
     publishTrackedCacheUpdate(database, () => sessionEntryCaches.delete(database.db));
     return undefined;
   }
@@ -326,12 +311,9 @@ function publishSqliteSessionEntryCacheUpsert(
     if (!cached) {
       return;
     }
-    // Borrowed cache views are synchronous, so the commit owner can update one
-    // row in place without cloning every session map on each active-run write.
     let publishedEntry = entry;
     const currentEntry = cached.entries.get(sessionKey);
     if (!update.entry && currentEntry) {
-      // Earlier publications in this transaction may have replaced the entry itself.
       publishedEntry = projectSessionEntryCacheMetadata(currentEntry, sideMetadata);
     }
     if (!publishedEntry) {
@@ -372,7 +354,6 @@ export function publishSessionEntryCacheInvalidation(
       },
     };
   }
-  // The writer already acquired side-table facts. A cold cache cannot force a host reload.
   const entry = update.entry
     ? (cached?.entry ?? projectSessionEntryCacheUpdate(update.entryJson, update.sideMetadata))
     : undefined;
@@ -423,7 +404,6 @@ export function publishSessionEntryCacheInvalidation(
   return fullEntry;
 }
 
-/** Refresh participant projections without reloading unchanged session-entry JSON. */
 export function publishSessionEntryCacheParticipantUpdate(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -434,7 +414,6 @@ export function publishSessionEntryCacheParticipantUpdate(
 ): void {
   const { writeGeneration, projectionChanged } = params;
   if (!projectionChanged) {
-    // Count-only contributions retain list facts but invalidate exact participant records.
     if (writeGeneration) {
       publishTrackedCacheUpdate(database, () => {
         const cached = sessionEntryCaches.get(database.db);
@@ -459,9 +438,7 @@ export function publishSessionEntryCacheParticipantUpdate(
         kind: "participants",
         projection: readSqliteSessionParticipantProjection(database.db, sessionKey),
       };
-    } catch {
-      // Invalid derived facts require reconciliation without rolling back the recorded write.
-    }
+    } catch {}
   }
   publishSessionEntryCacheInvalidation(database, { sessionKey, facts }, writeGeneration);
 }

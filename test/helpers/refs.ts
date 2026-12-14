@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import { readWindowsFileExtents } from "@openclaw/fs-safe/test-hooks";
 
-/** Compare full-cluster mappings; ReFS may copy the final partial cluster. */
 export function getRefsFullClusterLcns(filePath: string): bigint[] {
   const clusters =
     fs.statSync(filePath, { bigint: true }).size / BigInt(fs.statfsSync(filePath).bsize);

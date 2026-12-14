@@ -1,4 +1,3 @@
-// Real dispatcher/stream-controller wiring, recorded at the Bot Framework boundary.
 import {
   deliveryTraceScenarios,
   expectDeliveryTraceMatchesGolden,
@@ -24,7 +23,6 @@ function createRecordingStream(recorder: WireRecorder, faultAtWrite?: number) {
     if (faultAtWrite === undefined || writes < faultAtWrite) {
       return false;
     }
-    // HttpStream observes the rejected POST asynchronously, not inside emit/update.
     queueMicrotask(() => {
       canceled = true;
     });
@@ -181,7 +179,6 @@ function setupMSTeamsTrace(recorder: WireRecorder, traceCase: MSTeamsTraceCase) 
         );
         break;
       case "cancel":
-        // User Stop is observed asynchronously through the armed write fault.
         break;
       case "idle":
         await dispatcherOptions.onSettled?.();

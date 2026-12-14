@@ -1,6 +1,6 @@
+import { parseAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
 import {
   DEFAULT_ACCOUNT_ID,
-  splitSetupEntries,
   createSetupTranslator,
   type ChannelSetupWizard,
   type DmPolicy,
@@ -105,10 +105,6 @@ function setWhatsAppAllowFrom(
   return mergeWhatsAppConfig(cfg, accountId, { allowFrom }, { unsetOnUndefined: ["allowFrom"] });
 }
 
-/**
- * Admits a personal phone's linked number in the scope setup wrote, as the terminal setup does
- * with the number it asks for. Undefined when the account needs no change.
- */
 export function addWhatsAppLinkedOwner(
   cfg: OpenClawConfig,
   accountId: string,
@@ -117,7 +113,6 @@ export function addWhatsAppLinkedOwner(
   const account = resolveWhatsAppAccount({ cfg, accountId });
   const owner = normalizeWhatsAppAllowFromEntry(e164);
   const allowFrom = account.allowFrom ?? [];
-  // "*" already admits the owner, so that list stays as it is.
   if (
     account.selfChatMode !== true ||
     !owner ||
@@ -129,16 +124,11 @@ export function addWhatsAppLinkedOwner(
   return mergeWhatsAppConfig(cfg, accountId, { allowFrom: [...allowFrom, owner] });
 }
 
-function parseWhatsAppAllowFromEntries(raw: string): { entries: string[]; invalidEntry?: string } {
-  const entries: string[] = [];
-  for (const part of splitSetupEntries(raw)) {
-    const normalized = normalizeWhatsAppAllowFromEntry(part);
-    if (!normalized) {
-      return { entries: [], invalidEntry: part };
-    }
-    entries.push(normalized);
-  }
-  return { entries: normalizeWhatsAppAllowFromEntries(entries) };
+function parseWhatsAppAllowFromEntries(raw: string) {
+  return parseAllowFromEntries(raw, (entry) => {
+    const value = normalizeWhatsAppAllowFromEntry(entry);
+    return value ? { value } : { error: `Invalid number: ${entry}` };
+  });
 }
 
 export async function finalizeWhatsAppSetup(params: {
@@ -162,7 +152,6 @@ export async function finalizeWhatsAppSetup(params: {
   const { authDir } = resolveWhatsAppAuthDir({ cfg: next, accountId: selectedAccountId });
   const linked = hasWebCredsSync(authDir);
 
-  // Gateway clients render their own pairing QR; only terminal setup runs login here.
   if (!params.options?.deferDeviceLinkToClient) {
     if (!linked) {
       await params.prompter.note(
@@ -218,8 +207,6 @@ export async function finalizeWhatsAppSetup(params: {
 
   const cfg = next;
   const { forceAllowFrom, prompter } = params;
-  // Gateway clients link the phone after setup and can read its number from the link, so the
-  // only thing left to ask is whose phone it is.
   async function promptWhatsAppLinkedPhone(): Promise<OpenClawConfig> {
     const accountId = selectedAccountId.trim() || DEFAULT_ACCOUNT_ID;
     const account = resolveWhatsAppAccount({ cfg, accountId });
@@ -241,8 +228,6 @@ export async function finalizeWhatsAppSetup(params: {
     });
     const allowFrom = account.allowFrom?.filter((entry) => entry !== "*");
     if (phone === "separate") {
-      // New people get a pairing code the owner approves. A policy that already admits
-      // someone else stays; an empty allowlist would leave the owner unanswered.
       const keepsPolicy =
         account.dmPolicy !== undefined &&
         (account.dmPolicy !== "allowlist" || Boolean(account.allowFrom?.length));
@@ -251,8 +236,6 @@ export async function finalizeWhatsAppSetup(params: {
         dmPolicy: keepsPolicy ? account.dmPolicy : "pairing",
       });
     }
-    // Setup runs before the QR link, so the linked number is unknown here; the plugin adds it
-    // with addWhatsAppLinkedOwner once the link completes. Anyone else on the phone stays unanswered.
     return mergeWhatsAppConfig(
       cfg,
       accountId,
@@ -405,29 +388,19 @@ export async function finalizeWhatsAppSetup(params: {
       message: t("wizard.whatsapp.allowedSenderNumbers"),
       placeholder: "+15555550123, +447700900123",
       validate: (value) => {
-        const raw = trimPromptText(value);
-        if (!raw) {
-          return t("common.required");
-        }
-        const parsed = parseWhatsAppAllowFromEntries(raw);
-        if (parsed.entries.length === 0 && !parsed.invalidEntry) {
-          return t("common.required");
-        }
-        if (parsed.invalidEntry) {
-          return `Invalid number: ${parsed.invalidEntry}`;
-        }
-        return undefined;
+        const { entries, error } = parseWhatsAppAllowFromEntries(trimPromptText(value));
+        return error ?? (entries.length === 0 ? t("common.required") : undefined);
       },
     });
 
-    const parsed = parseWhatsAppAllowFromEntries(trimPromptText(allowRaw));
-    if (parsed.invalidEntry) {
-      throw new Error(`Invalid number: ${parsed.invalidEntry}`);
+    const { entries, error } = parseWhatsAppAllowFromEntries(trimPromptText(allowRaw));
+    if (error) {
+      throw new Error(error);
     }
-    if (parsed.entries.length === 0) {
+    if (entries.length === 0) {
       throw new Error("Invalid WhatsApp allowFrom list (expected at least one E.164 number).");
     }
-    return setWhatsAppAllowFrom(accessConfig, accountId, parsed.entries);
+    return setWhatsAppAllowFrom(accessConfig, accountId, entries);
   }
   next = await promptWhatsAppDmAccess();
   return { cfg: next };

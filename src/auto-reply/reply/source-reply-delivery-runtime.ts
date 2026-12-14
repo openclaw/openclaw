@@ -71,8 +71,6 @@ export function createSourceReplyDeliveryRuntime(params: {
     const currentComponent = Object.values(promptComponentByMode).find(
       (component) => component && prompt.slice(offset, offset + component.length) === component,
     );
-    // Replace only the delivery-owned prompt component. Later context additions
-    // must survive prepared harness selection instead of restoring a stale prompt.
     if (currentComponent && currentComponent !== nextComponent && offset >= 0) {
       const context = projection.extraSystemPromptTurnContext;
       const end = context ? context.start + context.text.length : -1;
@@ -99,7 +97,6 @@ export function createSourceReplyDeliveryRuntime(params: {
           start: context.start + nextComponent.length - currentComponent.length,
         };
       } else if (!valid || end > offset) {
-        // Never turn a stale annotation into a valid one by replacing its expected bytes.
         projection.extraSystemPromptTurnContext = undefined;
       }
       projection.extraSystemPrompt =

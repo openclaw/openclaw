@@ -1,8 +1,3 @@
-/**
- * ChatGPT/Codex usage endpoint ("WHAM") payload schema and the pure
- * classification of a parsed payload into an auth-profile probe result.
- * The request, HTTP-status handling, and store mutation stay in usage.ts.
- */
 import {
   positiveSecondsToSafeMilliseconds,
   resolveExpiresAtMsFromEpochSeconds,
@@ -72,14 +67,6 @@ function isWhamWindowExhausted(
   return window?.used_percent !== undefined && window.used_percent >= 100;
 }
 
-/**
- * Purchased credits keep serving requests after the included usage windows are
- * exhausted, so an exhausted personal window alone is not a reason to block the
- * profile until the window resets. Only the plain `rate_limit_reached` state
- * (or an older payload without a reached type) is covered: depleted workspace
- * credits, admin-set workspace usage caps, and a reached overage cap still mean
- * "no capacity" even when the account reports a credit balance.
- */
 function whamCreditsCoverExhaustedWindows(usage: WhamUsage): boolean {
   const credits = usage.credits;
   if (!credits || credits.overage_limit_reached === true) {
@@ -92,7 +79,6 @@ function whamCreditsCoverExhaustedWindows(usage: WhamUsage): boolean {
   return reachedType === undefined || reachedType === "rate_limit_reached";
 }
 
-/** Maps a parsed usage payload to the probe result recorded on the profile. */
 export function classifyWhamUsage(usage: WhamUsage, now: number): WhamCooldownProbeResult {
   const failedProbe = { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
   if (usage.spend_control?.reached) {
@@ -110,7 +96,6 @@ export function classifyWhamUsage(usage: WhamUsage, now: number): WhamCooldownPr
     if (limit.limit_reached === false && windows.length === 0) {
       continue;
     }
-    // Older personal usage responses identify the reached limit without a percentage.
     if (windows.length === 0 && limit.primary_window && !limit.secondary_window) {
       windows.push(limit.primary_window);
     }

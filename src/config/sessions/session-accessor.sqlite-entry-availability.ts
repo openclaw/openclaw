@@ -36,7 +36,6 @@ type ExactSessionEntryReadOnlyResult =
       reason: "database-missing" | "schema-missing" | "row-invalid";
     };
 
-/** Exact persisted-key probe that preserves database and row availability. */
 export function loadExactSessionEntryReadOnlyResult(
   scope: SessionAccessScope,
 ): ExactSessionEntryReadOnlyResult {
@@ -94,7 +93,6 @@ type SessionIdentityEvidenceProbe = {
   agentId: string;
   env?: NodeJS.ProcessEnv;
   sessionId: string;
-  /** Omit for identity-only repair: no exact key may override ambiguous physical ownership. */
   sessionKey?: string;
   storePath: string;
 };
@@ -132,8 +130,6 @@ export function readSessionIdentityEvidenceInDatabase(
     [...new Set(items.flatMap((item) => (item.sessionKey ? [item.sessionKey] : [])))],
     "session_key",
   );
-  // Canonical admission and writers own validity; identity evidence needs no entry payload
-  // or participant display data. Identity-only probes still detect ambiguous ownership.
   const fallbackIds = items.flatMap((item) => {
     const exactRow = item.sessionKey ? rowsByKey.get(item.sessionKey) : undefined;
     return exactRow?.entry_valid === 1 && exactRow.current_session_id === item.sessionId
@@ -172,7 +168,6 @@ export function readSessionIdentityEvidenceInDatabase(
   });
 }
 
-/** Reads indexed identity evidence once per physical store and in SQLite-sized chunks. */
 export function readSessionIdentityEvidenceBatch(
   probes: readonly SessionIdentityEvidenceProbe[],
 ): SessionIdentityEvidenceResult[] {
@@ -200,9 +195,7 @@ export function readSessionIdentityEvidenceBatch(
         sessionKey: resolved.sessionKey,
       });
       groups.set(databasePath, group);
-    } catch {
-      // The initialized conservative result applies only to this malformed probe.
-    }
+    } catch {}
   }
   for (const group of groups.values()) {
     let read:

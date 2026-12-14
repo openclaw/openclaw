@@ -1,18 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/hook-message-loader-retention.ts
- *   --iterations 2000 [--allocations | --survivors] [--assert-released]
- * Run unchanged on base/candidate in fresh processes, alternating launch order.
- * Half the calls use agent_end, half before_agent_finalize. Each lazy loader owns
- * synthetic attempt state (200 messages, 40 tools); delivered output is independent.
- * All hooks remain pending together to amplify retention, not model Gateway concurrency.
- * Timing reports main-thread dispatch + settlement CPU, excluding forced GC/profiling.
- * Allocation includes collected objects; survivors samples only objects alive after
- * forced GC while hooks remain pending. Heap deltas include harness bookkeeping;
- * serialized payload bytes estimate retained data, not V8 object sizes or promotion.
- * Acceptance: zero captured attempts while hooks are pending, identical delivered
- * output/settlement, no material CPU or allocated-byte increase. This owner probe
- * does not exercise provider transport and makes no whole-Gateway performance claim.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

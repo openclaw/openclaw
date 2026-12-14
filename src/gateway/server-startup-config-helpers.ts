@@ -84,7 +84,6 @@ function assertValidGatewayStartupConfigSnapshot(
   });
 }
 
-/** Load and validate the config snapshot, applying runtime-only plugin auto-enable changes. */
 export async function loadGatewayStartupConfigSnapshot(params: {
   minimalTestGateway: boolean;
   ambientEnvTriggers: AmbientEnvTriggerPolicy;
@@ -131,7 +130,6 @@ export async function loadGatewayStartupConfigSnapshot(params: {
               : {}),
             discovery: pluginMetadataSnapshot?.discovery,
           });
-        // Setup capture needs managed-install facts in this view after read-only preflight.
         return pluginMetadataSnapshot
           ? withPluginMetadataSnapshotScope(pluginMetadataSnapshot, applyAutoEnable)
           : applyAutoEnable();
@@ -279,8 +277,6 @@ export async function prepareGatewayStartupConfig(params: {
     { omitErrorMessage: true },
   );
   const activateStartupSecrets = async (config: OpenClawConfig) => {
-    // Reuse the preflight snapshot only if generated startup auth did not
-    // change the secret-relevant source config.
     if (
       preflightPrepared &&
       isDeepStrictEqual(

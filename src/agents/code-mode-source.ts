@@ -1,4 +1,3 @@
-/** Validate guest JavaScript before execution. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
 import { ToolInputError } from "./tool-input-error.js";
@@ -29,9 +28,6 @@ function stripShellEnvAssignments(source: string): string {
   if (!name.test(source)) {
     return source;
   }
-  // Each state stores the first successful endpoint in regex alternative order;
-  // zero means no match. Reverse evaluation visits each suffix once, including
-  // quoted fallbacks, instead of backtracking over overlapping alternatives.
   const value = new Uint32Array(source.length + 3);
   const doubleQuoted = new Uint32Array(source.length + 3);
   const singleQuoted = new Uint32Array(source.length + 3);
@@ -52,7 +48,6 @@ function stripShellEnvAssignments(source: string): string {
       blanksEnd = whitespace ? 0 : index;
       newlineEnd = separator;
     }
-    // The original escape's dot consumes a Unicode point, excluding line breaks.
     const escaped =
       character === "\\" &&
       index + 1 < source.length &&
@@ -72,8 +67,6 @@ function stripShellEnvAssignments(source: string): string {
       separator;
   }
   let commandStart = 0;
-  // Reuse the suffix table across every leading assignment, rather than
-  // scanning the remaining command again for each NAME=value prefix.
   do {
     const end = value[name.lastIndex]!;
     if (!end) {
@@ -85,7 +78,6 @@ function stripShellEnvAssignments(source: string): string {
   return source.slice(commandStart);
 }
 
-/** Reject recognizable shell commands without guessing at JavaScript expressions. */
 function isShellLikeCodeModeSource(source: string, validJavaScript: boolean): boolean {
   const trimmed = source.trim();
   if (trimmed.startsWith("#!")) {
@@ -98,8 +90,6 @@ function isShellLikeCodeModeSource(source: string, validJavaScript: boolean): bo
   if (SHELL_CONTROL.test(uncommented)) {
     return true;
   }
-  // Shell environment prefixes cannot make a recognizable executable safe;
-  // strip them before deciding whether the guest worker should start.
   const commandSource = stripShellEnvAssignments(uncommented);
 
   const knownCommand = SHELL_COMMAND.exec(commandSource);
@@ -122,14 +112,11 @@ function isShellLikeCodeModeSource(source: string, validJavaScript: boolean): bo
     return knownCommand !== null;
   }
 
-  // A binding only matters when the actual guest program parses.
   if (!validJavaScript) {
     return true;
   }
 
   const commandName = command?.[1];
-  // A lexical probe conflicts only with a real same-scope declaration; the
-  // matching var probe succeeds only when that declaration is hoisted.
   if (
     commandName &&
     !parseCodeModeScriptSyntax(`let ${commandName};\n${source}`).ok &&
@@ -151,8 +138,6 @@ function isShellLikeCodeModeSource(source: string, validJavaScript: boolean): bo
     return false;
   }
 
-  // An unbound executable with flags or a path would only become a guest
-  // ReferenceError and trigger another model retry.
   return true;
 }
 
@@ -198,7 +183,6 @@ function containsModuleAccess(node: import("acorn").AnyNode): boolean {
   return false;
 }
 
-// Existing test assertions match the leading sentence; keep it verbatim.
 export const CODE_MODE_MODULE_ACCESS_ERROR =
   "code mode module access is disabled. " +
   "Call an enabled async tool global from guest JavaScript; use " +
@@ -211,13 +195,11 @@ export function prepareSource(code: string): string {
     throw new ToolInputError(CODE_MODE_SHELL_SOURCE_ERROR);
   }
   if (!parsed.ok) {
-    // Keep parser text bounded: some diagnostics include a user-sized identifier.
     const message = truncateUtf16Safe(parsed.message, 240);
     throw new ToolInputError(
       `SyntaxError at openclaw-code-mode:user.js:${parsed.line}:${parsed.column + 1}: ${message}. No tools were dispatched; correct the JavaScript source and submit it again.`,
     );
   }
-  // Unicode escapes can spell a loader identifier without its literal name.
   if (
     (code.includes("import") || code.includes("require") || code.includes("\\u")) &&
     containsModuleAccess(parsed.program)

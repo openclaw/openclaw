@@ -137,7 +137,6 @@ type PreparedMediaGenerationCandidate<TResult> =
   | string
   | ((attempts: FallbackAttempt[]) => Promise<TResult>);
 
-/** Keeps provider lookup and capability preflight outside the generation fallback catch. */
 export async function runMediaGenerationCandidates<TProvider extends object, TResult>(params: {
   request: {
     cfg: OpenClawConfig;
@@ -157,7 +156,6 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     | PreparedMediaGenerationCandidate<TResult>
     | Promise<PreparedMediaGenerationCandidate<TResult>>;
   onFailure?: (attempt: FallbackAttempt) => void;
-  /** The requester's admitted authority; its role model policy limits every candidate. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<TResult> {
   let candidates = await resolveCapabilityModelCandidatesAsync({
@@ -178,8 +176,6 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       }),
     );
   }
-  // A requested model the role denies is refused; the configured chain keeps only allowed models.
-  // Only the tool's model argument is a request; the chain and provider defaults come from config.
   const policy = params.operatorAuthority?.modelPolicy;
   if (policy) {
     const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
@@ -198,7 +194,6 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     const preparation = provider
       ? params.prepareCandidate(candidate, provider)
       : `No ${params.capability}-generation provider registered for ${candidate.provider}`;
-    // Image/music preflight is synchronous; only video's capability overlay yields.
     const prepared = preparation instanceof Promise ? await preparation : preparation;
     if (typeof prepared === "string") {
       const attempt =
@@ -239,7 +234,6 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   });
 }
 
-/** Reject edit requests before provider I/O, including providers with incomplete limits. */
 export function resolveReferenceImageCapabilityError(params: {
   candidateRef: string;
   inputImageCount: number;
@@ -263,7 +257,6 @@ function resolveMediaProviderDefaultTimeoutMs(timeoutMs: number | undefined): nu
     : undefined;
 }
 
-/** Resolves a request timeout, preferring per-request over provider defaults. */
 export function resolveMediaProviderRequestTimeoutMs(params: {
   timeoutMs?: number;
   providerDefaultTimeoutMs?: number;
@@ -292,7 +285,6 @@ function buildAutoCapabilityFallbackRefs(
 ): string[] {
   return buildCapabilityProviderDefaultRefs({
     providers: configuredProviders,
-    // Same chat-model resolution as every other default-model reader (aliases, agent config).
     preferredProvider: resolveConfiguredModelRef({
       cfg: params.cfg,
       defaultProvider: DEFAULT_PROVIDER,
@@ -352,8 +344,6 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
 
   const override = resolveCandidate(params.modelOverride, true);
   if (override) {
-    // Explicit model overrides are authoritative and should not be expanded into
-    // auto provider fallback candidates.
     return { candidates: [override], add };
   }
   if (normalizeOptionalString(params.modelOverride)) {
@@ -362,7 +352,6 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     );
   }
 
-  // Cross-provider fallback is a fixed product policy; Doctor removes the retired opt-out.
   const autoProviderFallbackEnabled = params.autoProviderFallback ?? true;
   add(resolveAgentModelPrimaryValue(params.modelConfig), autoProviderFallbackEnabled);
   for (const fallback of resolveAgentModelFallbackValues(params.modelConfig)) {
@@ -460,7 +449,6 @@ export async function resolveCapabilityModelCandidatesAsync(
   return prepared.candidates;
 }
 
-/** Throws a summarized error after all provider/model candidates fail. */
 export function throwCapabilityGenerationFailure(params: {
   capabilityLabel: string;
   attempts: FallbackAttempt[];

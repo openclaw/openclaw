@@ -79,7 +79,6 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   if (!type) {
     return undefined;
   }
-  // An unavailable route has no provider status of its own; API clients get 503 for it.
   let status =
     described.status ??
     (reason === "route_unavailable" ? 503 : resolveFailoverStatus(reason)) ??
@@ -111,7 +110,6 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   };
 }
 
-/** Validates sampling ranges after the HTTP request schema admits numeric fields. */
 export function validateOpenAiSamplingParams(params: {
   temperature?: number | null;
   topP?: number | null;
@@ -171,7 +169,6 @@ export function resolveStopSequences(
     return undefined;
   }
   const list = typeof value === "string" ? [value] : value;
-  // OpenAI Chat Completions accepts at most 4 stop sequences.
   if (list.length > 4) {
     throw new Error("stop supports at most 4 sequences");
   }

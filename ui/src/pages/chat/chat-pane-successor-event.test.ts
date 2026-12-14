@@ -161,7 +161,6 @@ it.each([false, true])(
     const history: ChatHistoryResult = {
       messages: [persisted],
       sessionId: successor.sessionId,
-      // Transcript custody can advance before the corresponding row metadata arrives.
     };
     const newerHistory = createDeferred<ChatHistoryResult>();
     const historyRequested = createDeferred();
@@ -188,7 +187,6 @@ it.each([false, true])(
       "main",
       undefined,
       {
-        // A canonical predecessor would fence different-ID events until a later list.
         "sessions.list": () => sessionsResult([], 1),
         "chat.history": readHistory,
         "chat.startup": readHistory,
@@ -210,7 +208,6 @@ it.each([false, true])(
     onTestFinished(early.dispose);
     const pane = mount(previous.key);
     await refreshPane(pane);
-    // Keep the roster member supplemental: only the incoming frame may admit B.
     expect(sessions.captureReconcile()(previous, undefined, { resultAgentId: "main" })).toBe(true);
     expect(sessions.state.result?.sessions[0]).toMatchObject(previous);
     expect(selectedChatSessionRow(pane.state)).toMatchObject(previous);
@@ -239,7 +236,6 @@ it.each([false, true])(
     expect(newerAdmitted).toBe(reentrant);
     expect(sessions.state.result?.sessions[0]).toMatchObject(reentrant ? newer : successor);
     expect(selectedChatSessionRow(pane.state)).toMatchObject(reentrant ? newer : successor);
-    // Row publication must not retag transcript bytes; only accepted history established B.
     expect(pane.state.currentSessionId).toBe(successor.sessionId);
     expect(getChatSessionProjection(pane.state).scope.sessionId).toBe(successor.sessionId);
     if (reentrant) {
@@ -346,7 +342,6 @@ it.each(["event", "list"] as const)(
         expect(selectedChatSessionRow(state)).toMatchObject(successor);
         expect(state.currentSessionId).toBe(previous.sessionId);
         expect(state.chatMessages).toBe(displayed);
-        // Hold an issued pre-event read, not hydration still awaiting subscription admission.
         await historyRequested.promise;
       }
 
@@ -361,7 +356,6 @@ it.each(["event", "list"] as const)(
         session: successor,
         ancestorSessions: [],
       });
-      // Reject mixed-incarnation display before the held history can repair it.
       expect(state.chatMessages).toBe(displayed);
       expect(state.chatMessages).toEqual(initial.messages);
       await historyRequested.promise;
@@ -380,7 +374,6 @@ it.each(["event", "list"] as const)(
           ?.sessionId,
       ).toBe(previous.sessionId);
 
-      // Join the event's read, including any successor read queued behind an older snapshot.
       refresh = loadChatHistory(state, { deferBranches: true });
       expect(history).toHaveBeenCalledTimes(1);
       successorHistory.resolve(

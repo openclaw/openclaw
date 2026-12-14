@@ -67,7 +67,6 @@ function collectUrlCitations(annotations: unknown, citations: Set<string>): void
   }
 }
 
-/** Authentication, model/tool qualification and transport belong to the caller. */
 export function buildResponsesSearchRequest(params: {
   model: string;
   inputText: string;
@@ -142,7 +141,6 @@ export function requireResponsesSearchTextAndCitations(
     }
   }
 
-  // Match the Responses SDK: adjacent output text blocks have no separator.
   const rawText =
     textParts.join("") || (typeof data.output_text === "string" ? data.output_text : "");
   let text = rawText;

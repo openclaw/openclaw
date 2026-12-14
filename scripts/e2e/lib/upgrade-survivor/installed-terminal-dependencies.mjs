@@ -1,4 +1,3 @@
-// Driver-owned, offline attestation. Never imported by the product preload.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -34,8 +33,6 @@ function installedTerminalNpmOwner(cli) {
 
 function absentOptional(edge) {
   assert(edge.optional && !edge.to && !edge.error, "Missing required native dependency edge");
-  // Arborist reports optional absence without an error. Confirm Node cannot
-  // resolve an ambient package omitted from this isolated native tree.
   const require = createRequire(path.join(edge.from.realpath, "package.json"));
   let missing = false;
   try {
@@ -47,7 +44,6 @@ function absentOptional(edge) {
   assert(missing, "Optional dependency resolves outside the native tree");
 }
 
-/** Project native placements/edges; do not infer a resolver from package manifests. */
 export function inspectInstalledTerminalDependencyNodes(application, nodes, roots, reference) {
   const modules = path.join(application.realpath, "node_modules");
   const selected = new Map(nodes.map((node) => [node.target.realpath, node.target]));
@@ -97,8 +93,6 @@ export function inspectInstalledTerminalDependencyNodes(application, nodes, root
         continue;
       }
       assert(fs.lstatSync(bin).isSymbolicLink(), "Unexpected native bin wrapper");
-      // npm maps each normalized bin key to that key's entry, not any other
-      // executable in the package. Swapped links must not disappear from proof.
       const entry = node.package.bin?.[path.basename(bin)];
       assert(
         typeof entry === "string" && fs.realpathSync(bin) === path.resolve(root, entry),
@@ -153,8 +147,6 @@ function installedPackageContent(node, selected, admittedBins) {
       bins.add(path.relative(node.realpath, bin));
     }
   }
-  // npm owns nested package placement and bin links; each delegated child is
-  // independently compared below. All other extra files remain mismatches.
   const boundaries = [...delegated, ...bins];
   return portable(
     rows.filter(
@@ -172,7 +164,6 @@ function installedPackageContent(node, selected, admittedBins) {
   );
 }
 
-/** The caller binds npmCli to the install owner; no registry metadata is needed. */
 export async function extractInstalledTerminalCachedPackage({
   npmCli,
   cache,
@@ -183,8 +174,6 @@ export async function extractInstalledTerminalCachedPackage({
   const { flatten } = require("@npmcli/config/lib/definitions");
   const cacache = require("cacache");
   const pacote = require("pacote");
-  // npm's configured cache root differs from pacote's content-cache path.
-  // Read the reviewed SRI directly so absent packument metadata cannot trigger resolution.
   const options = { ...flatten({ cache }), offline: true, ignoreScripts: true, integrity };
   const content = await cacache.get.hasContent(options.cache, integrity);
   assert(content && content.stat.isFile(), "Canonical package content is absent from npm cache");
@@ -195,7 +184,6 @@ export async function extractInstalledTerminalCachedPackage({
   const stat = fs.lstatSync(archive);
   assert(stat.isFile() && !stat.isSymbolicLink() && stat.size <= 32 * 1024 * 1024);
   assert.equal(stat.size, content.size);
-  // cacache's byDigest copy only copies bytes; verify them before extraction.
   const hash = createHash("sha512");
   let count = 0;
   for await (const chunk of fs.createReadStream(archive)) {
@@ -209,7 +197,6 @@ export async function extractInstalledTerminalCachedPackage({
   return unpacked;
 }
 
-/** Run only after install joins, before initialize; no selected package is executed. */
 async function attestInstalledTerminalDependencies({ root, npmCli, cache, scratch, reference }) {
   const owner = installedTerminalNpmOwner(npmCli);
   const require = createRequire(owner.cli);

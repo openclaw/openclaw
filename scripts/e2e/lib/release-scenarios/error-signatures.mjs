@@ -14,7 +14,6 @@ export function releaseErrorSignatures(output) {
       .replace(/(?:[A-Za-z]:)?[/\\][^\s]+/gu, "<path>")
       .replace(/\b[\da-f-]{12,}\b/giu, "<id>")
       .replace(/\d+/gu, "#");
-    // CLI diagnostics can contain account data. Keep only their comparable identity.
     signatures.add(createHash("sha256").update(stable).digest("hex").slice(0, 16));
   }
   return [...signatures].toSorted((left, right) => left.localeCompare(right, "en"));

@@ -25,6 +25,10 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
   return trimmed.replace(/\/+$/u, "");
 }
 
+export function isTelegramCloudApiRoot(apiRoot?: string): boolean {
+  return new URL(normalizeTelegramApiRoot(apiRoot)).hostname === "api.telegram.org";
+}
+
 export function hasTelegramBotEndpointApiRoot(apiRoot: unknown): boolean {
   if (typeof apiRoot !== "string" || !apiRoot.trim()) {
     return false;

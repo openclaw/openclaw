@@ -19,6 +19,7 @@ import { readTrajectoryArchiveAcknowledgedThrough } from "./runtime-archive.sqli
 import type {
   TrajectoryRuntimeRetentionInput,
   TrajectoryRuntimeRetentionPlan,
+  TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
 
 const RETENTION_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1_000;
@@ -26,7 +27,15 @@ const GLOBAL_MAX_BYTES = 512 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
 const DELETE_RUN_BATCH_SIZE = 16;
 type Run = TrajectoryRuntimeRetentionPlan["runs"][number];
-type RetentionState = { sweptAt?: number; retryAt?: number; pending?: Promise<void> };
+type RetentionState = {
+  sweptAt?: number;
+  retryAt?: number;
+  archiveRetryAt?: number;
+  sweptPolicy?: TrajectoryRuntimeRetentionPolicy;
+  archiveAcknowledgedThrough?: number;
+  sweptAcknowledgedThrough?: number;
+  pending?: Promise<void>;
+};
 type RetentionOwner = OpenClawAgentDatabase | AgentDatabaseExecutionFileIdentity;
 const states = new WeakMap<RetentionOwner, RetentionState>();
 type Sweep = {
@@ -70,7 +79,6 @@ function compareRuns(left: Run, right: Run): number {
     left.newest - right.newest ||
     left.sessionId.localeCompare(right.sessionId) ||
     (left.runId ?? "").localeCompare(right.runId ?? "") ||
-    // SQL supplies native-encoding BINARY keys; JS code-unit order differs for Unicode ties.
     (left.order < right.order ? -1 : left.order > right.order ? 1 : 0)
   );
 }
@@ -137,7 +145,6 @@ function readRuns(
   }));
 }
 
-/** The read worker performs the sweep's only full-store aggregate. */
 export function prepareTrajectoryRuntimeRetention(
   database: EngineConnection,
   input: TrajectoryRuntimeRetentionInput,
@@ -162,7 +169,6 @@ function clearPendingSessions(database: EngineConnection) {
   executeSqliteQuerySync(database, pendingSessions(database).deleteFrom(pendingTable));
 }
 
-/** The shared lease is revoked by the coordinator before releasing its native owner. */
 export function beginTrajectoryRuntimeRetention(
   database: EngineConnection,
   lease: Int32Array,
@@ -264,7 +270,6 @@ function replaceSession(sweep: Sweep, sessionId: string, rows: Run[]) {
   sweep.sessions.set(sessionId, next);
 }
 
-/** Reconcile receipts and advance the sorted cursor before acquiring the writer lock. */
 export function selectTrajectoryRuntimeRetentionBatch(
   database: EngineConnection,
   input: { sweepId: string; snapshot?: TrajectoryRuntimeRetentionPlan },
@@ -342,7 +347,6 @@ export function selectTrajectoryRuntimeRetentionBatch(
   return { sweepId: input.sweepId, runs };
 }
 
-/** Only the handed-off batch is queried under the writer lock. */
 export function deleteTrajectoryRuntimeRetention(
   database: OpenClawAgentDatabase,
   batch: ReturnType<typeof selectTrajectoryRuntimeRetentionBatch>,
@@ -388,7 +392,6 @@ export function deleteTrajectoryRuntimeRetention(
       invalidated++;
       break;
     }
-    // Retention removes runtime events only; session/transcript facts remain current.
     withSqliteDatabaseWriteScope(database.db, [], () =>
       executeSqliteQuerySync(
         database.db,

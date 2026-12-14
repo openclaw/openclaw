@@ -93,7 +93,6 @@ describe("candidate-owned frozen qualification coverage", () => {
       const validator = join(directory, "verifier.mjs");
       const evidencePath = join(directory, "evidence.json");
       writeFileSync(planPath, JSON.stringify(sealed));
-      // Keep full evidence out of environment entries, which have OS size limits.
       writeFileSync(evidencePath, JSON.stringify(evidence));
       writeFileSync(
         validator,

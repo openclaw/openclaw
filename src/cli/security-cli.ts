@@ -78,7 +78,6 @@ export function registerSecurityCli(program: Command) {
       }
       const token = normalizeOptionalString(opts.token);
       const password = normalizeOptionalString(opts.password);
-      // Explicit runtime auth overrides must include the matching credential.
       if (authMode === "token" && !token) {
         throw new Error("Invalid --auth token: pass --token <token> for audit auth override.");
       }

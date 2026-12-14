@@ -1,5 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
 import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
@@ -8,6 +12,7 @@ import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
+import { delegatedWorker } from "./test-helpers/delegated-worker.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 const startAuthorization = vi.hoisted(() => vi.fn());
@@ -370,6 +375,29 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     await result.dispose();
   });
 
+  it("enforces the delegated ceiling after interactive MCP approval", async () => {
+    const policyContext = delegatedWorker(["read"]);
+    const cfg = policyContext.config;
+    const runtime = makeStaticRuntime("approved-tool");
+    runtime.peekCatalog()!.servers["user-mail"]!.codexApprovalMode = "prompt";
+    const callTool = vi.spyOn(runtime, "callTool");
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const result = await staticTools("approved-tool", {
+      cfg,
+      policyContext,
+      requestInteractiveCodexApproval: async () => {
+        const revoked = structuredClone(cfg);
+        revoked.agents.entries.front.subagents.delegateToolsWithoutOwnAllowlist = false;
+        setRuntimeConfigSnapshot(revoked);
+      },
+    });
+    onTestFinished(() => result.dispose());
+    const tool = result.tools.find((item) => item.name === "user-mail__inbox");
+    await expect(tool!.execute("approved", {})).rejects.toThrow("authorization changed");
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
   it("excludes unsafe auto app tools while allowing read-only app calls", async () => {
     const runtime = makeStaticRuntime("scheduled-app-approval");
     runtime.sessionKey = "agent:main:main";
@@ -411,7 +439,6 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       .mcpAppPreview?.mcpApp?.viewId;
     const view = getMcpAppViewLease(viewId!, runtime)!;
     expect(view.allowedAppToolNames).toEqual(new Set(["safe-app", "show"]));
-    // App calls recheck current policy, so the probe supplies the session's Gateway context.
     const cfg = { mcp: { apps: { enabled: true }, servers: { "user-mail": { command: "mail" } } } };
     const entry = { sessionId: runtime.sessionId, updatedAt: 1 };
     const projection = createSessionRowProjectionFixture({
@@ -590,8 +617,6 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
     expect(mocks.rememberAdvertisedScopedMcpCatalog).not.toHaveBeenCalled();
     await result!.dispose();
 
-    // A senderless turn lists the same sign-in tool, so the catalog stays stable,
-    // but it refuses without starting sign-in for anyone.
     startAuthorization.mockClear();
     mocks.resolveRuntime.mockResolvedValue(undefined);
     const senderless = await requesterTools("session-connect", {

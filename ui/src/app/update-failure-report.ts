@@ -1,4 +1,3 @@
-/** Lazy Control UI consent flow for reporting one authoritative failed update. */
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { UpdateReportResult } from "../api/types.ts";
 import { showConfirmDialog } from "../components/confirm-dialog.ts";
@@ -9,7 +8,6 @@ registerUpdateActionsEnglish();
 
 export type SubmittedUpdateReport = Exclude<UpdateReportResult, { status: "ready" }>;
 
-// Covers 30s each for auth, creation, and uncertain-outcome lookup, plus delivery margin.
 const UPDATE_REPORT_REQUEST_TIMEOUT_MS = 105_000;
 
 export async function reportUpdateFailure(params: {

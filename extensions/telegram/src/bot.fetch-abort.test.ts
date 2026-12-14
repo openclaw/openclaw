@@ -21,9 +21,7 @@ const effectGate = await vi.hoisted(async () =>
 // mock-isolation: Share the export-preserving factory, but keep the preparation gate suite-local.
 vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
 
-// Local socket proof must not inherit the host's global proxy dispatcher.
 const dispatcher = new Agent({ allowH2: false });
-// Keep fetch and Dispatcher on the same Undici ABI across Node releases.
 const fetch: typeof globalThis.fetch = (input, init) => {
   const requestInit = { ...init, dispatcher };
   return (undiciFetch as unknown as typeof globalThis.fetch)(input, requestInit);
@@ -391,7 +389,6 @@ it.each(["shutdown", "request", "authority"] as const)(
         }
       },
     );
-    // Use a control method as well: a masked refusal must not select a fallback.
     const sending = observeResponse(client(`${apiRoot}/deleteWebhook`, { signal: request.signal }));
     try {
       await waitForPreparation(started.promise, sending);

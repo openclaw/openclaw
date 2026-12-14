@@ -19,7 +19,6 @@ import { buildSessionPreviewItems } from "./session-display-projection.js";
 import { readBoundedSessionPreviewItemsAsync } from "./session-transcript-preview-reader.js";
 import type { SessionPreviewItem } from "./session-utils.types.js";
 
-/** Previews use the selected history backend and retain the existing model-context projection. */
 export async function readSessionPreviewItemsFromTranscriptAsync(
   scope: SessionTranscriptReadScope,
   maxItems: number,
@@ -61,7 +60,6 @@ export async function readSessionPreviewItemsFromTranscriptAsync(
   };
   const resolved = resolveSqliteTranscriptReadScope(readScope);
   const options = toDatabaseOptions(resolved);
-  // Qualify the key with the bound logical agent without discovering the physical store again.
   const entryValidationKey = target.entryValidationScope
     ? resolveSqliteScope({
         agentId: resolved.agentId,

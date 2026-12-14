@@ -8,7 +8,6 @@ const MIB = 1024 * 1024;
 describe("resolveTelegramRequestTimeoutMs", () => {
   it("keeps table guards for uploads that fit inside them", () => {
     expect(resolveTelegramRequestTimeoutMs("sendphoto", undefined, MIB)).toBe(30_000);
-    // 30 MiB moves in 15s at 2 MiB/s; with the 15s margin that is the table value.
     expect(resolveTelegramRequestTimeoutMs("senddocument", undefined, 30 * MIB)).toBe(30_000);
   });
 

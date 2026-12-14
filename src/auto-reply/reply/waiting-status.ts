@@ -15,6 +15,9 @@ import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js"
 import type { PendingContinuationSettlement } from "./get-reply.types.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
+const STEERED_INPUT_WAITING_STATUS_TEXT =
+  "Got your message. Still working on it; the result will follow.";
+
 export function buildWaitingStatusPayload(params: {
   completion: ReplyCompletion;
   continuationPending?: boolean;
@@ -22,17 +25,20 @@ export function buildWaitingStatusPayload(params: {
   yieldAcknowledgment?: string;
   yielded?: boolean;
   hasVisibleMessageDelivery: boolean;
+  steeredInputUnanswered?: boolean;
 }): ReplyPayload | undefined {
   const text =
     params.yieldAcknowledgment?.trim() ||
     (params.mediaContinuation
       ? "I’m continuing this work and will send the result when it is ready."
-      : undefined);
+      : params.steeredInputUnanswered
+        ? STEERED_INPUT_WAITING_STATUS_TEXT
+        : undefined);
   if (
     !isRequiredReplyExpectation(params.completion.expectation) ||
     params.completion.outcome !== "pending" ||
     (!params.yielded && !params.continuationPending) ||
-    params.hasVisibleMessageDelivery ||
+    (params.hasVisibleMessageDelivery && !params.steeredInputUnanswered) ||
     !text
   ) {
     return undefined;
@@ -46,14 +52,9 @@ export function buildWaitingStatusPayload(params: {
   );
 }
 
-/**
- * Ordinary and queued waiting replies offer their progress draft to the work
- * that owes the result: the yielding turn's children, or its in-flight media runs.
- */
 export async function attachWaitingStatusProgressContinuation(params: {
   payload: ReplyPayload;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
-  /** Set only for a media continuation, which has no completion child. */
   mediaRequester?: { sessionKey: string; agentId?: string };
   operation: ReplyOperation;
 }): Promise<void> {
@@ -63,7 +64,6 @@ export async function attachWaitingStatusProgressContinuation(params: {
     adoptDraft = (draft) =>
       adoptMediaGenerationProgressDraft(mediaRequester.sessionKey, mediaRequester.agentId, draft);
   } else if (acceptedSessionSpawns?.length) {
-    // Ordinary replies must not load the subagent registry.
     const { adoptSubagentProgressDraft } =
       await import("../../agents/subagents/registry/subagent-progress-draft.js");
     adoptDraft = (draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft);
@@ -111,7 +111,6 @@ export async function prepareWaitingStatusContinuation(params: {
     sessionKey,
   } = context;
   const acceptedSessionSpawns = execution.result.acceptedSessionSpawns;
-  // Media admission owns runs under the tools' runtime policy key, not a shared main key.
   const mediaSessionKey =
     execution.result.meta?.continuationPending === true && !owner
       ? (runtimePolicySessionKey ?? sessionKey ?? followupRun.run.sessionKey)
@@ -136,7 +135,6 @@ export async function prepareWaitingStatusContinuation(params: {
   const { stateContext, operationKey, operationSessionId } = owner;
   const assertRequesterCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
-    // Abort can still owe non-yielded cleanup; replacement cannot inherit this cohort.
     if (
       !isCurrentSessionControllerOperation(replyOperation) ||
       replyOperation.key !== operationKey ||
@@ -152,7 +150,6 @@ export async function prepareWaitingStatusContinuation(params: {
       (settlementPromise ??= (async () => {
         try {
           assertRequesterCurrent();
-          // Ordinary replies have no child-registry lifecycle; load only for this captured cohort.
           const { settleRequesterAfterSessionSpawns } =
             await import("../../agents/subagents/registry/subagent-registry.js");
           assertRequesterCurrent();

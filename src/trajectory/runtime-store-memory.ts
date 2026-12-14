@@ -11,7 +11,6 @@ import type {
 } from "./runtime-store.contract.js";
 import type { TrajectoryEvent } from "./types.js";
 
-/** The runtime owns opt-in; this sink only queues its already-approved bounded events. */
 export function createMemoryTrajectoryRuntimeSink(
   source: NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>,
   params: {

@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Plugin management and its lazy sibling surfaces register this shared copy on use.
 const enPluginManagement = {
   pluginUi: {
     actionSessionUnavailable: "This session is no longer available. Reopen the session menu.",
@@ -529,6 +528,10 @@ const enPluginManagement = {
     viewInstallStatusNamed: "View status of {name} installation",
     installing: "Installing…",
     installNamed: "Install {name}",
+    installDictation:
+      "Install switches chat dictation to {provider}, replacing your current choice.",
+    installDictationDownload:
+      "Install downloads the model and runtime, activates them, and switches chat dictation to {provider}, replacing your current choice.",
     connectToChange: "Reconnect to change plugins.",
     adminRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to change plugins.",

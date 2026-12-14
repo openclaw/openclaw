@@ -41,8 +41,6 @@ const sameRuntime = (
     (key) => a[key] === b[key],
   );
 
-// This record is captured from the native inventory callback, before any tests run.
-// It describes a graph proposal; the runner always keeps the original inventory.
 export function captureAdaptiveGraphDecision(options: {
   repositoryRoot: string;
   observations: Observations;
@@ -129,7 +127,6 @@ export function captureAdaptiveGraphDecision(options: {
         }
         const raw = prior.observations.observations;
         const context = observationContext(isRecord(raw) ? raw.context : null);
-        // An incompatible context cannot use the graph, including its compact expansion.
         if (
           !(["repository", "configDigest", "lockDigest", "environmentDigest"] as const).every(
             (key) => context[key] === current.context[key],
@@ -150,8 +147,6 @@ export function captureAdaptiveGraphDecision(options: {
           fallbackReasons.push("incompatible-prior");
           continue;
         }
-        // Preflight binds the comparison to both exact trees. No history or
-        // network access is needed in this shallow test checkout.
         const comparison = prior.comparison;
         if (
           comparison?.baseRevision !== context.revision ||

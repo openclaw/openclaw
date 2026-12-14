@@ -1,7 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full|bind-witness|bind-idle]
-// Synthetic-only, no provider. Measures real registration/bind and Gateway startup
-// through the node runtime and authenticated loopback workspace-transfer route.
-// Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs/promises";
@@ -109,7 +105,7 @@ function createFreshNode(env: NodeJS.ProcessEnv) {
       const id = ++sequence;
       pending.set(id, { resolve, reject });
       child.send({ id, method, args });
-    }) as Promise<T>; // The task-owned IPC endpoint dispatches only these typed runtime methods.
+    }) as Promise<T>;
   return {
     prepare: (...args: Parameters<Runtime["prepare"]>) =>
       call<Awaited<ReturnType<Runtime["prepare"]>>>("prepare", args),
@@ -209,8 +205,6 @@ try {
       filesystemIsolation: process.platform === "linux",
     };
     if (mode === "bind-witness" || mode === "bind-idle") {
-      // One unchanged checkout, fresh serving nodes, independent journals. A real
-      // launch between READY and claim selects the existing full-walk baseline.
       for (let pairSample = 0; pairSample < sampleCount; pairSample++) {
         const node = createFreshNode({
           ...env,
@@ -351,8 +345,6 @@ try {
     assert.ok(address && typeof address !== "string");
     try {
       if (refresh) {
-        // A was already registered. Simulate the provider completing B in the
-        // same unbound checkout, then measure adoption of its replacement baseline.
         await runtime.prepare(registration);
         refreshing = true;
         await fs.writeFile(path.join(workspaceDir, "d0/f0.txt"), "advanced head\n");
@@ -412,8 +404,6 @@ try {
         await runtime.quiescence.close();
         identity.environmentId = `fork-${sample}`;
         registration.environmentId = identity.environmentId;
-        // Preparation has exited. The restored reserve registers on its serving
-        // node with a fresh process-global computation pool, then reports READY.
         runtime = createFreshNode({
           ...env,
           OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state"),
@@ -427,8 +417,6 @@ try {
         runSetupScript: true,
         assertCurrent,
       });
-      // Only source HTTP is substituted. The source/agent admission owners run
-      // normally, without reading this host's native GitHub credentials.
       const originalFetch = globalThis.fetch;
       const sourceRequests: string[] = [];
       const tree = git("rev-parse", "HEAD^{tree}");

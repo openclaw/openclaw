@@ -136,8 +136,6 @@ export function createTelegramClientFetch(params: {
         if (response.status === 421) {
           const retry =
             allowMisdirectedFallback && canForceTransportFallback("misdirected-request");
-          // HTTP 421 permits retrying a non-idempotent request;
-          // arbitrary thrown 421 shapes do not own that fact.
           await response.body?.cancel().catch(() => undefined);
           if (retry) {
             await releaseRequest();
@@ -145,13 +143,9 @@ export function createTelegramClientFetch(params: {
           }
           throw new TelegramRequestNotStartedError();
         }
-        // grammY consumes JSON after fetch resolves; keep its deadline and
-        // cancellation linked until the response body settles.
         return responseWithRelease(response, releaseRequest);
       } catch (err) {
         await releaseRequest();
-        // Only our winning deadline owns timeout classification; an earlier
-        // cancellation or a dispatch-authority refusal must keep its meaning.
         if (
           timeoutError &&
           controller.signal.reason === timeoutError &&

@@ -321,8 +321,6 @@ test.each([undefined, "last-completed"] as const)(
       entries: {
         main: sessionStoreEntry(parentSessionId, {
           visibility: "draft",
-          // The in-flight tail can make the whole parent exceed the cap; only the
-          // selected completed prefix should govern this fork.
           totalTokens: 200_000,
           totalTokensFresh: true,
           totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,

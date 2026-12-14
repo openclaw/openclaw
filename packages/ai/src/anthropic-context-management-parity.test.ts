@@ -168,8 +168,6 @@ it.each([
   }
 });
 
-// A switch keeps another model's thinking only when that model's blocks are not
-// prefix-bound; the API drops what the target cannot read (live wire evidence 2026-11-10).
 it.each([
   { source: "claude-haiku-5-5", target: "claude-haiku-5-5", preserve: true },
   { source: "claude-haiku-5-5", target: "claude-haiku-4-5", preserve: false },

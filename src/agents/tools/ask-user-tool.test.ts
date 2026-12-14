@@ -59,8 +59,6 @@ function gatewayStub(handlers: RpcHandlers) {
         throw new Error(`unexpected method ${method}`);
       }
       const response = handler(params, extra);
-      // Callback setup has completed, but the owner's later prompt-delivery phase
-      // is not implied by starting either RPC.
       if (method === "question.request" || method === "question.waitAnswer") {
         started[method].resolve();
       }
@@ -876,7 +874,6 @@ it.each([
         owner: refreshOwner,
       };
     });
-    // The callback must retain its creating run's refresh owner outside that scope.
     const result = await tool.execute(`manual-${outcome}`, {
       requiredAction: {
         reason: "A manual step is required.",
@@ -899,7 +896,6 @@ it.each([
     if (outcome === "ready") {
       expect(JSON.stringify(result)).toContain("not proof");
     } else {
-      // Code Mode returns details, not the tool's display text.
       expect(result.details).toMatchObject({
         nextAction: expect.stringContaining(
           outcome === "declined" ? "Stop this task" : "continue independent authorized work",

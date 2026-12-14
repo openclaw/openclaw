@@ -20,7 +20,6 @@ const tableViewportSelector = ".markdown-table__viewport";
 const enhancedTableShells = new WeakSet<HTMLElement>();
 const tableCopyStatuses = new WeakMap<HTMLElement, HTMLElement>();
 const tableOwnerStates = new WeakMap<HTMLElement, TableOwnerState>();
-// The DOM survives enhancer replacement and may have nested enhancement owners.
 const tableBounds = new WeakMap<HTMLElement, TableBounds>();
 
 type TableOwnerState = {
@@ -138,8 +137,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
     const observedNodes = new Set<HTMLElement>();
     const pendingOverflow = new Map<HTMLElement, TableBounds>();
     const resizeObserver = new ResizeObserver((entries) => {
-      // Earlier resize subscribers may have dirtied layout. Consume the delivered
-      // boxes instead of forcing another layout for scrollWidth/clientWidth.
       for (const entry of entries) {
         const shell = entry.target.closest<HTMLElement>(tableShellSelector);
         if (!shell || isMarkdownBlockParked(shell)) {
@@ -156,7 +153,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         pendingOverflow.set(shell, bounds);
       }
       if (pendingOverflow.size) {
-        // Overflow chrome can affect layout; publish it after resize delivery.
         scheduleLayout(pendingOverflow, () => {
           const updates = [...pendingOverflow].map(([shell, bounds]) =>
             owner.contains(shell) ? measureTableOverflow(shell, bounds) : undefined,
@@ -181,8 +177,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
           continue;
         }
         enhanceTableShell(shell);
-        // Both boxes are observed after layout; mutation-time reads would force
-        // layout again after each table's chrome is installed.
         for (const node of shell.querySelectorAll<HTMLElement>(`${tableViewportSelector}, table`)) {
           if (!observedNodes.has(node)) {
             observedNodes.add(node);
@@ -197,7 +191,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         if (node.matches(tableShellSelector)) {
           shells.add(node);
         }
-        // Syntax highlighting inserts many leaf spans, which cannot contain tables.
         if (node.firstElementChild) {
           for (const shell of node.querySelectorAll<HTMLElement>(tableShellSelector)) {
             shells.add(shell);
@@ -211,7 +204,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         if (record.type === "attributes" && target instanceof HTMLElement) {
           collectShells(target);
         }
-        // Icon/copy feedback belongs to the controls and cannot change the table's width.
         if (shell && (target === shell || target?.closest(tableViewportSelector))) {
           shells.add(shell);
         }
@@ -238,7 +230,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
           }
         }
       }
-      // Reconciliation can move a table within the transcript in the same batch.
       if (state?.dialog && !owner.contains(state.dialog.source)) {
         state.dialog.close();
       }
@@ -252,7 +243,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         if (!(viewport instanceof HTMLElement) || !viewport.matches(tableViewportSelector)) {
           return;
         }
-        // Message roots and their transcript can both own table enhancements.
         const nearestOwner = event
           .composedPath()
           .find((node) => node instanceof HTMLElement && tableOwnerStates.has(node));
@@ -318,7 +308,6 @@ async function showTableDialog(
     }
     dialog?.remove();
   };
-  // Reserve through teardown before loading; reconnect cannot revive this request.
   state.dialog = { source: table, close };
   try {
     let mountExpandedMarkdownTable: typeof import("./markdown-table-dialog.ts").mountExpandedMarkdownTable;
@@ -334,7 +323,6 @@ async function showTableDialog(
     }
     dialog = document.createElement("openclaw-modal-dialog");
     const content = mountExpandedMarkdownTable(dialog, table, trigger, owner, close, stopListeners);
-    // Cloned anchors need their own href lifetime before the source is decorated.
     for (const target of content.querySelectorAll<HTMLElement>(SESSION_TITLE_TARGET_SELECTOR)) {
       stopListeners.push(registerSessionTitleTarget(target, document.createElement("span")));
     }

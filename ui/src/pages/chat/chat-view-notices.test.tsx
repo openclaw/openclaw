@@ -358,7 +358,6 @@ describe("chat view notice integration", () => {
   beforeEach(async () => {
     onTestFinished(installChatComposerPickerDismissal(document));
     installTranscriptDomMocks();
-    // These assertions cover presentation; await the lazy module as fixture setup.
     await import("./chat-view-notices-content.tsx");
   });
 

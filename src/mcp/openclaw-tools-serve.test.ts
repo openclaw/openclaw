@@ -1,7 +1,11 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
+import { afterAll, afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
+import { captureRuntimeConfigAsyncReader, clearRuntimeConfigSnapshot } from "../config/config.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { hashSystemAgentOperation } from "../system-agent/operator-approval.js";
 import { withSystemAgentOverviewSources } from "../system-agent/overview.test-support.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -76,6 +80,56 @@ it("does not expose cron to a persisted sub-agent ACP session", async () => {
   for (const name of ["automations", "cron"]) {
     await expect(handlers.callTool({ name, arguments: { action: "status" } })).resolves.toEqual({
       content: [{ type: "text", text: `Unknown tool: ${name}` }],
+      isError: true,
+    });
+  }
+});
+
+it("applies the configured profile and allow/deny policy to served tools and calls", async () => {
+  vi.stubEnv(SESSION_ENV, "agent:work:acp:policy");
+  const gateway = { port: 9 };
+  const served = async (config: OpenClawConfig) =>
+    (await handlersFor({ agentId: "work", config: { gateway, ...config } })).listTools();
+  expect((await served({})).tools.map((tool) => tool.name)).toEqual(["automations"]);
+  for (const config of [
+    { agents: { entries: { work: { tools: { deny: ["cron"] } } } } },
+    { tools: { deny: ["automations"] } },
+    { tools: { profile: "minimal" } },
+  ] satisfies OpenClawConfig[]) {
+    expect((await served(config)).tools).toEqual([]);
+    const handlers = await handlersFor({ agentId: "work", config: { gateway, ...config } });
+    for (const name of ["automations", "cron"]) {
+      await expect(handlers.callTool({ name, arguments: { action: "status" } })).resolves.toEqual({
+        content: [{ type: "text", text: `Unknown tool: ${name}` }],
+        isError: true,
+      });
+    }
+  }
+});
+
+it("rechecks the configured tool policy before each call", async () => {
+  const configPath = path.join(sessionDirs.make(), "openclaw.json");
+  const write = (config: OpenClawConfig) =>
+    fs.writeFile(configPath, JSON.stringify({ gateway: { port: 9 }, ...config }));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  vi.stubEnv(SESSION_ENV, "agent:work:acp:withdrawn");
+  await write({});
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const handlers = await handlersFor({
+    agentId: "work",
+    config: await captureRuntimeConfigAsyncReader()(),
+  });
+  expect((await handlers.listTools()).tools.map((tool) => tool.name)).toEqual(["automations"]);
+
+  await write({ tools: { deny: ["cron"] } });
+  for (const name of ["automations", "cron"]) {
+    await expect(handlers.callTool({ name, arguments: { action: "status" } })).resolves.toEqual({
+      content: [
+        {
+          type: "text",
+          text: `Tool error: ${operatorRefusalText("tool-policy-denies", "call automations")}`,
+        },
+      ],
       isError: true,
     });
   }

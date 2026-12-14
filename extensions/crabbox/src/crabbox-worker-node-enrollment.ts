@@ -25,7 +25,6 @@ const CLOUD_SETUP_CODE_ENV = "CRABBOX_WORKER_SETUP_CODE";
 const CLOUD_BOOTSTRAP_TOKEN_ENV = "CRABBOX_WORKER_BOOTSTRAP_TOKEN";
 const CLOUD_WORKER_CODEX_ENV = "CRABBOX_WORKER_CODEX_CONFIG";
 
-// Snapshot forks skip profile setup, but providers can inject fresh platform certificates.
 const LINUX_PLATFORM_TRUST_SETUP = `set -eu
 if [ -x /usr/sbin/update-ca-certificates ]; then
   (
@@ -41,7 +40,6 @@ if [ -x /usr/sbin/update-ca-certificates ]; then
   }
 fi
 `;
-// Resume a stalled transfer quickly; the no-progress budget still bounds a dead origin.
 const CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS = 15_000;
 
 export type CrabboxWorkerNodeEnrollment = Awaited<
@@ -60,7 +58,6 @@ export function createCrabboxNodeEnrollmentSetup(params: {
   return createCrabboxNodeSetup({ ...params, nodeBootstrap: params.enrollment.nodeBootstrap });
 }
 
-/** Snapshot-only POSIX command: return the inspection verdict and launch only an exact completion. */
 export function createCrabboxInspectedEnrollmentSetup(params: {
   inspection: string;
   baseCommit: string;
@@ -99,7 +96,6 @@ export function createCrabboxNodeRuntimeSetup(params: {
   return createCrabboxNodeSetup(params);
 }
 
-/** Install verified local runtime archives without enrollment or a logical lease. */
 export function createCrabboxOfflineRuntimeSetup(params: CrabboxOfflineRuntimeSetupOptions): {
   command: string;
   forwardedEnv: Record<string, string>;
@@ -108,7 +104,6 @@ export function createCrabboxOfflineRuntimeSetup(params: CrabboxOfflineRuntimeSe
   return createCrabboxNodeSetup({ ...params, offline: true });
 }
 
-/** Verify the retained cache without repairing, publishing or enrolling it. */
 export function createCrabboxRuntimeCacheVerification(
   params: CrabboxRuntimeInstallationIdentity & { target?: CrabboxOperatingSystem },
 ): { command: string; forwardedEnv: Record<string, string> } {
@@ -178,8 +173,6 @@ function createCrabboxNodeSetup(
           `exec "$1" -e 'process.stdout.write(JSON.stringify({DISPLAY:process.env.DISPLAY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS,XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR}))'`,
         ].join("\n")
       : null;
-  // The script receives credentials only through the private forwarded environment.
-  // Its children inherit neither download authority nor the enrollment credential.
   const script = `const fs = require("node:fs");
 const fsp = fs.promises;
 const path = require("node:path");

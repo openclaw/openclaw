@@ -1,4 +1,3 @@
-// Telegram tests cover api root plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   hasTelegramBotEndpointApiRoot,

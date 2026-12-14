@@ -130,7 +130,6 @@ it("preserves an external default partition during a worker-led v32 upgrade", as
         await closeStateDatabaseForTest();
         {
           using legacy = new DatabaseSync(databasePath);
-          // Main saved the explicit external path before the binding existed.
           legacy.prepare("UPDATE cron_jobs SET store_key = ?").run(storePath);
           legacy.exec(`DELETE FROM config_machine_state WHERE state_key IN
             ('cron.defaultStoreKey', 'state.schema.contentVersion');
@@ -210,7 +209,6 @@ it("keeps SDK jobs, scratch and scheduled dedupe reachable after a stopped state
           scratch: { content: "- [ ] retained scratch", revision: 1, updatedAtMs: 100 },
         },
       });
-      // Replaying a completed scheduled occurrence still loses the durable claim.
       expect(claimReceipt(receipt)).toBeUndefined();
       const next = {
         ...receipt,
@@ -252,7 +250,6 @@ it.each(["scratch", "scratch-read", "quarantine"] as const)(
         await closeStateDatabaseForTest();
         {
           using legacy = new DatabaseSync(databasePath);
-          // v32 has the same catalog; restore its path identity and version markers.
           legacy.prepare("UPDATE cron_jobs SET store_key = ?").run(storePath);
           legacy.exec(`DELETE FROM config_machine_state WHERE state_key IN
             ('cron.defaultStoreKey', 'state.schema.contentVersion');

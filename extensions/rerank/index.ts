@@ -14,9 +14,6 @@ export default definePluginEntry({
       docsPath: "/providers/rerank",
       envVars: ["RERANK_API_KEY"],
       auth: [],
-      // Self-hosted rerank servers usually need no credential. A configured
-      // endpoint without a key resolves to the non-secret local marker, which
-      // the transport never sends.
       resolveSyntheticAuth: ({ providerConfig }) =>
         providerConfig?.baseUrl
           ? {
@@ -25,8 +22,6 @@ export default definePluginEntry({
               mode: "api-key",
             }
           : undefined,
-      // Configured rows only list a model id; declare what a reranker answers
-      // unless the operator authored its own Decision facts. Never chat.
       augmentModelCatalog: ({ entries }) =>
         entries.flatMap((entry) =>
           entry.provider === RERANK_PROVIDER_ID && !entry.inference?.decision
