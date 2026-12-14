@@ -14,6 +14,7 @@ import {
   resolveUsageTotalTokens,
 } from "../../agents/usage.js";
 import { projectSessionBillingSnapshot } from "../../config/sessions/session-entry-usage.js";
+import type { SessionFastModeFields } from "../../config/sessions/types.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -61,7 +62,8 @@ export function applyCronRunUsage(
     session: prepared.runSessionKey,
   });
   if (fastModeDeclined) {
-    prepared.cronSession.sessionEntry._fastModeDeclined = fastModeDeclined;
+    const fastFields: SessionFastModeFields = prepared.cronSession.sessionEntry;
+    fastFields._fastModeDeclined = fastModeDeclined;
   }
   const usage = resolveCronRunUsage(runs);
   // Finalization already committed context after compaction. Only replace billing

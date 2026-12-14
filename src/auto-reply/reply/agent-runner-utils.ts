@@ -26,6 +26,7 @@ import {
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { selectLiveRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import type { SessionFastModeFields } from "../../config/sessions/types.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -207,7 +208,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
   config: OpenClawConfig;
   provider: string;
   model: string;
-  sessionEntry?: Pick<SessionEntry, "fastMode" | "_fastModeDeclined">;
+  sessionEntry?: SessionFastModeFields;
   sessionModel?: { provider: string; model: string };
   agentRuntimeId?: string;
 }) {
