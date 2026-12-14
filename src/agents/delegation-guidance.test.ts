@@ -120,9 +120,7 @@ describe("buildDelegationGuidanceSection", () => {
         workerPlacement ? { workerPlacement, hiddenDelegationTool: "" } : {},
       ).join("\n");
       expect(section).toContain("when asked or for independent parallel work");
-      expect(section).toContain(
-        "Run your own builds and tests (long ones as background exec, collected in the parent)",
-      );
+      expect(section).toContain("Run your own builds and tests; collect long ones in the parent.");
       expect(section).not.toContain("long builds/test runs");
     },
   );

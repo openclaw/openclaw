@@ -196,11 +196,11 @@ Selecting a cloud profile or paired device is available only to Gateway-side vis
 `agents.defaults.subagents.delegationMode` controls prompt guidance only; it does not change tool policy or enforce delegation. With no explicit setting, OpenClaw uses `prefer` in each agent's main session and `suggest` in every other session.
 
 - `suggest`: keep the standard prompt nudge: work directly, and use sub-agents only when asked or for independent parallel work.
-- `prefer`: add a **Delegation** section that tells the agent to stay responsive, delegate through `sessions_spawn` when asked or for independent parallel work, and run its own builds and tests, with long ones as background exec collected in the parent.
+- `prefer`: add a **Delegation** section that tells the agent to stay responsive, delegate through `sessions_spawn` when asked or for independent parallel work, and run its own builds and tests, collecting long ones in the parent.
 
 An explicit default or per-agent setting always wins, including `suggest` in a main session and `prefer` elsewhere. Per-agent overrides use `agents.entries.*.subagents.delegationMode`.
 
-In either mode, delegated work is work the user asked to delegate or that can run in parallel with the parent; it uses ordinary subagents and returns its results to the parent task. The parent does sequential work, runs its own builds and tests (long ones as background exec), and checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
+In either mode, delegated work is work the user asked to delegate or that can run in parallel with the parent; it uses ordinary subagents and returns its results to the parent task. The parent does sequential work, runs its own builds and tests (collecting long ones itself), and checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
 
 ```json5
 {
