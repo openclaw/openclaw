@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -158,6 +159,7 @@ it.each([false, true])(
       const run = runFixture(
         async () => {
           controller.abort(new Error("interrupted fixture"));
+          await setImmediate();
           vi.setSystemTime(Date.now() + (exhausted ? 240 : 80));
           throw controller.signal.reason;
         },
