@@ -50,7 +50,10 @@ async function send(
       ));
     },
   );
-  return { request, result: result! };
+  if (!result) {
+    throw new Error("the stream produced no result");
+  }
+  return { request, result };
 }
 
 const readUsage = {
@@ -103,9 +106,7 @@ it.each([
       { cacheControlFormat: "anthropic", supportsLongCacheRetention: true },
     );
 
-    expect(JSON.stringify(request)).toContain(
-      JSON.stringify({ type: "ephemeral", ...(ttl ?? {}) }),
-    );
+    expect(JSON.stringify(request)).toContain(JSON.stringify({ type: "ephemeral", ...ttl }));
     expect(result.usage).toMatchObject({ cacheWrite: 600, ...tier });
   },
 );

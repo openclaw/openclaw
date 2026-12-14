@@ -52,10 +52,7 @@ describe("resolvePromptCacheLifetimeMs", () => {
       message: { role: "assistant", provider: "moonshot", model: "kimi-k3", usage },
     },
   ];
-  const resolve = (
-    entries: unknown[],
-    retention: "none" | "short" | "long" | undefined = undefined,
-  ) =>
+  const resolve = (entries: unknown[], retention?: "none" | "short" | "long") =>
     resolvePromptCacheLifetimeMs({
       model: model as never,
       route,
