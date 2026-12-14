@@ -187,7 +187,10 @@ it.for([
           const [ok, payload, error] = usageReply(
             await invokeUsage(
               "sessions.usage",
-              { agentId, range: "all", ...(projection === "overview" ? { projection } : {}) },
+              {
+                agentId,
+                ...(projection === "overview" ? { projection, range: "7d" } : { range: "all" }),
+              },
               config,
               { context, client: usageClient(viewer.id) },
             ),
