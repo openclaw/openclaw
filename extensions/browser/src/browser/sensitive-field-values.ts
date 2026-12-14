@@ -87,7 +87,17 @@ export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
   private missingPassword = false;
 
-  addField(rendered: SnapshotValueNode["value"], live?: string) {
+  addField(node: SnapshotValueNode, field: FieldDescriptor | null) {
+    const rendered = node.value;
+    const live = field?.value;
+    if (node.role?.toLowerCase() === "button" && !rendered && live === undefined) {
+      // An unresolved native button can carry a password solely in its caption.
+      if (!field) {
+        this.add(node.name);
+      } else if (field.type === "password") {
+        this.missingPassword = true;
+      }
+    }
     // Chromium's bullets cannot identify plaintext copies in other labels.
     if (!live && /^[•●]+$/u.test(String(rendered))) {
       this.missingPassword = true;
@@ -209,10 +219,10 @@ export function findSnapshotFields<
 export function redactSnapshotFieldValue(
   field: SnapshotValueNode,
   sensitive: SensitiveSnapshotValues,
-  live?: string,
+  descriptor: FieldDescriptor | null = null,
 ): void {
-  sensitive.addField(field.value, live);
-  if (!String(field.value ?? "").trim() && !live) {
+  sensitive.addField(field, descriptor);
+  if (!String(field.value ?? "").trim() && !descriptor?.value) {
     return;
   }
   const pending = [field];
@@ -333,18 +343,12 @@ export async function collectSensitiveAXFields(
         const field = node.backendDOMNodeId
           ? await describeFieldViaCdp(send, node.backendDOMNodeId, unmarkedPasswords)
           : null;
-        if (
-          field?.type === "password" &&
-          field.value === undefined &&
-          axValue(node.role).toLowerCase() === "button"
-        ) {
-          sensitive.addPassword(null);
-        }
-        if (
-          (axValue(node.value) || field?.value) &&
-          (!field || isSensitiveFieldDescriptor(field))
-        ) {
-          sensitive.addField(axValue(node.value), field?.value);
+        if (!field || isSensitiveFieldDescriptor(field)) {
+          const value = axValue(node.value);
+          sensitive.addField({ role: axValue(node.role), name: axValue(node.name), value }, field);
+          if (!value && !field?.value) {
+            return;
+          }
           redact(node);
         }
       }),

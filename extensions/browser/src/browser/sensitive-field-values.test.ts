@@ -68,6 +68,8 @@ describe("redactSensitiveAXNodeValues", () => {
       axNode("notes", "textbox", { name: "Notes", value: "pw", backendDOMNodeId: 5 }),
       axNode("detached", "searchbox", { name: "Search", value: "gone", backendDOMNodeId: 9 }),
       axNode("unbacked", "combobox", { name: "Pick", value: "orphan" }),
+      axNode("caption", "button", { name: "SECRET-PIN", backendDOMNodeId: 10 }),
+      axNode("copy", "StaticText", { name: "Copy SECRET-PIN" }),
       axNode("slider", "slider", { name: "Volume", value: "7" }),
     ];
     await redactSensitiveAXNodeValues(send, nodes);
@@ -82,6 +84,8 @@ describe("redactSensitiveAXNodeValues", () => {
       ["Notes", "pw"],
       ["Search", REDACTED_FIELD_VALUE],
       ["Pick", REDACTED_FIELD_VALUE],
+      [REDACTED_FIELD_VALUE, undefined],
+      [REDACTED_FIELD_VALUE, undefined],
       ["Volume", "7"],
     ]);
   });

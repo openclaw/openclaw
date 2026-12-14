@@ -480,18 +480,18 @@ describe("chrome MCP page parsing", () => {
     const { targets } = await setupSnapshotSession({
       take_snapshot: () =>
         snapshotResult(
-          snapshotWithControls({
-            id: "detached",
-            role: "textbox",
-            name: "Detached",
-            value: "secret",
-          }),
+          snapshotWithControls(
+            { id: "detached", role: "textbox", name: "Detached", value: "secret" },
+            { id: "caption", role: "button", name: "SECRET-PIN" },
+            { id: "copy", role: "StaticText", name: "Copy SECRET-PIN" },
+          ),
         ),
       evaluate_script: () => textResult("element no longer exists", true),
     });
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
     expect(root.children?.[0]?.value).toBe(REDACTED_FIELD_VALUE);
+    expect(JSON.stringify(root)).not.toContain("SECRET-PIN");
   });
 
   it("wraps deeply nested snapshot refs without recursive traversal", async () => {

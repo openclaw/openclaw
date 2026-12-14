@@ -61,7 +61,7 @@ function makePage<T extends Record<string, unknown>>(overrides: T) {
   return page;
 }
 function makeAriaSnapshotPage(ariaSnapshot = vi.fn()) {
-  return makePage({ ariaSnapshot, frames: () => [] });
+  return makePage({ ariaSnapshot, locator: () => ({ evaluateAll: async () => [] }) });
 }
 function frameElement(frame: object) {
   return {

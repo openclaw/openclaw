@@ -302,6 +302,24 @@ function parseAiSnapshotRef(ref: string | undefined): string | null {
   return ref && /^(?:f\d+)?e\d+$|^\d{1,9}$/i.test(ref) ? ref : null;
 }
 
+// Only rendered iframe refs with snapshot children contributed a document.
+export function findAiSnapshotFrameRefs(raw: string): string[] {
+  const frames: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.includes("iframe")) {
+      continue;
+    }
+    const parsed = parseSnapshotLine(line);
+    if (parsed?.role === "iframe" && parsed.tail === ":") {
+      const ref = parseAiSnapshotRef(parsed.ref);
+      if (ref) {
+        frames.push(ref);
+      }
+    }
+  }
+  return frames;
+}
+
 // Playwright double-quotes YAML scalars with JSON escapes plus hex byte escapes.
 function decodeSnapshotScalar(value: string): string {
   return value.startsWith('"')

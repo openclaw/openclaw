@@ -460,10 +460,14 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             input.setAttribute("style", "pointer-events:none");
             Object.defineProperty(input, "setAttribute", { value: null });
           });
+          if (refsMode === "aria") {
+            await page.locator("body").evaluate((body) => body.setAttribute("aria-hidden", "true"));
+          }
           const initial = await capture();
           expect(initial.snapshot).not.toContain("[redacted]");
           if (refsMode === "aria") {
             expect(initial.snapshot).toMatch(/- textbox$/m);
+            await page.locator("body").evaluate((body) => body.removeAttribute("aria-hidden"));
           }
           await password.evaluate((input) => input.removeAttribute("style"));
           await password.fill("SECRET-PIN");
@@ -551,6 +555,27 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           await session.detach();
         }
       });
+    }, 30_000);
+
+    it("only compares passwords from frames rendered in the AI snapshot", async () => {
+      await withSnapshotPage(
+        `<button>Order 123456</button>
+         <iframe style="visibility:hidden" srcdoc="<input type=password value=123456>"></iframe>
+         <iframe srcdoc="<input type=password value=SECRET-CHILD>"></iframe>
+         <button>Copy SECRET-CHILD</button>`,
+        async ({ page, target }) => {
+          const hidden = page.frameLocator("iframe").first().locator("input");
+          await hidden.waitFor({ state: "attached" });
+          const result = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            refsMode: "aria",
+          });
+          expect(result.snapshot).toContain("Order 123456");
+          expect(JSON.stringify(result)).not.toContain("SECRET-CHILD");
+          expect(await hidden.getAttribute("data-openclaw-password")).toBeNull();
+        },
+      );
     }, 30_000);
 
     it("masks copies across included frames before rendering role text and refs", async () => {

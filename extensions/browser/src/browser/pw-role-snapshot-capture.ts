@@ -6,6 +6,7 @@ import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
 import {
   buildRoleSnapshotFromAiSnapshot,
   finalizeRoleSnapshot,
+  findAiSnapshotFrameRefs,
   redactAiSnapshotFieldValues,
   type RoleSnapshotIdentityMode,
   type RoleSnapshotOptions,
@@ -101,17 +102,18 @@ export async function snapshotRoleViaPlaywright(opts: {
         // A password can lack a ref or appear only as a button name after reveal.
         // Observe these inputs independently of how Playwright serialized them.
         const marker = SNAPSHOT_FIELD_POLICY.passwordMarker;
+        const scopes = [
+          page,
+          ...findAiSnapshotFrameRefs(raw).map((ref) => page.frameLocator(`aria-ref=${ref}`)),
+        ];
         await Promise.all(
-          page.frames().map(async (frame) => {
+          scopes.map(async (frame) => {
             const values = await frame
               .locator(`input[type="password" i]:visible, input[${marker}]:visible`)
               .evaluateAll((inputs, attribute) => {
                 const found: (string | null)[] = [];
                 for (const input of inputs) {
                   try {
-                    if (Element.prototype.closest.call(input, '[aria-hidden="true"]')) {
-                      continue;
-                    }
                     if (!Element.prototype.hasAttribute.call(input, attribute)) {
                       Element.prototype.setAttribute.call(input, attribute, "");
                     }

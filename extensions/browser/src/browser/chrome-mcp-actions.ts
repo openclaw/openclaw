@@ -87,15 +87,8 @@ async function redactChromeMcpSensitiveFieldValues(
       const raw =
         !descriptors && group.length > 1 ? (await inspect([uid]))?.[0] : descriptors?.[index];
       const descriptor = parseFieldDescriptor(raw);
-      if (
-        descriptor?.type === "password" &&
-        descriptor.value === undefined &&
-        node.role?.toLowerCase() === "button"
-      ) {
-        sensitive.addPassword(null);
-      }
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
-        redactSnapshotFieldValue(node, sensitive, descriptor?.value);
+        redactSnapshotFieldValue(node, sensitive, descriptor);
       }
     }
   }

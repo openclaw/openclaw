@@ -84,6 +84,7 @@ it("rejects a target creation reply without an id", async () => {
 it("formats bounded AX trees from the wire, dropping missing children and coercing values", async () => {
   const server = await startMockWsServer({
     "Accessibility.enable": cdpError("denied"),
+    "DOM.describeNode": cdpResult({ node: { nodeName: "BUTTON", backendNodeId: 42 } }),
     "Accessibility.getFullAXTree": cdpResult({
       nodes: [
         {
@@ -125,9 +126,12 @@ it("builds role refs, promotes cursor-interactive nodes, and appends link urls",
   const server = await startMockWsServer({
     "DOM.getDocument": cdpResult({ root: { nodeId: 1 } }),
     "DOM.querySelectorAll": cdpResult({ nodeIds: [44] }),
-    "DOM.describeNode": cdpResult({
-      node: { backendNodeId: 44, attributes: ["data-openclaw-cdp-ci", "0"] },
-    }),
+    "DOM.describeNode": (msg) =>
+      msg.params?.backendNodeId === 22
+        ? cdpResult({ node: { nodeName: "BUTTON", backendNodeId: 22 } })
+        : cdpResult({
+            node: { nodeName: "DIV", backendNodeId: 44, attributes: ["data-openclaw-cdp-ci", "0"] },
+          }),
     "DOM.resolveNode": cdpResult({ object: { objectId: "link1" } }),
     "Runtime.callFunctionOn": runtimeValueResult("https://docs.openclaw.ai/"),
     "Accessibility.getFullAXTree": axTreeResult([
