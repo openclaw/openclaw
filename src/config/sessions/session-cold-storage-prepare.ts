@@ -14,6 +14,7 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { copyOwnedBuffer } from "../../shared/owned-buffer.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { resolveSessionColdArchiveDirectory } from "./paths.js";
 import { publishEncodedSessionTranscriptArchive } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
   SessionColdArchive,
@@ -149,6 +150,8 @@ export async function prepareSessionColdBatchInWorker(
   result.detachCandidates = selection.value.detachCandidates;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
   result.cleanupCursor = selection.value.cleanupCursor;
+  result.cleanupFingerprint = selection.value.cleanupFingerprint;
+  result.cleanupSkipped = selection.value.cleanupSkipped;
   result.needsReconcile = selection.value.needsReconcile;
   if (result.needsReconcile) {
     return result;
@@ -274,9 +277,7 @@ function prepareSessionColdArchiveInWorker(
   if (!plan.snapshot.generation) {
     throw new Error("Cannot archive a transcript without its generation");
   }
-  const directory = path.dirname(
-    resolveSessionColdArchivePath(plan.databaseOptions.path, `${"0".repeat(64)}.jsonl.zst`),
-  );
+  const directory = resolveSessionColdArchiveDirectory(plan.databaseOptions.path);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const chunks: SessionColdChunkMetadata[] = [];
   const encodedChunks: Buffer[] = [];

@@ -255,11 +255,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   );
 }
 
-export function renderSessionListFrame(
-  host: () => SidebarSessionListHost,
-  body: JSX.Element,
-  bodyFirst = false,
-) {
+export function renderSessionListFrame(host: () => SidebarSessionListHost, body: JSX.Element) {
   const home = createMemo(() =>
     host().sidebarAgentsMode === "roster" ? null : host().mainSessionRow(),
   );
@@ -300,9 +296,8 @@ export function renderSessionListFrame(
         </div>
       ) : undefined}
       {renderSessionListError(host())}
-      {bodyFirst ? body : undefined}
       <PinnedSessionSection host={host()} />
-      {bodyFirst ? undefined : body}
+      {body}
     </section>
   );
 }

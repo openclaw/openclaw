@@ -289,7 +289,7 @@ export async function loadUsageOverviewSummaries(params: {
   return { summaries, usage, computing, cacheStatus, summarizing, instances };
 }
 
-type UsageRequestBudget = {
+export type UsageRequestBudget = {
   hint: string;
   exhausted: () => boolean;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;

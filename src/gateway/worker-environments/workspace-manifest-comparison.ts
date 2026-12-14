@@ -2,6 +2,7 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isStagedInputPath, stagedInputDirectoriesFromEntries } from "../../media/staged-inputs.js";
 import {
   MAX_WORKSPACE_RESULT_CHANGED_PATHS,
+  OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
   WorkspaceResultLimitError,
 } from "./workspace-inventory-limits.js";
 import {
@@ -18,7 +19,6 @@ import {
 } from "./workspace-path-exclusions.js";
 
 type ManifestNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
-const OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX = "Cloud workspace result is too large: ";
 const WORKSPACE_FILE_LIMIT_GUIDANCE = "\nThe file limit is ";
 export const OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX =
   "Cloud workspace staged result exceeds its byte limit";

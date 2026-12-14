@@ -202,11 +202,13 @@ export function enqueueSessionEventForHost(
       target?.deliveryContext?.channel,
     ]);
   });
-  const accept = () => {
+  const accept = (source?: "cli") => {
     if (accepted || settlement === "finished") {
       return;
     }
-    assertCurrent();
+    if (source !== "cli") {
+      assertCurrent();
+    }
     accepted = true;
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
@@ -238,16 +240,53 @@ export function enqueueSessionEventForHost(
     }
     assertCurrent();
   };
-  const start = () => {
-    assertCurrent();
+  let stopRestartTyping: (() => void) | undefined;
+  const start = (runId?: string, source?: "cli") => {
     if (started) {
       return;
     }
-    options.scheduledAutomation?.onStarted?.();
-    input.claim.ownership.start();
+    if (source === "cli") {
+      options.scheduledAutomation?.onStarted?.("cli");
+      input.claim.ownership.settleStarted();
+    } else {
+      assertCurrent();
+      options.scheduledAutomation?.onStarted?.();
+      input.claim.ownership.start();
+    }
     input.configPolicy.start();
     started = true;
-    accept();
+    accept(source);
+    const progress = options.restartProgress;
+    if (!progress || options.source !== "restart" || !runId) {
+      return;
+    }
+    const progressRoute = delivery.channelRoute;
+    if (!progressRoute?.channel || !progressRoute.to) {
+      return;
+    }
+    const { channel, to, accountId, threadId } = progressRoute;
+    const isCurrent = () => {
+      if (settlement) {
+        return false;
+      }
+      assertEffectCurrent();
+      return true;
+    };
+    const destination = { channel, to, accountId, threadId, isCurrent };
+    try {
+      assertEffectCurrent();
+      void progress
+        .sendNotice({
+          ...destination,
+          replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
+          text: "Resumed after gateway restart.",
+          idempotencyKey: `restart-resume:${runId}`,
+        })
+        .catch(() => log.warn("Could not deliver restart progress notice"));
+      stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
+    } catch {
+      log.warn("Restart progress unavailable; continuing the resumed turn");
+    }
   };
   const prepareStart = async (runId?: string) => {
     await prepareCurrent();
@@ -269,6 +308,7 @@ export function enqueueSessionEventForHost(
       return;
     }
     settlement = "settling";
+    stopRestartTyping?.();
     const complete = async () => {
       let inputSettled = true;
       try {
@@ -620,7 +660,9 @@ export function enqueueSessionEventForHost(
             }
           },
           beforeStart: () => prepareStart(),
-          ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
+          ...(options.scheduledAutomation
+            ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
+            : {}),
           onStarted: start,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
@@ -744,7 +786,9 @@ export function enqueueSessionEventForHost(
       accept();
     } else {
       if (!started && waitingProvider === undefined) {
-        genericFailure ??= "Session event was not admitted; retry against the current session";
+        genericFailure ??= result.sessionEventFinalDispatchRefusal
+          ? `Session event was not admitted. Final reply dispatch was ${result.sessionEventFinalDispatchRefusal}. Retry against the current session.`
+          : "Session event was not admitted; retry against the current session";
       }
       finish();
     }

@@ -294,10 +294,9 @@ function expectBrowserFacadeSourceContract(contract: BrowserHelperContract) {
 }
 
 function isGeneratedBundledFacadeSubpath(subpath: string): boolean {
-  const source = readPluginSdkSource(subpath);
-  return (
-    source.startsWith("// Manual facade.") &&
-    sourceMentionsIdentifier(source, "loadBundledPluginPublicSurfaceModuleSyncCore")
+  return sourceMentionsIdentifier(
+    readPluginSdkSource(subpath),
+    "loadBundledPluginPublicSurfaceModuleSyncCore",
   );
 }
 
