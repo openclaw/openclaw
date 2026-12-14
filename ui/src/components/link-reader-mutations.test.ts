@@ -104,7 +104,6 @@ it("ignores plain anchor content while retaining href and removed-subtree change
 
   notify.mockClear();
   wrapper.remove();
-  // Component cleanup can empty a detached subtree before the observer delivers it.
   wrapper.replaceChildren();
   await Promise.resolve();
   expect(notify).toHaveBeenCalledOnce();

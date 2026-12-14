@@ -26,6 +26,11 @@ import {
   markBackgrounded,
   waitForExecScope,
 } from "../agents/bash-process-registry.js";
+import { OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
+import {
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+} from "../agents/reply-completion.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { NodeWorkerJournalWorker } from "../node-host/node-worker-journal-worker.js";
 import {
@@ -143,8 +148,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           ...(sdkHost
             ? [
                 `process.env.OPENCLAW_DEV_SOURCE_ROOT = ${JSON.stringify(sdkHost)};`,
-                // A built checkout also carries dist/extensions; the witness proves the
-                // source policy transform against the selected host's SDK graph.
                 `process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = ${JSON.stringify(path.resolve("extensions"))};`,
               ]
             : []),
@@ -168,8 +171,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           "  try { frame = JSON.parse(chunk.toString()); } catch {}",
           '  if (frame?.type === "result") {',
           "    const preparedTurn = readSdkWitness();",
-          // Prepared worker turns do not need local policy discovery. Exercise the
-          // native SDK graph separately through an explicit policy request.
           `    resolveThinkingDefaultForModel(${JSON.stringify({
             provider: launch.assignment.modelRef.provider,
             model: launch.assignment.modelRef.model,
@@ -192,7 +193,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           `writeFileSync(${JSON.stringify(path.join(workspaceDir, "runtime.pid"))}, String(process.pid));`,
           ...(crashed === "anchor"
             ? [
-                // A normal exception exit would conceal a failed supervisor-lifetime signal.
                 'process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));',
               ]
             : []),
@@ -209,8 +209,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
         placementGeneration: 1,
       } satisfies NodeWorkerLaunchInput;
       let capacity = { total: 1, available: 0 };
-      // After anchor loss, ps stalls past its census timeout. Lifetime cleanup must
-      // reach the exec relays without waiting for a process census.
       const censusBin = path.join(workspaceDir, "census-bin");
       const censusStalled = path.join(workspaceDir, "census-stalled");
       await mkdir(censusBin);
@@ -378,7 +376,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
               pendingCleanupObserved: crashed === "anchor",
             });
             if (nativeAnchorLoss) {
-              // Known PID death is not the lost wait owner's descendant-extinction certificate.
               expect(inspectNodeWorkerProcessIdentity(runtime!)).toBe("dead");
               expect(inspectNodeWorkerProcessIdentity(command!)).toBe("dead");
             }
@@ -509,7 +506,23 @@ type WorkerManagedExecGateway = {
 
 type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
   setup: (options: {
-    inferencePlans: Array<"background-tool" | "text" | "hold" | "process-poll" | "process-kill">;
+    inferencePlans: Array<
+      | "background-tool"
+      | "empty-terminal"
+      | "empty-length"
+      | "overflow-length"
+      | "invalid-exec"
+      | "failing-read"
+      | "length"
+      | "media-text"
+      | "voice-media-text"
+      | "voice-tag-text"
+      | "silent-text"
+      | "text"
+      | "hold"
+      | "process-poll"
+      | "process-kill"
+    >;
     backgroundCommand?: string;
     backgroundYieldMs?: number;
   }) => Promise<{ gateway: Gateway; launch: WorkerLaunchDescriptor; workspaceDir: string }>;
@@ -517,7 +530,12 @@ type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
     observe: ReturnType<
       typeof import("./worker-managed-command.test-support.js").createManagedWorkerCommandForTest
     >["observe"];
-    send(this: void, launch: WorkerLaunchDescriptor): string;
+    send(
+      this: void,
+      launch: WorkerLaunchDescriptor,
+      idleRetention?: boolean,
+      peer?: "current" | "legacy",
+    ): string;
     cancel(this: void, turnId: string): void;
     waitResults(this: void, count: number): Promise<void>;
     results: WorkerProcessResult[];
@@ -572,8 +590,6 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
         if (!address || typeof address === "string") {
           throw new Error("background completion server did not allocate a TCP port");
         }
-        // An explicit response also releases a child that starts after the turn finishes.
-        // Filesystem watch notifications can be lost while this shared machine is busy.
         await writeFile(
           path.join(workspaceDir, "finish-on-release.cjs"),
           `require('node:http').get('http://127.0.0.1:${address.port}', response => response.pipe(process.stdout));`,
@@ -592,16 +608,14 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
         const running = workerSessions();
         expect(running).toHaveLength(1);
         const sessionId = running[0]!.id;
-        const messages = gateway.messages;
-        expect(messages.at(-1)).toMatchObject({
+        expect(gateway.messages.at(-1)).toMatchObject({
           role: "assistant",
-          content: [{ type: "text", text: expect.stringContaining("still running") }],
+          content: [{ type: "text", text: "worker reply" }],
         });
-        expect(JSON.stringify(messages.at(-1))).toContain(sessionId);
         expect(gateway.inferenceRequests).toHaveLength(2);
         expect(
           gateway.liveEventRequests.findLast(({ event }) => event.kind === "assistant"),
-        ).toMatchObject({ event: { payload: { text: expect.stringContaining("still running") } } });
+        ).toMatchObject({ event: { payload: { text: "worker reply" } } });
         expect(settled).not.toHaveBeenCalled();
         if (processState === "completed") {
           releaseBackground.resolve();
@@ -624,6 +638,7 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
             result: { status: "failed", reason: "turn-failed" },
             retainWorker: false,
           });
+          expect(results[1]?.result).not.toHaveProperty("toolFailure");
           await close();
           expect(workerSessions()).toHaveLength(0);
           return;
@@ -656,6 +671,298 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
             });
           }
         }
+      }
+      expect(workerSessions()).toHaveLength(0);
+    },
+  );
+  it("finalizes an empty stop after a background command and keeps the command", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "empty-terminal", "text"],
+    });
+    const { send, waitResults, results, settled, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(workerSessions()).toHaveLength(1);
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "worker reply" }],
+      });
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+    expect(workerSessions()).toHaveLength(0);
+  });
+  it.each([
+    ["empty-length", 3, undefined],
+    ["length", 2, "partial"],
+  ] as const)(
+    "keeps the answer after a %s stop following a background command",
+    async (plan, requests, cutoffOutcome) => {
+      const { gateway, launch } = await setup({
+        inferencePlans: ["background-tool", plan, "text"],
+      });
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+        // A clean output-limit resume stays clean; a cut-off reply reports its partial answer.
+        if (cutoffOutcome) {
+          expect(results[0]?.result).toMatchObject({ cutoffOutcome });
+        } else {
+          expect(results[0]?.result).not.toHaveProperty("cutoffOutcome");
+        }
+        expect(gateway.inferenceRequests).toHaveLength(requests);
+        if (requests === 3) {
+          // Like the local owner, the output-limit continuation keeps tools before any finalizer.
+          expect(gateway.inferenceRequests[2]?.context.tools?.length).toBeGreaterThan(0);
+          expect(JSON.stringify(gateway.inferenceRequests[2]?.context.messages.at(-1))).toContain(
+            "max_output_tokens",
+          );
+        }
+        expect(gateway.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "worker reply" }],
+        });
+      } finally {
+        await close();
+      }
+      expect(workerSessions()).toHaveLength(0);
+    },
+  );
+  it.each([
+    [["invalid-exec", "empty-terminal"], "missing", true],
+    [["background-tool", "invalid-exec", "empty-terminal"], "missing-after-side-effects", true],
+    [["background-tool", "empty-terminal", "empty-terminal"], "missing-after-side-effects", false],
+    [["background-tool", "empty-length", "empty-length"], "missing-after-side-effects", false],
+    [["empty-length", "empty-length"], "output-limit", false],
+  ] as const)(
+    "reports the shared resolver's missing answer once recovery is spent (%j)",
+    async (plans, missingAnswer, toolFailure) => {
+      const { gateway, launch } = await setup({ inferencePlans: [...plans, "text"] });
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]?.result).toMatchObject({
+          status: "failed",
+          reason: "turn-failed",
+          missingAnswer,
+        });
+        if (toolFailure) {
+          expect(results[0]?.result).toMatchObject({
+            toolFailure: { toolName: "exec", validationErrorSummary: expect.any(String) },
+          });
+        } else {
+          expect(results[0]?.result).not.toHaveProperty("toolFailure");
+        }
+        // A rejected call is not retried; each recovery runs at most once.
+        expect(gateway.inferenceRequests).toHaveLength(plans.length);
+        expect(
+          gateway.liveEventRequests.findLast(({ event }) => event.kind === "lifecycle"),
+        ).toMatchObject({
+          event: {
+            kind: "lifecycle",
+            payload: {
+              phase: "finishing",
+              error: {
+                missing: MISSING_REPLY_NOTICE_TEXT,
+                "missing-after-side-effects": MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+                "output-limit": OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
+              }[missingAnswer],
+            },
+          },
+        });
+      } finally {
+        await close();
+      }
+    },
+  );
+  it.each([
+    [["background-tool", "length", "text"], "completed"],
+    [["background-tool", "invalid-exec", "empty-terminal", "text"], "failed"],
+  ] as const)(
+    "keeps the legacy result shape for a supervisor without terminal evidence (%j)",
+    async (plans, status) => {
+      const { launch } = await setup({ inferencePlans: [...plans] });
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch, false, "legacy");
+        await waitResults(1);
+        expect(results[0]?.result.status).toBe(status);
+        expect(results[0]?.result).not.toHaveProperty("cutoffOutcome");
+        expect(results[0]?.result).not.toHaveProperty("toolFailure");
+        expect(results[0]?.result).not.toHaveProperty("missingAnswer");
+      } finally {
+        await close();
+      }
+    },
+  );
+  it.each([
+    ["text", "worker reply"],
+    ["silent-text", "NO_REPLY"],
+  ] as const)("keeps the %s answer written after a rejected tool", async (plan, text) => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "invalid-exec", plan, "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(results[0]?.result).not.toHaveProperty("cutoffOutcome");
+      // Silence leaves the failure unanswered; the Gateway applies the trigger's warning rule.
+      if (plan === "silent-text") {
+        expect(results[0]?.result).toMatchObject({
+          toolFailure: { toolName: "exec", validationErrorSummary: expect.any(String) },
+        });
+      } else {
+        expect(results[0]?.result).not.toHaveProperty("toolFailure");
+      }
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text }],
+      });
+    } finally {
+      await close();
+    }
+  });
+  it("does not resume a length stop that exhausted the context window", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "overflow-length", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(JSON.stringify(gateway.inferenceRequests[2]?.context.messages)).not.toContain(
+        "max_output_tokens",
+      );
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      // The tool-free summary of a cut-off turn is labelled like the Gateway host's.
+      expect(results[0]?.result).toMatchObject({ status: "completed", cutoffOutcome: "summary" });
+    } finally {
+      await close();
+    }
+  });
+  it("keeps a media-only answer from the tool-free follow-up", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "empty-terminal", "media-text", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      expect(
+        gateway.messages.filter(
+          (message) =>
+            message.role === "assistant" &&
+            JSON.stringify(message.content).includes("MEDIA:./reply.txt"),
+        ),
+      ).toHaveLength(1);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "MEDIA:./reply.txt" }],
+      });
+    } finally {
+      await close();
+    }
+    expect(workerSessions()).toHaveLength(0);
+  });
+  it("keeps a failed tool when the tool-free follow-up answers NO_REPLY", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["failing-read", "empty-terminal", "silent-text", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      // The Gateway presents the failed tool's warning, as the local finalizer does.
+      expect(results[0]?.result).toMatchObject({
+        status: "failed",
+        reason: "turn-failed",
+        toolFailure: { toolName: "read" },
+      });
+      expect(results[0]?.result).not.toHaveProperty("missingAnswer");
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+  it("completes with the silent answer from the tool-free follow-up", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "empty-terminal", "silent-text", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      // The Gateway applies the turn's reply expectation to the silent answer.
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(results[0]?.result).not.toHaveProperty("cutoffOutcome");
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "NO_REPLY" }],
+      });
+    } finally {
+      await close();
+    }
+    expect(workerSessions()).toHaveLength(0);
+  });
+  it("finalizes a voice tag without media after a background command", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "voice-tag-text", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "worker reply" }],
+      });
+    } finally {
+      await close();
+    }
+    expect(workerSessions()).toHaveLength(0);
+  });
+  it.each(["media-text", "voice-media-text"] as const)(
+    "keeps a media-only final (%s) after a background command without a follow-up",
+    async (plan) => {
+      const { gateway, launch, workspaceDir } = await setup({
+        inferencePlans: ["background-tool", plan, "text"],
+      });
+      const replyFile = path.join(workspaceDir, "reply.txt");
+      await writeFile(replyFile, "media reply attachment");
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+        expect(workerSessions()).toHaveLength(1);
+        expect(gateway.inferenceRequests).toHaveLength(2);
+        expect(gateway.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "MEDIA:./reply.txt" }],
+        });
+        expect(await readFile(replyFile, "utf8")).toBe("media reply attachment");
+      } finally {
+        await close();
       }
       expect(workerSessions()).toHaveLength(0);
     },

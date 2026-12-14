@@ -21,8 +21,7 @@ import {
 import {
   resolveCronNotificationQueueOwner,
   resolveCronFailureAlertSessionRoute,
-  type CronFailureAlertRoute,
-  type CronNotificationJob,
+  type CronNotificationIntent,
   type CronNotificationRouting,
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
@@ -41,6 +40,15 @@ export function resolveDeferredReceiverRunAt(
   nowMs: number,
   userTimezone?: string,
 ): number | undefined {
+  const atMs = job.pacing ? (job.state.runningAtMs ?? nowMs) : nowMs;
+  return forecastDeferredReceiverRunAt(job, atMs, userTimezone);
+}
+
+function forecastDeferredReceiverRunAt(
+  job: CronJob,
+  nowMs: number,
+  userTimezone?: string,
+): number | undefined {
   const next = job.state.nextRunAtMs;
   if (
     !isJobEnabled(job) ||
@@ -51,7 +59,9 @@ export function resolveDeferredReceiverRunAt(
     return undefined;
   }
   let runAt = next;
-  if (typeof job.state.runningAtMs === "number" || isCronJobActive(job.id)) {
+  const { runningAtMs, pacedNextRunAtMs } = job.state;
+  const reserved = pacedNextRunAtMs === next && (runningAtMs === undefined || runningAtMs < next);
+  if (!reserved && (runningAtMs !== undefined || isCronJobActive(job.id))) {
     const future =
       job.schedule.kind === "at"
         ? resolveForcePreservedOneShotAtMs(job)
@@ -74,25 +84,27 @@ export function resolveDeferredReceiverRunAt(
 
 export async function enqueueCronNotification(
   state: CronServiceState,
-  job: CronNotificationJob,
-  text: string,
-  kind: "auto-disabled" | "failure-alert",
+  notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport?: true; failureAlertRoute: CronFailureAlertRoute },
+  options?: { failedTransport: true },
 ): Promise<void> {
+  const { job, kind } = notification;
+  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
+  const failureRoute = kind === "failure-alert" ? notification.route : undefined;
   const owner = resolveCronNotificationQueueOwner(job, kind);
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
   const alertSession =
-    options && resolveCronFailureAlertSessionRoute(job, agentId, options.failureAlertRoute);
+    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
   const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
   const privateFallback =
     options?.failedTransport &&
+    failureRoute &&
     (Boolean(alertSession?.conversationKey) ||
-      options.failureAlertRoute.target === "owner" ||
-      options.failureAlertRoute.directPolicy === "block");
+      failureRoute.target === "owner" ||
+      failureRoute.directPolicy === "block");
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)
@@ -106,6 +118,9 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
+    ...(kind === "auto-disabled" && notification.skipRepairAfterPost
+      ? { skipRepairAfterPost: true as const }
+      : {}),
     ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
     ...(sessionKey ? {} : { createIfMissing: true as const }),
@@ -210,7 +225,7 @@ export async function wake(
     if ((opts.hookAction === "wake" && candidate.trigger) || isRunningOnceReceiver(candidate)) {
       continue;
     }
-    const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
+    const runAtMs = forecastDeferredReceiverRunAt(candidate, nowMs, userTimezone);
     if (
       !target?.agentId ||
       !target.sessionKey ||
@@ -309,7 +324,7 @@ export async function wake(
       state.stopped ||
       !currentJob ||
       isRunningOnceReceiver(currentJob) ||
-      resolveDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
+      forecastDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
       resolveCronJobConfigRevision(currentJob) !== revision
     ) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");
@@ -335,14 +350,17 @@ export async function wake(
     assertReceiverCurrent();
   };
   assertCurrent();
+  const expectedTarget = opts.captureWakeTarget
+    ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
+    : opts.expectedTarget;
+  const current = job.pacing && state.store?.jobs.find((candidate) => candidate.id === job.id);
+  const cutoff = current && resolveDeferredReceiverRunAt(current, nowMs, userTimezone);
   const pending = state.deps.deferSessionEvent(
     text,
-    job,
-    opts.captureWakeTarget
-      ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
-      : opts.expectedTarget,
+    current ?? job,
+    expectedTarget,
     assertCurrent,
-    runAtMs,
+    cutoff ?? runAtMs,
     opts.coalescing
       ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
       : undefined,

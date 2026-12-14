@@ -28,7 +28,6 @@ function previewProvider() {
   return installTestLinkReader(document.createElement("openclaw-link-reader-hovercard-provider"));
 }
 
-// Keep renderer-specific readiness and content lookup at the fixture boundary.
 function commitTooltip(tooltip: TooltipElement) {
   return tooltip.updateComplete;
 }
@@ -55,7 +54,6 @@ function interactiveTooltipContent(tooltip: TooltipElement) {
   return tooltip.shadowRoot?.querySelector(".tooltip-rich-content");
 }
 
-// Fake timers cannot advance CSS animations; motion contracts live in tooltip.browser.test.ts.
 beforeEach(() => {
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-show-duration", "0ms");
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-hide-duration", "0ms");
@@ -398,7 +396,6 @@ describe("openclaw-tooltip", () => {
     vi.advanceTimersByTime(1);
     await expectOpenCount(1);
 
-    // The card's padding keeps it open, not only its slotted content.
     const surface = currentTooltipSurface(tooltip)!;
     dispatchMousePointer(trigger, "pointerleave");
     dispatchMousePointer(surface, "pointerenter");
@@ -436,7 +433,6 @@ describe("openclaw-tooltip", () => {
     tooltip.remove();
     document.body.append(tooltip);
     await commitTooltip(tooltip);
-    // Retiring a sibling must not discard queued content records when shared observation rebuilds.
     sibling.tooltip.remove();
     detail.textContent = "Updated detail";
     await Promise.resolve();
@@ -657,7 +653,6 @@ describe("title tooltips", () => {
     wrapper.append(link);
     document.body.append(provider, wrapper);
     dispatchMousePointer(link, "pointerover");
-    // previewForAnchor arms its hover timer after the tooltip's first commit.
     const tooltip = document.querySelector<TooltipElement>("openclaw-tooltip")!;
     await commitTooltip(tooltip);
     await vi.advanceTimersByTimeAsync(200);
@@ -667,7 +662,6 @@ describe("title tooltips", () => {
     await settleTooltip(tooltip);
     expect(tooltip.hasAttribute("open")).toBe(false);
     expect(tooltip.content).toBe("");
-    // Accepted closure precedes the native top layer's finite exit work.
     finishElementAnimations(currentTooltipSurface(tooltip)!);
     vi.advanceTimersToNextFrame();
     await expectOpenCount(0);

@@ -30,7 +30,6 @@ it.each([
   ],
 ] as const)("marks one rail item (%s, pins %j)", async (address, pins, marked) => {
   const moreMarked = marked.length === 0;
-  // A board's own page is open; only the rail item that shows it is marked.
   const original = window.location.href;
   onTestFinished(() => window.history.replaceState(null, "", original));
   window.history.replaceState(

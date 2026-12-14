@@ -208,12 +208,10 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             }),
         })
       : null;
-    // Completion accounting is synchronous: concurrent batches cannot interleave updates.
     if (batchResult?.kind === "success") {
       if (this.batchFailure.count > 0) {
         log.debug("memory embeddings: batch recovered; resetting failure count");
       }
-      // An in-flight success clears failures without re-enabling disabled batching.
       this.batchFailure = { count: 0 };
     } else if (batchResult) {
       const message = formatErrorMessage(batchResult.error);
@@ -377,7 +375,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           }),
       });
     } catch (error) {
-      // An interrupted check says nothing about the provider's health.
       if (provider === this.provider && !signal?.aborted && !provider.weightsChanged?.aborted) {
         this.markEmbeddingProviderFailure(error);
       }
@@ -515,7 +512,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             log.debug("memory source changed while indexing; queued incremental retry", {
               path: entry.path,
             });
-            // A changed file must not veto unrelated sources in the same transaction.
             activeItems.splice(index, 1);
             replacements.splice(index, 1);
           }
@@ -676,7 +672,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         return [...prepared.map((item) => item.work), ...items.slice(next)];
       }
       const work = items[next++]!;
-      // Multimodal rejection has a source-specific recovery path.
       if (work.entry.kind === "multimodal") {
         await this.indexFileWithGeneration(work.entry, work.source, generation);
         continue;
@@ -797,7 +792,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         cursor++;
       }
       await this.writeChunkGroup(group, generation);
-      // Publication has settled; later groups must not retain completed vectors.
       // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- Completed slots are never read or mutated.
       embeddings.fill([], groupStart, offset);
       for (const item of group) {
@@ -824,7 +818,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<void> {
-    // Multimodal files require an embedding provider; skip in FTS-only mode.
     if (generation?.kind !== "semantic" && entry.kind === "multimodal") {
       return;
     }
@@ -832,7 +825,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     if (!prepared) {
       return;
     }
-    // An unchanged or truncated session has nothing to embed.
     if (generation?.kind !== "semantic" || prepared.chunks.length === 0) {
       return await this.writeChunkGroup(
         [{ prepared, embeddings: [], vectorReady: false }],

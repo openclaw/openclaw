@@ -23,7 +23,6 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
     candidates: ["trigger", "project"],
     projectFilter: false,
   });
-  // The shared memory client omits the keyword mode, so an extra word must not hide the page.
   const literal = await provider.search({ query: "Orchid" });
   const result = await provider.search({ query: "Orchid fertilizer" });
   expect(literal.warning).not.toContain("retried");
@@ -118,8 +117,6 @@ it("host status receives health only and every other host purpose is denied", as
   }
 });
 
-// Storage runs in a worker, so these drive the provider over a stub storage client
-// (only the Stores members the provider uses): its own fencing must hold.
 async function stubProvider(
   call: (op: string) => unknown,
   authority: any,
@@ -287,7 +284,6 @@ it("cursor preserves query/scope/snapshot and revision fences reject stale reads
       },
     }),
   ).rejects.toThrow(/changed/);
-  // A reference minted by another store never resolves here.
   await expect(
     provider.get({
       reference: {
@@ -359,7 +355,6 @@ it("knowledge_recall sets and clears service approval with exact replay", async 
   expect(receipt.revision).toBe(before.revision + 1);
   expect(await f.service.recall(input, f.tool)).toStrictEqual(receipt);
   let current = await f.current(saved.id, { includeMetadata: true });
-  // Envelope keeps authored recall blocks unvalidated; this one is the service-issued approval.
   const recall = current.metadata!.recall as Recall;
   expect(recall.approved_by).toBe("owner-private");
   expect(Number.isFinite(Date.parse(recall.approved_at))).toBeTruthy();

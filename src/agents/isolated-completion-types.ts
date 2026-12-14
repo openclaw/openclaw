@@ -34,4 +34,5 @@ export type RunIsolatedCompletionParams = {
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   answerTokenBudget?: number;
   streamParams?: AgentHarnessIsolatedCompletionParamsV2["streamParams"];
+  streamParamsMode?: AgentHarnessIsolatedCompletionParamsV2["streamParamsMode"];
 };

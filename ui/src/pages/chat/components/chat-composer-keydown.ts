@@ -13,7 +13,6 @@ import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types
 type ComposerKeyDownDeps = {
   prediction?: { text: string | null; dismiss: () => void };
   acceptPrediction?: () => void;
-  /** True when a plugin proposal replaced the draft. */
   acceptProposal?: () => boolean;
   state: ChatComposerState;
   props: ChatComposerProps;
@@ -53,8 +52,6 @@ export function createComposerKeyDownHandler({
   goalComposer,
 }: ComposerKeyDownDeps): (event: KeyboardEvent) => void {
   return (event) => {
-    // The handler only ever binds to the composer textarea; narrowing here
-    // keeps the draft/selection reads below assertion-free.
     const target = event.target;
     if (!(target instanceof HTMLTextAreaElement)) {
       return;
@@ -186,7 +183,6 @@ export function createComposerKeyDownHandler({
 
     const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
-      // Holding send is one action, even after the draft clears into the queue.
       if (event.repeat || state.pendingRecallRevision === state.editRevision) {
         event.preventDefault();
         return;
@@ -194,9 +190,6 @@ export function createComposerKeyDownHandler({
       const attachments = props.getAttachments?.() ?? props.attachments ?? [];
       const hasComposedContent = Boolean(target.value.trim() || attachments.length);
       if (!hasComposedContent) {
-        // Mirror the queue chip's Steer availability exactly (visible surface,
-        // connected + composable gate), or offline Enter would swallow the key
-        // and invoke a lifecycle that returns with no visible outcome.
         const queued =
           showAbortableUi &&
           props.connected &&

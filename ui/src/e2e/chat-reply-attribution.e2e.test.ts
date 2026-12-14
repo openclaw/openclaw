@@ -149,7 +149,6 @@ suite.define(() => {
           const reply = thread.locator('[data-entry-id="note-77"] .chat-reply-attribution__target');
           const returnToLatest = async () => {
             await latest.click();
-            // The transcript can be idle while the smooth return is still queued.
             await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
             await waitForChatScrollIdle(page);
             expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
@@ -390,8 +389,6 @@ suite.define(() => {
           if (shared) {
             await replyButton(group, "Replying to Alice Chen").waitFor();
           }
-          // Compare rendered text bounds, not line boxes: the answer's taller
-          // line height would otherwise hide the visible difference.
           const [above, below, offset] = await group.evaluate((element) => {
             const text = (selector: string) => {
               const node = element.querySelector(selector);
@@ -499,14 +496,11 @@ suite.define(() => {
             ["peer-reply", reply, "The checklist is ready."],
             ["peer-last", last, "I checked the mobile controls too."],
           ] as const;
-          // Focus must reveal every native owner without a preceding hover/tap.
           for (const [id, bubble, content] of messages) {
             const action = await actionFor(bubble);
             const key = await bubble.getAttribute("data-message-id");
             await action.focus();
             await expectRevealed(action, key);
-            // Earlier message rows align to their bubble; the final group footer
-            // keeps its native metadata/action layout.
             if (!touch && id !== "peer-last") {
               const actionBounds = await action.boundingBox();
               const bubbleBounds = await bubble.boundingBox();
@@ -518,7 +512,6 @@ suite.define(() => {
               expect(
                 await action.evaluate((button) => {
                   const bounds = button.getBoundingClientRect();
-                  // The 44px tap area grows up from the button's bottom edge.
                   return [1, 43].map((offset) =>
                     button.contains(
                       document.elementFromPoint(
@@ -541,8 +534,6 @@ suite.define(() => {
             await page.mouse.move(0, 0);
           }
           await expect.poll(interactiveOwners).toEqual([]);
-          // Transfer directly between ordinary, reply-wrapped, and final bubbles.
-          // No intervening dismiss or action may reset the previous reveal.
           for (const [, bubble] of messages) {
             const action = await actionFor(bubble);
             const key = await bubble.getAttribute("data-message-id");

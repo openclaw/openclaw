@@ -44,8 +44,6 @@ process.on("worker-import:finished", (name, stateDir) =>
 );
 process.on("worker-import:work", (name) => work.push(name));
 
-// The runtime, connection, abort controller, and environment cleanup remain real.
-// Controlled imports overlap admission; turn work and environment cleanup wait for them.
 const hooks = nodeModule.registerHooks({
   resolve(specifier, context, nextResolve) {
     const name =

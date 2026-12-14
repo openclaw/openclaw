@@ -1,9 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { mulawToLinear } from "../shared/g711.js";
-/**
- * Telephony providers generally expect 8 kHz mu-law frames, while local audio
- * capture and realtime providers can produce higher-rate signed 16-bit PCM.
- */
 const TELEPHONY_SAMPLE_RATE = 8000;
 const RESAMPLE_FILTER_TAPS = 31;
 const RESAMPLE_CUTOFF_GUARD = 0.94;
@@ -35,13 +31,10 @@ type ResamplePlan = {
 
 const HOST_IS_LITTLE_ENDIAN = new Uint16Array(new Uint8Array([1, 0]).buffer)[0] === 1;
 
-/** Clamp an intermediate sample to signed 16-bit PCM range. */
 function clamp16(value: number): number {
   return Math.max(-32768, Math.min(32767, value));
 }
 
-// When the host and Buffer alignment allow it, an Int16Array view avoids copying
-// every PCM sample. The fallback below preserves correctness for odd offsets.
 function canUseInt16View(buffer: Buffer): boolean {
   return HOST_IS_LITTLE_ENDIAN && buffer.byteOffset % Int16Array.BYTES_PER_ELEMENT === 0;
 }
@@ -95,8 +88,6 @@ function buildResampleKernel(
   const inputStep = inputSampleRate / divisor;
   const phaseCount = outputSampleRate / divisor;
   if (phaseCount > RESAMPLE_MAX_PRECOMPUTED_PHASES) {
-    // Very unusual rate ratios would allocate too many phase tables; callers
-    // fall back to the direct bandlimited sampler instead.
     return undefined;
   }
   const coefficients = Array.from({ length: phaseCount }, (_, phaseIndex) => {
@@ -116,7 +107,6 @@ function buildResampleKernel(
   return { coefficients, inputStep, phaseCount };
 }
 
-// Common rate ratios reuse a phase table; unusual ratios calculate the same window on demand.
 function sampleBandlimited(
   input: Int16Array,
   srcPos: number,
@@ -125,7 +115,6 @@ function sampleBandlimited(
 ): number {
   const center = phase ? srcPos : Math.floor(srcPos);
   let weighted = 0;
-  // Interior samples use the whole phase; retain the tap order so PCM rounding stays exact.
   if (
     phase &&
     center >= RESAMPLE_HALF_TAPS &&
@@ -179,7 +168,6 @@ function createResamplePlan(inputSampleRate: number, outputSampleRate: number): 
 }
 
 function countResampledSamples(inputSamples: number, plan: ResamplePlan): number {
-  // Dividing by a rounded rate ratio can drop a sample at an exact duration boundary.
   return Math.floor((inputSamples * plan.outputSampleRate) / plan.inputSampleRate);
 }
 
@@ -222,7 +210,6 @@ function renderResampledPcm(
   return output;
 }
 
-/** Resample little-endian signed 16-bit PCM to another integer sample rate. */
 export function resamplePcm(
   input: Buffer,
   inputSampleRate: number,
@@ -241,7 +228,6 @@ export function resamplePcm(
   return renderResampledPcm(input, 0, 0, outputSamples, plan);
 }
 
-/** Create a chunk-safe PCM resampler that preserves filter and fractional phase state. */
 export function createStreamingPcmResampler(
   inputSampleRate: number,
   outputSampleRate: number,
@@ -325,12 +311,10 @@ export function createStreamingPcmResampler(
   };
 }
 
-/** Resample little-endian signed 16-bit PCM to the telephony 8 kHz rate. */
 export function resamplePcmTo8k(input: Buffer, inputSampleRate: number): Buffer {
   return resamplePcm(input, inputSampleRate, TELEPHONY_SAMPLE_RATE);
 }
 
-/** Convert little-endian signed 16-bit PCM samples to G.711 mu-law bytes. */
 export function pcmToMulaw(pcm: Buffer): Buffer {
   const pcmView = readInt16Samples(pcm);
   const mulaw = Buffer.alloc(pcmView.length);
@@ -342,14 +326,12 @@ export function pcmToMulaw(pcm: Buffer): Buffer {
   return mulaw;
 }
 
-/** Expand G.711 mu-law bytes into little-endian signed 16-bit PCM samples. */
 export function mulawToPcm(mulaw: Buffer): Buffer {
   const pcm = Buffer.alloc(mulaw.length * 2);
   mulawToPcmInto(mulaw, pcm);
   return pcm;
 }
 
-/** Decode into an exact-size destination that does not overlap the mu-law input. */
 export function mulawToPcmInto(mulaw: Buffer, pcm: Buffer): void {
   if (pcm.length !== mulaw.length * 2) {
     throw new RangeError("PCM destination must contain two bytes per mu-law sample");
@@ -367,13 +349,10 @@ export function mulawToPcmInto(mulaw: Buffer, pcm: Buffer): void {
   }
 }
 
-/** Resample signed 16-bit PCM to 8 kHz and encode it as G.711 mu-law. */
 export function convertPcmToMulaw8k(pcm: Buffer, inputSampleRate: number): Buffer {
   return pcmToMulaw(resamplePcmTo8k(pcm, inputSampleRate));
 }
 
-// ITU G.711-style mu-law companding. The bias and clip constants intentionally
-// match the standard table formula so round-trips remain provider-compatible.
 function linearToMulaw(sampleInput: number): number {
   let sample = sampleInput;
   const BIAS = 132;

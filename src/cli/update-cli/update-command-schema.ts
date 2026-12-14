@@ -149,8 +149,8 @@ export async function previewUpdateCommand(params: {
       );
     } else if (target.updateInstallKind === "git") {
       actions.push(
-        preflight.releaseTag
-          ? `Select Git release ${preflight.releaseTag}`
+        preflight.gitPin
+          ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin}`
           : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {
@@ -184,7 +184,7 @@ export async function previewUpdateCommand(params: {
     );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
-    if (opts.tag && target.updateInstallKind === "git" && !preflight.releaseTag) {
+    if (opts.tag && target.updateInstallKind === "git" && !preflight.gitPin) {
       notes.push("Git updates use --tag only with an exact release version.");
     }
     if (target.fallbackToLatest) {
@@ -212,15 +212,17 @@ export async function previewUpdateCommand(params: {
 
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
-    const serving = preflight.releaseTag
+    const serving = preflight.gitPin
       ? await readGitPinInstallation(target.root, opts.run?.env)
       : null;
-    const currentVersion = preflight.releaseTag
+    const currentVersion = preflight.gitPin
       ? serving
         ? serving.version
         : VERSION
       : (run?.before?.version ?? target.currentVersion);
-    const targetVersion = preflight.releaseVersion ?? target.targetVersion;
+    const targetVersion = preflight.gitPin
+      ? (preflight.releaseVersion ?? null)
+      : target.targetVersion;
     const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
@@ -246,7 +248,7 @@ export async function previewUpdateCommand(params: {
       currentVersion,
       targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
-      downgradeRisk: preflight.releaseTag
+      downgradeRisk: preflight.gitPin
         ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
         : target.downgradeRisk,
       actions,
@@ -264,7 +266,7 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
       defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
       defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preflight.releaseTag && !preview.currentVersion) {
+      if (preflight.gitPin && !preview.currentVersion) {
         defaultRuntime.log("  Current version: unknown");
       } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
@@ -347,7 +349,7 @@ export async function preflightUpdateCommandSchemas(params: {
       packageSchemaPreflight: OpenClawDatabaseSchemaPreflight;
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
-      releaseTag?: string;
+      gitPin?: string;
       releaseVersion?: string;
       service?: PreManagedServiceStop;
     }
@@ -367,10 +369,18 @@ export async function preflightUpdateCommandSchemas(params: {
     opts,
     refuseUpdate,
   } = params;
-  const releaseTag =
-    opts.dryRun && updateInstallKind === "git" && !switchToGit
-      ? (await import("../../update/target.js")).resolveGitReleaseTag(opts)
-      : undefined;
+  let releaseTag: string | undefined;
+  let sha: string | undefined;
+  if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
+    const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
+    releaseTag = resolveGitReleaseTag(opts);
+    sha = localGitCommit({
+      restart: shouldRestart,
+      channel: params.requestedChannel,
+      sha: opts.sha,
+    });
+  }
+  const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
@@ -433,8 +443,8 @@ export async function preflightUpdateCommandSchemas(params: {
           ? await inspectGitDryRunTargetSchemaVersions({
               root: switchToGit ? resolveGitInstallDir() : root,
               timeoutMs: updateStepTimeoutMs,
-              channel,
-              devTarget,
+              channel: sha ? "dev" : channel,
+              devTarget: sha ? { mode: "detached", ref: sha } : devTarget,
               releaseTag,
             })
           : {
@@ -442,7 +452,7 @@ export async function preflightUpdateCommandSchemas(params: {
                 ? undefined
                 : packageTargetSchemaVersions,
             };
-      if (releaseTag && "version" in target) {
+      if (gitPin && "version" in target) {
         releaseVersion = target.version;
       }
       if ("metadataUnreadable" in target && target.metadataUnreadable) {
@@ -580,7 +590,7 @@ export async function preflightUpdateCommandSchemas(params: {
     preflightNotes,
     preflightFailures,
     service,
-    releaseTag,
+    gitPin,
     releaseVersion,
   };
 }

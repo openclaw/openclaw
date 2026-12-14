@@ -5,14 +5,9 @@ import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { isNamedProfile, resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 
-// Gateway startup can move its target through these keys in a trusted dotenv or config `env`.
 const SELECTOR =
   /\b(?:OPENCLAW_(?:CONFIG_PATH|STATE_DIR|PROFILE|HOME)|HOME|USERPROFILE)\b|\$include/;
 
-/**
- * The launcher's explicit Gateway selection. Undefined when only defaults select it, or when
- * a dotenv or config file the Gateway reads at startup may select another target.
- */
 export function resolveLauncherConfig(): { config: string; stateDir: string } | undefined {
   const profile = parseCliProfileArgs(process.argv);
   const env = { ...process.env };

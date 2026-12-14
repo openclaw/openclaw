@@ -146,7 +146,6 @@ it("hydrates a connection replacement while an old child page is pending", async
       () => result([replacement]),
     );
     harness.publish({ client: createTestGatewayClient(newRequest) });
-    // Wait for the replacement parent, not the old toggle awaiting retirement.
     await waitForFast(() =>
       expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)?.textContent).toContain(
         "Replacement parent",
@@ -205,7 +204,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   expandCollapsed(sidebar);
   await waitForFast(() => expect(sidebar.textContent).toContain("Original child"));
   expect(childList).toHaveBeenCalledTimes(1);
-  // The newer child list already covers the initial selected descriptor.
   await vi.advanceTimersByTimeAsync(5_000);
   expect(childList).toHaveBeenCalledTimes(1);
   await settleLitElement(sidebar);
@@ -220,7 +218,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   }
   expect(childList).toHaveBeenCalledTimes(1);
   expect(bootstrapRun.mock.calls.filter(([key]) => key === childScope)).toHaveLength(0);
-  // Settled observations need at most the full projection for each render.
   expect(projectSections.mock.calls.length).toBeGreaterThan(0);
   expect(projectRows.mock.calls.length).toBeLessThanOrEqual(projectSections.mock.calls.length);
   expect(rowElement(sidebar, queryChildKey)?.textContent).toContain("Original child");

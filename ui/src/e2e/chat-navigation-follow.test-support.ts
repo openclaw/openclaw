@@ -19,7 +19,6 @@ export async function watchNavigationFollowIntent(page: Page, targetSession: str
       const state = document.querySelector<HTMLElement & { state?: ChatPageHost }>(
         ".chat-pane-cache__pane--active",
       )?.state;
-      // Read policy only: geometry reads can themselves change measurement timing.
       if (state?.sessionKey === target && !state.chatLoading) {
         samples.push({ locked: state.chatFollowLocked, reading: state.chatReadingHistory });
       }

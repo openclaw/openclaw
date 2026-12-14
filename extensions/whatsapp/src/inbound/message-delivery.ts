@@ -294,6 +294,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       sock,
       revoke: inbound.revision?.message === null,
       mediaMaxMb: options.mediaMaxMb,
+      authDir: options.authDir,
     });
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);

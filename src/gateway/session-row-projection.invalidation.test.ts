@@ -117,8 +117,15 @@ it("keeps session rows clean during lease-only worktree finalization", async () 
     await projection.ensureMaterialized();
     expect(projection.materializedCount).toBe(warmCount);
 
+    await updateRegistryWorktree(state.env, claim.worktreeId, {
+      snapshotRef: "refs/openclaw/snapshots/first",
+    });
+    expect(projection.dirtyRowCount).toBe(0);
+    expect(await worktreeStates()).toEqual({ first: "ready", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount);
+
     await updateRegistryWorktree(state.env, claim.worktreeId, { removedAt: 2 });
-    expect(await worktreeStates()).toEqual({ first: "removed-fresh", second: "ready" });
+    expect(await worktreeStates()).toEqual({ first: "removed-snapshot", second: "ready" });
     expect(projection.materializedCount).toBe(warmCount + 1);
   });
 });

@@ -129,7 +129,6 @@ suite.define(() => {
       retainedState: () => state.root,
       async run() {
         await state.writeConfig({
-          // Device identity proof must not wait on host installation discovery.
           update: { channel: "stable" },
           gateway: {
             auth: { mode: "token", token },
@@ -358,7 +357,6 @@ suite.define(() => {
                 JSON.stringify(observations, null, 2),
               );
               if (item === cases.at(-1)) {
-                // An older pairing lives inside the row of the machine it belongs to.
                 const closedOwner = page.locator(
                   `details.device-entry:not([open]):has([data-device-id="${orphan.deviceId}"]) > summary`,
                 );

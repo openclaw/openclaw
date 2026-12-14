@@ -1,4 +1,3 @@
-// Control UI tests cover the canonical installed-plugin administration surface.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -181,7 +180,6 @@ suite.define(() => {
       await actions
         .getByRole("button", { name: "Ask OpenClaw", exact: true })
         .waitFor({ timeout: 3000 });
-      // Until the account connects, Sign in stands in for the Enabled switch.
       await actions.getByRole("button", { name: "Sign in to linear-mcp", exact: true }).waitFor();
       expect(await actions.getByRole("switch", { name: "Linear" }).count()).toBe(0);
       if (captureUiProof) {
@@ -519,7 +517,6 @@ suite.define(() => {
         );
         await page.goto(`${suite.server.baseUrl}settings/plugins/${manifest.id}#configuration`);
         if (readOnly) {
-          // A read-scope config.get carries no plugin config, so no form of defaults is shown.
           await page
             .getByText("These settings require Gateway admin access. Ask an admin for help.")
             .waitFor();
@@ -874,7 +871,6 @@ suite.define(() => {
       await permissionRow.locator(".plugin-editor__title").click();
       const permissionSave = await gateway.waitForRequest("config.set", { after: 3 });
       await gateway.waitForRequest("plugins.inspect", { after: inspections });
-      // A saved edit refreshes inspection without retiring the active editor.
       if (captureUiProof) {
         await page.screenshot({ path: path.join(proofDir, "permission-inspection-refresh.png") });
       }
@@ -976,7 +972,6 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}settings/plugins`);
       await page.getByRole("tab", { name: "Advanced", exact: true }).click();
-      // A read-scope config.get carries no plugin load paths or entry config: no default form.
       const managed = page.getByText(
         "These settings require Gateway admin access. Ask an admin for help.",
         {

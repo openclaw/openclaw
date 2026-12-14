@@ -63,14 +63,12 @@ export async function fetchRemoteDefault(
     );
   }
   let remoteRef = `refs/remotes/origin/${branch}`;
-  const cachedObject =
-    advertisedCommit &&
-    (await requireGit(
-      repoRoot,
-      ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-      { ...options, input: `${remoteRef}\n` },
-    ));
-  const cachedCommit = cachedObject && /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
+  const cachedObject = await requireGit(
+    repoRoot,
+    ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    { ...options, input: `${remoteRef}\n` },
+  );
+  const cachedCommit = /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
   let fetchSucceeded = advertisedCommit !== undefined && advertisedCommit === cachedCommit;
   if (!fetchSucceeded) {
     const args = [

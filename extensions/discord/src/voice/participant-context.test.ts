@@ -31,40 +31,26 @@ describe("formatDiscordVoiceParticipantStateLine", () => {
 });
 
 describe("countDiscordVoiceHumanParticipants", () => {
+  function bot(id: string) {
+    return { user_id: id, member: { user: { id, bot: true } } };
+  }
+
   it("counts people while excluding the agent and other bots", () => {
+    const states = [
+      bot("agent"),
+      { user_id: "owner", member: { user: { id: "owner" } } },
+      bot("helper-bot"),
+      { user_id: "unknown-member" },
+    ];
     expect(
-      countDiscordVoiceHumanParticipants({
-        states: [
-          {
-            user_id: "agent",
-            member: { user: { id: "agent", bot: true } },
-          },
-          {
-            user_id: "owner",
-            member: { user: { id: "owner" } },
-          },
-          {
-            user_id: "helper-bot",
-            member: { user: { id: "helper-bot", bot: true } },
-          },
-          {
-            user_id: "unknown-member",
-          },
-        ] as never,
-        botUserId: "agent",
-      }),
+      countDiscordVoiceHumanParticipants({ states: states as never, botUserId: "agent" }),
     ).toBe(1);
   });
 
   it("conservatively counts inferred speakers with missing member metadata", () => {
     expect(
       countDiscordVoiceHumanParticipants({
-        states: [
-          {
-            user_id: "known-bot",
-            member: { user: { id: "known-bot", bot: true } },
-          },
-        ] as never,
+        states: [bot("known-bot")] as never,
         additionalUserIds: ["known-bot", "cache-race-speaker"],
       }),
     ).toBe(1);

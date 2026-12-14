@@ -6,7 +6,6 @@ import {
   type MeetingTranscriptSnapshot,
 } from "./session-types.js";
 
-/** Decode only bounded scalar facts. Invalid envelopes cannot donate identity or self claims. */
 export function normalizeMeetingObservationProvenance(
   value: unknown,
   fallback: { observer: string; epoch?: unknown; observedAt?: unknown; speaker?: unknown },
@@ -29,7 +28,6 @@ export function normalizeMeetingObservationProvenance(
   };
 }
 
-/** Keep optional legacy shapes, but never share a mutable envelope with its caller. */
 export function snapshotMeetingObservation<T extends { provenance?: MeetingObservationProvenance }>(
   value: T,
 ): T {
@@ -55,7 +53,6 @@ export function snapshotMeetingTranscript<
   };
 }
 
-/** Carry row facts only where an independently validated action-source identity exists. */
 export function meetingCaptionParticipationSources(
   snapshot: MeetingTranscriptSnapshot,
 ): MeetingParticipationSource[] {

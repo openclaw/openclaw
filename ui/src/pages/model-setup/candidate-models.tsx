@@ -31,7 +31,6 @@ function candidateStatus(candidate: Candidate): string {
 export function CandidateRows(
   props: ModelSetupViewProps & { result: SystemAgentSetupDetectResult },
 ) {
-  // Saved credentials can replace the current connection for the same model.
   const candidates = createMemo(() => {
     const result = props.result;
     return result.candidates
@@ -81,7 +80,7 @@ export function CandidateRows(
                   </Show>
                 </div>
                 <div class="settings-row__control">
-                  {/* Detection is never consent: each model activates only from this click. */}
+                  {}
                   <button
                     type="button"
                     class={["btn btn--sm", { primary: !failure() }]}

@@ -1,4 +1,3 @@
-// Test routing roots for Mattermost extension tests.
 import { bundledPluginRoot } from "../../scripts/lib/bundled-plugin-paths.mjs";
 
 const mattermostExtensionIds = ["mattermost"];

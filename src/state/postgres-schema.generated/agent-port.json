@@ -257,37 +257,6 @@
   ],
   "sqliteTables": [
     {
-      "name": "session_transcript_fts_content",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
-        },
-        {
-          "name": "c0",
-          "type": ""
-        },
-        {
-          "name": "c1",
-          "type": ""
-        },
-        {
-          "name": "c2",
-          "type": ""
-        },
-        {
-          "name": "c3",
-          "type": ""
-        },
-        {
-          "name": "c4",
-          "type": ""
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
       "name": "session_transcript_fts",
       "columns": [
         {
@@ -315,26 +284,7 @@
       "identities": []
     },
     {
-      "name": "session_transcript_fts_idx",
-      "columns": [
-        {
-          "name": "segid",
-          "type": ""
-        },
-        {
-          "name": "term",
-          "type": ""
-        },
-        {
-          "name": "pgno",
-          "type": ""
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "standing_intents_fts_config",
+      "name": "session_transcript_fts_config",
       "columns": [
         {
           "name": "k",
@@ -349,59 +299,30 @@
       "identities": []
     },
     {
-      "name": "standing_intents_fts_docsize",
+      "name": "session_transcript_fts_content",
       "columns": [
         {
           "name": "id",
           "type": "INTEGER"
         },
         {
-          "name": "sz",
-          "type": "BLOB"
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "standing_intents_fts_idx",
-      "columns": [
-        {
-          "name": "segid",
+          "name": "c0",
           "type": ""
         },
         {
-          "name": "term",
+          "name": "c1",
           "type": ""
         },
         {
-          "name": "pgno",
+          "name": "c2",
           "type": ""
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "standing_intents_fts_data",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
         },
         {
-          "name": "block",
-          "type": "BLOB"
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "standing_intents_fts",
-      "columns": [
+          "name": "c3",
+          "type": ""
+        },
         {
-          "name": "trigger_keywords",
+          "name": "c4",
           "type": ""
         }
       ],
@@ -439,7 +360,37 @@
       "identities": []
     },
     {
-      "name": "session_transcript_fts_config",
+      "name": "session_transcript_fts_idx",
+      "columns": [
+        {
+          "name": "segid",
+          "type": ""
+        },
+        {
+          "name": "term",
+          "type": ""
+        },
+        {
+          "name": "pgno",
+          "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "standing_intents_fts",
+      "columns": [
+        {
+          "name": "trigger_keywords",
+          "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "standing_intents_fts_config",
       "columns": [
         {
           "name": "k",
@@ -447,6 +398,55 @@
         },
         {
           "name": "v",
+          "type": ""
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "standing_intents_fts_data",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER"
+        },
+        {
+          "name": "block",
+          "type": "BLOB"
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "standing_intents_fts_docsize",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER"
+        },
+        {
+          "name": "sz",
+          "type": "BLOB"
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
+      "name": "standing_intents_fts_idx",
+      "columns": [
+        {
+          "name": "segid",
+          "type": ""
+        },
+        {
+          "name": "term",
+          "type": ""
+        },
+        {
+          "name": "pgno",
           "type": ""
         }
       ],

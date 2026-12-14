@@ -84,6 +84,7 @@ export type RunCliAgentParams = Pick<
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
+  authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
   runtimeFactsInTurn?: true;
   imagePrompt?: string;
@@ -128,6 +129,7 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
     provider?: string;
@@ -146,6 +148,7 @@ export type CliSecretInput = SpawnSecretInput & {
 
 type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
   resetEnv?: readonly string[];
+  backendPreparedEnv?: Record<string, string>;
   closeLiveSession?: (
     reason: import("../../plugins/cli-backend.types.js").CliBackendLiveSessionCloseReason,
   ) => Promise<void>;

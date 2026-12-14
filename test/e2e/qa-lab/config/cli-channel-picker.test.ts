@@ -1,4 +1,3 @@
-// CLI channel picker producer tests cover its unique config and redaction assertions.
 import { describe, expect, it } from "vitest";
 import { cliChannelPickerTestApi } from "./cli-channel-picker.js";
 

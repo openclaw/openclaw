@@ -65,6 +65,7 @@ export type SpawnSecretInput = {
 };
 
 export type ProcessAdapterConstruction = {
+  sandboxTransport?: true;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   assertCurrent?: () => void;

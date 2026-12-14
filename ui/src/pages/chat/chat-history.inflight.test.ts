@@ -885,7 +885,6 @@ it("reconciles cached identical steers by send identity after reload", async () 
         __openclaw: { ...receipt["__openclaw"], steerTargetRunId: runId },
       },
     });
-    // Each receipt replaces one cached steer; identical text never collapses or duplicates them.
     expect(renderedText(state)).toEqual(["Keep going", "Keep going"]);
     expect(state.chatMessages.slice(0, index + 1)).toMatchObject(receipts.slice(0, index + 1));
   }

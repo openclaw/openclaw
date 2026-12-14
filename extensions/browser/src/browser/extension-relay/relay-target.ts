@@ -12,7 +12,6 @@ const matches = (filter: FilterEntry[], type?: string) => {
   return entry !== undefined && entry.exclude !== true;
 };
 
-/** One native Target policy, projected onto exact logical parent interests. */
 export class RelayTarget<Owner extends object> {
   private readonly interests = new Map<Owner, Interest>();
   private tail: Promise<unknown> = Promise.resolve();
@@ -55,8 +54,6 @@ export class RelayTarget<Owner extends object> {
         ),
       ),
     ].toSorted();
-    // Chromium uses first match, otherwise exclusion. Keep each logical filter
-    // ordered; union only its per-type decision plus the unknown-type default.
     const union: FilterEntry[] = types.flatMap((type) => {
       const include = filters.some((filter) => matches(filter, type));
       return include === fallback ? [] : [{ type, exclude: !include }];
@@ -113,7 +110,6 @@ export class RelayTarget<Owner extends object> {
       } else {
         this.interests.delete(owner);
       }
-      // Wait policy remains native/shared last-update behavior, including DevTools suspend.
       this.waiting = waiting;
       try {
         await this.reconcile();

@@ -26,6 +26,7 @@ import {
   loadDismissals,
   resolveSidebarAttentionKey,
 } from "./sidebar-attention-dismissals.ts";
+import { sidebarInboxTabCounts } from "./sidebar-attention-entries.ts";
 import {
   createStore,
   cronPage,
@@ -568,7 +569,6 @@ describe("sidebar attention source publication", () => {
       undefined,
       overlays as unknown as ApplicationContext["overlays"],
     );
-    // Each loaded source reconciles stored dismissals before it publishes.
     const published = vi.fn();
     store.subscribe(published);
     store.activate(SidebarAttentionStoreOwner);
@@ -576,7 +576,6 @@ describe("sidebar attention source publication", () => {
     expect(store.entries).toEqual([expect.objectContaining({ type: "update", dismissal: null })]);
     expect(dismissalState(harness)).toEqual({ updateAvailable: [runDismissal.signature] });
 
-    // Turning automatic updates off retires the campaign; the dismissed outcome stays dismissed.
     snapshot.updateSchedule = { channel: "stable", autoEnabled: false } as never;
     expect(store.entries).toEqual([]);
   });
@@ -1016,6 +1015,56 @@ describe("sidebar attention source publication", () => {
     },
   );
 
+  it("reads each pending ID once per Inbox build and skips them without mentions", () => {
+    store = createStore(gateway(respond({})).gateway);
+    const mentions = store.activate(SidebarAttentionStoreOwner);
+    const items = Array.from({ length: 100 }, (_, index) => inboxMention(`mention-${index}`));
+    const ids = items.map((item) => item.id);
+    let reads = 0;
+    const dismissing = new Proxy(ids, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) {
+          reads++;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const snapshot = { ...mentions.snapshot, phase: "ready" as const, items, dismissing };
+    const current = vi.spyOn(mentions, "snapshot", "get").mockReturnValue(snapshot);
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(0);
+    expect(reads).toBe(ids.length);
+
+    reads = 0;
+    current.mockReturnValue({ ...snapshot, items: [] });
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(0);
+    expect(reads).toBe(0);
+  });
+
+  it("preserves mention order and restores visibility on rollback or profile replacement", () => {
+    store = createStore(gateway(respond({})).gateway);
+    const mentions = store.activate(SidebarAttentionStoreOwner);
+    const items = Object.freeze([inboxMention("c"), inboxMention("a"), inboxMention("b")]);
+    const snapshot = { ...mentions.snapshot, phase: "ready" as const, items };
+    const current = vi.spyOn(mentions, "snapshot", "get");
+    current.mockReturnValue({ ...snapshot, dismissing: ["b"] });
+    const visible = store.entries;
+    expect(sidebarInboxTabCounts(visible).mentions).toBe(2);
+    expect(visible.filter((entry) => entry.type === "mention")).toMatchObject([
+      { mention: { id: "a" } },
+      { mention: { id: "c" } },
+    ]);
+
+    current.mockReturnValue({ ...snapshot, dismissing: [], error: "Dismiss failed" });
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(3);
+    current.mockReturnValue({ ...snapshot, dismissing: ["b"] });
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(2);
+    const replacement = { ...inboxMention("b"), excerpt: "Another profile" };
+    current.mockReturnValue({ ...snapshot, items: [replacement], dismissing: [] });
+    expect(store.entries.filter((entry) => entry.type === "mention")).toMatchObject([
+      { mention: replacement },
+    ]);
+  });
+
   it.each(["operator.read", "operator.sessions.read", "operator.sessions.write"])(
     "creates and retains one mention owner without broadening inventory access (%s)",
     async (scope) => {
@@ -1065,7 +1114,6 @@ describe("sidebar attention source publication", () => {
   );
 
   it("clears reviewed local incidents offline without deleting their drafts", async () => {
-    const { sidebarInboxTabCounts } = await import("./sidebar-attention-entries.ts");
     vi.stubGlobal("sessionStorage", createStorageMock());
     const request = respond({
       "cron.list": () => cronPage("failed-job"),

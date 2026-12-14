@@ -5,13 +5,16 @@ import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-ch
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
 import {
+  isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
+  readsForeignIdleSummary,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
 import {
@@ -100,6 +103,11 @@ export function createRequestBoundaryCompaction(params: {
   maxOutputTokens?: number;
   runId?: string;
   isToolBoundarySafe?: () => boolean;
+  /**
+   * The request history is a switch view of the branch: the warm request lacks history the
+   * cut would replace, so only the full-source cold summary may commit.
+   */
+  projectedHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
@@ -172,6 +180,7 @@ export function createRequestBoundaryCompaction(params: {
         ? undefined
         : shouldPreemptivelyCompactBeforePrompt({
             ...budget,
+            route: model,
             messages: context.messages,
             systemPrompt: context.systemPrompt,
             prompt: "",
@@ -246,7 +255,8 @@ export function createRequestBoundaryCompaction(params: {
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
-    ): Promise<void> => {
+    ): Promise<Error | undefined> => {
+      let compactionError: Error | undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
@@ -264,13 +274,17 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        onError: (error) => {
+          compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
+        },
         ...(idle ? { precomputed: idle } : {}),
       });
       assertActive();
       if (!compacted) {
-        return;
+        return compactionError;
       }
       await finishCompaction(compacted, idle);
+      return undefined;
     };
     const manager = params.session.sessionManager;
     const idle = idleKey
@@ -346,24 +360,32 @@ export function createRequestBoundaryCompaction(params: {
       if (idle.applicationAttempted) {
         await reconcile();
       }
+      const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
+      const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
       const ineligible =
-        model.provider !== idle.route.provider ||
-        model.id !== idle.route.model ||
+        otherModel ||
         params.authProfileId !== idle.route.authProfileId ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
-        params.isToolBoundarySafe?.() !== true ||
-        params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
+        disabled ||
+        params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }
       const stale = ineligible || !matchesHistory();
       if (stale || Date.now() <= idle.expiresAt) {
         checkRequest();
-        discard();
-        log.debug(
-          `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
-        );
+        // Another model's summary stays for its switch view unless settings turned idle
+        // summaries off.
+        const readable =
+          otherModel &&
+          !disabled &&
+          (await readsForeignIdleSummary(idle, manager, requestOptions.signal));
+        assertActive();
+        if (!readable) {
+          discard();
+          log.debug(
+            `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
+          );
+        }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;
         await compact(undefined, idle);
@@ -397,8 +419,11 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = () => {
+    const continueWithoutCompaction = (compactionError?: Error) => {
       if (overWindow) {
+        if (compactionError !== undefined) {
+          throw compactionError;
+        }
         throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);
       }
       return undefined;
@@ -412,8 +437,8 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    await compact(
-      overWindow
+    const compactionError = await compact(
+      overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
             if (
@@ -456,6 +481,6 @@ export function createRequestBoundaryCompaction(params: {
     );
     failed = true;
     log.warn("Request-boundary compaction committed nothing; continuing without it");
-    return continueWithoutCompaction();
+    return continueWithoutCompaction(compactionError);
   };
 }

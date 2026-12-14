@@ -1,4 +1,3 @@
-/** Tests ACP runtime backend registration, health selection, and required lookup errors. */
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -21,9 +20,7 @@ function createRuntimeStub(): AcpRuntime {
         runtimeSessionName: `${input.sessionKey}:runtime`,
       };
     },
-    async *runTurn() {
-      // no-op stream
-    },
+    async *runTurn() {},
     async cancel() {},
     async close() {},
   };
