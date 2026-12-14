@@ -1,7 +1,5 @@
 import { openClawWordmarkSvg } from "./openclaw-wordmark.js";
 
-// These data-free frames can paint before the app, its styles, or even its
-// assets are available. Mirror the live rail's fixed items, without profile pins or selection.
 function railIcon(name: string, body: string): string {
   return `<span class="status-sidebar__slot" data-status-rail-item="${name}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg></span>`;
 }
@@ -32,7 +30,6 @@ const rail = [
   '<span class="status-sidebar__slot" data-status-rail-item="profile"><span class="status-sidebar__avatar"></span></span>',
 ].join("");
 
-// One document-level symbol lets the runtime clone the decorative markup without duplicate IDs.
 export const controlUiStatusSidebarBrand = openClawWordmarkSvg
   .replace(/^<svg[^>]*>/u, '<symbol id="status-sidebar-brand" viewBox="15 12 757 142">')
   .replace("</svg>", "</symbol>")

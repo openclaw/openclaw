@@ -12,9 +12,10 @@ import { openCommandStdinFile } from "../process/command-stdin-file.js";
 import { runExec } from "../process/exec.js";
 import type { NodeWorkerCommandIsolation } from "./node-worker-command-filesystem.js";
 import {
+  nodeWorkerGitExecutable,
   runWorkspaceCommand,
   TRANSFER_TIMEOUT_MS,
-  workspaceCommandEnv,
+  workspaceInternalCommandEnv,
 } from "./node-worker-workspace-commands.js";
 
 export async function initializeNodeWorkerGitWorkspace(params: {
@@ -38,21 +39,25 @@ export async function initializeNodeWorkerGitWorkspace(params: {
     });
   await git(["init", "--quiet", `--object-format=${objectFormat}`, "."]);
   if (process.platform === "win32") {
-    // Manifest capture and later worker Git commands reuse this private repository.
     await git(["config", "--local", "core.longpaths", "true"]);
   }
   if (params.packPath) {
     {
       await using pack = await openCommandStdinFile(params.packPath);
-      await runExec("git", [...gitPrefix, "-C", params.workspaceDir, "index-pack", "--stdin"], {
-        cwd: params.workspaceDir,
-        baseEnv: workspaceCommandEnv(params.manifestHome),
-        stdinFile: pack.stdinFile,
-        signal: params.signal,
-        timeoutMs: TRANSFER_TIMEOUT_MS,
-        maxBuffer: 256 * 1024,
-        logOutput: false,
-      });
+      const baseEnv = workspaceInternalCommandEnv(params.manifestHome);
+      await runExec(
+        nodeWorkerGitExecutable(baseEnv),
+        [...gitPrefix, "-C", params.workspaceDir, "index-pack", "--stdin"],
+        {
+          cwd: params.workspaceDir,
+          baseEnv,
+          stdinFile: pack.stdinFile,
+          signal: params.signal,
+          timeoutMs: TRANSFER_TIMEOUT_MS,
+          maxBuffer: 256 * 1024,
+          logOutput: false,
+        },
+      );
     }
     await fsp.rm(params.packPath, { force: true });
   }
@@ -96,7 +101,6 @@ export async function initializeNodeWorkerGitWorkspace(params: {
   }
 }
 
-/** Capture immutable worker commits and stream their versioned upload trailer. */
 export async function prepareNodeWorkerGitResult(params: {
   resultVersion?: 2;
   workspaceDir: string;

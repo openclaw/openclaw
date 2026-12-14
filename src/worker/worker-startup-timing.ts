@@ -7,18 +7,56 @@ const phases = [
   "hello-frame-received",
   "hello-ok-received",
   "turn-runtime-imported",
+  "preparation-start",
+  "skills-start",
+  "skills-lock-start",
+  "skills-lock-ready",
+  "skills-files-start",
+  "skills-files-ready",
+  "skills-ready",
+  "host-facts-start",
+  "host-name-ready",
+  "host-shell-ready",
+  "host-repo-ready",
+  "host-os-start",
+  "host-facts-ready",
+  "preparation-ready",
+  "github-import-start",
+  "github-import-ready",
+  "github-profile-start",
+  "github-profile-ready",
+  "github-checkout-start",
+  "github-local-checkout-ready",
+  "github-fetch-start",
+  "github-fetch-end",
+  "github-reconcile-start",
+  "github-checkout-end",
+  "github-ready",
+  "native-runtime-start",
+  "native-runtime-ready",
+  "embedded-turn-start",
+  "session-state-start",
+  "session-state-ready",
+  "placement-tools-start",
+  "placement-tools-ready",
+  "browser-start",
+  "browser-ready",
+  "tool-surface-start",
+  "tool-surface-ready",
+  "prompt-assembly-start",
+  "prompt-assembly-ready",
+  "agent-session-start",
+  "agent-session-ready",
   "prompt-tools-ready",
   "turn-admit-sent",
 ] as const;
 
-/** Keep bootstrap diagnostics independent of the application/file-logging runtime. */
 export function logWorkerStartupPhase(phase: (typeof phases)[number], bytes?: number): void {
   process.stderr.write(
     `${JSON.stringify({ level: "debug", type: "worker-startup", phase, atMs: Date.now(), pid: process.pid, ...(bytes === undefined ? {} : { bytes }) })}\n`,
   );
 }
 
-/** Only fixed phase metadata may cross from worker stderr into the node's logs. */
 export function parseWorkerStartupPhase(line: string) {
   if (line.length > 256 || !line.startsWith('{"level":"debug","type":"worker-startup"')) {
     return undefined;

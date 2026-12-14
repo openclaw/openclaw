@@ -1,4 +1,3 @@
-/** Tests agent scope config, model selection, fallbacks, and workspace resolution. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -199,7 +198,6 @@ describe("resolveAgentConfig", () => {
     expect(resolveAgentEffectiveModelPrimary(cfg, "linus")).toBe("anthropic/claude-sonnet-4-6");
     expect(resolveAgentModelFallbacksOverride(cfg, "linus")).toEqual(["openai/gpt-5.4"]);
 
-    // If an agent owns a primary, missing fallbacks means no model fallback.
     const cfgNoOverride = withModel({ primary: "anthropic/claude-sonnet-4-6" });
     expect(resolveAgentModelFallbacksOverride(cfgNoOverride, "linus")).toStrictEqual([]);
     expect(fallbacks(cfgNoOverride)).toStrictEqual([]);
@@ -221,7 +219,6 @@ describe("resolveAgentConfig", () => {
       }),
     ).toStrictEqual([]);
 
-    // Explicit empty list disables global fallbacks for that agent.
     const cfgDisable = withModel({
       primary: "anthropic/claude-sonnet-4-6",
       fallbacks: [],

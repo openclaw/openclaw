@@ -40,8 +40,6 @@ import {
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 120;
 const XAI_VIDEO_MALFORMED_RESPONSE = "xAI video generation response malformed";
-// xAI documents these as the only meaningful values; everything else (queued,
-// processing, submitted, pending, in_progress, ...) means "keep polling".
 const XAI_VIDEO_TERMINAL_FAILURE_STATUSES = new Set(["failed", "error", "expired", "cancelled"]);
 const XAI_VIDEO_DEFAULT_DURATION_SECONDS = 8;
 const XAI_VIDEO_DEFAULT_ASPECT_RATIO = "16:9";
@@ -105,11 +103,7 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
     if ((req.inputVideos?.length ?? 0) > 0) {
       throw new Error("xAI grok-imagine-video-1.5 does not support video inputs.");
     }
-    const [inputImage, ...additionalImages] = req.inputImages ?? [];
-    if (!inputImage || additionalImages.length > 0) {
-      throw new Error("xAI grok-imagine-video-1.5 requires exactly one first-frame image.");
-    }
-    const role = normalizeOptionalString(inputImage.role)?.toLowerCase();
+    const role = normalizeOptionalString(req.inputImages?.[0]?.role)?.toLowerCase();
     if (role !== undefined && role !== "first_frame") {
       throw new Error("xAI grok-imagine-video-1.5 supports only an ordinary or first_frame image.");
     }
@@ -135,8 +129,6 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
   }
 
   const body: Record<string, unknown> = {
-    // Aliases are API-owned routing choices. Preserve the selected identifier
-    // instead of silently pinning it to the canonical 1.5 model.
     model: normalizeOptionalString(req.model) ?? DEFAULT_XAI_VIDEO_MODEL,
     prompt: req.prompt,
   };
@@ -178,7 +170,6 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
   body.duration =
     resolveDurationSeconds(req.durationSeconds, 1, hasReferenceImages ? 10 : 15) ??
     XAI_VIDEO_DEFAULT_DURATION_SECONDS;
-  // An exact first frame fixes the output shape, even when a ratio was requested.
   if (!imageUrl) {
     const aspectRatio = normalizeOptionalString(req.aspectRatio);
     body.aspect_ratio =
@@ -201,8 +192,6 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
   return {
     ...createXaiVideoGenerationProviderMetadata({ isProviderApiKeyConfiguredAsync }),
     async generateVideo(req) {
-      // Validate provider/model mode constraints before auth or HTTP setup so
-      // unsupported 1.5 requests cannot be submitted and billed accidentally.
       const { body, endpoint, mode } = prepareCreateRequest(req);
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveProviderApiKeyHttpRequestConfig({
@@ -254,8 +243,6 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
         timeoutMs: req.timeoutMs,
         label: "xAI video generation",
       });
-      // Per-submit idempotency key prevents accidental double-charging if
-      // the request is replayed. Polls intentionally reuse `headers` without it.
       const submitHeaders = new Headers(headers);
       submitHeaders.set("x-idempotency-key", crypto.randomUUID());
       const submitted = await postJsonResponse({

@@ -1,4 +1,3 @@
-/** Foreground contexts protect workspace/profile scopes that do not identify one session. */
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { listExecSessionsForCancellation } from "../bash-process-registry.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";

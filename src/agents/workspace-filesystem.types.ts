@@ -24,6 +24,14 @@ export type WorkspaceFilesystemMutation =
       content: string | Uint8Array;
     }
   | { kind: "remove"; dir: string; name: string }
+  | {
+      kind: "stage-input";
+      dir: string;
+      sourcePath: string;
+      destination: string;
+      prepareDirectory?: string;
+      maxBytes: number;
+    }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 
@@ -92,7 +100,6 @@ export type WorkspaceFilesystemReadCommand = {
   input: {
     filePath: string;
     workspaceDir: string;
-    /** Identity-scoped files must not alias another profile through parent symlinks. */
     rejectAliases?: boolean;
   };
 };

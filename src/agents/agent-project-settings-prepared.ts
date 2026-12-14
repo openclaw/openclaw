@@ -49,7 +49,6 @@ export function clearPreparedEmbeddedAgentSettings(sessionIds: Iterable<string |
   }
 }
 
-/** Share admitted input facts; embedded validation and MCP setup remain at their owner. */
 export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): PreparedSettings {
   const configKey = params.cfg ? resolveRuntimeConfigCacheKey(params.cfg) : undefined;
   let prepared = preparedSessionSettings.get(params.sessionId);
@@ -92,7 +91,6 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
   return prepared;
 }
 
-/** Absence must preserve a harness's shipped result budget and the host defaults. */
 export function prepareAgentProviderRetryCount(params: PreparedSettingsParams): number | undefined {
   return prepareAgentSettingsSnapshot(params).providerRetryCount;
 }

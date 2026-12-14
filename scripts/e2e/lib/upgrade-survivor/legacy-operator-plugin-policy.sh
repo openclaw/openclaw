@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# The separate prefix tests restrictive plugin policy while the main scenario
-# retains its provider-backed turns.
+
+
 legacy_operator_plugin_policy() (
   trap - EXIT ERR HUP INT TERM
   local mode="$1" source_artifacts="$ARTIFACT_ROOT" source_prefix="$npm_config_prefix"
@@ -9,18 +9,18 @@ legacy_operator_plugin_policy() (
   if [ "$mode" = "capture" ]; then
     rm -f "$source_artifacts/webhooks-only-policy/result.json"
   fi
-  # This regression cell uses the published 9.2 driver. Other historical cells
-  # retain their own migration specimens and lifecycle assertions.
+
+
   [ "$baseline_version" = "2026.9.2" ] || return 0
-  # The outer Discord fixture must not install its plugin into this isolated state.
+
   unset DISCORD_BOT_TOKEN
   seeded="$(node -e 'const value=JSON.parse(require("node:fs").readFileSync(process.argv[1])).seeded; if(typeof value!=="boolean") throw new Error("missing Webhooks seed evidence"); console.log(value)' \
     "$source_artifacts/legacy-operator-webhooks.json")" || return "$?"
   [ "$seeded" = true ] || { echo "The 9.2 sole-policy specimen was not seeded" >&2; return 1; }
   if [ "$mode" = "capture" ]; then
     mkdir -p "$probe"
-    # Retain the whole installation so package- and prefix-level dependencies
-    # still resolve after the primary scenario replaces its own published driver.
+
+
     cp -a "$source_prefix" "$probe/npm-prefix"
   fi
   ARTIFACT_ROOT="$source_artifacts/webhooks-only-policy"

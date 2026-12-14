@@ -393,8 +393,7 @@ augmentation.
 - `ctx.completedTurn`: `{ sessionId, entryId }` of the transcript entry that
   ended the turn. Pass it as `through` to `api.runtime.subagent.runForkedTurn`
   to review the finished turn in the background. It is absent when the runtime
-  recorded no final entry, such as CLI backends or a turn superseded before it
-  finished.
+  recorded no final entry, such as a turn superseded before it finished.
 - `ctx.turnTainted` reports turn provenance on `agent_end`, `before_agent_finalize`,
   `before_prompt_build`, `llm_input`, `llm_output`, `before_compaction`, and `after_compaction`.
   `true` means the runtime observed a network-marked tool result or inherited taint;
@@ -425,6 +424,15 @@ context-window metadata, the hook event and context also include
 `contextTokenBudget`, the effective token budget after model configuration,
 fixed model contracts, and runtime discovery, plus `contextWindowSource` and
 `contextWindowReferenceTokens` when a lower cap was applied.
+
+On `model_call_ended`, `errorCategory` is a bounded JavaScript error category
+(such as `Error` or `TypeError`), not a provider failure reason. An ordinary
+`Error` carrying HTTP 401, 429, or 500 still reports `Error`. Optional
+`failureKind` classifies transport-style failures as `aborted`,
+`connection_closed`, `connection_reset`, `terminated`, or `timeout`; it does
+not provide an HTTP failure classification. The event includes neither HTTP
+status nor raw error text, so these fields alone cannot determine whether to
+retry or disable a credential.
 
 These provider-call hooks are emitted only by the embedded model-call
 path. A harness exposing `llm_input` / `llm_output` does not automatically

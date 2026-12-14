@@ -23,8 +23,6 @@ export type StoredChatOutboxScope = {
 
 export const UNRESOLVED_GLOBAL_AGENT_SCOPE = "@unresolved";
 
-// Captured scopes never consult current defaults. Fill only an omitted agent;
-// explicit conflicting facts must remain visible to stored-scope validation.
 export function storedChatOutboxScopeKey(scope: StoredChatOutboxScope): string {
   const normalizedSessionKey = scope.sessionKey.trim().toLowerCase();
   const agentScope =

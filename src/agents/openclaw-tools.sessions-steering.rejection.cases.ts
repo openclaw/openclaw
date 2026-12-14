@@ -109,7 +109,6 @@ export function registerSessionsSendRejectedSteeringTests({
         expect(queueMessage).toHaveBeenCalledOnce();
         expect(queueMessage.mock.calls[0]?.[0]).toContain("[TASK-COMPLETE] occupancy ready");
         expect(queueMessage.mock.calls[0]?.[1]?.waitForTranscriptCommit).toBe(false);
-        // Guidance joins the receiver's reply owner; it cannot impose a new output policy.
         expect(queueMessage.mock.calls[0]?.[1]).not.toHaveProperty("sourceReplyDeliveryMode");
       } else {
         expect(queueMessage).not.toHaveBeenCalled();
@@ -125,7 +124,6 @@ export function registerSessionsSendRejectedSteeringTests({
     { reason: "runtime_rejected" as const, followup: false, mode: undefined },
     { reason: "injection_unavailable" as const, followup: true, mode: "followup" as const },
     { reason: "injection_unavailable" as const, followup: true, mode: "steer" as const },
-    // A busy peer whose backend lacks guarded injection refuses before acceptance.
     {
       reason: "guarded_injection_unsupported" as const,
       followup: true,
@@ -158,15 +156,11 @@ export function registerSessionsSendRejectedSteeringTests({
         }).execute("unaccepted-sibling", {
           sessionKey: key,
           message: "synthetic update",
-          timeoutSeconds: mode === "followup" ? undefined : 0,
+          timeoutSeconds: 0,
           mode,
         });
         expect(result.details).toMatchObject(
-          followup
-            ? mode === "followup"
-              ? { status: "no_reply" }
-              : { status: "accepted", targetDisposition: "queued" }
-            : { status: "error" },
+          followup ? { status: "accepted", targetDisposition: "queued" } : { status: "error" },
         );
         const admissions = callGatewayMock.mock.calls.filter(
           ([request]) => request.method === "agent",

@@ -526,7 +526,6 @@ describe("system agent operations", () => {
   });
 
   it("refuses plugin uninstall when it cannot prove inference survives", async () => {
-    // Fail closed: without a readable config the route cannot be proven safe.
     mockConfig.missing();
 
     const result = await run(

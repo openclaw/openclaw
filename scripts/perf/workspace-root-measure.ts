@@ -1,11 +1,3 @@
-/**
- * Linked-workspace Git discovery (owner-only; no Gateway or production state):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-root-measure.ts \
- *   --owner src/agents/workspace-write-scope.ts --iterations 2000
- * Run base/candidate alternately. Add --allocations for separate heap sampling,
- * or --delay-ms 2000 for one delayed .git read; both arms must incur that delay.
- * Counts cover Git content reads; fs-safe prefix traversal remains synchronous.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

@@ -1,5 +1,3 @@
-// Prefer Zoom-owned ids and accessibility labels; text remains the fallback where
-// the app-launch and nested captions menus expose no stable product identifier.
 export const ZOOM_MEETING_SELECTORS = {
   continueInBrowser: [],
   guestName: ["input#input-for-name"],

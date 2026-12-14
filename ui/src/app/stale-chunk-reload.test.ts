@@ -62,7 +62,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Removing the stylesheet banner leaves its document recovery waiting for browser events.
   cancelStaleChunkRecovery();
   await vi.advanceTimersByTimeAsync(0);
   vi.unstubAllGlobals();
@@ -128,6 +127,56 @@ describe("isStaleChunkImportError", () => {
       }
     },
   );
+  it("refetches cached asset errors before retrying the import", async () => {
+    let observe: PerformanceObserverCallback | undefined;
+    const failed = {
+      name: `${location.origin}/assets/dependency-AbCd1234.js`,
+      initiatorType: "script",
+      responseStatus: 404,
+    };
+    vi.stubGlobal(
+      "PerformanceObserver",
+      class {
+        constructor(callback: PerformanceObserverCallback) {
+          observe = callback;
+        }
+        observe() {}
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      },
+    );
+    const uninstall = installStaleChunkReloadListener();
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        requests.push(`${init?.cache} ${input instanceof Request ? input.url : input.toString()}`);
+        return new Response(null, { status: 200 });
+      }),
+    );
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(async () => {
+        observe?.(
+          { getEntries: () => [failed] } as unknown as PerformanceObserverEntryList,
+          {} as PerformanceObserver,
+        );
+        throw new TypeError("Failed to fetch dynamically imported module");
+      })
+      .mockResolvedValue("loaded");
+    try {
+      const pending = retryControlUiImport(load);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(pending).resolves.toBe("loaded");
+      expect(requests).toContain(`reload ${failed.name}`);
+      expect(requests.indexOf(`reload ${failed.name}`)).toBeGreaterThan(0);
+    } finally {
+      uninstall();
+    }
+  });
+
   it("does not retry a failed CSS preload without its styles after reachability returns", async () => {
     const probe = vi.fn().mockRejectedValue(new TypeError("offline"));
     vi.stubGlobal("fetch", probe);
@@ -313,7 +362,6 @@ describe("scheduleStaleChunkReload", () => {
 
   it("defers recovery in a reloaded document until the loop guard expires", async () => {
     const reload = vi.fn();
-    // A fresh document inherits only the persisted guard from the reload that created it.
     const storage = memoryStorage({ [GUARD_KEY]: guard(CONTROL_UI_BUILD_INFO.buildId) });
     const fetchMock = stubDocumentFetch(new Response(null, { status: 200 }));
     const pending = scheduleStaleChunkReload({ storage, reload });
@@ -680,7 +728,6 @@ describe("scheduleStaleChunkReload", () => {
     const dismissed = scheduleStaleChunkReload({ storage, reload });
     await vi.advanceTimersByTimeAsync(0);
     cancelStaleChunkRecovery(storage);
-    // The next failure arrives while the aborted probe is still in flight.
     const rearmed = scheduleStaleChunkReload({ storage, reload });
     heldProbe.resolve(new Response(null, { status: 503 }));
     await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS);
@@ -733,7 +780,6 @@ describe("retryStaleChunkReloadWhenReachable single-shot", () => {
       }
       const fetchMock = vi.fn<typeof fetch>(async (input) => {
         const target = new URL(input instanceof Request ? input.url : input, location);
-        // Canonical chat documents deliberately reject HEAD before reading a session.
         return new Response(null, {
           status: target.pathname === `${resourceBase}/index.html` ? 200 : 405,
         });
@@ -964,8 +1010,6 @@ it("keeps probing past a wall-clock step before the wait deadline", async () => 
   const pending = retryStaleChunkReloadWhenReachable({ reload, timeoutMs: 5_000 });
   await vi.advanceTimersByTimeAsync(0);
   expect(probe).toHaveBeenCalledOnce();
-  // Wall time can move ahead while the tab is suspended, before its scheduled retry runs.
-  // The process-local wait window must survive the step; only its own deadline ends it.
   vi.setSystemTime(Date.now() + 10_000);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(probe.mock.calls.length).toBeGreaterThan(1);

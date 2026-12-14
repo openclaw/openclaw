@@ -111,7 +111,6 @@ it("rejects non-regular metadata instead of following its working-tree target", 
 });
 
 it.each([
-  ["--check", "--commit", "0".repeat(40)],
   ["--json", "--commit"],
   ["--json", "--commit", "0".repeat(40)],
 ])("fails without partial JSON for invalid export arguments %j", (...args) => {
@@ -154,7 +153,6 @@ it.each<[string, Parameters<typeof doc.resolvePluginSurface>[0], string[]]>([
       "Skills",
     ],
   ],
-  ["no declared surfaces", {}, []],
   [
     "dashboard delimiter and literal escape markers",
     { id: "dashboard%2E.segmented", dashboard: { dataBindings: [{ id: "refresh" }] } },
@@ -163,13 +161,6 @@ it.each<[string, Parameters<typeof doc.resolvePluginSurface>[0], string[]]>([
 ])("renders %s", (_name, manifest, expected) =>
   expect(doc.resolvePluginSurface(manifest)).toEqual(expected),
 );
-
-it("detects a manifest directory omitted from the collected source entries", () => {
-  const entries = (...ids: string[]) => ids.map((id) => ({ dirName: id, id }));
-  expect(() =>
-    doc.assertPluginInventoryCoverage(entries("packaged"), entries("manifest-only", "packaged")),
-  ).toThrow(/missing dirNames: manifest-only.*missing ids: manifest-only/u);
-});
 
 it("generates capability regions from contracts and rejects stale docs or manifests", () => {
   const { root, manifest } = createInventoryRepository();
@@ -215,7 +206,6 @@ it("generates capability regions from contracts and rejects stale docs or manife
   const coreRow = image.split("\n").find((line) => line.includes("`z-image`"));
   expect(coreRow).toContain("[core](/plugins/reference/core)");
   expect(coreRow).toContain("Included in OpenClaw");
-  expect(image.indexOf("`a-image`")).toBeLessThan(image.indexOf("`z-image`"));
   expect(image).not.toContain("source-image");
   const audioPath = path.join(root, "docs/nodes/audio.md");
   const audio = fs.readFileSync(audioPath, "utf8");

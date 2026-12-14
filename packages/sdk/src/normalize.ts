@@ -32,9 +32,6 @@ function normalizeAgentEventType(payload: JsonObject): OpenClawEventType {
     if (phase === "delta" || phase === "update") {
       return "tool.call.delta";
     }
-    // Terminal tool/item events carry phase:"end" together with the real status, so a failed or
-    // blocked or skipped tool must precede the end/completed branch — otherwise phase:"end" wins
-    // and failures are reported as tool.call.completed.
     if (status === "failed" || status === "blocked" || status === "skipped") {
       return "tool.call.failed";
     }
@@ -81,7 +78,6 @@ function normalizeNamedEventType(event: string, payload: JsonObject): OpenClawEv
   }
 }
 
-/** Normalize a raw Gateway event into the public SDK event shape. */
 export function normalizeGatewayEvent(event: GatewayEvent): OpenClawEvent {
   const payload = asRecord(event.payload);
   const runId = readNonEmptyString(payload.runId);

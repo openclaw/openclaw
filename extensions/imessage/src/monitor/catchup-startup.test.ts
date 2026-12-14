@@ -271,7 +271,6 @@ describe("registered iMessage account startup", () => {
       text: "missed during downtime",
       created_at: new Date(backlogStartMs + (index + 1) * 1_000).toISOString(),
     }));
-    // Disabled DMs complete ingress admission without unrelated agent turns.
     const cursorStore = catchupStore();
     const cursorKey = resolveIMessageCatchupCursorKey("default");
     cursorStore.register(cursorKey, {
@@ -299,7 +298,6 @@ describe("registered iMessage account startup", () => {
             if (typeof limit !== "number" || typeof start !== "string") {
               throw new Error("history request must carry its limit and lower date bound");
             }
-            // Match the external bridge: filter by date, then select newest first.
             return {
               messages: rows
                 .filter(

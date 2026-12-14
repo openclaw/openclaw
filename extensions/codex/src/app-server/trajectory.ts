@@ -17,10 +17,7 @@ export function createCodexTrajectoryRecorder(
     recordEvent: (type, data) => {
       try {
         trajectory.recordEvent(type, data);
-      } catch {
-        // Host authority can close before transport callbacks finish during shutdown.
-        // Optional diagnostics must not interrupt the owning run lifecycle.
-      }
+      } catch {}
     },
     flush: trajectory.flush,
   };

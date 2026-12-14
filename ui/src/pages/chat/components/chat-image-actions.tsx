@@ -15,8 +15,6 @@ export async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
   if (blob.type === "image/png") {
     return blob;
   }
-  // SVG is decoded in image context, never executed as a document. The lightbox
-  // and clipboard receive raster bytes; the separate file download keeps the original.
   const svg = blob.type.split(";", 1)[0] === "image/svg+xml";
   const url = svg ? URL.createObjectURL(blob) : undefined;
   let bitmap: ImageBitmap | HTMLImageElement;

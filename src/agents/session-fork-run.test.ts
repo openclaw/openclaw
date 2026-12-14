@@ -1,18 +1,25 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { modelConfig } from "./context-config.test-support.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
+import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 let state: OpenClawTestState;
 const model = { provider: "openai", model: "gpt-test" };
@@ -52,7 +59,6 @@ it("admits a fork only when the source group's policy exposes every fork tool", 
   await expect(fork(groupTools(["exec"]))).resolves.toEqual({
     workspaceDir: state.workspaceDir,
   });
-  // The group comes from the source session key, not from a live turn.
   await expect(fork(groupTools(["skill_workshop"]))).resolves.toBeUndefined();
 });
 
@@ -65,6 +71,40 @@ it("applies wildcard sender restrictions although a fork has no sender", async (
   await expect(
     prepareSessionFork({ config, source, tools, model, workspaceDir: state.workspaceDir }),
   ).resolves.toBeUndefined();
+});
+
+it("refuses a model only a plugin agent runtime serves, and keeps provider models", async () => {
+  const source = await groupSession();
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  onTestFinished(resetPluginRuntimeStateForTest);
+  registerAgentHarness({
+    id: "acp-antigravity",
+    label: "Antigravity",
+    supports: ({ provider }) =>
+      provider === "acp-antigravity" ? { supported: true, priority: 100 } : { supported: false },
+    runAttempt: vi.fn(),
+  });
+  const fork = (forkModel: { provider: string; model: string }, config: OpenClawConfig = {}) =>
+    prepareSessionFork({
+      config,
+      source,
+      tools,
+      model: forkModel,
+      workspaceDir: state.workspaceDir,
+    });
+
+  await expect(fork({ provider: "acp-antigravity", model: "gemini-4-neon" })).rejects.toThrow(
+    "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime",
+  );
+  await expect(
+    fork(
+      { provider: "acp-antigravity", model: "gemini-4-neon" },
+      {
+        models: { providers: { "acp-antigravity": { baseUrl: "http://127.0.0.1:1", models: [] } } },
+      },
+    ),
+  ).resolves.toEqual({ workspaceDir: state.workspaceDir });
+  await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir });
 });
 
 describe("assertSessionForkRunSucceeded", () => {
@@ -109,6 +149,8 @@ describe("settled fork cache identity and fastMode propagation", () => {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
+    routePeerId?: string;
+    execution?: { tools: string[]; unresolvedToolNames: string[] };
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -127,7 +169,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
-        tools: [],
+        unresolvedToolNames: params.execution?.unresolvedToolNames,
+        tools: [
+          { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
+        ],
       });
       await manager.appendMessageAsync({
         role: "user",
@@ -153,6 +198,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
       });
       expect(anchor).toBeDefined();
 
+      if (params.routePeerId) {
+        vi.spyOn(
+          conversationRegistry,
+          "resolveCurrentSessionPrimaryConversation",
+        ).mockResolvedValue({ routeContext: { peerId: params.routePeerId } } as never);
+      }
       const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
         payloads: [],
         meta: {
@@ -165,12 +216,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
           config: { agents: { defaults: { fastModeDefault: true } } },
           source: anchor!,
           prompt: " ",
-          tools: [],
+          tools: params.execution?.tools ?? [],
           runId: `test-prewarm-${params.label}`,
           owner: "core:prompt-cache-keep-warm",
           model: { provider: "openai", model: "gpt-5.6" },
           workspaceDir: fixtureState.workspaceDir,
-          cachePrewarm: true,
+          ...(params.execution ? {} : { cachePrewarm: true }),
           timeoutMs: 30_000,
         },
         async (res) => res,
@@ -184,7 +235,27 @@ describe("settled fork cache identity and fastMode propagation", () => {
     return { capturedCall, sourceSessionId };
   }
 
-  it("forwards fastModeDefault and authoritative pin boundaryCount/sessionId on settled prewarms", async () => {
+  it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {
+    const replacement = createMcpStubTool("weather", "weather-probe");
+    const ordinary = createStubTool("read");
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "unresolved-execution",
+      boundaryCount: 0,
+      execution: { tools: ["read"], unresolvedToolNames: [replacement.name, ordinary.name] },
+    });
+    const pin = capturedCall!.sessionForkRequest!.pin!;
+    const listed = listSessionForkTools(pin, [
+      replacement,
+      createStubTool(replacement.name.toUpperCase()),
+      ordinary,
+    ]);
+    expect(listed.map((entry) => entry.name)).toEqual(["history_tool", "read"]);
+    expect(listed[1]?.execute).toBe(ordinary.execute);
+    expect(pin.tools).toContainEqual(expect.objectContaining({ name: "history_tool" }));
+    expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
+  });
+
+  it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {
     const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({
       label: "settled-fast-default",
       boundaryCount: 3,
@@ -194,8 +265,16 @@ describe("settled fork cache identity and fastMode propagation", () => {
     expect(capturedCall?.sessionForkRequest?.pin).toMatchObject({
       prefix: "Pinned system prompt",
       sessionId: sourceSessionId,
-      boundaryCount: 3,
     });
+  });
+
+  it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "settled-route-peer",
+      boundaryCount: 1,
+      routePeerId: "direct:peer",
+    });
+    expect(capturedCall?.conversationRoutePeerId).toBe("direct:peer");
   });
 
   it("respects session-level fastMode: false over agents.defaults.fastModeDefault: true", async () => {
@@ -205,5 +284,131 @@ describe("settled fork cache identity and fastMode propagation", () => {
       boundaryCount: 1,
     });
     expect(capturedCall?.fastMode).toBe(false);
+  });
+});
+
+describe("fork history bound", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const usage = {
+    input: 10,
+    output: 2,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 12,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+
+  async function forkHistory(params: {
+    contextWindow: number;
+    resultChars: number;
+    userChars?: number;
+  }) {
+    let history: string[] = [];
+    let call: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
+    await withSessionState(`bounded-${params.resultChars}`, async ({ scope, state: fixture }) => {
+      const manager = SessionManager.open(scope);
+      await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+        routeKey: JSON.stringify(["openai", "gpt-test"]),
+        historyId: null,
+        boundaryCount: 1,
+        prefix: "Pinned system prompt",
+        tools: [],
+      });
+      await manager.appendMessageAsync({
+        role: "user",
+        content: `check the stock ${"y".repeat(params.userChars ?? 0)}`,
+        timestamp: 1,
+      });
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call_big", name: "exec", arguments: { cmd: "report" } }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-test",
+        usage,
+        stopReason: "toolUse",
+        timestamp: 2,
+      });
+      await manager.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "call_big",
+        toolName: "exec",
+        content: [{ type: "text", text: "x".repeat(params.resultChars) }],
+        isError: false,
+        timestamp: 3,
+      });
+      const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "stock is low" }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-test",
+        usage,
+        stopReason: "stop",
+        timestamp: 4,
+      });
+      const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (run) => {
+        call = run;
+        history = (run.sessionManager?.buildSessionContext().messages ?? []).map((message) =>
+          JSON.stringify(message),
+        );
+        return {
+          payloads: [],
+          meta: {
+            durationMs: 1,
+            agentMeta: { sessionId: "fork", provider: "openai", model: "gpt-test" },
+          },
+        };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: modelConfig("openai", "gpt-test", { contextWindow: params.contextWindow }),
+          source: anchor!,
+          prompt: "review",
+          tools: [],
+          runId: `test-bounded-${params.resultChars}`,
+          owner: "plugin:skill-workshop",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir: fixture.workspaceDir,
+          timeoutMs: 30_000,
+        },
+        async (res) => res,
+      );
+      if (!outcome.ok) {
+        throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error));
+      }
+      expect(spy).toHaveBeenCalledOnce();
+    });
+    return { history, pin: call?.sessionForkRequest?.pin };
+  }
+
+  it("omits tool-result bodies from a source history the fork model cannot fit", async () => {
+    const { history, pin } = await forkHistory({ contextWindow: 20_000, resultChars: 1_500_000 });
+    expect(pin?.prefix).toBe("Pinned system prompt");
+    const bytes = history.reduce((total, message) => total + message.length, 0);
+    expect(bytes).toBeLessThan(20_000 * 4);
+    expect(history.join("\n")).toContain("Tool result body omitted from this bounded context");
+    expect(history.join("\n")).toContain("check the stock");
+    expect(history.join("\n")).toContain("stock is low");
+    expect(history.join("\n")).toContain("call_big");
+  });
+
+  it("reads a history that fits unchanged", async () => {
+    const { history } = await forkHistory({ contextWindow: 20_000, resultChars: 10_000 });
+    expect(history.join("\n")).toContain("x".repeat(10_000));
+    expect(history.join("\n")).not.toContain("Tool result body omitted");
+  });
+
+  it("keeps every turn when omitting tool-result bodies alone cannot fit", async () => {
+    const { history } = await forkHistory({
+      contextWindow: 20_000,
+      resultChars: 1_500_000,
+      userChars: 200_000,
+    });
+    expect(history.join("\n")).toContain("x".repeat(1_500_000));
+    expect(history.join("\n")).toContain("y".repeat(200_000));
   });
 });

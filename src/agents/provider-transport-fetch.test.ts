@@ -366,7 +366,6 @@ describe("buildGuardedModelFetch", () => {
       const source = mockStream(["d", "ata", ': {"ok": true}\n\n'], contentType, { open: true });
       let response: Response;
       try {
-        // Returning before close proves sniffing does not wait for the open stream's EOF.
         response = await request(streaming);
         expect(response.headers.get("content-type")).toContain("text/event-stream");
       } finally {
@@ -400,7 +399,6 @@ describe("buildGuardedModelFetch", () => {
           error: {
             type: `invalid_request_error: ${credential}`,
             code: credential,
-            // The credential straddles the formatter's message cutoff.
             message: `Unsupported thinking field; ${"x".repeat(180)}${credential}\n${"x".repeat(800)}`,
           },
           request: { messages: [{ content: "unrelated prompt content" }] },
@@ -512,7 +510,6 @@ describe("buildGuardedModelFetch", () => {
       const response = await request();
       expect(response.status).toBe(429);
       expect(response.headers.get("x-should-retry")).toBe("false");
-      // Resolving cleanup only afterward detects a response-body/cleanup deadlock.
       expect((await response.text()).length).toBe(64 * 1024);
       expect(release).toHaveBeenCalledOnce();
     } finally {
@@ -634,7 +631,6 @@ describe("buildGuardedModelFetch headers", () => {
       const credential = "gemini&scope=two+#%";
       const encoded = "gemini%26scope%3Dtwo%2B%23%25";
       const sentinel = mintSecretSentinel(credential, { label: "gemini-query" });
-      // Egress must refresh registry membership even after the mint-time entry disappears.
       resetSecretRedactionRegistryForTest();
       const payload = { error: { message: `Upstream rejected ${credential}; encoded ${encoded}` } };
       mockResponse(Response.json(payload, { status: 400 }));
@@ -711,7 +707,6 @@ describe("buildGuardedModelFetch SSE readability", () => {
         '🦞: not a comment\nevent: ping\n\ndata: {"ok": true}\n\n',
       ];
       const bytes = new TextEncoder().encode(chunks.join(""));
-      // Split the BOM and multibyte text as well as CRLF across network chunks.
       mockStream(
         Array.from(bytes, (_, index) => bytes.subarray(index, index + 1)),
         "text/event-stream",
@@ -736,7 +731,6 @@ describe("buildGuardedModelFetch SSE readability", () => {
       }
       expect(onSseComment).toHaveBeenCalledTimes(3);
       if (mode !== "sanitized") {
-        // The observer forwards bytes; UTF-8 decoding belongs to the SDK consumer.
         expect(decode).not.toHaveBeenCalled();
       }
     },
@@ -746,7 +740,7 @@ describe("buildGuardedModelFetch SSE readability", () => {
     {
       name: "mixed chunked framing and multiline data, excluding blank keepalives",
       chunks: [
-        "event: ping\ndata\ndata:\ndata: \t\uFEFF\u00A0\n\nData: ignored\n data: ignored\ndatabase: ignored\n\n",
+        "event: ping\ndata\ndata:\ndata: \t\uFEFF\u00A0\n\nData: ignored\n data: ignored\ndatabase: ignored\nignored\u2028data: ignored\u2029data: ignored\n\n",
         'data: {"ok"',
         ": true}\n",
         "\n",

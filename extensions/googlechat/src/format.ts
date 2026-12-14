@@ -36,7 +36,6 @@ const GOOGLE_CHAT_LITERAL_FALLBACKS = new Map([
   ["|", "｜"],
 ]);
 
-/** Removes unsafe HTML and internal scaffolding while retaining source Markdown for chunking. */
 export function sanitizeGoogleChatText(text: string): string {
   return sanitizeForPlainText(sanitizeAssistantVisibleText(text), {
     style: "markdown",
@@ -48,7 +47,6 @@ export function formatGoogleChatMediaText(
   mediaUrls: readonly string[],
 ): string {
   const remoteUrls = mediaUrls.filter((value) => {
-    // Controls are ASCII; check code units before URL parsing strips them.
     if (
       value.split("").some((character) => character <= " " || character === "\u007f") ||
       !/^https?:\/\//iu.test(value)
@@ -64,7 +62,6 @@ export function formatGoogleChatMediaText(
   if (remoteUrls.length !== mediaUrls.length) {
     throw new Error("Google Chat outbound attachments require remote HTTP(S) URLs.");
   }
-  // Preserve Markdown indentation; the shared plain-text formatter trims captions.
   return [text, formatTextWithAttachmentLinks(undefined, remoteUrls)].filter(Boolean).join("\n\n");
 }
 
@@ -72,7 +69,6 @@ function isSelfLabeledLink(label: string, href: string): boolean {
   return label === href || `mailto:${label}` === href;
 }
 
-/** Renders CommonMark into byte-bounded Google Chat app-message chunks. */
 export function formatGoogleChatTextChunks(
   text: string,
   limit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit,
@@ -264,7 +260,6 @@ export function formatGoogleChatTextChunks(
             if (!/[<>|]/u.test(href) && !/[<>|*_~`]/u.test(label) && !labelHasStyles) {
               return { start: link.start, end: link.end, open: `<${href}|`, close: ">" };
             }
-            // Without <href|label> markup the label stays visible; a URL or address label is the link already.
             return isSelfLabeledLink(label, href)
               ? null
               : { start: link.end, end: link.end, open: "", close: ` (${href})` };

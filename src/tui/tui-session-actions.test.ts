@@ -253,6 +253,27 @@ describe("tui session actions", () => {
       scope: readTuiSessionProjectionScope(state),
     });
 
+  it("keeps an explicit session choice when the Gateway first supplies its agents", async () => {
+    const { state, setSession, refreshAgents } = createHarness({
+      state: { initialSessionApplied: false },
+      context: { initialSessionInput: "agent:main:main" },
+      backend: {
+        loadHistory: async () => {
+          throw new Error("gateway unavailable");
+        },
+        listAgents: async () => ({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main" }],
+        }),
+      },
+    });
+    await setSession("agent:main:early-choice");
+    await refreshAgents();
+    expect(state.currentSessionKey).toBe("agent:main:early-choice");
+  });
+
   it("keeps the cached agent roster when a refresh fails", async () => {
     const cachedAgents = [{ id: "cached", name: "Cached Agent" }];
     const agentNames = new Map([["cached", "Cached Agent"]]);
@@ -943,7 +964,6 @@ describe("tui session actions", () => {
     const describeSession = vi.fn().mockResolvedValue({ session: null });
     const loadHistory = mockHistory([], {
       sessionId: "session-fresh",
-      // The Gateway strips fresh 0 but keeps this flag.
       sessionInfo: session("session-fresh", {
         key: "agent:main:fresh",
         model: "session-model",
@@ -1777,6 +1797,12 @@ describe("tui session actions", () => {
       pendingRunId: "local-run",
       pendingUsers: 1,
       copies: 1,
+    },
+    {
+      input: { runId: "local-run", state: "consumed", consumedByEventId: "outside-window" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
     },
     {
       input: { runId: "other-run", state: "pending", cancelled: true },

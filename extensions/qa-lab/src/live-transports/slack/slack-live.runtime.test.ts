@@ -22,7 +22,6 @@ import { runSlackTableInvalidBlocksFallbackScenario } from "./slack-live.observa
 import { findScenario } from "./slack-live.scenario.test-helpers.js";
 import { loadSlackQaRuntime } from "./slack-plugin.runtime.js";
 
-// Use real delivery operations; facade tests own plugin loading.
 vi.mock("./slack-plugin.runtime.js", async () => {
   const runtime = await import("@openclaw/slack/test-api.js");
   return { loadSlackQaRuntime: () => runtime };
@@ -93,7 +92,6 @@ function runFallback(
   });
 }
 
-// Warm the real action graph outside the scenario deadlines.
 beforeAll(() => loadSlackQaRuntime().preloadSlackActions());
 afterEach(() => vi.useRealTimers());
 

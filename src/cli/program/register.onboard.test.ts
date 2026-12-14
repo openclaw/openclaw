@@ -291,7 +291,6 @@ describe("setup routing", () => {
             }
           }
         });
-        // Source the installed PATH without loading host-wide shell startup files.
         const output = execFileSync(
           "/bin/bash",
           ["--noprofile", "--norc", "-c", ". \"$HOME/.bashrc\"; openclaw qr 'literal argument'"],

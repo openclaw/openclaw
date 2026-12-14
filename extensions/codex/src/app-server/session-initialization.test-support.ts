@@ -14,7 +14,6 @@ import {
   forkResponse,
 } from "./upstream-session-fork.test-support.js";
 
-/** Plugin-owned half of the real host creation/deletion integration fixture. */
 export async function createCodexSessionInitializationFixture(params: {
   runtime: PluginRuntime;
   workspaceDir: string;

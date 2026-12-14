@@ -187,7 +187,7 @@ struct GatewayUnavailableView: View {
                 // chat's strip says; Connection Settings is where each of those is fixed.
                 OpenClawUnavailableView(
                     systemImage: self.systemImage,
-                    title: status.strip(host: host, waitBeforeShowing: .zero, recovery: nil, retry: {}).text,
+                    title: status.strip(waitBeforeShowing: .zero, recovery: nil, retry: {}).text,
                     primary: settings)
             } else {
                 // The chat's own words for a connection that stopped: the link is down, not OpenClaw.

@@ -1,5 +1,3 @@
-// Repo-local helpers for live-test gating, prompts, and provider error classification.
-
 export {
   createSingleUserPromptMessage,
   extractNonEmptyAssistantText,

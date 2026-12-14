@@ -30,12 +30,16 @@ Manage the global setting in **Settings → Agents → Agent defaults → Tools 
 Tool Search**. Changes apply to future replies without restarting the Gateway;
 turning it off or on preserves an authored mode and other Tool Search options.
 
-Embedded runs with a local model on the native Ollama transport keep
-policy-approved `web_search`, `web_fetch`, `memory_search`, and `memory_get`
-schemas directly visible by default.
-Other optional tools still use Tool Search. Any explicit `tools.toolSearch` value
-keeps its configured behavior, including `true`, an object, or `false`. Known
-hosted Ollama routes and the OpenAI-compatible transport keep the general default.
+With automatic Tool Search, the first model request includes the OpenClaw
+`web_search` schema if search is configured, enabled, and allowed. The model can
+search without a discovery call. This does not enable a search provider or
+replace provider-native search. Embedded runs with a local model on the native
+Ollama transport also keep `web_fetch`, `memory_search`, and `memory_get` direct.
+
+An explicit `tools.toolSearch` setting takes precedence: `true` restores normal
+deferral, an object applies its mode and selectors, and `false` presents admitted
+tools directly. For example, an `include` selector matching `web_search` defers
+it; an `exclude` selector matching it keeps it direct. Neither grants access.
 
 When enabled for OpenClaw runs, the model automatically receives a bounded
 directory of the available trusted tool names, plus the structured
@@ -95,6 +99,11 @@ Claude CLI runs use Claude's native `ToolSearch` for deferred MCP definitions.
 OpenClaw keeps the same authorized tools and maps the enabled/disabled setting to
 native deferral. The native tool does not use OpenClaw's search modes, limits, or
 include/exclude selectors. See [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
+
+Native ACP agents that receive OpenClaw tools over the `openclaw` MCP server get
+the Tool Search controls in `tools` mode, because MCP clients call only listed
+tools. Each dispatched tool runs through the same grant, policy and hooks as a
+direct call. See [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
 
 Codex harness runs do not receive these OpenClaw Tool Search
 controls. OpenClaw passes product capabilities to Codex as dynamic tools, and
@@ -240,7 +249,7 @@ Those tools keep their full schemas in the model request in both Tool Search
 modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
 without it are deferred as before.
 
-All marked tools share one budget of 8,000 bytes of tool definitions (name,
+All marked tools share one budget of 13,000 bytes of tool definitions (name,
 description, and parameters as compact JSON). Each plugin that marks tools gets
 an equal share of it, and a share a plugin does not use goes to the others, so
 one plugin with large tools cannot take the whole budget. Inside its share, a
@@ -302,12 +311,28 @@ eight-request session. A 5-tool tracker (2.1 KB) or server-everything (7.8 KB)
 fits; filesystem (14 KB), GitHub (16 KB), and Playwright (19 KB) stay behind
 Tool Search. Later turns of the series keep exactly the MCP tools the session's
 tool listing already sends, so the provider tool list stays byte-stable; a tool
-a server adds mid-series joins the directory below instead. A name another tool
-already uses stays deferred, as do the tools of a server that advertises
+a server adds mid-series joins the directory below instead. A saved direct name
+calls its original operation or reports that it is unavailable. If a different
+operation lands on that name, use its exact catalog ID to dispatch it. The
+replacement stays in Tool Search even if a selector would normally keep that
+name direct.
+
+A name another tool already uses starts deferred, as do tools of a server that advertises
 instructions, which `tool_describe` returns. Configured `include`/`exclude`
 selectors keep their own split. Runners that do not pin a session tool listing
 keep every MCP tool deferred, so their tool list never follows one run's MCP
 inventory.
+
+Older chats may have saved a tool name without recording which MCP operation it
+called. After an upgrade, OpenClaw refreshes that listing on the next turn and
+keeps the unverified name unavailable. With Tool Search, use the operation's exact
+catalog ID. If the tool is offered directly, OpenClaw gives it a distinct name,
+even when Tool Search is off. Reopening the chat keeps that new name bound to
+the same operation.
+
+Conversation history stays intact. No reset is required. The first turn may
+miss the provider's prompt cache once. A route, tool policy, or requester change
+still builds a fresh listing without carrying over old descriptions or schemas.
 
 When the catalog contains deferred MCP tools, the system prompt's deferred-tool
 section ends with a directory of them. The `tool_search` definition never
@@ -409,8 +434,13 @@ does not add this MCP directory.
 query and an optional limit.
 
 Queries must be written in English. Ranking is lexical (Okapi BM25 over tool
-names, descriptions, and first-party parameter names and descriptions), with
-light English stemming so `scheduling` reaches a tool described as `Schedule a
+names, descriptions, and first-party parameter names and descriptions). Tool
+names matching multiple literal query terms also receive a separately normalized
+BM25 score. This keeps those name matches relevant without promoting incidental
+single-term name hits above description matches.
+Exact-name lookups still come first, and literal matches stay ahead of
+expansion-only matches. Search uses light English stemming so `scheduling`
+reaches a tool described as `Schedule a
 recurring task`, and a small intent expansion so `look up the price` reaches one
 described as `Search the web`. Tool names and descriptions are written in English,
 so a query in another language will usually match nothing. It is not rejected —
@@ -489,6 +519,8 @@ Turn-authority gates preserve their refusal text without running the target;
 Code Mode also includes that guidance in the returned value's `message` field.
 This exemption uses private runtime provenance, not tool-authored `gated` or
 `status` fields.
+
+<a id="on-demand-tools" />
 
 ### Deferred tools
 

@@ -162,10 +162,31 @@ located matches. Open the record to inspect content.
 ## Remembering claims
 
 `knowledge_remember` is the cheap path for discrete claims from a conversation.
-One call takes a short `attribution`, the supporting conversation `excerpt` (at
+One call takes an `attribution`, the supporting `excerpt` (at
 most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
 optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
+
+For user quotes, pass the speaker’s name as `attribution` and copy their words from the active message, including
+steering received during the turn. When punctuation or spacing differs, Knowledge retains the original passage from the message. A pre-compaction flush can cite a user message
+from its prepared conversation. An item marked `user_belief` always needs the
+user's own words. Each accepted item keeps its supplied `text` as the claim body.
+
+For user-sourced claims, Knowledge refuses the whole save when an item directly
+reverses an unqualified English statement in its cited passage, such as “The pump
+is running” against “The pump is not running.” The refusal identifies the item so
+the caller can resubmit the supported claims. Qualified passages remain eligible.
+A later clause with a contraction, an implied subject, or words repeated from the
+claim’s predicate also leaves the save eligible. Role swaps, antonyms, and changed numbers
+fall outside this check.
+
+For a workspace file, pass `attribution: { filePath, start_line, end_line }`.
+One save retains the original, checks the excerpt against those inclusive lines,
+and credits the file on the claim and citation. You can supply `sha256` to pin
+a specific version. For an already retained file, use `{ source: evidence.source, start_line, end_line }`
+as the attribution. An accepted request replays its receipt even if the
+workspace file has since moved. Put separate claims supported by the same
+passage in `items`.
 
 Omit `requestId` for an ordinary new save, including a deliberate re-save after
 withdrawal. If a separate call in the original scope must recover the exact save when its reply
@@ -191,7 +212,7 @@ to match a page. It is stored on the claim as `subject_hint`.
 ```json
 {
   "attribution": "user in openclaw session 8f3a, 2026-10-19",
-  "excerpt": "User: use option B, it ships sooner.",
+  "excerpt": "Use option B, it ships sooner.",
   "items": [
     {
       "text": "Chose option B because it ships sooner.",

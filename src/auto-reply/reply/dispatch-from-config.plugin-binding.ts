@@ -23,8 +23,6 @@ export function shouldBypassPluginOwnedBindingForCommand(
   cfg: OpenClawConfig,
   replyOptions?: PluginCommandReplyOptions,
 ): boolean {
-  // Command authorization is a trust boundary. Reject malformed runtime context
-  // before command-turn normalization can coerce a truthy value.
   if (ctx.CommandAuthorized !== undefined && typeof ctx.CommandAuthorized !== "boolean") {
     return false;
   }

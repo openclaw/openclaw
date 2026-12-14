@@ -1,4 +1,3 @@
-// Control UI browser proof covers explicit agent ownership for automatic model reads.
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
@@ -54,7 +53,6 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}debug`);
       await gateway.waitForRequest("connect");
-      // A cold shell needs hello before it can commit the Debug route.
       await gateway.resolveDeferred("connect");
       await waitForControlUiRoute(page, { pathname: "/debug", routeId: "debug" });
       expect(await gateway.getRequests("connect")).toHaveLength(1);
@@ -68,7 +66,6 @@ suite.define(() => {
         pathname: "/settings/model-providers",
         routeId: "model-providers",
       });
-      // Connection-owned model reads may already be cached by the persistent shell.
       await gateway.waitForRequest("models.authStatus");
       const primaryModel = page
         .locator(".model-providers__defaults .picker-select__trigger")

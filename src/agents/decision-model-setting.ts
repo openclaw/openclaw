@@ -2,7 +2,6 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listAgentEntries, resolveAgentConfig } from "./agent-scope-config.js";
 
-/** A defined empty agent value disables decisions rather than inheriting the default. */
 export function resolveDecisionModelSetting(config: OpenClawConfig, agentId?: string) {
   const value =
     (agentId ? resolveAgentConfig(config, agentId)?.decisionModel : undefined) ??
@@ -10,7 +9,6 @@ export function resolveDecisionModelSetting(config: OpenClawConfig, agentId?: st
   return value ? (parseProviderModelRef(value) ?? undefined) : undefined;
 }
 
-/** Activation includes explicitly selected providers throughout the configured fleet. */
 export function getConfiguredDecisionProviderIds(config: OpenClawConfig): string[] {
   const refs = [
     config.agents?.defaults?.decisionModel,

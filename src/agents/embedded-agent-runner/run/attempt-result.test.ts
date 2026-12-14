@@ -200,7 +200,6 @@ describe("attempt result projection", () => {
     ).toMatchObject([{ text }]);
   });
 
-  // Syntax variants belong to packages/tool-call-repair/src/attempt.test.ts.
   it.each<[string, string[], boolean, true | undefined]>([
     ["Write", ["write"], false, true],
     ["functions.write", ["write"], false, true],
@@ -269,6 +268,39 @@ describe("attempt result projection", () => {
     ["inline code", "The tag is `<function=read>`", false],
     ["an unknown tool", "Let me check <function=frobnicate>", false],
   ] as const)("flags a reply that ends in an inline text call: %s", (_name, text, expected) => {
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(text),
+        allowedToolNames: ["read"],
+      }).textToolCallName,
+    ).toBe(expected ? "read" : undefined);
+  });
+
+  it.each([
+    [
+      "malformed JSON",
+      '<tool_call>\n{"name": "read", "arguments": {"path": "/app/notes" }, "limit": 0}}\n</tool_call>',
+      true,
+    ],
+    [
+      "an explanatory example",
+      'Here is an example:\n<tool_call>{"name": "read", "arguments": {"path": "a.go"}}</tool_call>',
+      false,
+    ],
+    [
+      "a wrapped tool definition",
+      '<tool_call>{"name": "read", "parameters": {"type": "object"}}</tool_call>',
+      false,
+    ],
+    [
+      "several calls",
+      '<tool_call>\n{"name": "read", "arguments": {"path": "a"}}\n</tool_call>\n<tool_call>\n{"name": "read", "arguments": {"path": "b"}}\n</tool_call>',
+      true,
+    ],
+    ["a reply cut off inside the call", '<tool_call>\n{"name": "read", "arguments": {"path', true],
+    ["prose after the call", '<tool_call>{"name": "read"}</tool_call> is how calls look.', false],
+    ["an unknown tool", '<tool_call>{"name": "ls /app", "arguments": {}}</tool_call>', false],
+  ] as const)("flags a reply that ends in a tagged JSON call: %s", (_name, text, expected) => {
     expect(
       completeResult({
         currentAttemptCompletedAssistant: textAssistant(text),
@@ -437,7 +469,6 @@ describe("attempt result projection", () => {
       vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
       const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
 
-      // The attempt stopped at a step boundary for a pending refresh.
       createAgentPluginRuntimeRefresh().run(() => {
         const refresh = captureAgentPluginRuntimeRefresh();
         refresh.bindConsumer(() => true);
@@ -693,7 +724,6 @@ describe("trailing source progress at runtime settlement", () => {
     provider: "test",
     baseUrl: "https://example.test",
   });
-  // Native-async calls run while the provider streams; each settles before the next fragment.
   type ModelCall = { tools?: Array<"progress" | "read">; async?: true; text?: string };
 
   async function settleRealLoop(calls: ModelCall[]) {

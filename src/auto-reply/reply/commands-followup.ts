@@ -21,7 +21,6 @@ export const handleFollowupCommand: CommandHandler = defineAuthorizedTextCommand
       commandName: "followup",
       body: params.command.commandBodyNormalized,
     });
-    // The authenticated command intent survives rewriting the model/transcript payload.
     params.ctx.CommandTurn = commandTurn;
     if (params.rootCtx) {
       params.rootCtx.CommandTurn = commandTurn;

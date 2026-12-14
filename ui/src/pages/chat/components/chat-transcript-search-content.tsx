@@ -3,6 +3,7 @@ import {
   revealInlineInScrollRegion,
   revealInScrollRegion,
 } from "../../../components/scroll-state.ts";
+import type { SessionProgressHovercardProvider } from "../../../components/session-progress-hovercard.runtime.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -84,12 +85,18 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
             if (changed && query) {
               props.chat.transcript.trackSearchTables(tablePans);
             }
-            search.setQuery(compileTranscriptSearch(value));
+            const titles = event.currentTarget.closest<SessionProgressHovercardProvider>(
+              "openclaw-session-progress-hovercard-provider",
+            );
+            search.setQuery(
+              compileTranscriptSearch(value, (key, href) =>
+                titles?.readSessionLinkTitle?.(key, href),
+              ),
+            );
             if (!query) {
               pendingReveal = undefined;
             } else if (changed) {
               void search.resumeEarlierHistory?.();
-              // Reveal the first match after its filtered rows commit, not on Escape.
               const transcript = props.chat.transcript;
               const revealWhenReady = () => {
                 if (
@@ -97,7 +104,6 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                   transcript.scrollElement &&
                   search.snapshot.query.trim() === query
                 ) {
-                  // Rows for the new offset and sections Find opens can appear after it settles.
                   let frames = 0;
                   const reveal = () => {
                     const element = transcript.scrollElement;
@@ -132,11 +138,10 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       matcher.onNextMatch(revealWhenReady);
                       return;
                     }
-                    // A live reply can keep the viewport mounted before a matching page arrives.
                     pendingReveal = undefined;
-                    const { range, clip } = first;
-                    let { rect } = first;
-                    if (clip) {
+                    const { range } = first;
+                    let { rect, clip } = first;
+                    while (clip) {
                       const before = clip.scrollLeft;
                       revealInlineInScrollRegion(clip, range);
                       if (clip instanceof HTMLElement && clip.scrollHeight > clip.clientHeight) {
@@ -146,9 +151,9 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       if (clip.classList.contains("markdown-table__viewport")) {
                         tablePans.preview(clip, before);
                       }
+                      clip = clip.parentElement?.closest(".markdown-table__viewport") ?? null;
                     }
                     if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
-                      // Measuring a newly mounted row can move its range during this scroll.
                       const height = element.scrollHeight;
                       transcript.scrollToOffset(
                         element.scrollTop +

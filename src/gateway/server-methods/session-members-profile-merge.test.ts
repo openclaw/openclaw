@@ -114,7 +114,6 @@ it("keeps a merged-away profile's session grant for the surviving person until r
       ownerClient,
     );
     expect(listed[0]?.[0]).toBe(true);
-    // Stored rows keep the raw ID; the roster lists the person under their merge head.
     expect(listed[0]?.[1]).toMatchObject({
       members: [{ identityId: person.id, addedBy: owner.id, access: "send" }],
     });

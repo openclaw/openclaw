@@ -28,7 +28,6 @@ function requireIdentity(value: unknown): WorkerSshIdentity {
   throw new Error("Worker SSH identity resolver returned an invalid identity");
 }
 
-/** Routes dynamic identities to their provider owner and configured refs to the generic resolver. */
 export async function resolveWorkerSshIdentity(params: {
   provider: WorkerProvider;
   leaseId: string;

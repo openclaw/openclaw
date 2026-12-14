@@ -49,7 +49,6 @@ export function createChatErrorState() {
       lastError = chatError = error;
       publish();
       return () => {
-        // Every assignment retires ownership, including another writer's identical message.
         let cleared = false;
         if (lastError === error) {
           lastError = { message: null };

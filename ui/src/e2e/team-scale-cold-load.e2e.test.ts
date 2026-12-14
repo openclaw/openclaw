@@ -247,7 +247,6 @@ suite.define(() => {
       expect(await sidebar.locator("[data-online-user-id]").count()).toBe(120);
       await onlineWrite.evaluate(({ done }) => done);
       await onlineWrite.dispose();
-      // People opened Activity; return to the deep-linked dashboard.
       await page.goBack();
 
       const dashboard = page
@@ -262,7 +261,6 @@ suite.define(() => {
       });
       expect(fontState).toContainEqual({ family: "TeamMetric", status: "loaded" });
       const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-      // Use the gutter outside widget frames and sample after native wheel delivery.
       await thread.hover({ position: { x: 24, y: 24 } });
       const coverage = await thread.evaluateHandle((element) => {
         const initialTop = element.scrollTop;
@@ -303,7 +301,6 @@ suite.define(() => {
         JSON.stringify(sampled),
       ).toBe(true);
 
-      // A conversation always shows the Sessions sidebar.
       await navigateToControlUiSession(page, fixture.selectedSessionKey);
       const details = await openChatDetails(page);
       const sectionSelector = '[data-details-group], [data-progress-card-placement="details"]';
@@ -407,7 +404,6 @@ suite.define(() => {
       for (const [control, method] of controls) {
         expect(await control.getAttribute("aria-disabled")).toBe("true");
         expect(await control.getAttribute("disabled")).toBeNull();
-        // Forced inputs still need settled disclosure geometry to hit their intended controls.
         await control.scrollIntoViewIfNeeded();
         await waitForLayoutSettled(
           page,
@@ -489,7 +485,6 @@ suite.define(() => {
             "cron.list": queryHandler("cron.list", (params) => fixture.listCronJobs(params)),
           },
         });
-        // Native HTTP, including ticketed media, must retain Chromium's real cache.
         await page.unroute("**/control-ui-config.json");
         const media = ["/api/artifacts/download/", "/__openclaw__/assistant-media"].map((path) =>
           page.waitForResponse(
@@ -608,7 +603,6 @@ suite.define(() => {
           () => Reflect.get(window, "__warmReload").read().lateRowFacts,
         );
         expect(proof).toMatchObject({ measuredPaint: true, visualChanges: 0 });
-        // ResizeObserver can leave a 1/64 px rounding residual after cached row hydration.
         expect(Math.abs(proof.heightDelta ?? Infinity)).toBeLessThanOrEqual(0.5);
         expect(proof.maximumHeightChange).toBeLessThanOrEqual(0.5);
         for (const kind of ["links", "images", "notices", "avatars"]) {

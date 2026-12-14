@@ -1,9 +1,14 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { gatewayServiceCommandUsesRoot } from "../cli/update-cli/update-command-service-plan.js";
-import { findPinnedGatewayReleaseEntry, summarizeGatewayServiceLayout } from "./service-layout.js";
+import {
+  findPinnedGatewayReleaseEntry,
+  resolveGatewayServicePackage,
+  summarizeGatewayServiceLayout,
+} from "./service-layout.js";
 import { standaloneManifestFixture } from "./standalone-manifest.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -32,6 +37,51 @@ it.runIf(process.platform === "linux")(
 );
 
 describe("summarizeGatewayServiceLayout", () => {
+  it.skipIf(process.platform === "win32")(
+    "stops before following an expired release symlink",
+    async () => {
+      const root = dirs.make("service-slot-");
+      const slot = path.join(root, "openclaw");
+      await fs.symlink(path.join(root, "releases/live/openclaw"), slot);
+      const link = vi.spyOn(fsSync, "lstatSync");
+      const resolve = vi.spyOn(fsSync.realpathSync, "native");
+      const command = {
+        programArguments: ["node", path.join(root, "openclaw-launcher.mjs"), "gateway"],
+      };
+      await expect(
+        resolveGatewayServicePackage(command, () => {
+          if (link.mock.calls.some(([file]) => file === slot)) {
+            throw new Error("expired");
+          }
+        }),
+      ).rejects.toThrow("expired");
+      expect(resolve).not.toHaveBeenCalledWith(root);
+    },
+  );
+
+  it.each(["openclaw.mjs", "openclaw-launcher.mjs"])(
+    "stops follow-up lookups when resolving %s spends the budget",
+    async (entry) => {
+      const root = dirs.make("service-forwarding-");
+      const resolved = vi.spyOn(fsSync, "realpathSync");
+      const exists = vi.spyOn(fsSync, "existsSync");
+      const slot = vi.spyOn(fsSync, "lstatSync");
+      const command = { programArguments: ["node", path.join(root, entry), "gateway"] };
+      await expect(
+        resolveGatewayServicePackage(command, () => {
+          if (
+            resolved.mock.calls.some(([file]) => file === root) ||
+            slot.mock.calls.some(([file]) => file === path.join(root, "openclaw"))
+          ) {
+            throw new Error("expired");
+          }
+        }),
+      ).rejects.toThrow("expired");
+      expect(exists).not.toHaveBeenCalledWith(path.join(root, "release-launcher-forward.mjs"));
+      expect(slot).not.toHaveBeenCalledWith(path.join(root, "lib/node_modules/openclaw"));
+    },
+  );
+
   it("identifies the standalone executable as the entrypoint even when it is named bun", async () => {
     const root = dirs.make("standalone-service-layout-");
     const executable = path.join(root, "bun");
@@ -122,7 +172,6 @@ it.each(["stable", "foreign", "pinned", "paired", "different-mount"] as const)(
     if (!mounted) {
       await fs.symlink(layout === "foreign" ? foreign : release, current);
     } else if (layout === "paired") {
-      // The Docker proof supplies real bind mounts; this isolates directory identity.
       const selected = await fs.stat(release);
       const stat = fs.stat.bind(fs);
       vi.spyOn(fs, "stat").mockImplementation(async (target) =>

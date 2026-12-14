@@ -70,10 +70,6 @@ export function canonicalizeLegacySessionKeyForAgent(
   const legacyDefaultMainAlias = isLegacyDefaultMainAliasKey(rawLower, params.mainKey);
   const configuredAgentId = normalizeAgentId(params.agentId);
   const canonicalRowOwner = resolveCanonicalAgentSessionOwner(raw);
-  // Shared stores may contain rows for several agents. Canonicalize a valid
-  // wrapper within its declared owner so another agent pass cannot adopt it.
-  // The default-agent main alias remains an orphan when a different single
-  // owner is authoritative for this store.
   const candidateOwner = params.preserveCanonicalAgentOwner ? canonicalRowOwner : undefined;
   const parsedOwner =
     candidateOwner === DEFAULT_AGENT_ID &&
@@ -86,8 +82,6 @@ export function canonicalizeLegacySessionKeyForAgent(
   if (rawLower === "global" || rawLower === "unknown") {
     return rawLower;
   }
-  // Plugin-routed stores can contain either a core orphan or an opaque explicit
-  // key with this shape. Without row provenance, never merge the two.
   if (params.preserveForeignMainAliases && legacyDefaultMainAlias) {
     return params.key;
   }
@@ -96,21 +90,13 @@ export function canonicalizeLegacySessionKeyForAgent(
     agentId,
     sessionKey: normalized,
   });
-  // Global scope has one owner, so recognized main aliases are never ambiguous.
   if (params.scope === "global" && canonicalMain === "global") {
     return canonicalMain;
   }
-  // Unscoped and legacy default-main keys in a potentially shared store have no durable owner.
-  // Keep it untouched instead of assigning another agent's history by iteration order.
   if (params.preserveAmbiguousKeys && (!canonicalRowOwner || legacyDefaultMainAlias)) {
     return params.key;
   }
 
-  // When shared-store guard is active, do not remap keys that belong to a
-  // different agent — they are legitimate records for that agent, not orphans.
-  // Without this check, canonicalizeMainSessionAlias (which now recognises
-  // legacy agent:main:* aliases) would rewrite them before the
-  // skipCrossAgentRemap guard below has a chance to block it.
   if (params.skipCrossAgentRemap) {
     const parsed = parseAgentSessionKey(raw);
     if (parsed && normalizeAgentId(parsed.agentId) !== agentId) {
@@ -128,11 +114,6 @@ export function canonicalizeLegacySessionKeyForAgent(
     return normalizeLowercaseStringOrEmpty(canonicalMain);
   }
 
-  // Handle cross-agent orphaned main-session keys: "agent:main:main" or
-  // "agent:main:<mainKey>" in a store belonging to a different agent (e.g.
-  // "ops"). Only remap provable orphan aliases — other agent:main:* keys
-  // (hooks, subagents, cron, per-sender) may be intentional cross-agent
-  // references and must not be touched.
   const defaultPrefix = `agent:${DEFAULT_AGENT_ID}:`;
   if (
     rawLower.startsWith(defaultPrefix) &&
@@ -152,8 +133,6 @@ export function canonicalizeLegacySessionKeyForAgent(
     }
   }
 
-  // A malformed agent-shaped key has no authoritative row owner. Once shared-store
-  // preservation is ruled out, treat it as opaque input owned by the configured agent.
   if (rawLower.startsWith("agent:") && canonicalRowOwner) {
     return normalized;
   }
@@ -161,9 +140,6 @@ export function canonicalizeLegacySessionKeyForAgent(
     const rest = raw.slice("subagent:".length);
     return normalizeLowercaseStringOrEmpty(`agent:${agentId}:subagent:${rest}`);
   }
-  // Channel-owned legacy shapes must win before the generic group/channel
-  // fallback so plugin-specific legacy group keys can canonicalize to their
-  // owning channel instead of the generic `...:unknown:group:...` bucket.
   for (const surface of params.legacySessionSurfaces ?? []) {
     const canonicalized = surface.canonicalizeLegacySessionKey?.({
       key: raw,
@@ -345,9 +321,7 @@ export function removeDirIfEmpty(dir: string) {
   }
   try {
     fs.rmdirSync(dir);
-  } catch {
-    // ignore
-  }
+  } catch {}
 }
 
 type OrphanedSessionKeyParams = {
@@ -357,7 +331,6 @@ type OrphanedSessionKeyParams = {
   legacySessionSurfaces: PreparedLegacySessionSurfaces | (() => PreparedLegacySessionSurfaces);
 };
 
-/** Deferred plugin session migrations, read live inside a Doctor pending check. */
 export function readPendingPluginSessionMigrations(env: NodeJS.ProcessEnv) {
   return withArtifactPreservingStateReads(() =>
     withOpenClawStateDatabaseReadSnapshot(async () => readDeferredPluginMigrations({ env }), {
@@ -366,11 +339,6 @@ export function readPendingPluginSessionMigrations(env: NodeJS.ProcessEnv) {
   );
 }
 
-/**
- * Whether orphaned session keys need canonicalizing, by the migration's own pass without its
- * write. Anything the pass would only warn about is undecidable, since skipping it would drop
- * the warning.
- */
 export async function checkOrphanedSessionKeysPending(
   params: OrphanedSessionKeyParams,
 ): Promise<"work" | "none" | "undecidable"> {
@@ -423,26 +391,18 @@ async function canonicalizeOrphanedSessionKeys(
     }));
   const pluginAgentIdSet = new Set(pluginAgentIds.map((id) => normalizeAgentId(id)));
 
-  // Fixed session.store paths can be shared by several agent owners.
   const storeMap = new Map<string, Set<string>>();
   const storeAliasCandidates = new Map<string, Set<string>>();
   const addToStoreMap = (p: string, id: string) => {
     try {
-      // Exact SQLite locators are canonical databases, never legacy JSON sources.
       if (p.endsWith(".sqlite") || !fs.statSync(p, { throwIfNoEntry: false })?.isFile()) {
         return;
       }
-    } catch {
-      // Inaccessible paths must stay in their fail-closed alias group.
-    }
-    // A fixed-store owner is durable migration provenance. Keep other configured
-    // agents from making that store's unscoped rows look ambiguous.
+    } catch {}
     const ownerId =
       persistedStoreAgentId && persistedStorePath && sessionStorePathsMatch(p, persistedStorePath)
         ? persistedStoreAgentId
         : id;
-    // Existing aliases are one ownership surface. Group them before any atomic
-    // rewrite can replace one pathname and hide their original identity.
     const storePath =
       [...storeMap.keys()].find((candidate) => sessionStorePathsMatch(candidate, p)) ?? p;
     const aliasCandidates = storeAliasCandidates.get(storePath) ?? new Set([storePath]);
@@ -450,7 +410,6 @@ async function canonicalizeOrphanedSessionKeys(
     storeAliasCandidates.set(storePath, aliasCandidates);
     storeMap.set(storePath, (storeMap.get(storePath) ?? new Set<string>()).add(ownerId));
   };
-  // Plugin-owned agents can be absent from config; retain configured-owner order.
   for (const agentId of [...listConfiguredSessionStoreAgentIds(params.cfg), ...pluginAgentIds]) {
     const id = normalizeAgentId(agentId);
     const p = storeConfig
@@ -458,10 +417,6 @@ async function canonicalizeOrphanedSessionKeys(
       : path.join(stateDir, "agents", id, "sessions", "sessions.json");
     addToStoreMap(p, id);
   }
-  // Agent directories present on disk.
-  // This only covers the standard state-dir layout so we can still pick up
-  // orphaned stores left behind by older configs. Active custom-template paths
-  // are already covered by the configured-agents loop above.
   const agentsDir = path.join(stateDir, "agents");
   if (safeStatSync(agentsDir)?.isDirectory()) {
     for (const dirEntry of readDirectoryEntriesSync(agentsDir)) {
@@ -474,7 +429,6 @@ async function canonicalizeOrphanedSessionKeys(
       }
     }
   }
-  // Read first: the deferred plugin migrations are read only once a legacy store exists.
   const pendingPluginMigrations =
     storeMap.size > 0 ? await readPendingPluginSessionMigrations(env) : [];
 
@@ -492,9 +446,6 @@ async function canonicalizeOrphanedSessionKeys(
       continue;
     }
     const storePaths = storeAliasCandidates.get(mappedStorePath) ?? new Set([mappedStorePath]);
-    // An unknown relationship may have grouped a readable store behind an
-    // inaccessible pathname. Read from a usable alias so the group still gets
-    // the unresolved-identity warning before any rewrite is attempted.
     const storePath = [...storePaths].find((candidate) => safeStatSync(candidate)?.isFile());
     if (!storePath) {
       continue;
@@ -533,9 +484,6 @@ async function canonicalizeOrphanedSessionKeys(
         legacyStores,
       };
     }
-    // A physical store can have several owners. Canonicalize valid scoped rows
-    // within their declared owner on every pass so iteration order cannot move
-    // one agent's history into another namespace.
     let working = parsed.store;
     let totalLegacy = 0;
     const storeAliases = resolveSessionStoreAliasPlan(storePath, storePaths);
@@ -581,8 +529,6 @@ async function canonicalizeOrphanedSessionKeys(
         legacySessionSurfaces: legacySessionSurfaces.surfaces,
       });
       working = canonicalized;
-      // Each pass only counts keys it changed from the current working store, so
-      // once a key is canonicalized it is not counted again by later agent passes.
       totalLegacy += legacyKeys.length;
     }
     if (preservedAmbiguousKeyCount > 0) {

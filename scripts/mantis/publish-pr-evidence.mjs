@@ -53,9 +53,7 @@ import { parseMantisCliArgs } from "./cli-args.mjs";
  * }} RenderEvidenceCommentOptions
  */
 
-// Evidence bundles can include full videos, so allow slow transfers while bounding each PUT.
 const MANTIS_ARTIFACT_UPLOAD_TIMEOUT_MS = 300_000;
-// Untrusted storage error bodies are for diagnostics only; keep them small.
 const MANTIS_UPLOAD_ERROR_BODY_MAX_BYTES = 64 * 1024;
 const COMMENT_GRAPHEME_SEGMENTER = new Intl.Segmenter("en", { granularity: "grapheme" });
 const MANTIS_EVIDENCE_SCHEMA_VERSION = 2;

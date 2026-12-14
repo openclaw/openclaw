@@ -209,7 +209,7 @@ describe("generateConversationLabel", () => {
     },
   );
 
-  it("uses one explicit model and timeout when supplied", async () => {
+  it("uses one explicit model, timeout, and the utility temperature when supplied", async () => {
     await generate({ modelRef: "anthropic/claude-haiku@team", timeoutMs: 900 });
 
     expectCompletion({
@@ -217,6 +217,7 @@ describe("generateConversationLabel", () => {
       model: "claude-haiku",
       authProfileId: "team",
       timeoutMs: 900,
+      streamParams: { temperature: 0.2 },
     });
   });
 
@@ -252,7 +253,6 @@ describe("generateConversationLabel", () => {
   it("stops the utility chain when its owner retires during an attempt", async () => {
     const retired = new Error("The title owner retired.");
     let current = true;
-    // Isolated completion re-checks its caller after resolving the model.
     runIsolatedCompletion.mockImplementation(async (request: { assertCurrent?: () => void }) => {
       request.assertCurrent?.();
       current = false;
