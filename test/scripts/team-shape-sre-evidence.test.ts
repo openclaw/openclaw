@@ -1039,7 +1039,14 @@ it("joins every cutoff writer before propagating failures", async () => {
   const second = new Error("later cutoff failure");
   const late = Promise.withResolvers<void>();
   let finished = false;
-  const joined = settleSreCutoff([Promise.reject(first), late.promise]);
+  const joined = settleSreCutoff({
+    cpu: Promise.reject(first),
+    recorder: late.promise,
+    diagnostics: undefined,
+    resources: undefined,
+    telemetry: undefined,
+    preload: undefined,
+  });
   void joined.then(
     () => {
       finished = true;
@@ -1053,4 +1060,73 @@ it("joins every cutoff writer before propagating failures", async () => {
   late.reject(second);
   await expect(joined).rejects.toMatchObject({ errors: [first, second] });
   expect(finished).toBe(true);
+});
+
+it.each(["session.message", "sessions.changed"])(
+  "requires parity for contradictory %s eligibility in either viewer order",
+  async (event) => {
+    const body = {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "call",
+      content: [],
+      display: false,
+    };
+    for (const reversed of [false, true])
+      for (const allDelivered of [false, true]) {
+        const receipts = createTeamStressFanoutReceipts(3, [], {
+          optionalRosterClient: (i) => i === 2,
+        });
+        receipts.trackForeground(["parent"], false);
+        const flags = reversed ? [false, true] : [true, false];
+        for (const client of allDelivered ? [0, 1, 2] : [0, 1]) {
+          receipts.observe(client, event, {
+            sessionKey: "parent",
+            sessionId: "session",
+            messageId: "one",
+            phase: "message",
+            ts: 1,
+            hasActiveRun: flags[client] ?? true,
+            session: {},
+            ...(event === "session.message" ? { message: body } : {}),
+          });
+        }
+        const read = vi.fn(async () => body);
+        await receipts.verifyHiddenReceipts(read);
+        expect(read).not.toHaveBeenCalled();
+        if (allDelivered) expect(() => receipts.assertComplete()).not.toThrow();
+        else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+      }
+  },
+);
+
+it("does not use between-round events to satisfy a later foreground turn", () => {
+  const receipts = createTeamStressFanoutReceipts(1, []);
+  const emit = (id: string) => {
+    receipts.observe(0, "session.message", { sessionKey: "parent", messageId: id });
+    receipts.observe(0, "sessions.changed", { sessionKey: "parent", phase: "end", ts: id });
+  };
+  receipts.trackForeground(["parent"]);
+  emit("first");
+  receipts.endRound();
+  emit("between");
+  receipts.trackForeground(["parent"]);
+  expect(() => receipts.endRound()).toThrow("missing foreground");
+});
+
+it.each([null, "true", "false"])("rejects malformed authoritative nested isError %j", (isError) => {
+  const receipts = createTeamStressFanoutReceipts(2, [], { optionalRosterClient: (i) => i === 1 });
+  receipts.trackForeground(["parent"], false);
+  receipts.observe(0, "session.message", {
+    sessionKey: "parent",
+    messageId: "one",
+    session: { hasActiveRun: true },
+    message: {
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      details: { toolName: "read", toolCallId: "call", isError },
+      content: [{ type: "toolResult", toolName: "read", toolCallId: "call", content: [] }],
+    },
+  });
+  expect(() => receipts.assertComplete()).toThrow("malformed");
 });

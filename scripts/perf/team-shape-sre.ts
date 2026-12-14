@@ -380,8 +380,13 @@ function readRootRequests(payload: unknown): number | null {
   return isRecord(work) && isCount(work.rootRequests) ? work.rootRequests : null;
 }
 
-export async function settleSreCutoff(operations: readonly unknown[]): Promise<void> {
-  const settled = await Promise.allSettled(operations);
+export async function settleSreCutoff(
+  operations: Record<
+    "cpu" | "diagnostics" | "resources" | "telemetry" | "preload" | "recorder",
+    unknown
+  >,
+): Promise<void> {
+  const settled = await Promise.allSettled(Object.values(operations));
   const failures = settled.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );

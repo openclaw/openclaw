@@ -72,6 +72,20 @@ function nestedToolBody(message: Record<string, unknown>) {
   return undefined;
 }
 
+function optionalFrameEnvelope(payload: Record<string, unknown>): boolean {
+  return (
+    typeof payload.messageId === "string" &&
+    isRecord(payload.session) &&
+    payload.session.incognito !== true &&
+    (Object.hasOwn(payload, "hasActiveRun")
+      ? payload.hasActiveRun === true
+      : payload.session.hasActiveRun === true) &&
+    (payload.session.hasActiveRun === undefined || payload.session.hasActiveRun === true) &&
+    typeof payload.sessionKey === "string" &&
+    !payload.sessionKey.includes(":cron:")
+  );
+}
+
 function classifyMessageReceipt(
   payload: Record<string, unknown>,
   committed = false,
@@ -110,21 +124,15 @@ function classifyMessageReceipt(
     return "malformed";
   }
   const eligibility = nested ? (isRecord(message.details) ? message.details : undefined) : receipt;
+  if (eligibility?.isError !== undefined && typeof eligibility.isError !== "boolean")
+    return "malformed";
   return eligibility !== undefined &&
     eligibility.toolName === receipt.toolName &&
     eligibility.toolCallId === receipt.toolCallId &&
     eligibility.isError !== true &&
     !eligibility.subagentCompletions &&
     !eligibility.subagentCollectionErrors &&
-    typeof payload.messageId === "string" &&
-    isRecord(payload.session) &&
-    payload.session.incognito !== true &&
-    (Object.hasOwn(payload, "hasActiveRun")
-      ? payload.hasActiveRun === true
-      : payload.session.hasActiveRun === true) &&
-    (payload.session.hasActiveRun === undefined || payload.session.hasActiveRun === true) &&
-    typeof payload.sessionKey === "string" &&
-    !payload.sessionKey.includes(":cron:") &&
+    optionalFrameEnvelope(payload) &&
     typeof receipt.toolName === "string" &&
     receipt.toolName.length > 0 &&
     receipt.toolName !== "agents_wait" &&
@@ -151,6 +159,7 @@ export function createTeamStressFanoutReceipts(
   const injectionSessions = new Set(injectionKeys);
   const sessionReceipts = new Map<string, Map<string, number[]>>();
   const optionalFrameWitnesses = new Map<string, number[]>();
+  const requiredFrameWitnesses = new Set<string>();
   const hiddenFrameCandidates = new Map<string, Record<string, unknown>>();
   const bodyProjections = new Map<string, Map<string, number[]>>();
   const bodyFailures = new Map<string, string>();
@@ -222,7 +231,8 @@ export function createTeamStressFanoutReceipts(
           receipts = new Map();
           sessionReceipts.set(sessionKey, receipts);
         }
-        foregroundEvents.add(JSON.stringify([sessionKey, event]));
+        if (requiredEventKeys.has(sessionKey))
+          foregroundEvents.add(JSON.stringify([sessionKey, event]));
         const identity = JSON.stringify([
           sessionKey,
           event,
@@ -237,21 +247,36 @@ export function createTeamStressFanoutReceipts(
           event === "sessions.changed" &&
           payload.phase === "message" &&
           typeof payload.messageId === "string" &&
-          nonempty(payload.sessionId) &&
           options.optionalRosterClient
         ) {
-          hiddenFrameCandidates.set(identity, {
-            sessionKey,
-            sessionId: payload.sessionId,
-            messageId: payload.messageId,
-            session: payload.session,
-            ...(Object.hasOwn(payload, "hasActiveRun")
-              ? { hasActiveRun: payload.hasActiveRun }
-              : {}),
-          });
+          const prior = hiddenFrameCandidates.get(identity);
+          if (
+            !optionalFrameEnvelope(payload) ||
+            !nonempty(payload.sessionId) ||
+            (prior && prior.sessionId !== payload.sessionId)
+          ) {
+            requiredFrameWitnesses.add(identity);
+          } else if (!prior) {
+            hiddenFrameCandidates.set(identity, {
+              sessionKey,
+              sessionId: payload.sessionId,
+              messageId: payload.messageId,
+              session: isRecord(payload.session)
+                ? {
+                    incognito: payload.session.incognito,
+                    hasActiveRun: payload.session.hasActiveRun,
+                  }
+                : undefined,
+              ...(Object.hasOwn(payload, "hasActiveRun")
+                ? { hasActiveRun: payload.hasActiveRun }
+                : {}),
+            });
+          }
         }
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
           const kind = classifyMessageReceipt(payload);
+          if (kind === "required-frame" || !optionalFrameEnvelope(payload))
+            requiredFrameWitnesses.add(identity);
           if (kind === "malformed")
             bodyFailures.set(sessionKey, "malformed delivered message body");
           if (
@@ -308,7 +333,7 @@ export function createTeamStressFanoutReceipts(
       for (const [identity, payload] of hiddenFrameCandidates) {
         const key = payload.sessionKey as string;
         const counts = sessionReceipts.get(key)?.get(identity);
-        if (!foregroundKeys.has(key) || !counts) continue;
+        if (!foregroundKeys.has(key) || !counts || requiredFrameWitnesses.has(identity)) continue;
         const max = Math.max(...counts);
         if (
           !counts.some(
@@ -356,7 +381,9 @@ export function createTeamStressFanoutReceipts(
               throw new Error("incomplete foreground fanout: required message body lost");
             }
           }
-          const optional = optionalFrameWitnesses.get(identity);
+          const optional = requiredFrameWitnesses.has(identity)
+            ? undefined
+            : optionalFrameWitnesses.get(identity);
           if (required < 0 && optional && optional.every((count) => count <= 1)) {
             const strict = counts[0]! - optional[0]!;
             if (counts.every((count, client) => count - optional[client]! === strict)) {
@@ -389,6 +416,7 @@ export function createTeamStressFanoutReceipts(
       requiredEventKeys.clear();
       sessionReceipts.clear();
       optionalFrameWitnesses.clear();
+      requiredFrameWitnesses.clear();
       hiddenFrameCandidates.clear();
       bodyProjections.clear();
       bodyFailures.clear();

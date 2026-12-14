@@ -8216,13 +8216,14 @@ try {
   const pendingPreload = builtinSrePreload
     ? stopSrePreload(gateway, { start: measurementStartedAt, end: workloadCutoffAt }, output)
     : true;
-  await settleSreCutoff([
-    pendingCpu,
-    pendingDiagnostics,
-    pendingResources,
-    pendingTelemetry,
-    pendingPreload,
-  ]);
+  await settleSreCutoff({
+    cpu: pendingCpu,
+    diagnostics: pendingDiagnostics,
+    resources: pendingResources,
+    telemetry: pendingTelemetry,
+    preload: pendingPreload,
+    recorder: sreCutoffSaved,
+  });
   const wholeSoakCpuAfter = await pendingCpu;
   const wholeWorkloadDiagnostics = await pendingDiagnostics;
   const wholeSoakResourcesAfter = await pendingResources;
