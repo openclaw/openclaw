@@ -220,6 +220,7 @@ export async function retryQueuedChatMessage(
   if (!located) {
     return;
   }
+  const resumedFromPause = parkedChatQueueRows(host, located.scope);
   const needsReviewedBinding =
     retriesAttempted &&
     !item.sessionId &&
@@ -257,6 +258,7 @@ export async function retryQueuedChatMessage(
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: retry.sessionKey ?? host.sessionKey,
           storageMode: "memory",
+          resumedFromPause,
           canDispatch,
         });
         return;
@@ -282,6 +284,7 @@ export async function retryQueuedChatMessage(
   const options: QueuedChatSendOptions | undefined = explicitAdmission
     ? {
         routingSessionKey: host.sessionKey,
+        resumedFromPause,
         canDispatch,
         ...(retriesFailedDelivery ? { allowActiveRunSend: true } : {}),
       }

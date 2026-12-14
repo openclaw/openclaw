@@ -23,6 +23,7 @@ import type {
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -153,7 +154,13 @@ export function finishChatDeliveryAdmission(
   if (!current) {
     return "failed";
   }
-  if (current.sendState === "held" || isQueuedMessageBeingEdited(host, current.id)) {
+  const scope = resolveUiConversationIdentity(host, queueSessionKey, current.agentId);
+  const pausedRows = parkedChatQueueRows(host, scope);
+  if (
+    current.sendState === "held" ||
+    isQueuedMessageBeingEdited(host, current.id) ||
+    (pausedRows?.has(current.id) && pausedRows !== options?.resumedFromPause)
+  ) {
     return "pending";
   }
   if (isExpiredIncognitoSession(host, route)) {
@@ -172,9 +179,7 @@ export function finishChatDeliveryAdmission(
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
   if (
     chatSendHoldReason(host, route, false, current.agentId) ||
-    chatOutboxOwner(host).admissions.has(
-      resolveUiConversationIdentity(host, queueSessionKey, current.agentId),
-    ) ||
+    chatOutboxOwner(host).admissions.has(scope) ||
     (options?.routingSessionKey && !routeVisible(current.agentId)) ||
     (!sendsDuringActiveRun &&
       !current.sendAttempts &&
