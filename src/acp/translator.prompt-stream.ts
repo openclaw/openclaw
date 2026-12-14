@@ -1002,13 +1002,6 @@ export class AcpTranslatorPromptStream {
         );
       } catch (err) {
         this.log(`agent.wait failed for steered run ${runId}: ${String(err)}`);
-        const reply = await this.readCommittedReply(pending);
-        if (
-          reply.outputText &&
-          this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending
-        ) {
-          await this.settleRecoveredPrompt(pending, { status: "ok" });
-        }
         return;
       }
       if (
