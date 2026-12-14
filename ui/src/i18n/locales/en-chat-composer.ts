@@ -40,7 +40,8 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      recallUnavailable: "Couldn’t load your previous message.",
+      recallUnavailable:
+        "Couldn’t load your previous message. Open Search in the sidebar to find it.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",

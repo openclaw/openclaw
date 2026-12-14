@@ -164,7 +164,9 @@ suite.define(() => {
       await input.press("ArrowUp");
       await gateway.waitForRequest("chat.message.get");
       const notice = page.locator(".chat-topbar-notices").getByRole("alert");
-      expect(await notice.textContent()).toBe("Couldn’t load your previous message.");
+      expect(await notice.textContent()).toBe(
+        "Couldn’t load your previous message. Open Search in the sidebar to find it.",
+      );
       expect(blocked).toBe(true);
       const box = await notice.boundingBox();
       expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
