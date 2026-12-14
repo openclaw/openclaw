@@ -108,6 +108,9 @@ public enum OpenClawChatStatusPriority {
     public static let unreachable = 100
     public static let notConnected = 90
     public static let reconnecting = 70
+    /// A line that stands in the composer's place, such as a removed workspace: it gives way only to the
+    /// connection.
+    public static let composerReplacement = 65
     /// Your turn waits for the session creator's approval.
     public static let participantApproval = 30
 }
