@@ -1279,6 +1279,23 @@ function supportsPublicationArtifactSource(workflowSha: string) {
   );
 }
 
+function supportsRetainedCandidateBaselineChange(workflowSha: string) {
+  return (
+    runStatus(
+      "git",
+      [
+        "grep",
+        "-Fq",
+        "retainedCandidateArtifactMismatch(",
+        workflowSha,
+        "--",
+        "scripts/full-release-validation-policy.mjs",
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    ).status === 0
+  );
+}
+
 async function findPublicationArtifactSource(
   request: FullReleaseCandidateRequest,
   targetContextRef: string,
@@ -2793,18 +2810,8 @@ async function main() {
         publicationIntent.publicationSelection,
         Boolean(
           admissionWorkflowSha &&
-          runStatus(
-            "git",
-            [
-              "grep",
-              "-Fq",
-              "retainedCandidateArtifactMismatch(",
-              admissionWorkflowSha,
-              "--",
-              "scripts/full-release-validation-policy.mjs",
-            ],
-            { stdio: ["ignore", "pipe", "pipe"] },
-          ).status === 0,
+          supportsRetainedCandidateBaselineChange(admissionWorkflowSha) &&
+          supportsRetainedCandidateBaselineChange(workflowSha),
         ),
       );
       if (source) {

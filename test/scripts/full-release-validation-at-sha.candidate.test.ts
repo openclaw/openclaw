@@ -63,6 +63,8 @@ describe("candidate-owned full release dispatch entry point", () => {
     { dryRun: false, preview: "miss" },
     { dryRun: true, preview: "miss" },
     { dryRun: true, preview: "changed baseline" },
+    { dryRun: true, preview: "old Q, changed baseline" },
+    { dryRun: true, preview: "old Q, exact baseline" },
     { dryRun: true, preview: "expired image" },
     { dryRun: true, preview: "missing evidence" },
     { dryRun: true, preview: "unavailable" },
@@ -74,6 +76,8 @@ describe("candidate-owned full release dispatch entry point", () => {
     const aggregatePreview = {
       miss: undefined,
       "changed baseline": undefined,
+      "old Q, changed baseline": undefined,
+      "old Q, exact baseline": undefined,
       "expired image": undefined,
       "missing evidence": undefined,
       unavailable: null,
@@ -87,14 +91,27 @@ describe("candidate-owned full release dispatch entry point", () => {
     }[preview];
     const publicationSelection = publicationSelectionFixture();
     const priorQ = "b".repeat(40);
-    const changedBaseline = ["changed baseline", "expired image", "missing evidence"].includes(
-      preview,
-    );
+    const changedBaseline = [
+      "changed baseline",
+      "old Q, changed baseline",
+      "expired image",
+      "missing evidence",
+    ].includes(preview);
+    const oldQualificationReader = preview.startsWith("old Q,");
+    const policyPath = "scripts/full-release-validation-policy.mjs";
     const staleParent = preview === "expired image" || preview === "missing evidence";
     const f = createDispatchFixture({
       candidateOwned: true,
       ghRoute: "path",
       aggregatePreview,
+      targetSource: oldQualificationReader
+        ? {
+            [policyPath]: readFileSync(policyPath, "utf8").replace(
+              "retainedCandidateArtifactMismatch(candidate.request, producerRequest, true)",
+              '(JSON.stringify(candidate.request) === JSON.stringify(producerRequest) ? undefined : "baseline differs")',
+            ),
+          }
+        : undefined,
       publicationParents: (targetSha) =>
         [
           59,
@@ -165,7 +182,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       expect(result.stderr).toContain("Skipping unavailable publication artifact source 54");
       expect(result.stdout).not.toContain("actions/runs/54 (attempt 3)");
     }
-    if (preview === "missing evidence") {
+    if (preview === "missing evidence" || preview === "old Q, changed baseline") {
       expect(result.stdout).not.toContain("Pinned publication artifacts");
       expect(dispatches(f)).toEqual([]);
       expect(f.refs()).toEqual([]);
