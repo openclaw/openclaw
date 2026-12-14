@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { IDBFactory } from "fake-indexeddb";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -389,8 +390,15 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
   button("Update list")!.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(authority).toHaveLength(3);
-  copy()!.focus();
-  publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+  const focusedCopy = copy()!;
+  focusedCopy.focus();
+  const peopleChanged = (payload: Record<string, unknown>) =>
+    publishEvent({ type: "event", event: "openclawId.people.changed", payload });
+  peopleChanged({ activityOnly: true });
+  flush();
+  expect(document.activeElement).toBe(focusedCopy);
+  peopleChanged({});
+  peopleChanged({ activityOnly: true });
   await vi.waitFor(() => expect(copy()).toBeNull());
   expect(document.activeElement).toBe(button("Mention them"));
   await vi.waitFor(() => expect(copy()).not.toBeNull());
