@@ -229,6 +229,7 @@ it("keeps observed serving limits through authored overrides and catalog refresh
         model(id, { api: vllm.api, contextWindow: overrides?.contextWindow }),
       ),
     };
+    cases.push(["upper", 524_288, undefined, { max_model_len: 1_048_576 }]);
     const customConfig = { models: { providers: { custom } } };
     const cold = await acquire(customConfig);
     expect(requests).toHaveLength(4);

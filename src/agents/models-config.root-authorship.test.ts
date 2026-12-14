@@ -194,24 +194,33 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
 
 it("keeps an unselected plugin's discovered models during scoped offline refresh", async () => {
   const models = [...native.models, modelDefinition("discovered")];
+  const modelApi = models.map((model) => ({ ...model, api: native.api }));
   await replacePersistedPluginModelCatalogs({
     agentDir,
     pluginCatalogWrites: {
       "plugins/catalog-owner/catalog.json": JSON.stringify({
         generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        providers: { fixture: { ...native, models } },
+        providers: {
+          fixture: { ...native, models },
+          "cached-fixture": { baseUrl: native.baseUrl, models: modelApi },
+        },
       }),
     },
   });
-  const config = configForProviders({ fixture: native, custom: manualProvider });
+  const config = configForProviders({
+    fixture: native,
+    "cached-fixture": native,
+    custom: manualProvider,
+  });
   await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
     refresh: true,
     providerIds: ["custom"],
   });
   const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
   assert(saved);
-  const fixture = JSON.parse(saved.contents).providers.fixture;
-  expect(ids(fixture)).toEqual(["native-model", "discovered"]);
+  const providers = JSON.parse(saved.contents).providers;
+  expect(ids(providers.fixture)).toEqual(["native-model", "discovered"]);
+  expect(ids(providers["cached-fixture"])).toEqual(["native-model", "discovered"]);
 });
 
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {

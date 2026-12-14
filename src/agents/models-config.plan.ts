@@ -300,7 +300,7 @@ function withCustomContextWindows(
   const windows = new Map<string, number>();
   if (limits) {
     for (const limit of limits) {
-      if (modelTransportRoutesPhysicallyMatch(route, limit)) {
+      if (!windows.has(limit.id) && modelTransportRoutesPhysicallyMatch(route, limit)) {
         windows.set(limit.id, limit.tokens);
       }
     }
@@ -433,7 +433,14 @@ export async function planOpenClawModelsJson(params: {
         isRecord(saved) &&
         Array.isArray(saved.models) &&
         saved.models.length > 0 &&
-        modelTransportRoutesPhysicallyMatch(saved, current)
+        saved.models.every(
+          (row) =>
+            isRecord(row) &&
+            modelTransportRoutesPhysicallyMatch(
+              { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
+              current,
+            ),
+        )
       ) {
         delete updates[id];
       }
