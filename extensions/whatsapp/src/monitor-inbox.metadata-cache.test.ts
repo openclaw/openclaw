@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { GroupMetadata } from "baileys";
@@ -474,7 +475,9 @@ describe("web monitor inbox state lifecycle", () => {
       // cannot satisfy the expected body failure or hide a missed interception.
       await settleInboundWork();
       expect(observations).toHaveLength(2);
-      const baseline = observations[0].workersBefore;
+      const firstObservation = observations[0];
+      assert.ok(firstObservation);
+      const baseline = firstObservation.workersBefore;
       expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
       expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([false, true]);
       for (const observation of observations) {

@@ -409,6 +409,7 @@ export function getAuthDir(): string {
 export function installWebMonitorInboxUnitTestHooks() {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterEach(async () => {
+      const errors: unknown[] = [];
       try {
         resetLogger();
         setLoggerOverride(null);
@@ -417,21 +418,32 @@ export function installWebMonitorInboxUnitTestHooks() {
           fsSync.rmSync(authDir, { recursive: true, force: true });
           authDir = undefined;
         }
-      } finally {
-        // Listener drain does not retire the database worker. Join every owned
-        // database before unlinking its root, including after a failed test.
-        const closed = await Promise.allSettled(
-          [...tempDirs.dirs].map((root) =>
-            closeOpenClawStateDatabaseByPathAsync(path.join(root, "state", "openclaw.sqlite")),
-          ),
-        );
-        const errors = closed.flatMap((result) =>
-          result.status === "rejected" ? [result.reason] : [],
-        );
-        if (errors.length > 0) {
-          throw new AggregateError(errors, "WhatsApp inbox test database cleanup failed");
+      } catch (error) {
+        errors.push(error);
+      }
+      // Listener drain does not retire the database worker. Join every owned
+      // database before unlinking its root, including after a failed test.
+      const closed = await Promise.allSettled(
+        [...tempDirs.dirs].map((root) =>
+          closeOpenClawStateDatabaseByPathAsync(path.join(root, "state", "openclaw.sqlite")),
+        ),
+      );
+      const closeErrors = closed.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      errors.push(...closeErrors);
+      if (closeErrors.length === 0) {
+        try {
+          cleanup();
+        } catch (error) {
+          errors.push(error);
         }
-        cleanup();
+      }
+      if (errors.length === 1 && errors[0] instanceof Error) {
+        throw errors[0];
+      }
+      if (errors.length > 0) {
+        throw new AggregateError(errors, "WhatsApp inbox test cleanup failed");
       }
     }),
   );
