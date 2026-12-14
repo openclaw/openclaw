@@ -3367,7 +3367,7 @@ if (command === "update" && flag === "--sha") {
   fs.writeFileSync(root + "/dist/build-info.json", JSON.stringify({commit, buildId:"selected"}));
 } else {
   const service = {loaded:true, runtime:{status:process.env.fixtureRuntime || "running"}, layout:{packageRootReal:root},
-    command:{programArguments:[process.env.serviceNode, process.env.OPENCLAW_STATE_DIR+"/git-install/openclaw-launcher.mjs", "gateway"]}};
+    command:{programArguments:[process.env.serviceNode, process.env.serviceEntry || process.env.OPENCLAW_STATE_DIR+"/git-install/openclaw-launcher.mjs", "gateway"]}};
   console.log(JSON.stringify({service, rpc:{ok:true,server:{buildId:process.env.serving || "selected"}}}));
 }
 JS
@@ -3380,7 +3380,7 @@ JS
       ensure_node() { unset -f node; }; ensure_pnpm() { :; }
       run_pnpm() {
         if [[ "$3" == build ]]; then
-          mkdir -p "$2/dist"; touch "$2/dist/entry.js"
+          mkdir -p "$2/dist"; echo 'console.log("rebuilt")' > "$2/dist/entry.js"
         fi
       }
       OS=macos
@@ -3398,10 +3398,20 @@ JS
       [[ "$rejected" != 0 && ! -d "$repo/dist" && "$(git -C "$repo" rev-parse HEAD)" != "$OPENCLAW_VERSION" ]] || { echo "Rejected update replaced the CLI"; exit 1; }
       git -C "$repo" remote add origin "$repo"
       git -C "$repo" branch release-fix "$OPENCLAW_VERSION"
+      export serviceEntry="$repo/dist/index.js"
+      mkdir -p "$repo/dist"
+      touch "$serviceEntry" "$release/dist/index.js" "$repo/release-launcher-forward.mjs"
+      printf '%s\\n' /dist /release-launcher-forward.mjs /openclaw.mjs >> "$repo/.git/info/exclude"
+      printf '%s\\n' "$launcher" > "$repo/.git/openclaw-launcher"
+      git -C "$repo" worktree add -q --detach "$HOME/sibling"
+      (
+        checkout_git_openclaw_ref() { echo "Unexpected checkout of sibling"; exit 92; }
+        install_openclaw_from_git "$HOME/sibling"
+      ) && exit 1
       OPENCLAW_VERSION=release-fix install_openclaw_from_git "$repo"
+      unset serviceEntry
       test "$(git -C "$repo" rev-parse HEAD)" = "$OPENCLAW_VERSION"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
-      printf '%s\\n' /dist /openclaw.mjs >> "$repo/.git/info/exclude"
       printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "No such process" >&2\\nexit 3\\n' "$UID" > "$HOME/.local/bin/launchctl"
       chmod +x "$HOME/.local/bin/launchctl"
       export PATH="$HOME/.local/bin:$PATH"
@@ -3448,10 +3458,11 @@ JS
         test -s "$repo/.git/openclaw-launcher"
         (publish_executable_wrapper() { return 1; }; gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         test -s "$repo/.git/openclaw-launcher"
-        rm "$repo/dist/entry.js"
+        : > "$repo/dist/entry.js"
         touch "$HOME/loaded"
         echo 'await import(process.env.release + "/dist/entry.js");' > "$repo/openclaw.mjs"
         gateway_before_install="" install_openclaw_from_git "$repo"
+        test "$("$HOME/.local/bin/openclaw" --version)" = rebuilt
         test ! -e "$repo/.git/openclaw-launcher"
       ) >&2
       (
@@ -3463,7 +3474,6 @@ JS
       cp "$launcher" "$HOME/openclaw-launcher.mjs"
       printf '%s\\n' "$HOME/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
       plan "$repo"
-      git -C "$repo" worktree add -q --detach "$HOME/sibling"
       trial "$HOME/sibling"
       plan "$repo"
       trial "$repo"
@@ -3505,7 +3515,12 @@ JS
       status | macos_gateway_runtime_from_status node "$gateway_install_root" git
     `);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim().split("\n")).toEqual(["stopped", "stopped", "unknown", "unknown"]);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "stopped",
+      "stopped",
+      "unknown",
+      "blocked-release",
+    ]);
   });
 
   it.each([

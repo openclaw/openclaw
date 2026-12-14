@@ -3128,6 +3128,9 @@ install_openclaw_from_git() {
             wrapper_entry="$repo_dir/openclaw.mjs"
         fi
         capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "$wrapper_entry"
+        if [[ ! -s "$gateway_status_before" && "$wrapper_entry" == */dist/entry.js && -f "$repo_dir/openclaw.mjs" ]]; then
+            capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "$repo_dir/openclaw.mjs"
+        fi
         if ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
             ui_error "Could not check the Gateway. Check the saved service and try again."
             return 1
@@ -3207,18 +3210,20 @@ resolve_running_git_launcher() {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveManagedServiceNodeRunner, resolveServiceEntrypointIndex } from "./src/daemon/service-layout.ts";
+import { resolveManagedServiceNodeRunner, resolveServiceEntrypoint } from "./src/daemon/service-layout.ts";
+import { resolveGitReleaseLauncherForEntrypoint } from "./src/infra/git-release-paths.ts";
+import { resolvePrefix, hasReleaseUpdateOwner } from "./src/update/store.ts";
 import * as launcher from "./src/update/launcher.ts";
 const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
 const runtime = resolveManagedServiceNodeRunner(service.command);
-const args = service.command.programArguments;
-const entry = args[resolveServiceEntrypointIndex(args)];
-if (!runtime || !path.isAbsolute(runtime) || !entry) process.exit(1);
+const resolved = resolveServiceEntrypoint(service.command);
+const entry = path.resolve(resolvePrefix(), "openclaw-launcher.mjs");
+if (!runtime || !path.isAbsolute(runtime) || !resolved ||
+    resolveGitReleaseLauncherForEntrypoint(resolved) !== fs.realpathSync(entry)) process.exit(1);
 if (launcher.isManagedReleaseLauncher) {
   if (!(await launcher.isManagedReleaseLauncher(entry, process.env))) process.exit(1);
 } else {
-  const { resolvePrefix, hasReleaseUpdateOwner } = await import("./src/update/store.ts");
-  if (entry !== path.resolve(resolvePrefix(), "openclaw-launcher.mjs") || !(await hasReleaseUpdateOwner())) process.exit(1);
+  if (!(await hasReleaseUpdateOwner())) process.exit(1);
   const { readRegularFile } = await import("@openclaw/fs-safe/advanced");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-launcher-"));
   try {
@@ -4070,7 +4075,7 @@ async function runtime() {
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
   const release = /\/git-install\/releases\/[^/]+\/openclaw$/;
   if (method === "git" && state === "running" &&
-      service.command?.programArguments?.some(arg => arg.endsWith("/openclaw-launcher.mjs"))) {
+      (release.test(root) || service.command?.programArguments?.some(arg => arg.endsWith("/openclaw-launcher.mjs")))) {
     const path = require("node:path");
     try {
       if (!release.test(root) || release.test(installRoot) || config?.mismatch) return "blocked-release";
