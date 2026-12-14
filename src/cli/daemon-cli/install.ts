@@ -36,6 +36,7 @@ import {
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -72,7 +73,6 @@ import {
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
-import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
@@ -89,7 +89,7 @@ export function mergeInstallInvocationEnv(params: {
   const normalizeInstallEnvKey = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const currentEnv: NodeJS.ProcessEnv = {};
   for (const [rawKey, rawValue] of Object.entries(
-    omitSecretEgressProxyEnvironment(params.env, platform),
+    omitProcessLocalServiceEnv(params.env, platform),
   )) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key || isDangerousHostEnvVarName(key)) {
@@ -101,7 +101,12 @@ export function mergeInstallInvocationEnv(params: {
     return currentEnv;
   }
   const preservedServiceEnv: NodeJS.ProcessEnv = {};
-  for (const [rawKey, rawValue] of Object.entries(params.existingServiceEnv)) {
+  for (const [rawKey, rawValue] of Object.entries(
+    omitProcessLocalServiceEnv(params.existingServiceEnv, platform),
+  )) {
+    if (rawValue === undefined) {
+      continue;
+    }
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key) {
       continue;

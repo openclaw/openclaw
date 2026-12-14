@@ -322,6 +322,9 @@ struct ChatMarkdownRenderer: View {
                 .tint(self.proseLinkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.proseLineSpacing)
+                #if os(iOS)
+                .fixedSize(horizontal: false, vertical: self.context == .assistant && self.typography == .response)
+                #endif
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
         case let .heading(level, prose):
             let font = self.typography.headingFont(level: level)

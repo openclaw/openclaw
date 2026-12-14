@@ -1,6 +1,6 @@
 import { merge } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n, t } from "../../../i18n/index.ts";
+import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -542,11 +542,11 @@ export function projectChatTranscript(
   if (yieldWaitReasons?.includes("background-command")) {
     appendContent("waiting-background-process", {
       kind: "status",
-      label: t("sessionsView.waitingForBackgroundProcess"),
+      reason: "background-command",
     });
   }
   if (yieldWaitReasons?.includes("message")) {
-    appendContent("waiting-message", { kind: "status", label: t("chat.waitingForMessage") });
+    appendContent("waiting-message", { kind: "status", reason: "message" });
   }
   if (props.typingActors?.length) {
     appendContent("presence:typing", {
@@ -739,7 +739,7 @@ export function projectChatTranscript(
         transcriptRows,
         renderRow,
         latestTranscriptAnnouncement(collapsedItems, liveItem),
-        props.announceTranscript !== false && !search.open && !props.loading,
+        props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
         props.applicationContext,

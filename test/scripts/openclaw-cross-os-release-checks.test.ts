@@ -100,7 +100,6 @@ import { toolingTsEntrypoints } from "./tooling-ts-runtime.test-support.js";
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
-  // Keep native socket/stream prototypes intact across shared-worker files.
   return {
     ...actual,
     createConnection: vi.fn(actual.createConnection),
@@ -111,7 +110,6 @@ vi.mock("node:net", async (importOriginal) => {
 const fixtureLifetime = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) => {
   afterEach(async () => {
-    // Vitest's timeout settles before the body finally; join that body before removing its inputs.
     await fixtureLifetime.cleanup();
     cleanupDirs();
   });
@@ -134,7 +132,6 @@ function isProcessAlive(pid: number): boolean {
 }
 
 function fixtureReadyBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  // A marker alone can be partial; require the recorded child PID before proceeding.
   return observeFixtureReadiness(
     receipts,
     pidPath,
@@ -142,7 +139,6 @@ function fixtureReadyBeforeSettlement(pidPath: string, operation: PromiseLike<un
     () => existsSync(pidPath) && Number(readFileSync(pidPath, "utf8")) > 1,
   );
 }
-// runCommand signals foreign descendants, but only joins the leader and its output streams.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isProcessAlive(pid)) {
@@ -1059,8 +1055,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         socket.once("connect", resolve);
         socket.once("error", reject);
       });
-      // Subscribe before shutdown because the one-shot client close event may
-      // arrive before the server close callback resolves.
       const socketClosePromise = new Promise<void>((resolve) => {
         socket.once("close", resolve);
       });
@@ -1535,7 +1529,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(server.listening).toBe(false);
     expect(server.address()).toBeNull();
 
-    // Refusal belongs to the observed socket, not a released port another listener can acquire.
     const actualNet = await vi.importActual<typeof import("node:net")>("node:net");
     const refused = new actualNet.Socket();
     const connect = vi.mocked(createNetConnection).mockImplementationOnce(() => {
