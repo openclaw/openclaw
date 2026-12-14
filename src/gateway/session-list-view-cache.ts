@@ -62,7 +62,7 @@ type TrackedSelectionPartition = {
 };
 
 class SelectionPartitions implements SessionListPartitionStore {
-  private readonly values = new WeakMap<object, SessionListFilteredEntries>();
+  private readonly entries = new WeakMap<object, SessionListFilteredEntries>();
   private readonly accounting = new WeakMap<object, TrackedSelectionPartition>();
   private readonly tracked = new Set<TrackedSelectionPartition>();
   refs = 0;
@@ -86,8 +86,12 @@ class SelectionPartitions implements SessionListPartitionStore {
     }
   }
 
+  has(key: object) {
+    return this.entries.has(key);
+  }
+
   get(key: object) {
-    return this.values.get(key);
+    return this.entries.get(key);
   }
 
   set(key: object, value: SessionListFilteredEntries) {
@@ -106,7 +110,7 @@ class SelectionPartitions implements SessionListPartitionStore {
       this.refs += refs;
       this.entryRefs += entryRefs;
     }
-    this.values.set(key, value);
+    this.entries.set(key, value);
     return this;
   }
 
@@ -116,7 +120,7 @@ class SelectionPartitions implements SessionListPartitionStore {
       this.accounting.delete(key);
       this.untrack(previous);
     }
-    return this.values.delete(key);
+    return this.entries.delete(key);
   }
 
   *keys(): IterableIterator<object> {
@@ -126,6 +130,15 @@ class SelectionPartitions implements SessionListPartitionStore {
         yield key;
       } else {
         this.untrack(entry);
+      }
+    }
+  }
+
+  *values(): IterableIterator<SessionListFilteredEntries> {
+    for (const key of this.keys()) {
+      const value = this.entries.get(key);
+      if (value) {
+        yield value;
       }
     }
   }

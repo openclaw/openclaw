@@ -7,7 +7,7 @@ import { createSessionIdentityProjection } from "./session-identity-projection.j
 import { getSessionListBaseMiss } from "./session-list-diagnostics.js";
 import * as listFilters from "./session-list-filters.js";
 import type { SessionListFilteredEntries } from "./session-list-filters.js";
-import { SessionListViewCache } from "./session-list-view-cache.js";
+import { SessionListViewCache, type SessionListPartitionStore } from "./session-list-view-cache.js";
 import { shareSidebarSessionRows } from "./session-row-presentation.js";
 import {
   create as createRow,
@@ -104,7 +104,7 @@ function fixture() {
   const select = (
     owner: ReturnType<typeof create>,
     opts: SessionsListParams,
-    retained?: Map<object, SessionListFilteredEntries>,
+    retained?: SessionListPartitionStore,
   ) => {
     const selected = owner.read(opts.sortBy ?? "updatedAt");
     return selectSessionEntries({
