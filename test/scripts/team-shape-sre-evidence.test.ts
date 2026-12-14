@@ -692,59 +692,114 @@ it("validates structured tool-call blocks before certifying identical delivery",
   }
 });
 
-it("verifies omitted roster frames from the actual public nested-tool projection", async () => {
-  const stored = createNestedToolActivity({
-    runId: "run",
-    scopeId: "scope",
-    afterEntryId: null,
-    startOrder: 0,
-    toolCallId: "call",
-    toolName: "read",
-    input: { path: "fixture" },
-    result: { content: [{ type: "text", text: "done" }] },
-    isError: false,
-    startedAt: 1,
-    timestamp: 2,
-  });
-  const projected = projectChatDisplayMessage(stored);
-  expect(projected).not.toHaveProperty("details");
-  expect(projected?.content).toHaveLength(2);
-  for (const canonical of [
-    stored,
-    undefined,
-    { ...stored, details: { ...stored.details, isError: true } },
-    { ...stored, details: { ...stored.details, toolCallId: "different" } },
-    { ...stored, details: { ...stored.details, toolName: "exec" } },
-    { ...stored, display: false },
-  ]) {
-    const receipts = createTeamStressFanoutReceipts(3, [], {
-      optionalRosterClient: (client) => client === 2,
-      requiresBody: (client) => client !== 2,
+it.each(["text", "image"])(
+  "verifies omitted roster frames from actual public nested-tool %s projection",
+  async (kind) => {
+    const stored = createNestedToolActivity({
+      runId: "run",
+      scopeId: "scope",
+      afterEntryId: null,
+      startOrder: 0,
+      toolCallId: "call",
+      toolName: "read",
+      input: { path: "fixture" },
+      result: {
+        content:
+          kind === "image"
+            ? [{ type: "image", mimeType: "image/png", data: "AA==" }]
+            : [{ type: "text", text: "done" }],
+      },
+      isError: false,
+      startedAt: 1,
+      timestamp: 2,
     });
-    receipts.trackForeground(["parent"], false);
-    for (const client of [0, 1]) {
-      receipts.observe(client, "session.message", {
-        sessionKey: "parent",
-        sessionId: "fixture-session",
-        messageId: "message",
-        messageSeq: 4,
-        hasActiveRun: true,
-        session: { sessionId: "fixture-session", hasActiveRun: true },
-        message: projected,
+    const projected = projectChatDisplayMessage(stored);
+    expect(projected).not.toHaveProperty("details");
+    expect(projected?.content).toHaveLength(2);
+    if (kind === "image") {
+      expect(projected).toMatchObject({
+        content: [
+          { type: "toolCall" },
+          { content: [{ type: "image", omitted: true, bytes: 1, mimeType: "image/png" }] },
+        ],
       });
     }
-    expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
-    receipts.seal();
-    const read = vi.fn(async () => canonical);
-    await receipts.verifyCommittedReceipts(read);
-    expect(read).toHaveBeenCalledExactlyOnceWith("parent", "fixture-session", "message");
-    if (canonical === stored) {
-      expect(() => receipts.assertComplete()).not.toThrow();
-    } else {
+    for (const canonical of [
+      stored,
+      undefined,
+      { ...stored, details: { ...stored.details, isError: true } },
+      { ...stored, details: { ...stored.details, toolCallId: "different" } },
+      { ...stored, details: { ...stored.details, toolName: "exec" } },
+      { ...stored, display: false },
+    ]) {
+      const receipts = createTeamStressFanoutReceipts(3, [], {
+        optionalRosterClient: (client) => client === 2,
+        requiresBody: (client) => client !== 2,
+      });
+      receipts.trackForeground(["parent"], false);
+      for (const client of [0, 1]) {
+        receipts.observe(client, "session.message", {
+          sessionKey: "parent",
+          sessionId: "fixture-session",
+          messageId: "message",
+          messageSeq: 4,
+          hasActiveRun: true,
+          session: { sessionId: "fixture-session", hasActiveRun: true },
+          message: projected,
+        });
+      }
       expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+      receipts.seal();
+      const read = vi.fn(async () => canonical);
+      await receipts.verifyCommittedReceipts(read);
+      expect(read).toHaveBeenCalledExactlyOnceWith("parent", "fixture-session", "message");
+      if (canonical === stored) {
+        expect(() => receipts.assertComplete()).not.toThrow();
+      } else {
+        expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+      }
     }
-  }
-});
+    if (!projected || !Array.isArray(projected.content)) {
+      throw new Error("Expected actual nested-tool display projection");
+    }
+    const [call, result] = projected.content;
+    for (const content of [
+      [result],
+      [{ ...call, id: "wrong" }, result],
+      [{ ...call, name: "wrong" }, result],
+      [call, { ...result, isError: undefined }],
+      [call, result, result],
+      [
+        call,
+        {
+          ...result,
+          content: [{ type: "image", mimeType: "image/png", omitted: true, bytes: -1 }],
+        },
+      ],
+    ]) {
+      const receipts = createTeamStressFanoutReceipts(3, [], {
+        optionalRosterClient: (client) => client === 2,
+        requiresBody: (client) => client !== 2,
+      });
+      receipts.trackForeground(["parent"], false);
+      for (const client of [0, 1]) {
+        receipts.observe(client, "session.message", {
+          sessionKey: "parent",
+          sessionId: "fixture-session",
+          messageId: "message",
+          messageSeq: 4,
+          hasActiveRun: true,
+          session: { sessionId: "fixture-session", hasActiveRun: true },
+          message: { ...projected, content },
+        });
+      }
+      const read = vi.fn(async () => stored);
+      await receipts.verifyCommittedReceipts(read);
+      expect(read).not.toHaveBeenCalled();
+      expect(() => receipts.assertComplete()).toThrow("malformed");
+    }
+  },
+);
 
 it("allows hidden tool invalidations only after verifying the committed receipt", async () => {
   const success = {
@@ -1409,8 +1464,11 @@ it("fingerprints workspace build links and their runtime inputs without test cac
   write("pnpm-workspace.yaml", "verifyDepsBeforeRun: false\n");
   write(
     "pnpm-lock.yaml",
-    "---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n  ui: {}\n  examples/ai-chat: {}\n  tools/solid-lint: {}\n",
+    "---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n  ui: {}\n  examples/ai-chat: {}\n  examples/selected: {}\n  tools/solid-lint: {}\n",
   );
+  write("packages/import-a/package.json", '{"name":"import-a"}');
+  write("packages/import-b/package.json", '{"name":"import-b"}');
+  link("examples/selected", "packages/import-a");
   write("ui/package.json", '{"name":"openclaw-control-ui"}');
   write("ui/src/runtime.ts", "export const ui=1;");
   write("examples/ai-chat/package.json", '{"name":"@openclaw/example-ai-chat"}');
@@ -1452,6 +1510,12 @@ it("fingerprints workspace build links and their runtime inputs without test cac
     buildInfo: null,
   };
   expect(identity.distSha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(await stressBuildMatches(identity)).toBe(true);
+  fs.unlinkSync(path.join(directory, "examples/selected"));
+  link("examples/selected", "packages/import-b");
+  expect(await stressBuildMatches(identity)).toBe(false);
+  fs.unlinkSync(path.join(directory, "examples/selected"));
+  link("examples/selected", "packages/import-a");
   expect(await stressBuildMatches(identity)).toBe(true);
   for (const name of [
     "node_modules/.pnpm/dependency/node_modules/dependency/index.js",

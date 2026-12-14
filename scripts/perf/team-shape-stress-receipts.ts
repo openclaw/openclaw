@@ -62,7 +62,15 @@ function hasBodyContent(value: unknown, nestedDisplay = false): boolean {
           hasBodyContent(block.content)
         );
       case "image":
-        return nonempty(block.data) && nonempty(block.mimeType);
+        return (
+          nonempty(block.mimeType) &&
+          (nonempty(block.data) ||
+            (!Object.hasOwn(block, "data") &&
+              block.omitted === true &&
+              typeof block.bytes === "number" &&
+              Number.isSafeInteger(block.bytes) &&
+              block.bytes >= 0))
+        );
       default:
         return false;
     }
@@ -117,6 +125,23 @@ function classifyMessageReceipt(
     return Object.hasOwn(payload, "message") ? "malformed" : "body-omitted";
   }
   const nested = message.role === "custom" && message.customType === "openclaw.nested-tool.v1";
+  const projected = nested && !committed && !Object.hasOwn(message, "details");
+  if (projected) {
+    if (!Array.isArray(message.content) || message.content.length !== 2) {
+      return "malformed";
+    }
+    const call = isRecord(message.content[0]) ? message.content[0] : undefined;
+    const result = isRecord(message.content[1]) ? message.content[1] : undefined;
+    if (
+      call?.type !== "toolCall" ||
+      result?.type !== "toolResult" ||
+      call.id !== result.toolCallId ||
+      call.name !== result.toolName ||
+      typeof result.isError !== "boolean"
+    ) {
+      return "malformed";
+    }
+  }
   if (Object.hasOwn(message, "content") && !hasBodyContent(message.content, nested)) {
     return "malformed";
   }
@@ -147,7 +172,6 @@ function classifyMessageReceipt(
   ) {
     return "malformed";
   }
-  const projected = nested && !committed && !Object.hasOwn(message, "details");
   const eligibility = projected
     ? receipt
     : nested
@@ -472,8 +496,7 @@ export function createTeamStressFanoutReceipts(
             !committed ||
             committed.toolName !== payload.wireReceipt.toolName ||
             committed.toolCallId !== payload.wireReceipt.toolCallId ||
-            (payload.wireReceipt.isError !== undefined &&
-              committed.isError !== payload.wireReceipt.isError)
+            committed.isError !== payload.wireReceipt.isError
           ) {
             continue;
           }

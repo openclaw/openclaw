@@ -511,6 +511,7 @@ export async function stressBuildDigest(
 ): Promise<string | null> {
   try {
     const directory = realpathSync(workspacePath ?? directoryPath);
+    const digest = createHash("sha256");
     const inside = (relative: string) =>
       relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
     const lockFile = path.join(directory, "pnpm-lock.yaml");
@@ -548,6 +549,7 @@ export async function stressBuildDigest(
         ) {
           return null;
         }
+        digest.update(JSON.stringify(["workspace-importer", input, relative]) + "\n");
         workspaceInputs.push(relative);
       }
     }
@@ -576,7 +578,6 @@ export async function stressBuildDigest(
     if (workspacePath && realpathSync(directoryPath) !== path.join(directory, "dist")) {
       return null;
     }
-    const digest = createHash("sha256");
     const caches = new Set([".cache", ".unrun", ".vite", ".vite-temp"]);
     const excluded = (relative: string) => {
       const parts = relative.split(path.sep);
