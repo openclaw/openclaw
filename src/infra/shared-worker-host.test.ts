@@ -320,11 +320,13 @@ it("starts a new host for a reader that was still starting when a sibling replac
     );
   try {
     const interrupted = read();
+    const queued = read();
     sibling.endpoint.retiring("cancelled");
     await sibling.endpoint.terminate();
     await expect(interrupted).rejects.toThrow(
       /Shared worker host failed: sqlite-store endpoint required physical termination .*stage=startup\]$/,
     );
+    await expect(queued).resolves.toMatchObject({ ok: true });
     await expect(read()).resolves.toMatchObject({ ok: true });
   } finally {
     await pool.close();
