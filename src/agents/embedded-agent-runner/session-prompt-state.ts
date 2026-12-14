@@ -475,23 +475,33 @@ export function prepareSessionToolSurface(
   }
   let additions: AnyAgentTool[] | undefined;
   const legacy = pinned?.some((tool) => tool.mcpIdentity === undefined);
-  if (pinned && !legacy && (params.legacyRefusalAliases?.size || pending?.size)) {
+  let unverified: string[] | undefined;
+  if (pinned && !legacy && snapshot.bindings) {
+    for (const [name, identity] of snapshot.bindings) {
+      if (isUnverifiedMcpName(name, identity)) {
+        (unverified ??= []).push(name);
+      }
+    }
+  }
+  if (pinned && !legacy && (unverified || params.legacyRefusalAliases?.size || pending?.size)) {
     const listed = new Set(pinned.map((tool) => tool.mcpIdentity ?? tool.name));
     for (const [identity, tool] of built) {
       if (listed.has(identity)) {
         continue;
       }
       const mcp = getPluginToolMeta(tool)?.mcp;
-      const aliases = params.legacyRefusalAliases;
       const returning = mcp
-        ? aliases?.has(tool.name) ||
-          aliases?.has(
-            safeToolNameCandidate({
-              serverName: mcp.safeServerName,
-              toolName: mcp.toolName,
-              attempt: 1,
-            }),
-          )
+        ? params.legacyRefusalAliases?.has(tool.name) ||
+          unverified?.some((name) => {
+            const candidate = (attempt: number) =>
+              safeToolNameCandidate({
+                serverName: mcp.safeServerName,
+                toolName: mcp.toolName,
+                attempt,
+              });
+            const suffix = /-(\d+)$/.exec(name);
+            return candidate(1) === name || (suffix && candidate(Number(suffix[1])) === name);
+          })
         : pending?.has(tool.name) && !isUnverifiedMcpName(tool.name);
       if (returning) {
         (additions ??= []).push(tool);

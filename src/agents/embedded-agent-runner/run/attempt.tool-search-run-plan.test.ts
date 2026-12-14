@@ -519,6 +519,26 @@ it("keeps old requester aliases private unless they collide with a live tool", a
   }
 });
 
+it("restores a direct tool when its legacy suffix is no longer needed", async () => {
+  const tools = weatherTools([], "weather.probe");
+  const manager = SessionManager.inMemory();
+  await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+    historyId: null,
+    routeKey: "weather",
+    toolPolicy: "active",
+    tools: [],
+    unresolvedToolNames: [tools[0]!.name + "-2"],
+  });
+  const pin = toolPin(manager, "weather", "active");
+  const listed = prepareSessionToolSurface({
+    ...pin,
+    tools,
+    legacyRefusalAliases: readSessionToolReservations(pin, tools),
+  });
+  expect(listed.map((tool) => tool.name)).toEqual([tools[0]!.name]);
+  expect(listed[0]?.execute).toBe(tools[0]!.execute);
+});
+
 it("requires the exact ID when an offline alias returns to a valid pin", async () => {
   const calls: string[] = [];
   const replacement = weatherTools(calls, "weather-probe");
