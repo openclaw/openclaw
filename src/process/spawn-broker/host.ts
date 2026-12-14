@@ -70,7 +70,7 @@ class BrokerHost implements SpawnBrokerHost {
   private readonly workerUrl: URL;
   private readonly runInContext = AsyncLocalStorage.snapshot();
   private process: ChildProcess | undefined;
-  private sendMessage: ReturnType<typeof brokerIpc.createBrokerSender> | undefined;
+  private sendMessage: BrokerHost["transmit"] | undefined;
   private readiness = createDeferredCore();
   private available = false;
   private hasBeenReady = false;
@@ -678,9 +678,19 @@ class BrokerHost implements SpawnBrokerHost {
       fail(toErrorObject(error, "Spawn broker bootstrap delivery failed"));
     }
     if (!ended) {
-      this.sendMessage = brokerIpc.createBrokerSender((message, handle, callback) =>
+      const send = brokerIpc.createBrokerSender((message, handle, callback) =>
         child.send(message, handle, { keepOpen: true }, callback),
       );
+      this.sendMessage = (message, handle, initiateSpawn) => {
+        const delivery = send(message, handle, initiateSpawn);
+        if (message.type !== "kill") {
+          return delivery;
+        }
+        return delivery.catch((error: unknown) => {
+          fail(toErrorObject(error, "Spawn broker signal delivery failed"));
+          throw error;
+        });
+      };
     }
     this.refreshNativeReference();
   }
