@@ -103,8 +103,6 @@ export function createCliPluginWatchdog(params: {
       nowMs >= noOutputDeadlineMs &&
       params.awaitingContinuation()
     ) {
-      // The answer is complete and the CLI is waiting for its own background work to
-      // report back. Quiet is expected there, so only the overall deadline bounds it.
       noOutputDeadlineMs = nowMs + noOutputTimeoutMs;
     } else if (noOutputTimeoutMs !== undefined && nowMs >= noOutputDeadlineMs) {
       const quietDurationMs = nowMs - lastOutputAtMs;

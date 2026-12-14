@@ -550,7 +550,6 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
-      // The backend owns native task ancestry and whether a steered input has started.
       const awaitingContinuation =
         typeof next.value.openclaw_continuation_wait === "boolean"
           ? next.value.openclaw_continuation_wait
@@ -590,8 +589,6 @@ export async function executePluginOwnedProcess(params: {
       outstanding.answered &&
       (termination.reason === "no-output-timeout" || termination.reason === "overall-timeout")
     ) {
-      // A deadline after a committed answer ends the wait for its continuation,
-      // not the answer itself.
       params.onInterrupted?.("timeout");
     }
     if (termination.reason === "exit" && terminalResult !== "error") {
