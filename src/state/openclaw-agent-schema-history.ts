@@ -38,7 +38,10 @@ import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
-import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
+import {
+  withLegacyAgentStorageSchema,
+  withoutAgentOptionalReferencesIndex,
+} from "./openclaw-agent-storage-schema.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentToolUsage,
@@ -323,7 +326,9 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = OPENCLAW_AGENT_SCHEMA_SQL.replace(
+export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX =
+  withoutAgentOptionalReferencesIndex(OPENCLAW_AGENT_SCHEMA_SQL);
+const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX.replace(
   ",\n  archive_undo_marker TEXT\n",
   "\n",
 );
@@ -365,7 +370,9 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                 ? AGENT_SCHEMA_BEFORE_MEMBER_ACCESS
                 : targetVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
                   ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
-                  : OPENCLAW_AGENT_SCHEMA_SQL;
+                  : targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
+                    ? AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX
+                    : OPENCLAW_AGENT_SCHEMA_SQL;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(schemaSql)

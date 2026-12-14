@@ -452,7 +452,7 @@ struct ChatCompletedWorkTests {
             case let .completedWork(work): work.messages.flatMap {
                     ChatToolActivity.items(message: $0).map(\.id)
                 }.joined(separator: ",")
-            case .systemNotice, .historyDivider: nil
+            case .systemNotice, .historyDivider, .delegatedActivity: nil
             }
         }
         #expect(projected == [
@@ -498,7 +498,14 @@ struct ChatCompletedWorkTests {
         let rows = ChatTranscriptRow.collapseCompletedWork(ChatTranscriptRow.build(from: merged), runWorking: false)
         let logs = Self.work(in: rows)
         #expect(logs.map(\.isActivityRun) == [true, true])
+        #if os(iOS)
+        #expect(logs.map { ChatCompletedWorkSummary.label(work: $0) } == [
+            "Ran 2 commands",
+            "Read 1 file, ran 1 command",
+        ])
+        #else
         #expect(logs.map { ChatCompletedWorkSummary.label(work: $0) } == ["Ran commands", "Read files, ran commands"])
+        #endif
         // Narration and a lone command between it stay in place; a failure stays inside its log.
         #expect(Self.visibleIDs(rows) == [user.id, merged[3].id, merged[6].id, merged[7].id])
         #expect(logs.last.map { ChatToolActivity.items(message: $0.messages[0]).map(\.isError) } == [true])

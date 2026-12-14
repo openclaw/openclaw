@@ -3209,7 +3209,7 @@ describe("ci workflow guards", () => {
       for (const phase of phases) {
         expect(
           evaluateWorkflowExpression(job["timeout-minutes"], { ...context, matrix: { phase } }),
-        ).toBe(full && !historical && phase === "tests" ? 75 : 30);
+        ).toBe(!historical && phase === "tests" ? (full ? 75 : 40) : 30);
       }
 
       expect(selectedPhases("Swabble tests")).toEqual(historical ? [] : ["packages"]);
@@ -3939,9 +3939,21 @@ describe("ci workflow guards", () => {
       performance: false,
     },
     {
+      eventName: "pull_request" as const,
+      changedPaths: ["extensions/telegram/src/monitor.polling-stop.test.ts"],
+      qa: false,
+      performance: false,
+    },
+    {
+      eventName: "push" as const,
+      changedPaths: ["extensions/telegram/src/monitor.polling-stop.test.ts"],
+      qa: true,
+      performance: false,
+    },
+    {
       eventName: "workflow_dispatch" as const,
       releaseGate: true,
-      changedPaths: ["extensions/qa-lab/src/ci-smoke-plan.ts"],
+      changedPaths: ["extensions/telegram/src/monitor.polling-stop.test.ts"],
       qa: true,
       performance: true,
     },

@@ -261,7 +261,7 @@ async function publishFixture(fixture: ModelProviderConfig, selected: string) {
   const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
   assert(saved);
   const stored: ModelProviderConfig = JSON.parse(saved.contents).providers.fixture;
-  expect(stored.api).toBe(native.api);
+  expect(stored.api).toBe(fixture.api ?? native.api);
   const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
     config,
     modelsJsonContents: null,
@@ -270,13 +270,21 @@ async function publishFixture(fixture: ModelProviderConfig, selected: string) {
   });
   expect(registry.getError()).toBeUndefined();
   for (const model of stored.models) {
-    expect(registry.find("fixture", model.id)?.api).toBe(model.api ?? stored.api);
+    expect(registry.find("fixture", model.id)).toMatchObject({
+      api: model.api ?? stored.api,
+      baseUrl: model.baseUrl ?? stored.baseUrl,
+      contextWindow: model.contextWindow ?? 128_000,
+    });
   }
   return stored;
 }
 
 it("applies config edits without losing unrelated discovery on scoped refresh", async () => {
-  const discovered = modelDefinition("discovered");
+  const discovered = modelDefinition("discovered", {
+    api: "openai-responses",
+    baseUrl: "https://model.example/v1",
+    contextWindow: 98_304,
+  });
   const removed = modelDefinition("removed");
   const added = modelDefinition("added");
   const publish = async (models: ModelProviderConfig["models"], selected: string) => {
@@ -288,7 +296,17 @@ it("applies config edits without losing unrelated discovery on scoped refresh", 
   expect(await publish([removed], "fixture")).toEqual(["discovered", "removed"]);
   discoverProviders.mockResolvedValue([]);
   expect(await publish([added], "custom")).toEqual(["added", "discovered"]);
+  const renamed = modelDefinition(discovered.id, { name: "Renamed" });
   expect(await publish([], "custom")).toEqual(["discovered"]);
+  for (const api of [native.api, "anthropic-messages"] as const) {
+    const stored = await publishFixture({ ...native, api, models: [renamed, added] }, "custom");
+    expect(stored.models.find((row) => row.id === discovered.id)).toMatchObject({
+      ...discovered,
+      name: renamed.name,
+    });
+    const restored = await publishFixture({ ...native, api, models: [] }, "custom");
+    expect(restored.models).toMatchObject([discovered]);
+  }
 });
 
 it("reapplies current overrides to the original plugin row across scoped refreshes", async () => {
@@ -310,7 +328,18 @@ it("reapplies current overrides to the original plugin row across scoped refresh
   expect(await publish("custom")).toMatchObject(listed);
   const routed = { ...pinned, baseUrl: "https://other.example/v1" };
   expect(await publish("custom", routed)).toMatchObject(routed);
+  const moved = modelDefinition("shared", { baseUrl: routed.baseUrl });
+  expect(await publish("custom", moved)).not.toHaveProperty("contextWindow");
   expect(await publish("custom")).toMatchObject(listed);
+  const changed: ModelProviderConfig = {
+    ...native,
+    api: "openai-responses",
+    models: [...native.models, modelDefinition("shared")],
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    const stored = await publishFixture(changed, "custom");
+    expect(stored.models.find((row) => row.id === listed.id)).not.toHaveProperty("contextWindow");
+  }
 });
 
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {

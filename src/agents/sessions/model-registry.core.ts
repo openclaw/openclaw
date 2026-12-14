@@ -394,20 +394,24 @@ export class ModelRegistry {
       const source = providers[providerId];
       const inherited = source && captureProviderSource(source, "composed");
       const accepted = new Map(inherited?.models?.map((model) => [model.id, model]));
+      const apiChanged = configured.api && inherited?.api && configured.api !== inherited.api;
+      const providerRoute =
+        apiChanged || customResult.providers[providerId]?.auth === "none" ? configured : undefined;
       const current: RegistryProviderSources[string] = {
         api: configured.api ?? inherited?.api,
         baseUrl: configured.baseUrl,
         models: configured.models?.map((model) => {
           const saved = accepted.get(model.id);
           if (
-            saved?.contextWindow !== undefined &&
-            customResult.providers[providerId]?.auth === "none" &&
+            saved &&
+            (providerRoute || model.api || model.baseUrl) &&
             !modelTransportRoutesPhysicallyMatch(saved, {
-              api: model.api ?? configured.api,
-              baseUrl: model.baseUrl ?? configured.baseUrl,
+              api: model.api ?? providerRoute?.api,
+              baseUrl: model.baseUrl ?? providerRoute?.baseUrl,
             })
           ) {
             delete saved.contextWindow;
+            delete saved.contextTokens;
           }
           return {
             ...model,

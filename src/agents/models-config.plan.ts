@@ -338,22 +338,26 @@ function reconcilePluginModels(
 ) {
   const configured = new Map(current.models?.map((model) => [model.id, model]));
   const originals = sources.get(id);
+  const sameProviderRoute = modelTransportRoutesPhysicallyMatch(saved, current);
   const retained = saved.models.filter((row) => {
     if (!isRecord(row) || typeof row.id !== "string") {
       return false;
     }
-    if (originals?.get(row.id) === null) {
-      originals.set(row.id, row);
-    }
-    const model = configured.get(row.id);
-    if (model && !model.api && !current.api && row.api) {
-      configured.set(row.id, { ...model, api: row.api });
+    const route = { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl };
+    let model = configured.get(row.id);
+    if (model && (row.api || row.baseUrl)) {
+      model = { ...model, api: model.api ?? row.api, baseUrl: model.baseUrl ?? row.baseUrl };
+      configured.set(row.id, model);
     }
     const target = model ?? row;
-    return modelTransportRoutesPhysicallyMatch(
-      { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
-      { api: target.api ?? current.api, baseUrl: target.baseUrl ?? current.baseUrl },
-    );
+    const sameModelRoute = modelTransportRoutesPhysicallyMatch(route, {
+      api: target.api ?? current.api,
+      baseUrl: target.baseUrl ?? current.baseUrl,
+    });
+    if (originals?.get(row.id) === null && (sameProviderRoute || sameModelRoute)) {
+      originals.set(row.id, sameProviderRoute ? row : { ...row, ...route });
+    }
+    return sameModelRoute;
   });
   const { models } = mergeProviderModels(
     { ...saved, models: retained },
