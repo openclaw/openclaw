@@ -68,8 +68,8 @@ export async function serveWorkspaceSkills(options: {
               }
             : undefined,
         logger: { info: console.error, warn: console.error },
-        beforeInstall: async (mode) => {
-          await write({ type: "prepared", mode });
+        beforeInstall: async (mode, sourceDir) => {
+          await write({ type: "prepared", mode, sourceDir });
           // SAFETY: The Gateway policy reply is checked for null or a valid error decision below.
           const reply = (await lines.read()) as Decision;
           if (reply.decision === null) {

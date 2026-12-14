@@ -1,0 +1,90 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { loadSingleSkillDirectory } from "../loading/local-loader.js";
+import {
+  CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
+  installExtractedSkillRoot,
+} from "./archive-install.js";
+
+const tempDirs = createTrackedTempDirs();
+afterEach(() => tempDirs.cleanup());
+
+it.each(["block", "warn"] as const)(
+  "reviews normalized instructions before %s publication",
+  async (decision) => {
+    const root = await tempDirs.make("openclaw-skill-policy-layout-");
+    await fs.chmod(root, 0o700);
+    const workspaceDir = path.join(root, "workspace");
+    const extractedRoot = path.join(root, "source");
+    const targetDir = path.join(workspaceDir, "skills", "legacy");
+    const instructions =
+      "---\nname: legacy\ndescription: Policy layout proof\n---\nPOLICY_SENTINEL\n";
+    await fs.mkdir(extractedRoot);
+    await fs.writeFile(path.join(extractedRoot, "skills.md"), instructions);
+    const capture = path.join(root, "reviews.jsonl");
+    const command = path.join(root, "policy.cjs");
+    await fs.writeFile(
+      command,
+      [
+        `#!${process.execPath}`,
+        "const fs = require('node:fs'); const path = require('node:path');",
+        "let input = ''; process.stdin.on('data', c => input += c);",
+        "process.stdin.on('end', () => {",
+        "const request = JSON.parse(input); const file = path.join(request.sourcePath, 'SKILL.md');",
+        "const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';",
+        "fs.appendFileSync(process.env.CAPTURE, JSON.stringify({ sourcePath: request.sourcePath, content, published: fs.existsSync(process.env.TARGET) }) + '\\n');",
+        "process.stdout.write(JSON.stringify({protocolVersion: 1, decision: content.includes('POLICY_SENTINEL') ? process.env.DECISION : 'allow', reason: 'layout review'}));",
+        "});",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    const result = await installExtractedSkillRoot({
+      workspaceDir,
+      extractedRoot,
+      slug: "legacy",
+      mode: "install",
+      rootMarkers: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
+      policy: {
+        origin: { type: "clawhub", slug: "legacy" },
+        config: {
+          security: {
+            installPolicy: {
+              enabled: true,
+              exec: {
+                source: "exec",
+                command,
+                trustedDirs: [root],
+                env: { CAPTURE: capture, TARGET: targetDir, DECISION: decision },
+              },
+            },
+          },
+        },
+        onInstallPolicyWarning: async () => ({ status: "approved" }),
+      },
+    });
+    const reviews = (await fs.readFile(capture, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(reviews).toHaveLength(decision === "warn" ? 2 : 1);
+    expect(reviews.every((review) => review.content === instructions && !review.published)).toBe(
+      true,
+    );
+    expect(new Set(reviews.map((review) => review.sourcePath)).size).toBe(1);
+    if (decision === "block") {
+      expect(result).toMatchObject({ ok: false, failureKind: "invalid-request" });
+      await expect(fs.stat(targetDir)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(result).toMatchObject({ ok: true, targetDir });
+      expect(
+        loadSingleSkillDirectory({
+          skillDir: targetDir,
+          rootRealPath: targetDir,
+          source: "openclaw-workspace",
+        })?.content,
+      ).toBe(instructions);
+    }
+  },
+);

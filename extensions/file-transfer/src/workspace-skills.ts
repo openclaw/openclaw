@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
+import { extractArchive } from "openclaw/plugin-sdk/archive";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { handleDirFetch } from "./node-host/dir-fetch.js";
+import { DIR_FETCH_ARCHIVE_POLICY } from "./shared/dir-fetch-archive.js";
+import { decodeFetchPayload } from "./tools/fetch-payload.js";
 import { createWorkspaceFile } from "./workspace-file-create.js";
 import { runNodeWorkspaceWorker, type NodeWorkspaceWorkerOptions } from "./workspace-worker.js";
 
@@ -183,7 +188,31 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
             throw new Error("Invalid Skill installation mode");
           }
           assertCurrent();
-          const decision = await beforeInstall?.(event.mode);
+          const mode = event.mode;
+          const stagedArchive = asOptionalRecord(event.archive);
+          if (!stagedArchive) {
+            throw new Error("Skill policy source archive is missing");
+          }
+          const { buffer } = decodeFetchPayload("dir.fetch", stagedArchive);
+          const decision = await withTempWorkspace(
+            { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-skill-policy-" },
+            async (tempWorkspace) => {
+              const archivePath = await tempWorkspace.write("source.tgz", buffer);
+              const sourceDir = path.join(tempWorkspace.dir, "source");
+              await fs.mkdir(sourceDir);
+              await extractArchive({
+                archivePath,
+                destDir: sourceDir,
+                kind: "tar",
+                tarGzip: true,
+                timeoutMs: 60_000,
+                durable: false,
+                ...DIR_FETCH_ARCHIVE_POLICY,
+              });
+              assertCurrent();
+              return await beforeInstall?.(mode, sourceDir);
+            },
+          );
           assertCurrent();
           return decision;
         },

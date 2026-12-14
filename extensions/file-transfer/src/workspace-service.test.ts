@@ -680,7 +680,7 @@ describe("workspace Skill lifecycle", () => {
     const source = local("download");
     const skill = (version: string) =>
       `---\nname: lifecycle-proof\ndescription: Skill lifecycle proof\n---\nPrint ${version}.\n`;
-    await put(path.join(source, "SKILL.md"), skill("v1"));
+    await put(path.join(source, "skills.md"), skill("v1"));
     await fs.writeFile(path.join(source, "run.sh"), "#!/bin/sh\necho lifecycle-proof\n", {
       mode: 0o755,
     });
@@ -688,20 +688,22 @@ describe("workspace Skill lifecycle", () => {
       ...identity,
       extractedRoot: source,
       mode: "install" as const,
+      rootMarkers: ["SKILL.md", "skill.md", "skills.md", "SKILL.MD"],
     };
     const denied = await apply({
       ...install,
-      beforeInstall: async () => ({
-        error: "Policy denies this source",
-        failureKind: "invalid-request",
-      }),
+      beforeInstall: async (_mode, sourceDir) => {
+        expect(await textFile(path.join(sourceDir, "SKILL.md"))).toBe(skill("v1"));
+        await expectMissing(targetDir);
+        return { error: "Policy denies this source", failureKind: "invalid-request" };
+      },
     });
     expect(denied).toMatchObject({ ok: false, error: "Policy denies this source" });
     await expectMissing(targetDir);
     const approved = vi.fn(async () => undefined);
     const installed = await apply({ ...install, beforeInstall: approved });
     expect(installed).toMatchObject({ ok: true, mode: "install", targetDir });
-    expect(approved).toHaveBeenCalledWith("install");
+    expect(approved).toHaveBeenCalledWith("install", expect.any(String));
     expect((await fs.stat(path.join(targetDir, "run.sh"))).mode & 0o111).toBe(0o111);
     await access.recordSkillSourceInstall!({
       workspaceDir: f.local,

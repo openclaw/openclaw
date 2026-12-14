@@ -226,7 +226,7 @@ export async function installExtractedSkillRoot(
           }
         : {}),
       ...(captureChanges ? { changes: { source: changeSource, sourceVersion } } : {}),
-      beforeInstall: async (mode) => {
+      beforeInstall: async (mode, sourceDir) => {
         if (!params.policy) {
           await params.beforePersistentEffect?.();
           return undefined;
@@ -241,7 +241,7 @@ export async function installExtractedSkillRoot(
           source: params.policy.source,
           mode,
           skillName: params.slug,
-          sourceDir: params.extractedRoot,
+          sourceDir,
         });
         await params.beforePersistentEffect?.();
         params.beforePersistentApply?.();
@@ -365,11 +365,7 @@ export async function applyExtractedSkillRoot(
       });
     const before =
       params.changes && effectiveMode === "update" ? await snapshot(params.changes) : undefined;
-    const policyFailure = await params.beforeInstall?.(effectiveMode);
-    if (policyFailure) {
-      return installFailure(policyFailure.error, policyFailure.failureKind);
-    }
-
+    let policyFailure: Awaited<ReturnType<NonNullable<typeof params.beforeInstall>>>;
     const expectedClawHubState = params.expectedClawHubState;
     let replacementBlocked: string | undefined;
     const installParams: Parameters<typeof installPackageDir>[0] = {
@@ -379,9 +375,15 @@ export async function applyExtractedSkillRoot(
       timeoutMs: params.timeoutMs ?? 120_000,
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
-      afterCopy: isClawHub
-        ? (stageDir) => normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits)
-        : undefined,
+      afterCopy: async (stageDir) => {
+        if (isClawHub) {
+          await normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits);
+        }
+        policyFailure = await params.beforeInstall?.(effectiveMode, stageDir);
+        if (policyFailure) {
+          throw new Error(policyFailure.error);
+        }
+      },
       beforePersistentApply: params.beforePersistentApply,
       authorizeMutation: params.authorizeMutation,
       requireExistingTarget: Boolean(params.deferCommit && expectedClawHubState),
@@ -413,7 +415,10 @@ export async function applyExtractedSkillRoot(
     );
     if (!install.ok) {
       return {
-        ...installFailure(install.error, replacementBlocked ? "invalid-request" : "unavailable"),
+        ...installFailure(
+          policyFailure?.error ?? install.error,
+          policyFailure?.failureKind ?? (replacementBlocked ? "invalid-request" : "unavailable"),
+        ),
         ...(replacementBlocked ? { replacementBlocked } : {}),
         ...(install.recoveryIncomplete ? { recoveryIncomplete: true } : {}),
       };

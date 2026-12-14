@@ -192,6 +192,7 @@ export type WorkspaceSkillLifecycle = {
       };
       beforeInstall?: (
         mode: "install" | "update",
+        sourceDir: string,
       ) => Promise<{ error: string; failureKind: SkillArchiveInstallFailureKind } | undefined>;
     },
   ) => Promise<SkillRootApplyResult>;

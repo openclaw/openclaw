@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Writable } from "node:stream";
+import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   readWorkspaceSkillResources,
@@ -15,10 +16,43 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/security-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { DIR_FETCH_HARD_MAX_BYTES } from "../shared/dir-fetch-limits.js";
 import { evaluateFileReadPolicySnapshot } from "../shared/policy.js";
 import { readWorkspaceMemoryRequest } from "../shared/workspace-memory-request.js";
 import { readWorkspaceSkillsRequest } from "../shared/workspace-skills-request.js";
+import { handleDirFetch } from "./dir-fetch.js";
 import { prepareSkillSource, retireSkillSource } from "./workspace-skill-source.js";
+
+async function* skillInstallOutput(output: Readable, workspace: string) {
+  const lines = createInterface({ input: output, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      const event = asOptionalRecord(JSON.parse(line));
+      if (event?.type === "prepared" && event.phase === undefined) {
+        if (
+          typeof event.sourceDir !== "string" ||
+          path.dirname(event.sourceDir) !== path.join(workspace, "skills") ||
+          !path.basename(event.sourceDir).startsWith(".openclaw-install-stage-")
+        ) {
+          throw new Error("Skill policy source is outside the staged install directory");
+        }
+        const archive = await handleDirFetch({
+          path: event.sourceDir,
+          followSymlinks: false,
+          maxBytes: DIR_FETCH_HARD_MAX_BYTES,
+        });
+        if (!archive.ok) {
+          throw new Error(archive.message);
+        }
+        yield Buffer.from(`${JSON.stringify({ type: "prepared", mode: event.mode, archive })}\n`);
+      } else {
+        yield Buffer.from(`${line}\n`);
+      }
+    }
+  } finally {
+    lines.close();
+  }
+}
 
 export async function handleWorkspaceCommand(
   api: OpenClawPluginApi,
@@ -158,7 +192,10 @@ export async function handleWorkspaceCommand(
         kind === "skills" && params.operation === "discovery" ? [] : undefined;
       const replyLimit = discoveryChunks ? (maxReplyBytes ?? 100 * 1024 * 1024) : maxReplyBytes;
       let bytesSent = 0;
-      for await (const bytes of child.stdout.iterator({ destroyOnReturn: false })) {
+      const output = allowRollback
+        ? skillInstallOutput(child.stdout, request.workspaceDir)
+        : child.stdout.iterator({ destroyOnReturn: false });
+      for await (const bytes of output) {
         if (allowRollback && io.signal.aborted) {
           continue;
         }
