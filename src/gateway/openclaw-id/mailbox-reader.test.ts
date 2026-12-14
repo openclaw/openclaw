@@ -289,7 +289,6 @@ describe("mailbox reader callbacks", () => {
     ["restart near capacity", 98, null],
     ["last receipt", 99, "incorrect_email"],
     ["overflow", 100, "incorrect_email"],
-    ["restart after overflow", 100, null],
   ] as const)(
     "delivers the intended redemption during an ACK outage: %s",
     async (_, count, code) => {
@@ -321,6 +320,9 @@ describe("mailbox reader callbacks", () => {
       await f.expectAck(split ? "1" : "2", split ? prefix : combined);
       if (!combined.length) {
         expect(f.sink.pendingAck).toBeUndefined();
+      }
+      if (split) {
+        await f.restore();
       }
       await f.settle("2", split ? suffix : combined);
       expect(f.onRefused.mock.calls).toEqual(code ? [refusal(other, code)] : []);
@@ -362,8 +364,9 @@ describe("mailbox reader callbacks", () => {
         ok: true,
       });
     await change(member);
+    const remove = () => change({ op: "remove", account_id: member.account_id });
     const rejoin = async () => {
-      await change({ op: "remove", account_id: member.account_id });
+      await remove();
       await change(member);
       await f.restore();
     };
@@ -381,8 +384,24 @@ describe("mailbox reader callbacks", () => {
           expires_at: other.received_at + ttl,
         },
       }) satisfies MailboxMessage;
-    return { ...f, rejoin, browserRequest };
+    return { ...f, remove, rejoin, browserRequest };
   }
+
+  it("refuses a removed member's queued browser request with no receipt space", async () => {
+    const f = await memberFixture();
+    const invite = await f.register(10);
+    const intended = await f.mail(invite, "invited");
+    const request = f.browserRequest(intended, "request");
+    const second = ids(100, 100);
+    await seed(f, ids(100), second);
+    f.page("2", "3", request, intended);
+    await f.remove();
+    await deliver(f, invite.inviteId);
+    expect(f.onRefused.mock.calls).toEqual([refusal(request, "not_member")]);
+    await f.restore();
+    await f.settle("3", second);
+    await f.expectAck("1", ids(100), f.accepted[0]);
+  });
 
   it.each(["first browser request", "member rejoined", "browser cancellation"])(
     "retains browser delivery across %s",
