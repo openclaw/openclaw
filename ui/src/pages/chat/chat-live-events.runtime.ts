@@ -316,16 +316,14 @@ function applyPageGatewayEvent(
       handleChatGatewayEvent(
         state,
         {
-          runId: payload.runId,
+          ...payload,
           sessionKey: payload.sessionKey,
-          agentId: payload.agentId,
-          seq: payload.seq,
           state: "error",
           errorMessage: payload.data.message,
         },
         event.seq,
       );
-      chatRunPresentation(state).publish("immediate");
+      chatRunPresentation(state).publish();
       return;
     }
     const knownToolActivity =
