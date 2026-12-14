@@ -515,7 +515,6 @@ export function clearTransientCooldowns(
       continue;
     }
     const reason = stats.cooldownReason;
-    // A modelless reset is a known shared provider limit; no model check disproved it.
     const shared = stats.rateLimitReset;
     if (reason === "rate_limit" && shared && !shared.model && shared.at > Date.now()) {
       continue;

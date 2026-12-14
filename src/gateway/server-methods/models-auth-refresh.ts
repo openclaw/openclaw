@@ -73,7 +73,6 @@ function composeLocalOverShared(
     ...(Object.keys(order).length > 0 ? { order } : {}),
     runtimeLocalProfileIds: [...(localIds ?? [])],
   };
-  // The published rows fill what the shared store lacks; fresh shared rows beat stale ones.
   return mergeAuthProfileStores(mergeAuthProfileStores(published, shared), local);
 }
 
@@ -95,21 +94,16 @@ async function releaseAgentRateLimitGates(
     if (!profile || !credential) {
       return [];
     }
-    // A routed model keeps its own provider id on the gate while its key is stored under the
-    // route's credential provider; the endpoint-aware alias map names those models.
     const routed = Object.entries(resolveProviderAuthAliasMap({ config }))
       .filter(([alias, target]) => target === profile.provider && alias !== profile.provider)
       .map(([alias]) => alias);
     return [profile.provider, ...routed].map((provider) => ({ provider, credential }));
   });
-  // Config and env keys have no profile and record no health for throttling, so ask every
-  // configured provider and every provider that currently holds a gate.
   const providers = new Set([
     ...Object.keys(config.models?.providers ?? {}),
     ...listProviderRateLimitGateProviders(),
   ]);
   const inlineTargets = [...providers].flatMap((provider) =>
-    // The published config holds resolved secret refs, so read it as its own source.
     [
       resolveUsableCustomProviderApiKey({ cfg: config, sourceConfig: config, provider })?.apiKey,
       resolveConfigAwareEnvApiKey(config, provider)?.apiKey,
@@ -140,7 +134,6 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
         return;
       }
       await respondUnavailableOnThrow(respond, async () => {
-        // An operator request that ends while a write waits for its owner must not commit.
         const { assertCurrent } = readGatewayRequestMutationAuthority(options);
         if (params.clearTransientCooldowns) {
           const published = await ensureAuthProfileStoreAsync(scope.agentDir, {
@@ -151,7 +144,6 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
             scope.agentDir && !isSharedMainAuthProfileAgentDir(scope.agentDir)
               ? scope.agentDir
               : undefined;
-          // The auth-store owner publishes which profile ids this agent's own store holds.
           const localIds = (published as RuntimeAuthProfileStore).runtimeLocalProfileIds
             ? listRuntimeLocalProfileIds(published)
             : undefined;
@@ -166,18 +158,15 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
             );
             return;
           }
-          // Clear shared store cooldowns first so inherited credentials recover
           let sharedCleared = false;
           const sharedResult = await updateAuthProfileStoreWithLock({
             sharedStoreWrite: true,
             assertCurrent,
             updater: (store) => {
-              // Select from the rows being written: the published snapshot can predate them.
               const ids = selectProfileIds(
                 config,
                 composeLocalOverShared(store, published, localIds),
               );
-              // A local profile hides the shared one with the same id, which is then another account.
               for (const id of localIds ?? []) {
                 ids.delete(id);
               }
@@ -196,9 +185,7 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
             );
             return;
           }
-          // Clear local agent store cooldowns if agent has distinct local store
           if (localAgentDir) {
-            // The shared write is already committed, so a failure here has to say so.
             const localResult = await updateAuthProfileStoreWithLock({
               agentDir: localAgentDir,
               assertCurrent,
@@ -224,8 +211,6 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
         clearRuntimeAuthProfileStoreSnapshots();
         await refreshModelAuthStateAfterMutation(context.getRuntimeConfig, scope.agentId);
         if (params.clearTransientCooldowns) {
-          // Provider Retry-After floors also live in process; the stored reset alone admits nothing.
-          // Read after the refresh so secret refs resolve from the published snapshot.
           await releaseAgentRateLimitGates(
             context.getRuntimeConfig(),
             scope.agentDir,

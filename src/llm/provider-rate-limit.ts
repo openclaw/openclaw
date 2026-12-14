@@ -41,7 +41,6 @@ type Waiter = WaitOptions & {
 
 type Gate = {
   keys: Set<string>;
-  // Names the providers whose env/config keys could own this gate.
   providers: Set<string>;
   retryAt: number;
   nextAt: number;

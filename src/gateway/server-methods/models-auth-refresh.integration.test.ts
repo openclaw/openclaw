@@ -84,7 +84,6 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
   await gateway.server.startupSettled;
   const { client } = gateway;
 
-  // Set shared auth store state
   writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
   const sharedProfileId = "shared-provider:key";
   const sharedStore: AuthProfileStore = {
@@ -122,7 +121,6 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
     },
   };
   await state.writeAuthProfiles(localStore);
-  // The provider's Retry-After floor is also held in process, independent of stored health.
   const limitedModel = {
     id: "m1",
     provider: "local-provider",
@@ -136,7 +134,6 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
   );
   expect(getProviderRateLimitState(limitedModel, { apiKey: "tok" })).toBeDefined();
 
-  // Another provider's limit, with a send queued behind it, is not this agent's to release.
   const otherModel = {
     id: "m2",
     provider: "other-provider",
@@ -162,7 +159,6 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
     () => {},
   );
 
-  // Normal refresh without the flag keeps transient cooldowns
   await expect(
     client.request("models.authRefresh", { agentId: "main", operation: "update" }),
   ).resolves.toEqual({ refreshed: true });
@@ -170,7 +166,6 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
   expect(localPersisted?.usageStats?.[localProfileId]?.cooldownReason).toBe("rate_limit");
   expect(getProviderRateLimitState(limitedModel, { apiKey: "tok" })).toBeDefined();
 
-  // Refresh with clearTransientCooldowns clears rate_limit in both shared and local stores
   await expect(
     client.request("models.authRefresh", {
       agentId: "main",
@@ -255,7 +250,6 @@ async function startGateway(
   return {
     state,
     cfg,
-    // A plain refresh first adopts stores that the test moved underneath the running Gateway.
     publish: () =>
       gateway.client.request("models.authRefresh", { agentId: "main", operation: "update" }),
     flaggedRefresh: () =>
@@ -313,10 +307,8 @@ it("releases config and env keys that have no recorded failure", async () => {
   });
   const configured = limit("inline-provider", "inline-key");
   const environment = limit("openai", "env-only-key");
-  // Secret refs reach admission as process-local sentinels, not as the stored bytes.
   const sealed = limit("inline-provider", mintSecretSentinel("inline-key", { label: "test" }));
   const stranger = limit("inline-provider-other", "someone-else");
-  // The same key text under a provider this refresh did not select is another gate.
   const sameKeyOtherProvider = limit("inline-provider-other", "inline-key");
 
   await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
@@ -409,7 +401,6 @@ it("leaves shared accounts outside the agent's auth order cooled down", async ()
       "shadowed:key": rateLimited(),
     },
   });
-  // The agent's own credential hides the shared one with the same id.
   await gateway.state.writeAuthProfiles({
     version: 1,
     profiles: { "shadowed:key": { type: "token", provider: "shadowed", token: "local-tok" } },
@@ -434,7 +425,6 @@ it("selects by the agent's saved auth order when it differs from the shared orde
     order: { ordered: ["ordered:b"] },
     usageStats: { "ordered:b": rateLimited() },
   });
-  // This agent's saved order names its own account, not the shared one.
   await gateway.state.writeAuthProfiles({
     version: 1,
     profiles: { "ordered:a": { type: "token", provider: "ordered", token: "a-tok" } },
@@ -453,7 +443,6 @@ it("releases the gate of a routed model whose saved key lives under the route's 
   await using gateway = await startGateway(
     "models-auth-refresh-routed",
     {
-      // The route binding comes from the arcee plugin manifest.
       plugins: { enabled: true, allow: ["arcee"] },
       models: {
         providers: {
@@ -495,7 +484,6 @@ it("reports the committed shared reset when the agent store write fails", async 
     usageStats: { "partial:local": rateLimited() },
   });
   await gateway.publish();
-  // Reject every change to the agent's database so only the second write fails.
   const database = new DatabaseSync(databasePath);
   for (const { name } of database
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'auth%'")
