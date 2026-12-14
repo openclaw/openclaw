@@ -211,40 +211,45 @@ function boundReplayContext(
     return full ? { text: full, priority: REPLAY_PRIORITY.newestAndSummary } : undefined;
   }
   const newest = replay.turns.at(-1);
-  const fittingSuffix = (prefix: string) => {
-    let first = replay.turns.length - 1;
-    while (
-      first > 0 &&
-      fits(join(prefix, ...replay.turns.slice(first - 1).map((turn) => turn.text)))
-    ) {
+  const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
+  const separatorTokens = estimateTextTokens(PART_SEPARATOR);
+  const costs = replay.turns.map((turn) => ({
+    bytes: Buffer.byteLength(turn.text),
+    tokens: estimateTextTokens(turn.text),
+  }));
+  const suffixStart = (prefix: string) => {
+    let bytes = prefix ? Buffer.byteLength(prefix) : -separatorBytes;
+    let tokens = prefix ? estimateTextTokens(prefix) : -separatorTokens;
+    let first = replay.turns.length;
+    while (first > 0) {
+      const cost = costs[first - 1];
+      const nextBytes = bytes + separatorBytes + (cost?.bytes ?? 0);
+      const nextTokens = tokens + separatorTokens + (cost?.tokens ?? 0);
+      if (nextBytes > maxBytes || nextTokens > maxTokens) {
+        break;
+      }
+      bytes = nextBytes;
+      tokens = nextTokens;
       first -= 1;
     }
-    return { first, text: join(prefix, ...replay.turns.slice(first).map((turn) => turn.text)) };
+    return first;
   };
-  const keepsMoreThanNotice = (prefix: string) => {
-    const plain = fittingSuffix(prefix);
-    const noticed = join(prefix, HISTORY_OMITTED);
-    return !fits(join(noticed, newest?.text ?? "")) || plain.first < fittingSuffix(noticed).first
-      ? plain.text
-      : undefined;
-  };
+  const withSuffix = (prefix: string, first: number) =>
+    join(prefix, ...replay.turns.slice(first).map((turn) => turn.text));
   if (replay.summary && newest && fits(join(replay.summary, newest.text))) {
-    const text = keepsMoreThanNotice(replay.summary);
-    if (text) {
-      return { text, priority: REPLAY_PRIORITY.newestAndSummary };
+    const plain = suffixStart(replay.summary);
+    if (plain < suffixStart(join(replay.summary, HISTORY_OMITTED))) {
+      return {
+        text: withSuffix(replay.summary, plain),
+        priority: REPLAY_PRIORITY.newestAndSummary,
+      };
     }
   }
   if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
     return {
-      text: fittingSuffix("").text,
+      text: withSuffix("", suffixStart("")),
       priority: replay.summary ? REPLAY_PRIORITY.newest : REPLAY_PRIORITY.newestAndSummary,
     };
-  }
-  if (!replay.summary && newest && fits(newest.text)) {
-    const text = keepsMoreThanNotice("");
-    if (text) {
-      return { text, priority: REPLAY_PRIORITY.newestAndSummary };
-    }
   }
   if (!fits(HISTORY_OMITTED)) {
     return undefined;
@@ -298,26 +303,17 @@ function boundReplayContext(
           : REPLAY_PRIORITY.notice,
     };
   }
-  const separatorTokens = estimateTextTokens(PART_SEPARATOR);
-  let bytes = Buffer.byteLength(join(head, reserved));
-  let tokens = estimateTextTokens(join(head, reserved));
-  let first = replay.turns.length - 1;
-  while (first > 0) {
-    const text = replay.turns[first - 1]?.text ?? "";
-    const nextBytes = bytes + Buffer.byteLength(PART_SEPARATOR) + Buffer.byteLength(text);
-    const nextTokens = tokens + separatorTokens + estimateTextTokens(text);
-    if (nextBytes > maxBytes || nextTokens > maxTokens) {
-      break;
-    }
-    bytes = nextBytes;
-    tokens = nextTokens;
-    first -= 1;
+  const first = suffixStart(head);
+  const plain = suffixStart(summary);
+  const priority =
+    summary === replay.summary ? REPLAY_PRIORITY.newestAndSummary : REPLAY_PRIORITY.newest;
+  if (plain < first) {
+    return { text: withSuffix(summary, plain), priority };
   }
-  const kept = join(...replay.turns.slice(first).map((turn) => turn.text));
+  const kept = withSuffix("", first);
   return {
     text: join(head, clipTurn(replay.turns[first - 1], head, kept), kept),
-    priority:
-      summary === replay.summary ? REPLAY_PRIORITY.newestAndSummary : REPLAY_PRIORITY.newest,
+    priority,
   };
 }
 
