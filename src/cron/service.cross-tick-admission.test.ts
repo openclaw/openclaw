@@ -124,15 +124,15 @@ it("defers later cron and idle starts during activation without consuming their 
     chat?.release();
     vi.setSystemTime(t0 + 3_000);
     await wake(state);
-    expect(store.receipt(jobs[1])).toBeUndefined();
-    expect(store.receipt(jobs[2])).toBeUndefined();
+    expect(store.receipt(expectDefined(jobs[1], "fleet-health fixture"))).toBeUndefined();
+    expect(store.receipt(expectDefined(jobs[2], "autoprize fixture"))).toBeUndefined();
     expect(starts).toEqual(["existing"]);
     await idleClock.wake();
     expect(maintenance).not.toHaveBeenCalled();
     pauseScheduling(state);
     resetGatewayRestartStateForInProcessRestart();
     await wake(state);
-    expect(store.receipt(jobs[1])).toBeUndefined();
+    expect(store.receipt(expectDefined(jobs[1], "fleet-health fixture"))).toBeUndefined();
     resumeScheduling(state);
     await wake(state);
     await vi.waitFor(() => expect(starts).toEqual(["existing", "fleet-health", "autoprize"]));

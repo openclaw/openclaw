@@ -181,12 +181,20 @@ it("keeps scheduled receipts queued during activation while manual requests fini
   const releaseHold = holdGatewayAutonomousWork();
   try {
     await drainCronRunQueue(state);
-    expect(readReceipt(receiptId)).toMatchObject({ status: "queued" });
+    expect(readReceipt(receiptId)).toMatchObject({ status: "running" });
+    const parked = (await loadCronStore(storePath)).jobs.find((job) => job.id === scheduled.id);
+    expect(parked?.state.queuedAtMs).toBe(NOW);
+    expect(parked?.state.runningAtMs).toBeUndefined();
     expect(runCommandJob).not.toHaveBeenCalled();
     await expect(cron.run(manual.id, "force")).resolves.toMatchObject({ ok: true, ran: true });
     expect(runCommandJob).toHaveBeenCalledTimes(1);
     expect(runCommandJob.mock.calls[0]?.[0]).toMatchObject({ job: { id: manual.id } });
-    expect(readReceipt(receiptId)).toMatchObject({ status: "queued" });
+    expect(readReceipt(receiptId)).toMatchObject({ status: "running" });
+    const stillParked = (await loadCronStore(storePath)).jobs.find(
+      (job) => job.id === scheduled.id,
+    );
+    expect(stillParked?.state.queuedAtMs).toBe(NOW);
+    expect(stillParked?.state.runningAtMs).toBeUndefined();
     releaseHold();
     await drainCronRunQueue(state);
     await waitForCronRunQueue(state);

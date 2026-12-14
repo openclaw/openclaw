@@ -18,6 +18,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as containerEnvironment from "../../infra/container-environment.js";
 import {
   createGatewayUpdateLifecycle,
   type UpdateCheckLifecycle,
@@ -459,16 +460,19 @@ it("prepares package installs through the release path on the stable channel", a
   );
 });
 
-it("refuses an unrecognized installation before recording or preparing an update", async () => {
-  install.kind = "unknown";
-  const { payload } = await invoke({});
-  expect(payload).toMatchObject({
-    ok: false,
-    runId: null,
-    code: "unmanaged-package-install",
-  });
-  expect(prepareUpdate).not.toHaveBeenCalled();
-});
+it.each([
+  { container: false, code: "unmanaged-package-install" },
+  { container: true, code: "container-image-install" },
+])(
+  "refuses an unrecognized installation before preparation (container=$container)",
+  async ({ container, code }) => {
+    vi.spyOn(containerEnvironment, "isContainerEnvironment").mockReturnValue(container);
+    install.kind = "unknown";
+    const { payload } = await invoke({});
+    expect(payload).toMatchObject({ ok: false, runId: null, code });
+    expect(prepareUpdate).not.toHaveBeenCalled();
+  },
+);
 
 async function preparePolicyCase(config: OpenClawConfig) {
   policyConfig = config;
