@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
@@ -155,6 +156,40 @@ export async function gitTargetSupportsReleaseUpdates(
   throw new Error(probe.stderr || `Git lookup ended: ${probe.termination}`);
 }
 
+const PACKAGE_MANIFEST_ENTRY = "package/package.json";
+const PACKAGE_MANIFEST_MAX_BYTES = 1024 * 1024;
+
+async function readLocalPackageArchive(
+  spec: string,
+  stagingDir: string | undefined,
+): Promise<{ archivePath: string; manifestBytes: Buffer } | null> {
+  const source = spec.startsWith("file:") ? spec.slice(5) : spec;
+  if (!path.isAbsolute(source) || !/\.(?:tgz|tar\.gz)$/iu.test(source)) {
+    return null;
+  }
+  const stat = await fs.stat(source).catch(() => null);
+  if (!stat?.isFile()) {
+    return null;
+  }
+  const archivePath = stagingDir ? path.join(stagingDir, path.basename(source)) : source;
+  try {
+    if (stagingDir) {
+      await fs.copyFile(source, archivePath, fs.constants.COPYFILE_FICLONE);
+    }
+    return {
+      archivePath,
+      manifestBytes: await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
+        maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
+      }),
+    };
+  } catch {
+    if (stagingDir) {
+      await fs.rm(archivePath, { force: true });
+    }
+    return null;
+  }
+}
+
 export async function resolveTarget(params: {
   kind: UpdateTarget["kind"];
   channel: UpdateChannel;
@@ -179,30 +214,36 @@ export async function resolveTarget(params: {
         spec = path.resolve(spec);
       }
       const readTarget = async (cwd: string): Promise<UpdateTarget> => {
-        const packed = await packNpmSpecToArchive({
-          spec,
-          cwd,
-          timeoutMs,
-          workTimeoutMs: timeoutMs,
-        });
-        if (!packed.ok) {
-          throw new Error(packed.error);
+        const local = await readLocalPackageArchive(spec, params.staging ? cwd : undefined);
+        let archivePath: string;
+        let manifestBytes: Buffer;
+        if (local) {
+          archivePath = local.archivePath;
+          manifestBytes = local.manifestBytes;
+        } else {
+          const packed = await packNpmSpecToArchive({
+            spec,
+            cwd,
+            timeoutMs,
+            workTimeoutMs: timeoutMs,
+          });
+          if (!packed.ok) {
+            throw new Error(packed.error);
+          }
+          archivePath = packed.archivePath;
+          manifestBytes = await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
+            maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
+          });
         }
         const manifest: { name?: string; version?: string; engines?: { node?: string } } =
-          JSON.parse(
-            (
-              await readArchiveEntry(packed.archivePath, "package/package.json", {
-                maxBytes: 1024 * 1024,
-              })
-            ).toString("utf8"),
-          );
+          JSON.parse(manifestBytes.toString("utf8"));
         if (manifest.name !== "openclaw" || !manifest.version) {
           throw new Error("The update artifact must contain the openclaw package and a version.");
         }
         return {
           kind: "package",
           spec,
-          ...(params.staging ? { archivePath: packed.archivePath } : {}),
+          ...(params.staging ? { archivePath } : {}),
           version: manifest.version,
           engines: manifest.engines ?? {},
           schemaVersions: parsePackageOpenClawSchemaVersions(manifest),

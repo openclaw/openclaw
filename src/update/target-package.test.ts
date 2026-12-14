@@ -1,6 +1,18 @@
-import { expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useMockHttp } from "../test-utils/mock-http.js";
 import { resolveTarget } from "./target.js";
+
+const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
+
+vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
+  packNpmSpecToArchive,
+}));
 
 const http = useMockHttp();
 
@@ -29,3 +41,143 @@ it.each(["2026.12.3", "2026.12.3-beta.1", "2026.12.3+build.1"])(
     ).resolves.toMatchObject({ kind: "package", spec: `openclaw@${version}`, version });
   },
 );
+
+describe("local package archives", () => {
+  const exec = promisify(execFile);
+  let root: string;
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-target-archive-"));
+    packNpmSpecToArchive.mockReset();
+  });
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  async function writeArchive(name: string, top: string, manifest: object): Promise<string> {
+    const source = path.join(root, `${name}-source`, top);
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(path.join(source, "package.json"), JSON.stringify(manifest));
+    const archive = path.join(root, name);
+    await exec("tar", ["-czf", archive, "-C", path.dirname(source), top]);
+    return archive;
+  }
+
+  it("stages an npm-packed archive without packing it again", async () => {
+    const archive = await writeArchive("openclaw.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.2",
+      engines: { node: ">=24" },
+    });
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+
+    const target = await resolveTarget({
+      kind: "package",
+      channel: "stable",
+      tag: archive,
+      staging,
+    });
+
+    expect(packNpmSpecToArchive).not.toHaveBeenCalled();
+    expect(target).toMatchObject({
+      kind: "package",
+      spec: archive,
+      version: "2027.1.2",
+      archivePath: path.join(staging, "openclaw.tgz"),
+    });
+    expect(await fs.readFile(path.join(staging, "openclaw.tgz"))).toEqual(
+      await fs.readFile(archive),
+    );
+  });
+
+  it("takes the version from the staged copy and leaves the original in place", async () => {
+    const archive = await writeArchive("openclaw.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+    const replacement = await writeArchive("other.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.3",
+    });
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const copyFile = vi.spyOn(fs, "copyFile").mockImplementationOnce(async (_source, target) => {
+      await fs.writeFile(target as string, await fs.readFile(replacement));
+    });
+
+    const target = await resolveTarget({
+      kind: "package",
+      channel: "stable",
+      tag: archive,
+      staging,
+    });
+    copyFile.mockRestore();
+
+    expect(target).toMatchObject({ version: "2027.1.3" });
+    await fs.rm(path.join(staging, "openclaw.tgz"));
+    expect((await fs.stat(archive)).isFile()).toBe(true);
+  });
+
+  it("leaves no copy in staging when it falls back to packing", async () => {
+    const archive = await writeArchive("source.tgz", "openclaw-main", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const packed = path.join(staging, "openclaw-2027.1.2.tgz");
+    packNpmSpecToArchive.mockImplementation(async () => {
+      await fs.copyFile(
+        await writeArchive("packed.tgz", "package", { name: "openclaw", version: "2027.1.2" }),
+        packed,
+      );
+      return { ok: true, archivePath: packed, metadata: {} };
+    });
+
+    const target = await resolveTarget({
+      kind: "package",
+      channel: "stable",
+      tag: archive,
+      staging,
+    });
+
+    expect(target).toMatchObject({ archivePath: packed, version: "2027.1.2" });
+    expect(await fs.readdir(staging)).toEqual(["openclaw-2027.1.2.tgz"]);
+  });
+
+  it("reads the version of a file: archive in place when nothing is staged", async () => {
+    const archive = await writeArchive("openclaw.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+
+    const target = await resolveTarget({
+      kind: "package",
+      channel: "stable",
+      tag: `file:${archive}`,
+    });
+
+    expect(packNpmSpecToArchive).not.toHaveBeenCalled();
+    expect(target).toMatchObject({ kind: "package", version: "2027.1.2" });
+    expect(target).not.toHaveProperty("archivePath");
+  });
+
+  it("still packs an archive that is not in npm's package layout", async () => {
+    const archive = await writeArchive("source.tgz", "openclaw-main", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+    const packed = await writeArchive("packed.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+    packNpmSpecToArchive.mockResolvedValue({ ok: true, archivePath: packed, metadata: {} });
+
+    const target = await resolveTarget({ kind: "package", channel: "stable", tag: archive });
+
+    expect(packNpmSpecToArchive).toHaveBeenCalledOnce();
+    expect(packNpmSpecToArchive.mock.calls[0]?.[0]).toMatchObject({ spec: archive });
+    expect(target).toMatchObject({ kind: "package", version: "2027.1.2" });
+  });
+});
