@@ -22,7 +22,6 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
-  emitBoundedContextNotice,
   handoffMaxBytes,
   mayUseSwitchView,
   selectSwitchView,
@@ -435,13 +434,11 @@ export async function prepareEmbeddedAttemptHistory(
       if (view) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
+        // No user notice: the view's pointer lets the model read omitted turns itself.
         if (view.switched) {
           log.info(
             `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
           );
-          if (view.omitted && !cacheReadFork) {
-            await emitBoundedContextNotice(attempt, sessionKey);
-          }
         }
       }
     }

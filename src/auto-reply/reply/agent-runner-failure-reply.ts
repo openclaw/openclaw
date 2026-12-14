@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import {
   buildOAuthRefreshFailureLoginCommand,
   classifyOAuthRefreshFailure,
@@ -247,6 +248,12 @@ export function buildExternalRunFailureReply(
       text: `⚠️ ${removedCredential.userMessage(options?.includeAuthProfileId)}`,
       isGenericRunnerFailure: false,
     };
+  }
+  const terminalNotice = collectErrorGraphCandidates(error, readErrorCauses).find(
+    (candidate) => candidate instanceof AgentRunTerminalNoticeError,
+  );
+  if (terminalNotice) {
+    return { text: terminalNotice.notice, isGenericRunnerFailure: false };
   }
   const providerAuthFailure = readProviderAuthFailure(error);
   if (providerAuthFailure) {
