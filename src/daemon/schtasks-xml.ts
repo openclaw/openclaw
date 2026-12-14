@@ -20,7 +20,6 @@ export function buildScheduledTaskXml(params: {
   const principalLogon = params.taskUser
     ? `\n      <UserId>${escapeXml(params.taskUser)}</UserId>\n      <LogonType>${unattended ? "S4U" : "InteractiveToken"}</LogonType>`
     : "\n      <GroupId>S-1-5-32-545</GroupId>";
-  // Node host tasks keep Task Scheduler's default 7; the Gateway runs at normal priority (#222704).
   const priority = params.interactive ? 7 : 4;
   const triggerUser = params.taskUser
     ? `\n      <UserId>${escapeXml(params.taskUser)}</UserId>`

@@ -65,7 +65,6 @@ function inspectWithPowerShell(script: string, maxBuffer?: number, timeout = 5_0
   );
 }
 
-// Task Scheduler applies a task's <Priority> to CPU, I/O and memory priority; children inherit all three.
 const PROCESS_PRIORITY_SOURCE = `using System; using System.Runtime.InteropServices;
 public static class OpenClawProcessPriority {
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int c, ref int v, int l, out int r);

@@ -765,7 +765,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
           events: restartEvents,
         };
 
-        // Upgrade path (#222704): v2026.12.11 registered this same definition at the default 7.
         const releasedXmlPath = await writeTaskXmlTempFile(
           taskXml.replace("<Priority>4</Priority>", "<Priority>7</Priority>"),
         );
@@ -827,7 +826,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
           runLevel: installedPrincipal?.runLevel,
           taskState: TASK_STATE_RUNNING,
         });
-        // Effective priority of the task-launched supervisor, the Gateway and the Gateway's child.
         const priorityPids = [
           repairedProcesses.supervisorPid,
           repairedRun.pid,
