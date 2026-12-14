@@ -156,9 +156,9 @@ export async function finalizePluginLlmCompletion(params: {
   return { ...params.result, usage };
 }
 
-export function createRuntimeLlm(
-  options: CreateRuntimeLlmOptions = {},
-): { complete: ReturnType<typeof bindLlmOperatorAuthority> } {
+export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
+  complete: ReturnType<typeof bindLlmOperatorAuthority>;
+} {
   const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
       const authority = resolveInvocationAuthority(options.authority, source.agentBinding);
