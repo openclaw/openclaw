@@ -31,7 +31,7 @@ import { resolveUnavailableChannelAccountSnapshot } from "../../channels/status/
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { getChannelActivity } from "../../infra/channel-activity.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
-import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../../routing/session-key.js";
+import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import {
@@ -598,6 +598,14 @@ export const channelsHandlers: GatewayRequestHandlers = {
     }
     const { params: parsedParams, channelId, plugin } = resolved;
     const accountId = parsedParams.accountId;
+    if (typeof accountId === "string" && !accountId.trim()) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "channels.logout accountId must not be blank; omit it to log out the default account",
+      );
+      return;
+    }
     const methodRegistry = context.getGatewayMethodRegistry?.();
     const requestAuthority = readGatewayRequestMutationAuthority(invocation);
     const snapshot = await readConfigFileSnapshot();
@@ -609,23 +617,13 @@ export const channelsHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const cfg = context.getRuntimeConfig();
-    const explicitAccount = accountId?.trim();
-    if (
-      explicitAccount &&
-      !normalizeOptionalAccountId(explicitAccount) &&
-      !plugin.config.listAccountIds(cfg).includes(explicitAccount)
-    ) {
-      respondError(respond, ErrorCodes.INVALID_REQUEST, "invalid channels.logout accountId");
-      return;
-    }
     await respondUnavailableOnThrow(respond, async () => {
       respond(
         true,
         await logoutChannelAccount({
           channelId,
           accountId,
-          cfg,
+          cfg: context.getRuntimeConfig(),
           context,
           plugin,
           methodRegistry,

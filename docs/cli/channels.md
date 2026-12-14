@@ -58,10 +58,7 @@ create account routing bindings; guided setup asks about routing separately.
 `add`, `login`, `logout`, and `remove` also take `--account <id>`. Omitting it selects the
 default account. A blank value is rejected instead of falling back to the default, as with
 the dead-letter commands, so an unset shell variable cannot silently select an account you
-did not name. `add`, `logout`, and `remove` also reject a value that has no usable account
-ID, such as a name written only in non-Latin characters or punctuation, instead of acting on
-the default account. `logout` still accepts such a value when it exactly matches an account key
-in your config.
+did not name.
 
 With `--json`, every channel entry includes `label` alongside its accounts, install state, and origin. Entries also include `docsPath` when verified official channel metadata provides a validated root-relative docs path. Automation can join this path with `https://docs.openclaw.ai` without trusting plugin-supplied URLs. Untracked or inconsistent installed-plugin provenance omits `docsPath`; repair verified legacy provenance with `openclaw doctor --fix` or reinstall the official package.
 

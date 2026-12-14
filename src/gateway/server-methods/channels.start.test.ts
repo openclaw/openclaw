@@ -328,8 +328,8 @@ describe("channelsHandlers channels.logout", () => {
     });
   });
 
-  it.each(["工作", "!!!", "__proto__"])(
-    "rejects account ID %j before stopping or clearing the default account",
+  it.each(["", "   "])(
+    "rejects blank account ID %j before stopping or clearing the default account",
     async (accountId) => {
       const stopChannel = vi.fn();
       const logoutAccount = vi.fn(async () => ({ cleared: true, loggedOut: true }));
@@ -345,29 +345,12 @@ describe("channelsHandlers channels.logout", () => {
         undefined,
         expect.objectContaining({
           code: "INVALID_REQUEST",
-          message: "invalid channels.logout accountId",
+          message:
+            "channels.logout accountId must not be blank; omit it to log out the default account",
         }),
       );
     },
   );
-
-  it("logs out an exact configured account ID that does not normalize", async () => {
-    const logoutAccount = vi.fn(async () => ({ cleared: true, loggedOut: true }));
-    const stopChannel = vi.fn();
-    mocks.getChannelPlugin.mockReturnValue({
-      ...pluginBase,
-      config: { ...accountConfig, listAccountIds: () => [selection.accountId, "工作"] },
-      gateway: { logoutAccount },
-    });
-    const options = createOptions(
-      { channel: "whatsapp", accountId: "工作" },
-      { stopChannel, isConfigReloadSettled: () => true },
-    );
-    await invoke("logout", options);
-
-    expect(stopChannel).toHaveBeenCalledWith("whatsapp", "工作");
-    expect(logoutAccount).toHaveBeenCalledWith(expect.objectContaining({ accountId: "工作" }));
-  });
 
   it("does not clear channel auth when runtime teardown fails", async () => {
     const stopChannel = vi.fn(async () => {

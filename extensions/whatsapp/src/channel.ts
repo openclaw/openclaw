@@ -1,4 +1,5 @@
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
+import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
 import { createActionGate, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type {
@@ -432,7 +433,19 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           await (
             await loadWhatsAppChannelRuntime()
           ).waitForWebLogin({ accountId, timeoutMs, currentQrDataUrl }),
-        logoutAccount: async ({ account, runtime }) => {
+        logoutAccount: async ({ cfg, accountId, account, runtime }) => {
+          const accounts = cfg.channels?.whatsapp?.accounts;
+          const accountKey = (id: string) =>
+            resolveAccountKey(accounts, id) ?? normalizeOptionalAccountId(id) ?? id.trim();
+          const ownerKey = accountKey(accountId);
+          const ownedByAnotherAccount = listWhatsAppAccountIds(cfg).some(
+            (id) =>
+              accountKey(id) !== ownerKey &&
+              resolveWhatsAppAccount({ cfg, accountId: id }).authDir === account.authDir,
+          );
+          if (ownedByAnotherAccount) {
+            return { cleared: false, loggedOut: false };
+          }
           const cleared = await (
             await loadWhatsAppChannelRuntime()
           ).logoutWeb({

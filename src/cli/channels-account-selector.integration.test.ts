@@ -19,13 +19,6 @@ vi.mock("../commands/config-validation.js", async (importOriginal) => ({
   requireValidConfigForWrite,
 }));
 
-vi.mock("../gateway/call.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../gateway/call.js")>()),
-  callGateway: vi.fn(async () => {
-    throw new Error("gateway closed");
-  }),
-}));
-
 async function runChannelMutation(
   verb: string,
   options: { channel?: string; account?: string; name?: string },
@@ -84,45 +77,6 @@ it("rejects a display name with no usable account ID before deleting the default
 
   await expect(run).rejects.toThrow("--account");
   expect(requireValidConfigForWrite).not.toHaveBeenCalled();
-});
-
-describe("channels logout account selection", () => {
-  async function logout(account: string) {
-    requireValidConfigForWrite.mockResolvedValueOnce({
-      snapshot: createTestConfigSnapshot({}),
-      writeOptions: {},
-    });
-    const logoutAccount = vi.fn(async () => ({ cleared: true }));
-    const base = createChannelTestPluginBase({ id: "test-chat" });
-    const plugin = {
-      ...base,
-      config: { ...base.config, listAccountIds: () => ["default", "工作"] },
-      gateway: { logoutAccount },
-    };
-    vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
-    const failure = await withTestChannelRegistry(plugin, () =>
-      runChannelMutation("logout", { channel: plugin.id, account }),
-    ).catch((error: unknown) => error);
-    return { failure, logoutAccount };
-  }
-
-  it.each(["客服", "!!!", "__proto__"])(
-    "rejects unlisted account %j before clearing the default account",
-    async (account) => {
-      const { failure, logoutAccount } = await logout(account);
-
-      expect(failure).toBeInstanceOf(ExpectedCliError);
-      expect(failure).toHaveProperty("message", expect.stringContaining("Invalid --account"));
-      expect(logoutAccount).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["工作", "work"])("logs out account %j", async (account) => {
-    const { failure, logoutAccount } = await logout(account);
-
-    expect(failure).toBeUndefined();
-    expect(logoutAccount).toHaveBeenCalledWith(expect.objectContaining({ accountId: account }));
-  });
 });
 
 const whitespace = [" ", "\t", "\r\n", "\u00a0", "\u3000"];
