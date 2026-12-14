@@ -235,7 +235,7 @@ unanswered check-in ends the call, and `maxDurationSeconds` still limits the
 whole call. An outbound call with no recognized caller speech still ends at the first
 timeout without a check-in. Playback echo rejected by the transcript filter does
 not count as an answer. Continuous speech activity can still reset the idle
-timer; the check-in cap is not a limit on total call duration.
+timer.
 
 If the realtime provider ends its session first, OpenClaw also ends the carrier
 call, including when the provider reports a normal close. This prevents a silent
