@@ -519,9 +519,19 @@ async function readSystemdServiceCommand(
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
   try {
-    const target =
-      options?.systemdReadTarget ??
-      (await (await import("./systemd-scope.js")).findInstalledSystemdGatewayScope(env, options));
+    let target = options?.systemdReadTarget;
+    if (!target) {
+      const scope = await import("./systemd-scope.js");
+      target = (await scope.findInstalledSystemdGatewayScope(env, options)) ?? undefined;
+      if (
+        !target &&
+        options?.checkDeadline &&
+        (await scope.areSystemdServicePathsAbsent(env, options.checkDeadline))
+      ) {
+        options.onCommandInspection?.({ kind: "absent" });
+        return null;
+      }
+    }
     const opts = target ? { ...options, systemdReadTarget: target } : options;
     opts?.checkDeadline?.();
     const unitPath = target?.unitPath ?? resolveSystemdUnitPath(env);

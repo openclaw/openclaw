@@ -7,7 +7,9 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
+import * as manager from "./systemd-command-query.js";
 import { findSystemdGatewayScope } from "./systemd-scope.js";
+import { readSystemdServiceExecStart } from "./systemd-service-files.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
@@ -62,6 +64,22 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+
+it.runIf(process.platform === "linux")(
+  "skips the manager when neither systemd nor the unit exists",
+  async () => {
+    vi.spyOn(fs, "lstat").mockRejectedValue(Object.assign(new Error("absent"), { code: "ENOENT" }));
+    const query = vi
+      .spyOn(manager, "createSystemdCommandQuery")
+      .mockRejectedValue(new Error("unavailable"));
+    const env = { HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" };
+    await expect(
+      readSystemdServiceExecStart(env, { checkDeadline: () => 5000 }),
+    ).resolves.toBeNull();
+    expect(query).not.toHaveBeenCalled();
+    expect(findServices).toHaveBeenCalledOnce();
+  },
+);
 
 it("stops comparing installation paths after the account lookup expires", async () => {
   const account = vi.spyOn(os, "userInfo");

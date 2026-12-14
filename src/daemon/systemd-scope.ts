@@ -84,6 +84,16 @@ export async function isSystemdServiceAbsent(
       })) === null
     );
   }
+  return (
+    (await areSystemdServicePathsAbsent(env)) &&
+    (await findInstalledSystemdGatewayScope(env)) === null
+  );
+}
+
+export async function areSystemdServicePathsAbsent(
+  env: GatewayServiceEnv,
+  checkDeadline?: () => void,
+): Promise<boolean> {
   if (
     env.DBUS_SESSION_BUS_ADDRESS ||
     env.DBUS_SYSTEM_BUS_ADDRESS ||
@@ -121,6 +131,7 @@ export async function isSystemdServiceAbsent(
       ),
   ];
   for (const candidate of absentPaths) {
+    checkDeadline?.();
     try {
       await fs.lstat(candidate);
       return false;
@@ -130,7 +141,7 @@ export async function isSystemdServiceAbsent(
       }
     }
   }
-  return (await findInstalledSystemdGatewayScope(env)) === null;
+  return true;
 }
 
 function systemdTemplatePrefix(base: string): { template: string; instance: string } | null {
