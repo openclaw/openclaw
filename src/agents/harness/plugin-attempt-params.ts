@@ -9,12 +9,12 @@ import {
 } from "../provider-secret-egress.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
+  type AgentHarnessNativePermissions,
   isSystemAgentOnlyAllowlist,
   preparePluginHarnessToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
-import type { AgentHarnessNativePermissions } from "./execution-environment.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
 import type { AgentHarnessImplementation } from "./types.js";
 
