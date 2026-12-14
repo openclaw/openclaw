@@ -87,6 +87,7 @@ import {
 } from "./session-fork-requester.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { resolveSessionModelRef, resolveSessionSpeedModelRef } from "./session-model-ref.js";
+import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import { SESSIONS_YIELD_MARKER } from "./sessions-yield-context.js";
 import {
   compactionEstimateLimit,
@@ -115,6 +116,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   concurrentOwner?: true;
   source: TranscriptEntryAnchor;
   prompt: string;
+  readOnly?: boolean;
   tools: readonly string[];
   /** Subset of `tools` the parent request need not list for the fork to replay it. */
   optionalTools?: readonly string[];
@@ -133,7 +135,11 @@ type SessionForkRunParams = SessionForkTurnInput & {
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
-  onSourceAdmitted?: (entry: { sessionId: string; lifecycleRevision?: string | null }) => void;
+  onSourceAdmitted?: (entry: {
+    sessionId: string;
+    lifecycleRevision?: string | null;
+    readOnly: boolean;
+  }) => void;
 };
 
 const FORK_TURN_SEARCH_LIMITS = {
@@ -616,7 +622,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       abortSignal,
     );
+  const permissionMode = params.readOnly ? "read-only" : sourceEntry.permissionMode;
   params.onSourceAdmitted?.({
+    readOnly: permissionMode === "read-only",
     sessionId: sourceEntry.sessionId,
     lifecycleRevision: sourceEntry.lifecycleRevision ?? null,
   });
@@ -770,7 +778,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       sessionManager,
       workspaceDir: executionWorkspaceDir,
-      permissionMode: sourceEntry.permissionMode,
+      permissionMode,
       abortSignal,
       prompt: params.prompt,
       ...(params.images?.length ? { images: params.images } : {}),
@@ -860,6 +868,7 @@ export async function forkSessionLatestTurn<T>(
     session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
     entryId?: string;
     prompt: string;
+    readOnly?: boolean;
     tools: readonly string[];
     optionalTools?: readonly string[];
     requester?: SessionForkRequester;
@@ -984,12 +993,18 @@ export async function forkSessionLatestTurn<T>(
     return { status: "refused", reason: "tool_policy" };
   }
   let admitted: SubagentForkedTurnSource | undefined;
+  let readOnly: boolean | undefined;
   const value = await input.run(() =>
     runSessionFork(
       {
         config: cfg,
         source,
         prompt: input.prompt,
+        readOnly:
+          input.readOnly === true ||
+          resolveEffectiveSessionReadOnly({
+            participationCeiling: input.operatorAuthority?.participationCeiling,
+          }),
         ...(input.images ? { images: input.images } : {}),
         ...(input.onBlockReply ? { onBlockReply: input.onBlockReply } : {}),
         ...(input.blockReplyChunking ? { blockReplyChunking: input.blockReplyChunking } : {}),
@@ -1011,6 +1026,7 @@ export async function forkSessionLatestTurn<T>(
         abortSignal: input.abortSignal,
         assertCallerCurrent: assertCurrent,
         onSourceAdmitted: (entry) => {
+          readOnly = entry.readOnly;
           admitted = {
             sessionId: entry.sessionId,
             lifecycleRevision: entry.lifecycleRevision ?? null,
@@ -1019,7 +1035,7 @@ export async function forkSessionLatestTurn<T>(
       },
       async (outcome) => {
         assertCurrent();
-        const base = { runId: input.runId, ...(admitted ? { source: admitted } : {}) };
+        const base = { runId: input.runId, readOnly, ...(admitted ? { source: admitted } : {}) };
         if (!outcome.ok) {
           return await input.onSettled(
             { ...base, ok: false, error: outcome.error, cancelled: outcome.cancelled },

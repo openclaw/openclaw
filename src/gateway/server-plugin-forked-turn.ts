@@ -127,6 +127,7 @@ export async function runPluginForkedTurn<T>(
           },
           ...(params.through ? { entryId: params.through.entryId } : {}),
           prompt: params.prompt,
+          readOnly: params.readOnly,
           tools: [...(runtimePluginToolGrant?.toolNames ?? []), ...sessionTools],
           runtimePluginToolGrant,
           ...(params.provider && params.model

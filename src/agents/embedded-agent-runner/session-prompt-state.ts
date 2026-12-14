@@ -258,7 +258,7 @@ export function getSessionToolUsageRanking(
   return sessionPromptStates.get(sessionId)?.usageRanking?.snapshot;
 }
 
-function resolveSessionToolSurface(params: SavedToolScope) {
+function findSessionToolSurface(params: SavedToolScope) {
   const historyId = params.snapshot ? params.snapshot.historyId : resolvePromptHistoryId(params);
   const restored = (): ToolSurface | undefined => {
     const pin = params.snapshot ? params.snapshot.pin : readToolSurfaceCheckpoint(params.entries);
@@ -287,8 +287,30 @@ function resolveSessionToolSurface(params: SavedToolScope) {
     candidate.toolPolicy === params.toolPolicy
       ? candidate
       : undefined;
-  params.state.toolSurface = params.state.pendingToolSurface ? params.state.toolSurface : known;
   return { known, historyId };
+}
+
+export function hasSessionToolPin(
+  params: SavedToolScope & { coveredToolNames?: readonly string[] },
+): boolean {
+  const { known } = findSessionToolSurface(params);
+  if (
+    !known?.tools ||
+    (params.requesterMcpListingKey !== undefined &&
+      params.requesterMcpListingKey !== known.requesterMcpListingKey)
+  ) {
+    return false;
+  }
+  const names = new Set(known.tools.map((tool) => tool.name));
+  return (params.coveredToolNames ?? []).every((name) => names.has(name));
+}
+
+function resolveSessionToolSurface(params: SavedToolScope) {
+  const found = findSessionToolSurface(params);
+  params.state.toolSurface = params.state.pendingToolSurface
+    ? params.state.toolSurface
+    : found.known;
+  return found;
 }
 
 export function readSessionPinnedTools(

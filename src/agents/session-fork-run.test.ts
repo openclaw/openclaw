@@ -285,6 +285,8 @@ describe("settled fork cache identity and fastMode propagation", () => {
   async function runSettledPrewarmFixture(params: {
     label: string;
     fastMode?: boolean;
+    readOnly?: boolean;
+    permissionMode?: "full" | "read-only";
     boundaryCount: number;
     routePeerId?: string;
     turnInput?: Pick<
@@ -295,13 +297,15 @@ describe("settled fork cache identity and fastMode propagation", () => {
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
+    let admittedReadOnly: boolean | undefined;
     await withSessionState(params.label, async ({ scope, state: fixtureState }) => {
       sourceSessionId = scope.sessionId;
-      if (params.fastMode !== undefined) {
+      if (params.fastMode !== undefined || params.permissionMode !== undefined) {
         await upsertSessionEntryCore(scope, {
           sessionId: scope.sessionId,
           updatedAt: 1,
           fastMode: params.fastMode,
+          permissionMode: params.permissionMode,
         });
       }
       const manager = SessionManager.open(scope);
@@ -357,6 +361,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
           config: { agents: { defaults: { fastModeDefault: true } } },
           source: anchor!,
           prompt: " ",
+          readOnly: params.readOnly,
+          onSourceAdmitted: (entry) => {
+            admittedReadOnly = entry.readOnly;
+          },
           tools: params.execution?.tools ?? [],
           runId: `test-prewarm-${params.label}`,
           owner: "core:prompt-cache-keep-warm",
@@ -374,8 +382,29 @@ describe("settled fork cache identity and fastMode propagation", () => {
       expect(spy).toHaveBeenCalledOnce();
       capturedCall = spy.mock.calls[0]?.[0];
     });
-    return { capturedCall, sourceSessionId };
+    return { capturedCall, sourceSessionId, admittedReadOnly };
   }
+
+  it("reports the restriction of a queued fork that starts in a read-only session", async () => {
+    const { capturedCall, admittedReadOnly } = await runSettledPrewarmFixture({
+      label: "newly-read-only",
+      boundaryCount: 3,
+      readOnly: false,
+      permissionMode: "read-only",
+    });
+    expect(capturedCall?.permissionMode).toBe("read-only");
+    expect(admittedReadOnly).toBe(true);
+  });
+
+  it("does not broaden a read-only fork when its source session later permits writes", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "retained-read-only",
+      boundaryCount: 3,
+      readOnly: true,
+      permissionMode: "full",
+    });
+    expect(capturedCall?.permissionMode).toBe("read-only");
+  });
 
   it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {
     const replacement = createMcpStubTool("weather", "weather-probe");
