@@ -436,7 +436,9 @@ openclaw automations create "*/15 * * * *" \
 
 On `automations edit`, `--command-env` replaces all stored environment overrides; repeat every variable you want to keep. After a successful edit, the CLI warns on stderr with the dropped key names, never their values. This warning is best effort if the stored job cannot be read.
 
-Delivered text is derived from process output: non-empty stdout wins; if stdout is empty and stderr is non-empty, stderr is delivered; if both are present, the scheduler sends a small `stdout:` / `stderr:` block. Exit code `0` records the run `ok`; non-zero exit, signal, timeout, or no-output timeout records `error` and can trigger failure alerts. A command that prints only `NO_REPLY` uses the normal automation silent-token suppression and posts nothing back to chat.
+For visible output, the scheduler delivers whichever stream has text. If both streams have text, it sends a small `stdout:` / `stderr:` block. Exit code `0` records the run `ok`. A non-zero exit, signal, timeout, or no-output timeout records `error` and can trigger failure alerts.
+
+A command whose complete stdout contains only `NO_REPLY` suppresses the chat announcement even when it also writes to stderr. Stderr remains available in run diagnostics. A primary completion webhook for a successful run can include stderr in its output summary. For a failed run, the primary completion webhook carries failure status and error information and omits the output summary and diagnostics. Configured failure alerts still report a failed run. When truncation leaves a successful command with only a `NO_REPLY` tail, the announcement shows any preserved action-required lines and omits the marker.
 
 When the run deadline stops a command, run history retains its captured output and command timeout reason after bounded process cleanup. Completion delivery does not start after that deadline.
 
