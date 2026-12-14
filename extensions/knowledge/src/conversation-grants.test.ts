@@ -200,6 +200,10 @@ it.each(["read", "read-write"] as const)(
       { provision: false },
     );
     expect(fresh.kind === "ready" && fresh.access.scope).toEqual({ visibility: "private" });
+    const audience = context.tool.memoryAudience;
+    context.tool.memoryAudience = { ...audience, sessionId: randomUUID() };
+    expect(() => opened.access.assertCurrent()).toThrow(/authority is required/);
+    context.tool.memoryAudience = audience;
     if (grant === "read") {
       await expect(
         stores.open(featurePrincipal(context, true, true, "main", stores.grantFor), {

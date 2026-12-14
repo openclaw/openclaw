@@ -43,6 +43,7 @@ export function featurePrincipal(
   grants: GrantLookup,
   requiredVisibility?: "private",
 ): (admitted?: Principal) => Principal {
+  const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
   return (admitted) => {
     if (context.source === "session-action") {
       const { client, sessionKey } = context.action;
@@ -82,7 +83,10 @@ export function featurePrincipal(
     }
     tool.assertInvocationCurrent();
     tool.assertMemoryAudienceCurrent?.();
-    const principal = audiencePrincipal(tool.memoryAudience, grants, write, admitted);
+    if (tool.memoryAudience !== audience) {
+      throw denied();
+    }
+    const principal = audiencePrincipal(audience, grants, write, admitted);
     if (requiredVisibility && principal.scope.visibility !== requiredVisibility) {
       throw new Error(
         "This conversation needs permission to save to the agent's private Knowledge.",
@@ -112,11 +116,7 @@ function audiencePrincipal(
   if (audience.kind === "owner-private") {
     return { agentId: audience.agentId, scope: { visibility: "private" } };
   }
-  if (
-    admitted?.scope.visibility === "conversation" &&
-    admitted.agentId === audience.agentId &&
-    admitted.scope.sessionId === audience.sessionId
-  ) {
+  if (admitted?.scope.visibility === "conversation" && admitted.agentId === audience.agentId) {
     return admitted;
   }
   const grant = grants(audience.sessionKey);
