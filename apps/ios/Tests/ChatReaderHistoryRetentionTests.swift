@@ -25,6 +25,7 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(trimmed, [edit, kept])
         let gap = held.presentation(current: [other], deletionRevision: 0, previous: trimmed)
         XCTAssertEqual(gap, [other])
+        XCTAssertEqual(held.presentation(current: gap, deletionRevision: 0, previous: gap), gap)
         let restored = held.presentation(current: [kept, other], deletionRevision: 0, previous: gap)
         XCTAssertEqual(restored, [edit, kept, other])
         XCTAssertEqual(held.presentation(current: [other], deletionRevision: 0, previous: latest), [other])

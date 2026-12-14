@@ -5,6 +5,7 @@ import Foundation
 final class ChatReaderHistorySnapshot: Equatable {
     let messages: [OpenClawChatMessage]
     let deletionRevision: UInt64
+    private var index: RowIndex?
     private var interrupted: [OpenClawChatMessage]?
 
     init(messages: [OpenClawChatMessage], deletionRevision: UInt64) {
@@ -25,112 +26,149 @@ final class ChatReaderHistorySnapshot: Equatable {
         deletionRevision: UInt64,
         previous: [OpenClawChatMessage]?) -> [OpenClawChatMessage]
     {
-        guard self.deletionRevision == deletionRevision, let previous,
-              self.messages.first?.isTransientNarration == true || current.first?.id != self.messages.first?.id
-        else {
+        guard self.deletionRevision == deletionRevision, let previous else {
+            self.interrupted = nil
+            self.index = nil
+            return current
+        }
+        if self.messages.first?.isTransientNarration != true, current.first?.id == self.messages.first?.id {
             self.interrupted = nil
             return current
         }
+        // An unchanged page can be displayed again on every streaming tick.
+        if self.interrupted != nil, current == previous { return current }
+
+        let index = self.index ?? RowIndex(self.messages)
+        self.index = index
+        index.confirmLocalRows(in: previous)
+        index.confirmLocalRows(in: current)
         let source = self.interrupted ?? previous
-        if let rows = self.restoringPrefix(in: current, previous: source) {
+        if let rows = self.restoringPrefix(in: current, previous: source, index: index) {
             self.interrupted = nil
             return rows
         }
-        self.rememberConfirmedRows(in: current, previous: source)
+        self.rememberConfirmedRows(in: current, previous: source, index: index)
         return current
     }
 
-    /// A row can get a fresh local UUID after leaving the model. Use the same
-    /// source as paging for saved rows. Split tool results can share a source.
-    private enum Identity: Hashable {
-        case local(UUID)
-        case saved(role: String, source: String)
+    /// A local send keeps its UUID when confirmed. Only the transcript source
+    /// survives if the row leaves the loaded page and is decoded again.
+    private final class RowIndex {
+        private struct Source: Hashable {
+            let role: String
+            let key: String
+
+            init?(_ row: OpenClawChatMessage) {
+                guard !row.isTransientNarration, row.streamSegmentID == nil, !row.isToolResult,
+                      let key = OpenClawChatViewModel.historySourceIdentity(for: row) else { return nil }
+                self.role = row.role
+                self.key = key
+            }
+        }
+
+        private var local: [UUID: Int] = [:]
+        private var saved: [Source: Int] = [:]
+        private var unconfirmed: Set<UUID> = []
+
+        init(_ rows: [OpenClawChatMessage]) {
+            for (position, row) in rows.enumerated() {
+                if self.local[row.id] == nil { self.local[row.id] = position }
+                if let source = Source(row) {
+                    if self.saved[source] == nil { self.saved[source] = position }
+                } else if row.role == "user", row.idempotencyKey != nil {
+                    self.unconfirmed.insert(row.id)
+                }
+            }
+        }
+
+        func confirmLocalRows(in rows: [OpenClawChatMessage]) {
+            guard !self.unconfirmed.isEmpty else { return }
+            for row in rows where self.unconfirmed.contains(row.id) {
+                guard let source = Source(row), let position = self.local[row.id] else { continue }
+                self.saved[source] = position
+                self.unconfirmed.remove(row.id)
+                if self.unconfirmed.isEmpty { return }
+            }
+        }
+
+        func position(_ row: OpenClawChatMessage) -> Int? {
+            self.local[row.id] ?? Source(row).flatMap { self.saved[$0] }
+        }
     }
 
-    private nonisolated static func identity(_ row: OpenClawChatMessage) -> Identity {
-        guard !row.isTransientNarration, row.streamSegmentID == nil, !row.isToolResult,
-              let source = OpenClawChatViewModel.historySourceIdentity(for: row)
-        else { return .local(row.id) }
-        return .saved(role: row.role, source: source)
-    }
-
-    /// A prepended page can include a newer edit even when its first row is
-    /// outside the pin. Remember just the confirmed rows through the boundary.
-    private func rememberConfirmedRows(in current: [OpenClawChatMessage], previous: [OpenClawChatMessage]) {
+    /// Retain only confirmed rows through the saved boundary. A prepended page
+    /// can bring a newer edit even while its first row falls outside the pin.
+    private func rememberConfirmedRows(
+        in current: [OpenClawChatMessage],
+        previous: [OpenClawChatMessage],
+        index: RowIndex)
+    {
         if self.interrupted == nil {
-            guard let last = self.messages.last(where: { !$0.isTransientNarration }) else { return }
-            let boundary = Self.identity(last)
-            guard let end = previous.lastIndex(where: { Self.identity($0) == boundary }), end > 0 else { return }
-            let pinned = Set(self.messages.lazy.map(Self.identity))
+            guard let last = self.messages.lastIndex(where: { !$0.isTransientNarration }),
+                  let end = previous.lastIndex(where: { index.position($0) == last }), end > 0 else { return }
             self.interrupted = previous[...end].compactMap { row in
-                guard !row.isTransientNarration, pinned.contains(Self.identity(row)) else { return nil }
+                guard !row.isTransientNarration, index.position(row) != nil else { return nil }
                 return row.retiringPrivateCommandDisplay
             }
         }
         guard let interrupted, !current.isEmpty else { return }
-        let positions = Dictionary(
-            interrupted.indices.lazy.map { (Self.identity(interrupted[$0]), $0) },
-            uniquingKeysWith: min)
+        var offsets: [Int: Int] = [:]
+        for (offset, row) in interrupted.enumerated() {
+            if let position = index.position(row) { offsets[position] = offset }
+        }
         for row in current where !row.isTransientNarration {
-            guard let index = positions[Self.identity(row)] else { continue }
-            self.interrupted?[index] = row.retiringPrivateCommandDisplay
+            guard let position = index.position(row), let offset = offsets[position] else { continue }
+            self.interrupted?[offset] = row.retiringPrivateCommandDisplay
         }
     }
 
     private func overlap(
         in current: [OpenClawChatMessage],
-        previous: [OpenClawChatMessage]) -> (Int, Int)?
+        previous: [OpenClawChatMessage],
+        index: RowIndex) -> (Int, Int)?
     {
-        lazy var positions = Dictionary(
-            self.messages.indices.lazy.map { (self.messages[$0].id, $0) },
-            uniquingKeysWith: { first, _ in first })
         lazy var visible = Set(previous.lazy.map(\.id))
         var continuing: (index: Int, captured: Int)?
-        for (index, row) in current.enumerated() {
+        for (offset, row) in current.enumerated() {
             let segment = row.streamSegmentID
-            let note = row.isTransientNarration || segment != nil
-            let id = Self.identity(row)
-            let match = note && index > 0 ? positions[row.id] : self.messages.firstIndex {
-                $0.id == row.id || Self.identity($0) == id
-            }
-            guard let prior = match else {
-                if note { continue }
+            guard let prior = index.position(row) else {
+                if row.isTransientNarration || segment != nil { continue }
                 break
             }
             let captured = self.messages[prior]
-            guard captured.isTransientNarration else { return (index, prior) }
+            guard captured.isTransientNarration else { return (offset, prior) }
             guard captured.streamSegmentID == segment, let run = captured.transcriptRunID else { return nil }
             if let owner = row.transcriptRunID ?? row.streamFallback?.runId, owner != run { return nil }
             if let continuing, visible.contains(current[continuing.index].id) { continue }
-            continuing = (index, prior)
+            continuing = (offset, prior)
         }
         return continuing
     }
 
     private func restoringPrefix(
         in current: [OpenClawChatMessage],
-        previous: [OpenClawChatMessage]) -> [OpenClawChatMessage]?
+        previous: [OpenClawChatMessage],
+        index: RowIndex) -> [OpenClawChatMessage]?
     {
-        guard let (start, overlap) = self.overlap(in: current, previous: previous), overlap > 0 else { return nil }
+        guard let (start, overlap) = self.overlap(in: current, previous: previous, index: index),
+              overlap > 0 else { return nil }
         var matched = 0
         var firstInsertion = current.endIndex
-        for index in overlap..<self.messages.count {
-            let id = Self.identity(self.messages[index])
-            while !self.messages[index].isTransientNarration, matched < current.count,
-                  Self.identity(current[matched]) != id,
+        for position in overlap..<self.messages.count {
+            let transient = self.messages[position].isTransientNarration
+            while !transient, matched < current.count, index.position(current[matched]) != position,
                   current[matched].isTransientNarration || current[matched].streamSegmentID != nil
             {
                 firstInsertion = min(firstInsertion, matched)
                 matched += 1
             }
-            if matched < current.count, Self.identity(current[matched]) == id {
+            if matched < current.count, index.position(current[matched]) == position {
                 matched += 1
-            } else if !self.messages[index].isTransientNarration {
+            } else if !transient {
                 return nil
             }
         }
-        let first = Self.identity(current[start])
-        guard let boundary = previous.firstIndex(where: { Self.identity($0) == first }) else { return nil }
+        guard let boundary = previous.firstIndex(where: { index.position($0) == overlap }) else { return nil }
         let held = self.messages[..<overlap]
         let latest = previous[..<boundary]
         if start > 0 {
@@ -147,10 +185,10 @@ final class ChatReaderHistorySnapshot: Equatable {
         }) {
             return latest + current
         }
-        var captured = Set(held.lazy.map(Self.identity))
-        captured.subtract(appended.lazy.map(Self.identity))
+        var used = Set(appended.compactMap(index.position))
         var prefix = latest.compactMap { row -> OpenClawChatMessage? in
-            guard !row.isTransientNarration, captured.remove(Self.identity(row)) != nil else { return nil }
+            guard !row.isTransientNarration, let position = index.position(row),
+                  position < overlap, used.insert(position).inserted else { return nil }
             return row.retiringPrivateCommandDisplay
         }
         var next = prefix.startIndex

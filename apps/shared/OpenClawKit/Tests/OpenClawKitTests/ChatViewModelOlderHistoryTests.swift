@@ -713,6 +713,44 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `confirming a local send retains the older reply being read`() async throws {
+        let question = AnyCodable([
+            "role": "user", "timestamp": 2000, "content": "Saved", "idempotencyKey": "turn:user",
+            "__openclaw": ["id": "m2", "seq": 2],
+        ])
+        let reply = historyRow("Reply", id: "m3", seq: 3)
+        let (_, reader) = self.fixture(newest: [
+            historyPage([historyRow("Older", id: "m1", seq: 1)]),
+            historyPage([question, reply], olderCursor: "more"),
+            historyPage([reply], olderCursor: "more"),
+            historyPage([question, reply], olderCursor: "more"),
+        ], older: [:])
+        defer { reader.detachTransport() }
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let local = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Sending")], timestamp: 2000, idempotencyKey: "turn:user")
+        reader.appendMessage(local)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let rows = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        #expect(rows.map(\.rawText) == ["Older", "Saved", "Reply"])
+        #expect(rows.first { $0.id == local.id }?.transcriptMessageID == "m2")
+
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let gap = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision, previous: rows)
+        #expect(gap.map(\.rawText) == ["Reply"])
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let reloaded = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision, previous: gap)
+        #expect(reloaded.map(\.rawText) == ["Older", "Saved", "Reply"])
+        #expect(reloaded.suffix(2).elementsEqual(reader.transcriptMessages))
+    }
+
+    @Test @MainActor
     func `pinned history follows confirmed edits across an interrupted window`() async throws {
         let original = historyRow("Original", id: "m1", seq: 1)
         let kept = historyRow("Shared", id: "m2", seq: 2)
