@@ -214,7 +214,9 @@ describe("Discord native recent history through process context", () => {
       await edit("", "2026-01-01T00:00:09.000800Z", { embeds: [] });
       const cleared = read?.(selected);
       expect(cleared).toContain("<media:image>");
-      expect(cleared).not.toMatch(/Removed link preview|Removed description|Thursday|Friday|Saturday/);
+      expect(cleared).not.toMatch(
+        /Removed link preview|Removed description|Thursday|Friday|Saturday/,
+      );
       await edit("", "2026-01-01T00:00:09.000900Z");
       expect(read?.(selected)).toBe(cleared);
       await edit(undefined, "2026-01-01T00:00:09.000910Z", {

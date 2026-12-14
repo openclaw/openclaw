@@ -44,7 +44,11 @@ it.each([
   const target = {
     messageId: "900",
     body:
-      kind === "cleared before formatting" ? "" : kind === "captionless" ? "<media:image>" : "Thursday",
+      kind === "cleared before formatting"
+        ? ""
+        : kind === "captionless"
+          ? "<media:image>"
+          : "Thursday",
     sender: "Ada",
     media: cleared ? undefined : [{ path: "/fixture/schedule.png", contentType: "image/png" }],
   };
