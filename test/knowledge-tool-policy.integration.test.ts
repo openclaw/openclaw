@@ -148,7 +148,7 @@ it("copies whole saved rows on the first import and leaves published rows alone 
     expect(Check(schema, { operation: "complete", file, readReceipt: "receipt" })).toBe(true);
   }
   const policy = (sources: string[]) =>
-    resolveSessionToolPolicyDigest({}, "main", undefined, {
+    resolveSessionToolPolicyDigest({}, "main", {
       knowledge_scribe: { kind: "memory", sources },
     });
   expect(policy(["memory-md", "lancedb"])).not.toBe(policy(["memory-md"]));
