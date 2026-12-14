@@ -125,7 +125,10 @@ function isImdsRequest(request: ClientRequest, observation: ImdsAttemptObservati
     return true;
   }
   const host = imdsHostHeader(request);
-  return host !== undefined && isMetadataEndpointHost(host);
+  // A matching endpoint host is not proof of metadata traffic: a container endpoint
+  // can reuse the same host, so only the instance-metadata provider's own requests
+  // may become retry evidence.
+  return observation.inInstanceMetadata && host !== undefined && isMetadataEndpointHost(host);
 }
 
 function isTransientHttpStatus(statusCode: number): boolean {

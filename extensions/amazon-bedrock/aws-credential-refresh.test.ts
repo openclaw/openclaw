@@ -1346,6 +1346,9 @@ it("keeps a container endpoint that reuses the metadata path on the SDK budget",
     );
     vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN", "proof-token");
     vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+    // The metadata endpoint shares the container host: only the selected provider may
+    // decide whether a request is metadata traffic.
+    vi.stubEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT", url);
     const provider = bedrockCredentialDefaultProvider({ maxRetries: 0 });
     await expect(provider({})).rejects.toThrow();
     // The container lookups never read an IMDS token: the wrapper must leave them on
