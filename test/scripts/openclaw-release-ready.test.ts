@@ -993,8 +993,6 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
   `,
   );
   chmodSync(gh, 0o755);
-  // Keep archive transport hermetic on hosts without unzip, while the real
-  // evidence reader still verifies the ZIP digest, entry list, and manifest.
   const unzip = writeFixtureFile(
     fixture.root,
     "bin/unzip",
@@ -1064,7 +1062,6 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
         (entry: { run?: string; env?: { RELEASE_TAG?: string } }) =>
           entry.run && entry.env?.RELEASE_TAG,
       );
-      // Bash 5.3 can block on these JSON here-strings on macOS.
       return spawnSync(process.platform === "darwin" ? "/bin/bash" : "bash", ["-c", step.run], {
         cwd: dirname(fixture.scripts),
         env: {
@@ -1168,8 +1165,6 @@ async function preparationEvidence(
     skip_package_telegram_e2e: String(beta),
     trusted_workflow_json: publicationDispatchEnvelope(qualificationTooling, intent, laneInputs),
   });
-  // Produce admission through its real owner; the child CLI authenticates its
-  // archive, source blobs, operator authority, and frozen coverage via fake GitHub I/O.
   const qualification = qualificationAdmissionFixture(true, {
     inputs: qualificationInputs,
     candidateSha: SOURCE_SHA,
@@ -2021,7 +2016,6 @@ describe("release preparation recovery", () => {
       expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
       expect(fixture.trace().filter((entry) => entry.args?.includes("POST"))).toEqual([]);
       expect(existsSync(fixture.requestPath)).toBe(false);
-      // One strict pass reads each immutable archive once, not once per adapter.
       for (const id of [990, 991]) {
         const reads = fixture
           .trace()

@@ -237,7 +237,6 @@ describe("cross-OS release checks workflow", () => {
       const expression = String(step(consumer, setupName).with?.["node-version"]);
       for (const [osId, suite, nodeVersion, expected] of [
         ["windows", "packaged-fresh", "26.12.1", "26.12.1"],
-        // The public workflow_ref input can select a pre-field tooling revision.
         ["windows", "packaged-fresh", undefined, "24.22.1"],
       ]) {
         expect(
@@ -395,8 +394,6 @@ describe("cross-OS release checks workflow", () => {
   });
 
   it("executes the release harness directly with Node without installed packages", () => {
-    // Lane tooling has no installed packages. Keep the fixture outside the checkout
-    // so a developer's node_modules cannot satisfy an accidental runtime import.
     const fixture = tempDirs.make("cross-os-no-packages-");
     for (const source of ["package.json", "scripts", "packages/normalization-core"]) {
       const target = join(fixture, source);
