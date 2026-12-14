@@ -636,6 +636,9 @@ async function removeWorkspaceEntries(
       "Cannot remove an unsafe workspace path. Choose a dedicated workspace directory.",
     );
   }
+  for (const warning of plan?.warnings ?? []) {
+    runtime.log(`Resource inventory: ${warning}`);
+  }
   await plan?.assertCurrent();
   const failures = new Set<string>();
   const attempt = async <T>(label: string, action: () => T | Promise<T>) => {

@@ -26,6 +26,7 @@ import { workspaceStatePublication } from "./workspace-state-publication.js";
 import {
   clearExpiredWorkspaceStateForVanishedWorkspace,
   deleteWorkspaceState,
+  listWorkspaceStateAliases,
   mergeWorkspaceSetupState,
   prepareWorkspaceStateDeletion,
   readWorkspaceStateSnapshot as read,
@@ -185,6 +186,76 @@ it("does not create shared state for a read-only snapshot", async () => {
   const snapshot = await read(dir, { env: testState.env, readOnly: true });
   expect(snapshot).toMatchObject({ setupExists: false, setup: { version: 1 } });
   expect(fs.existsSync(statePath)).toBe(false);
+});
+
+it("does not create a database or sidecars when listing absent workspace aliases", async () => {
+  const statePath = resolveOpenClawStateSqlitePath(testState.env);
+  const paths = [path.dirname(statePath), statePath, `${statePath}-wal`, `${statePath}-shm`];
+  const before = paths.map((entry) => fs.existsSync(entry));
+  expect(fs.existsSync(statePath)).toBe(false);
+
+  expect(await listWorkspaceStateAliases({ env: testState.env })).toEqual([]);
+
+  expect(paths.map((entry) => fs.existsSync(entry))).toEqual(before);
+});
+
+it("lists every stored alias deterministically without registering or resolving paths", async () => {
+  const aliases = ["WoRkSpAcE-Link", "Workspace-Link", "workspace-link", "other-link"].map(
+    (name) => createWorkspaceStateIdentity(testState.path(name)),
+  );
+  const oldTarget = createWorkspaceStateIdentity(testState.path("old-target"));
+  const target = createWorkspaceStateIdentity(dir);
+  runOpenClawStateWriteTransaction((database) => {
+    registerWorkspaceStateAliasIdentitiesInTransaction({
+      database,
+      identity: oldTarget,
+      aliases: [aliases[0]!],
+      updatedAtMs: 1000,
+    });
+    registerWorkspaceStateAliasIdentitiesInTransaction({
+      database,
+      identity: target,
+      aliases: aliases.slice(1).toReversed(),
+      updatedAtMs: 1000,
+    });
+  });
+  const before = sql("SELECT * FROM workspace_path_aliases ORDER BY alias_key").all();
+  const observed = observeFacts();
+  const expected = aliases.toSorted((left, right) =>
+    left.workspaceKey.localeCompare(right.workspaceKey),
+  );
+
+  expect(await listWorkspaceStateAliases()).toEqual(expected);
+  expect(await listWorkspaceStateAliases()).toEqual(expected);
+
+  expect(sql("SELECT * FROM workspace_path_aliases ORDER BY alias_key").all()).toEqual(before);
+  expect(observed.size).toBe(0);
+});
+
+it("lists aliases from the caller-selected state database", async () => {
+  const env = { ...testState.env, OPENCLAW_STATE_DIR: testState.path("custom-state") };
+  const alias = createWorkspaceStateIdentity(testState.path("stored-alias"));
+  runOpenClawStateWriteTransaction(
+    (database) =>
+      registerWorkspaceStateAliasIdentitiesInTransaction({
+        database,
+        identity: createWorkspaceStateIdentity(dir),
+        aliases: [alias],
+        updatedAtMs: 1000,
+      }),
+    { env },
+  );
+
+  expect(await listWorkspaceStateAliases({ env })).toEqual([alias]);
+  expect(await listWorkspaceStateAliases()).toEqual([]);
+  expect(fs.existsSync(resolveOpenClawStateSqlitePath(testState.env))).toBe(false);
+});
+
+it("rejects an invalid stored alias key without treating it as an empty inventory", async () => {
+  await seed();
+  sql("UPDATE workspace_path_aliases SET alias_key = ?").run("invalid-key");
+
+  await expect(listWorkspaceStateAliases()).rejects.toThrow("workspace path alias key collision");
 });
 
 it.each([

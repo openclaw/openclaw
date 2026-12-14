@@ -8,7 +8,7 @@ import { normalizePluginsConfig } from "./config-state.js";
 import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
 import { isManifestPluginAvailableForControlPlane } from "./manifest-contract-eligibility.js";
 import { isActivatedManifestOwner } from "./manifest-owner-policy.js";
-import type { PluginManifestBackupResource } from "./manifest-types.js";
+import type { PluginDiagnostic, PluginManifestBackupResource } from "./manifest-types.js";
 import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 
 const postgresFamilies = new Set<string>(
@@ -39,12 +39,35 @@ function listPluginInstallRoots(env: NodeJS.ProcessEnv | undefined): string[] {
   }
 }
 
-export function resolveActivatedPluginBackupInventory(params: {
+type PluginResourceInventoryParams = {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
   workspaceDirs?: readonly string[];
-}): ActivatedPluginBackupInventory {
+};
+
+export function resolveActivatedPluginBackupInventory(
+  params: PluginResourceInventoryParams,
+): ActivatedPluginBackupInventory {
+  const inventory = resolvePluginResourceInventory(params, false);
+  return { pluginRoots: inventory.pluginRoots, resources: inventory.resources };
+}
+
+export function resolveRetainedPluginResources(params: PluginResourceInventoryParams): {
+  resources: ResolvedPluginBackupResource[];
+  diagnostics: PluginDiagnostic[];
+} {
+  const { resources, diagnostics } = resolvePluginResourceInventory(params, true);
+  return {
+    resources: resources.filter((resource) => resource.disposition === "include"),
+    diagnostics,
+  };
+}
+
+function resolvePluginResourceInventory(
+  params: PluginResourceInventoryParams,
+  retainInactive: boolean,
+): ActivatedPluginBackupInventory & { diagnostics: PluginDiagnostic[] } {
   const normalizedConfig = normalizePluginsConfig(params.config.plugins);
   const workspaceScopes = params.workspaceDirs?.length
     ? [...new Set(params.workspaceDirs)]
@@ -63,10 +86,13 @@ export function resolveActivatedPluginBackupInventory(params: {
       pluginRoots.add(resolvedRoot);
     }
   };
-  for (const pluginRoot of listPluginInstallRoots(params.env)) {
-    addPluginRoot(pluginRoot);
+  if (!retainInactive) {
+    for (const pluginRoot of listPluginInstallRoots(params.env)) {
+      addPluginRoot(pluginRoot);
+    }
   }
   const resources = new Map<string, ResolvedPluginBackupResource>();
+  const diagnostics = new Map<string, PluginDiagnostic>();
   for (const workspaceDir of workspaceScopes) {
     const snapshot = resolvePluginMetadataSnapshot({
       config: params.config,
@@ -74,8 +100,13 @@ export function resolveActivatedPluginBackupInventory(params: {
       ...(params.stateDir ? { stateDir: params.stateDir } : {}),
       ...(workspaceDir ? { workspaceDir } : {}),
     });
-    for (const candidate of snapshot.discovery?.candidates ?? []) {
-      addPluginRoot(candidate.rootDir);
+    if (!retainInactive) {
+      for (const candidate of snapshot.discovery?.candidates ?? []) {
+        addPluginRoot(candidate.rootDir);
+      }
+    }
+    for (const diagnostic of snapshot.diagnostics) {
+      diagnostics.set(`${diagnostic.source}\0${diagnostic.message}`, diagnostic);
     }
     const invalidDeclaration = normalizedConfig.enabled
       ? snapshot.diagnostics.find((diagnostic) => {
@@ -108,18 +139,19 @@ export function resolveActivatedPluginBackupInventory(params: {
           );
         })
       : undefined;
-    if (invalidDeclaration) {
+    if (invalidDeclaration && !retainInactive) {
       throw new Error(invalidDeclaration.message);
     }
     for (const plugin of snapshot.plugins) {
       const activated =
-        normalizedConfig.enabled &&
-        isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: params.config }) &&
-        isManifestPluginAvailableForControlPlane({
-          snapshot,
-          plugin,
-          config: params.config,
-        });
+        retainInactive ||
+        (normalizedConfig.enabled &&
+          isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: params.config }) &&
+          isManifestPluginAvailableForControlPlane({
+            snapshot,
+            plugin,
+            config: params.config,
+          }));
       for (const resource of plugin.backupResources ?? []) {
         if (!activated && !postgresFamilies.has(resource.databaseFamily ?? plugin.id)) {
           continue;
@@ -136,5 +168,6 @@ export function resolveActivatedPluginBackupInventory(params: {
     resources: [...resources.entries()]
       .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
+    diagnostics: [...diagnostics.values()],
   };
 }

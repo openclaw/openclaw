@@ -1,13 +1,24 @@
 import path from "node:path";
 import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
+import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
+import {
+  resolveClientCredentialStorePath,
+  resolveLegacyClientCredentialSources,
+} from "../infra/client-credential-paths.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
+import { resolveRetainedPluginResources } from "../plugins/manifest-backup-resources.js";
+import { listSecretsDotEnvPaths } from "../secrets/storage-paths.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import { resolveSkillLibraryRoot } from "../skills/library/paths.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomeInString } from "../utils.js";
@@ -70,7 +81,84 @@ async function assertPathCurrent(previous: CleanupPathEntry, retained = false): 
   }
 }
 
-async function retainedPaths(state: RetainedWorkspaceState, activeLockPaths: readonly string[]) {
+type PathDependencies = Awaited<
+  ReturnType<typeof collectCleanupPathDependencies>
+>["inputs"][number];
+
+function unresolvedParentsMayOverlap(
+  input: PathDependencies,
+  workspaces: readonly CleanupPathEntry[],
+): boolean {
+  const separator = path.sep === "\\" ? /[\\/]/u : path.sep;
+  const unresolved = input.unresolved.map(({ target, frontier, rawSuffix }) => ({
+    target,
+    frontier,
+    rawSuffix,
+  }));
+  if (input.resolution.kind === "unresolved") {
+    const frontier = input.resolution;
+    const target =
+      [input.requested, ...input.links.map((link) => link.target)]
+        .filter((candidate) => isCleanupEntryInside(frontier.prefix, candidate))
+        .sort((left, right) => right.length - left.length)[0] ?? frontier.prefix;
+    unresolved.push({ target, frontier, rawSuffix: target.slice(frontier.prefix.length) });
+  }
+  for (const { target, frontier, rawSuffix } of unresolved) {
+    if (frontier.reason !== "parent-after-missing" && !rawSuffix.split(separator).includes("..")) {
+      continue;
+    }
+    const anchor = input.entries
+      .filter((entry) => entry.stat?.isDirectory() && isCleanupEntryInside(entry.requested, target))
+      .sort((left, right) => right.requested.length - left.requested.length)[0];
+    if (!anchor) {
+      return true;
+    }
+    const tail = target.slice(anchor.requested.length).split(separator).filter(Boolean);
+    let parents = tail.filter((part) => part === "..").length;
+    if (frontier.reason === "parent-after-missing" && parents === 0) {
+      return true;
+    }
+    const child = tail[0];
+    if (
+      parents &&
+      child &&
+      child !== ".." &&
+      input.entries.some(
+        (entry) =>
+          entry.requested ===
+            `${anchor.requested}${anchor.requested.endsWith(path.sep) ? "" : path.sep}${child}` &&
+          !entry.stat &&
+          entry.parent === anchor.entry,
+      )
+    ) {
+      parents--;
+    }
+    let cone = anchor.entry;
+    while (parents-- > 0) {
+      const parent = path.dirname(cone);
+      if (!input.entries.some((entry) => entry.entry === parent && entry.stat?.isDirectory())) {
+        return true;
+      }
+      cone = parent;
+    }
+    if (
+      workspaces.some(
+        (workspace) =>
+          isCleanupEntryInside(cone, workspace.entry) ||
+          isCleanupEntryInside(workspace.entry, cone),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function retainedPaths(
+  state: RetainedWorkspaceState,
+  activeLockPaths: readonly string[],
+  workspaceDirs: readonly string[],
+) {
   const env = {
     ...process.env,
     OPENCLAW_STATE_DIR: state.stateDir,
@@ -85,6 +173,8 @@ async function retainedPaths(state: RetainedWorkspaceState, activeLockPaths: rea
   });
   const databases = [
     resolveOpenClawStateSqlitePath(env),
+    resolveClientCredentialStorePath(env),
+    resolveDaemonRuntimePinStorePath(env),
     ...registered.map((entry) => entry.path),
     ...listConfiguredSessionStoreAgentIds(cfg).flatMap((agentId) =>
       listSqliteTargetCandidatePathsForSessionStorePath(
@@ -93,27 +183,54 @@ async function retainedPaths(state: RetainedWorkspaceState, activeLockPaths: rea
       ),
     ),
   ];
-  return [
-    { target: state.stateDir, subtree: false },
-    { target: state.configPath, subtree: false },
-    ...(state.includedPaths ?? []).map((target) => ({ target, subtree: false })),
-    ...[locks.configLockPath, locks.stateLockPath, locks.ownerLockPath, ...activeLockPaths].map(
-      (target) => ({ target, subtree: false }),
+  const pluginResources = resolveRetainedPluginResources({
+    config: cfg,
+    env,
+    stateDir: state.stateDir,
+    workspaceDirs,
+  });
+  const pluginPaths = pluginResources.resources.flatMap((resource) =>
+    (resource.scope === "state" ? [state.stateDir] : agentDirs).map((root) =>
+      path.join(root, ...resource.relativePath.split("/")),
     ),
-    ...[
-      state.oauthDir,
-      path.dirname(resolveOpenClawStateSqlitePath(env)),
-      path.join(state.stateDir, "agents"),
-      ...agentDirs,
-    ].map((target) => ({
-      target,
-      subtree: true,
-    })),
-    ...databases.flatMap(resolveSqliteDatabaseFilePaths).map((target) => ({
-      target,
-      subtree: false,
-    })),
-  ];
+  );
+  const dotEnvPaths = listSecretsDotEnvPaths(state);
+  const gatewayEnvPath = resolveGatewayDotEnvPath(
+    path.join(state.stateDir, ".env"),
+    resolveRequiredHomeDir(env),
+  );
+  const legacyCredentials = resolveLegacyClientCredentialSources(state.stateDir).flatMap(
+    ({ sourcePath, claimPath, nativeClaimPath }) => [sourcePath, claimPath, nativeClaimPath],
+  );
+  return {
+    diagnostics: pluginResources.diagnostics,
+    paths: [
+      { target: state.stateDir, subtree: false },
+      { target: state.configPath, subtree: false },
+      ...(state.includedPaths ?? []).map((target) => ({ target, subtree: false })),
+      ...[...dotEnvPaths, ...(gatewayEnvPath ? [gatewayEnvPath] : []), ...legacyCredentials].map(
+        (target) => ({ target, subtree: false }),
+      ),
+      ...[locks.configLockPath, locks.stateLockPath, locks.ownerLockPath, ...activeLockPaths].map(
+        (target) => ({ target, subtree: false }),
+      ),
+      ...[
+        state.oauthDir,
+        path.dirname(resolveOpenClawStateSqlitePath(env)),
+        path.join(state.stateDir, "agents"),
+        ...agentDirs,
+        resolveSkillLibraryRoot(env),
+        ...pluginPaths,
+      ].map((target) => ({
+        target,
+        subtree: true,
+      })),
+      ...databases
+        .flatMap(resolveSqliteDatabaseFilePaths)
+        .concat(pluginPaths.flatMap((target) => resolveSqliteDatabaseFilePaths(target).slice(1)))
+        .map((target) => ({ target, subtree: false })),
+    ],
+  };
 }
 
 export async function prepareWorkspaceRemoval(
@@ -125,36 +242,9 @@ export async function prepareWorkspaceRemoval(
   const protectedSubtrees = new Set<string>();
   const retainedIdentities = new Map<string, CleanupPathEntry>();
   const unlistedLinks: CleanupUnlistedLink[] = [];
-  const retained = dedupeByKey(
-    await retainedPaths(retainedState, activeLockPaths),
-    ({ target, subtree }) => `${subtree}:${target}`,
-  );
-  const dependencies = await collectCleanupPathDependencies(retained.map(({ target }) => target));
-  for (const [index, input] of dependencies.inputs.entries()) {
-    if (input.unresolved.length || input.resolution.kind !== "resolved") {
-      throw new Error(
-        `Cannot verify ${shortenHomeInString(input.requested)} before workspace removal. Use the exact on-disk entry spelling, restore access or repair its links, then retry.`,
-      );
-    }
-    const identity = input.entries.find((entry) => entry.requested === input.requested);
-    const resolved = input.resolution.path;
-    protectedEntries.add(resolved);
-    if (retained[index]!.subtree) {
-      if (identity) {
-        protectedSubtrees.add(identity.entry);
-      }
-      protectedSubtrees.add(resolved);
-    }
-    for (const link of input.links) {
-      if (link.kind === "unlisted") {
-        unlistedLinks.push(link);
-      }
-    }
-    for (const dependency of input.entries) {
-      protectedEntries.add(dependency.entry);
-      retainedIdentities.set(dependency.requested, dependency);
-    }
-  }
+  const inventory = await retainedPaths(retainedState, activeLockPaths, workspaceDirs);
+  const warnings = inventory.diagnostics.map((diagnostic) => diagnostic.message);
+  const retained = dedupeByKey(inventory.paths, ({ target, subtree }) => `${subtree}:${target}`);
   const workspaces = await Promise.all(
     workspaceDirs.map(async (dir) => {
       const workspace = await captureCleanupPath(dir);
@@ -166,6 +256,48 @@ export async function prepareWorkspaceRemoval(
       return { ...workspace, target };
     }),
   );
+  const dependencies = await collectCleanupPathDependencies(retained.map(({ target }) => target));
+  for (const [index, input] of dependencies.inputs.entries()) {
+    const identity = input.entries.find((entry) => entry.requested === input.requested);
+    for (const link of input.links) {
+      if (link.kind === "unlisted") {
+        unlistedLinks.push(link);
+      }
+    }
+    for (const dependency of input.entries) {
+      protectedEntries.add(dependency.entry);
+      retainedIdentities.set(dependency.requested, dependency);
+    }
+    if (retained[index]!.subtree && identity) {
+      protectedSubtrees.add(identity.entry);
+    }
+    if (input.unresolved.length || input.resolution.kind !== "resolved") {
+      const recordedPaths = input.unresolved.flatMap(({ target, frontier }) => [
+        target,
+        frontier.prefix,
+      ]);
+      const intersectsRemoval = workspaces.some(
+        (workspace) =>
+          [input.requested, ...recordedPaths].some((target) =>
+            isCleanupEntryInside(workspace.entry, target),
+          ) ||
+          (retained[index]!.subtree && isCleanupEntryInside(input.requested, workspace.entry)),
+      );
+      if (intersectsRemoval || unresolvedParentsMayOverlap(input, workspaces)) {
+        throw new Error(
+          `Cannot verify ${shortenHomeInString(input.requested)} before workspace removal. Use the exact on-disk entry spelling, restore access or repair its links, then retry.`,
+        );
+      }
+      warnings.push(
+        `Could not fully resolve retained resource ${shortenHomeInString(input.requested)}; only captured paths were protected.`,
+      );
+      continue;
+    }
+    protectedEntries.add(input.resolution.path);
+    if (retained[index]!.subtree) {
+      protectedSubtrees.add(input.resolution.path);
+    }
+  }
   for (const workspace of workspaces) {
     const containsRetained = [...protectedEntries].some((target) =>
       isCleanupEntryInside(workspace.entry, target),
@@ -229,13 +361,38 @@ export async function prepareWorkspaceRemoval(
     }
     return owners;
   });
+  const registeredAliases = await listWorkspaceStateAliases({
+    env: {
+      ...process.env,
+      OPENCLAW_STATE_DIR: retainedState.stateDir,
+      OPENCLAW_CONFIG_PATH: retainedState.configPath,
+    },
+  });
+  for (const alias of registeredAliases) {
+    let captured: CleanupPathEntry;
+    try {
+      captured = await captureCleanupPath(alias.workspacePath);
+    } catch {
+      continue;
+    }
+    const removal = removals.find(
+      (candidate) =>
+        sameEntry(candidate.entry, captured.entry) ||
+        (candidate.stat?.isDirectory() && isCleanupEntryInside(candidate.entry, captured.entry)),
+    );
+    if (removal) {
+      metadata.push({ ...captured, scope: "alias", removalEntry: removal.entry });
+    }
+  }
   const uniqueMetadata = dedupeByKey(metadata, ({ scope, requested }) => `${scope}:${requested}`);
   return {
+    warnings,
     workspaces: removals,
     metadata: uniqueMetadata,
     async assertMetadataCurrent() {
       for (const workspace of uniqueMetadata) {
         if (workspace.scope === "alias") {
+          await assertPathCurrent(workspace, true);
           continue;
         }
         const target = await resolvePath(workspace.requested);
@@ -250,6 +407,11 @@ export async function prepareWorkspaceRemoval(
       }
     },
     async assertCurrent(workspace?: CleanupPathEntry) {
+      for (const alias of uniqueMetadata) {
+        if (alias.scope === "alias" && (!workspace || alias.removalEntry === workspace.entry)) {
+          await assertPathCurrent(alias, true);
+        }
+      }
       const affected = workspace
         ? workspaces.filter(
             (candidate) =>

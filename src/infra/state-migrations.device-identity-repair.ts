@@ -1,5 +1,5 @@
-import path from "node:path";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
+import { resolveLegacyClientCredentialSources } from "./client-credential-paths.js";
 import { runClientCredentialOperationForDoctor } from "./client-credential-store.js";
 import { storedDeviceIdentityToRow } from "./device-identity-material.js";
 import {
@@ -15,51 +15,41 @@ import type {
 } from "./state-migrations.device-identity.types.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 
-const DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
-const NATIVE_CLAIM_SUFFIX = ".native-importing";
-
 export function detectLegacyDeviceIdentity(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   doctorOnlyStateMigrations?: boolean;
 }): LegacyDeviceIdentityDetection {
-  const sources = (
-    [
-      ["primary", "device.json"],
-      ["node", "node-device.json"],
-      ["shareExtension", "share-device.json"],
-    ] as const
-  ).map(([identityKey, filename]) => {
-    const sourcePath = path.join(params.stateDir, "identity", filename);
-    const claimPath = `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`;
-    const nativeClaimPath = `${sourcePath}${NATIVE_CLAIM_SUFFIX}`;
-    const doctorAuthorized = params.doctorOnlyStateMigrations === true;
-    let hasInvalidCanonical = false;
-    if (doctorAuthorized) {
-      try {
-        withArtifactPreservingStateReads(() =>
-          readStoredDeviceIdentityReadOnly({
-            env: { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir },
-            identityKey,
-          }),
-        );
-      } catch (error) {
-        hasInvalidCanonical = error instanceof DeviceIdentityStorageError;
+  const sources = resolveLegacyClientCredentialSources(params.stateDir)
+    .filter((source) => source.kind === "identity")
+    .map(({ profile: identityKey, sourcePath, claimPath, nativeClaimPath }) => {
+      const doctorAuthorized = params.doctorOnlyStateMigrations === true;
+      let hasInvalidCanonical = false;
+      if (doctorAuthorized) {
+        try {
+          withArtifactPreservingStateReads(() =>
+            readStoredDeviceIdentityReadOnly({
+              env: { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir },
+              identityKey,
+            }),
+          );
+        } catch (error) {
+          hasInvalidCanonical = error instanceof DeviceIdentityStorageError;
+        }
       }
-    }
-    return {
-      identityKey,
-      sourcePath,
-      claimPath,
-      nativeClaimPath,
-      hasLegacy:
-        doctorAuthorized &&
-        (pathMayExistSync(claimPath) ||
-          pathMayExistSync(nativeClaimPath) ||
-          pathMayExistSync(sourcePath)),
-      hasInvalidCanonical,
-    };
-  });
+      return {
+        identityKey,
+        sourcePath,
+        claimPath,
+        nativeClaimPath,
+        hasLegacy:
+          doctorAuthorized &&
+          (pathMayExistSync(claimPath) ||
+            pathMayExistSync(nativeClaimPath) ||
+            pathMayExistSync(sourcePath)),
+        hasInvalidCanonical,
+      };
+    });
   return {
     sources,
     hasLegacy: sources.some((source) => source.hasLegacy),

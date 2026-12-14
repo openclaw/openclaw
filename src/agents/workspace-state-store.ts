@@ -26,6 +26,7 @@ import {
   createWorkspaceStateIdentity,
   normalizeWorkspaceIdentityPath,
   resolveCanonicalWorkspacePathAsync,
+  type WorkspaceStateIdentity,
 } from "./workspace-state-identity.js";
 import {
   withWorkspaceStatePublication,
@@ -208,6 +209,16 @@ export async function readWorkspaceStateSnapshot(
   await validateFilesystem();
   assertCurrent();
   return snapshot;
+}
+
+export async function listWorkspaceStateAliases(
+  options: OpenClawStateDatabaseOptions = {},
+): Promise<WorkspaceStateIdentity[]> {
+  const reply = await executeExistingOpenClawStateRead(options, {
+    type: "workspace.aliases",
+    input: undefined,
+  });
+  return reply?.aliases ?? [];
 }
 
 export async function mergeWorkspaceSetupState(

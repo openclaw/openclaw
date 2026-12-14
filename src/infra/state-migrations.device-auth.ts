@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeDeviceAuthRole, normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { importClientCredentialLegacy } from "./client-credential-legacy.js";
+import { resolveLegacyClientCredentialSources } from "./client-credential-paths.js";
 import {
   writeClientCredentialReceipt,
   assertClientCredentialStoreReady,
@@ -30,29 +31,27 @@ import { readLegacyMigrationSourceSnapshot } from "./state-migrations.source-sna
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
 import { decodeUtf8Input } from "./utf8-input.js";
 
-const LEGACY_SOURCES = [
-  { profile: "primary", relativePath: "identity/device-auth.json" },
-  { profile: "node", relativePath: "identity/node-device-auth.json" },
-  { profile: "shareExtension", relativePath: "identity/share-device-auth.json" },
-] as const;
-type LegacyDeviceAuthSource = (typeof LEGACY_SOURCES)[number];
+type LegacyDeviceAuthSource = ReturnType<typeof resolveLegacyClientCredentialSources>[number];
 const MAX_BYTES = 256 * 1024;
 type DeviceAuthMigrationDatabase = Pick<ClientCredentialDatabase, "device_auth_tokens">;
 
-function sourceCandidates(stateDir: string, source: LegacyDeviceAuthSource): string[] {
-  const sourcePath = path.join(stateDir, source.relativePath);
-  return [sourcePath, `${sourcePath}.doctor-importing`, `${sourcePath}.native-importing`];
+function legacySources(stateDir: string): LegacyDeviceAuthSource[] {
+  return resolveLegacyClientCredentialSources(stateDir).filter((source) => source.kind === "auth");
+}
+
+function sourceCandidates(source: LegacyDeviceAuthSource): string[] {
+  return [source.sourcePath, source.claimPath, source.nativeClaimPath];
 }
 
 export function detectLegacyDeviceAuth(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
 }): LegacyStateDetection["deviceAuth"] {
-  const existingSourcePath = LEGACY_SOURCES.flatMap((source) =>
-    sourceCandidates(params.stateDir, source),
-  ).find((candidate) => fs.existsSync(candidate));
-  const sourcePath =
-    existingSourcePath ?? path.join(params.stateDir, LEGACY_SOURCES[0].relativePath);
+  const sources = legacySources(params.stateDir);
+  const existingSourcePath = sources
+    .flatMap(sourceCandidates)
+    .find((candidate) => fs.existsSync(candidate));
+  const sourcePath = existingSourcePath ?? sources[0]!.sourcePath;
   const sourcePresent = existingSourcePath !== undefined;
   return {
     sourcePath,
@@ -111,7 +110,7 @@ async function readLegacyDeviceAuthSource(stateDir: string, source: LegacyDevice
     symlinks: "reject",
   });
   const snapshots = [];
-  for (const sourcePath of sourceCandidates(stateDir, source)) {
+  for (const sourcePath of sourceCandidates(source)) {
     if (await stateRoot.exists(path.relative(stateDir, sourcePath))) {
       snapshots.push(
         await readLegacyMigrationSourceSnapshot({
@@ -147,10 +146,10 @@ export async function prepareLegacyDeviceAuth(params: {
   stateDir: string;
   legacyImports: ClientCredentialReceipt["legacyImports"];
 }): Promise<void> {
-  for (const source of LEGACY_SOURCES) {
+  for (const source of legacySources(params.stateDir)) {
     if (
       !params.legacyImports[`auth:${source.profile}`] &&
-      sourceCandidates(params.stateDir, source).some((candidate) => fs.existsSync(candidate))
+      sourceCandidates(source).some((candidate) => fs.existsSync(candidate))
     ) {
       await readLegacyDeviceAuthSource(params.stateDir, source);
     }
@@ -166,8 +165,8 @@ export async function migrateLegacyDeviceAuth(params: {
     return { changes: [], warnings: [] };
   }
   const results: MigrationMessages[] = [];
-  for (const source of LEGACY_SOURCES) {
-    if (sourceCandidates(params.stateDir, source).some((candidate) => fs.existsSync(candidate))) {
+  for (const source of legacySources(params.stateDir)) {
+    if (sourceCandidates(source).some((candidate) => fs.existsSync(candidate))) {
       results.push(await migrateLegacyDeviceAuthSource({ ...params, source }));
     }
   }
