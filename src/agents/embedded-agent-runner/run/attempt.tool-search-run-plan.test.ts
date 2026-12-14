@@ -391,6 +391,16 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   toolPolicy =
     mode.endsWith("-policy") && mode !== "legacy-direct-policy" ? "changed-policy" : toolPolicy;
   requesterMcpListingKey = mode.endsWith("-requester") ? "another-requester" : undefined;
+  if (mode === "verified-direct-requester") {
+    const pin = pinInput();
+    const tools = [tool(alias)];
+    const [shadow] = prepareSessionToolSurface({
+      ...pin,
+      tools,
+      legacyRefusalAliases: readSessionToolReservations(pin, tools),
+    });
+    expect((await shadow!.execute("ordinary", {})).details).toMatchObject({ gated: true });
+  }
   for (const [tools, originalAvailable] of [
     ...(mode.includes("-offline") ? [[[], false] as const] : []),
     ...(direct && ((legacy && !rebuilt) || mode.endsWith("-offline-policy"))
@@ -434,6 +444,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         }
         if (!offline && tools.length === 0) {
           expect(listed.map((item) => item.name)).toEqual([alias]);
+          expect(listed[0]?.description).toContain("saved tool name is no longer available");
         }
         if (!offline) {
           await assertCalls(

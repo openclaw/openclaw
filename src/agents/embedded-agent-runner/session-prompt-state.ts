@@ -287,6 +287,7 @@ export function readSessionPinnedTools(
 }
 
 const unavailableIdentity = "legacy:unavailable";
+const reservedMcpIdentity = "mcp:reserved";
 
 type SavedToolScope = Omit<ToolSurfaceInput, "tools"> & {
   requesterMcpListingKey?: string;
@@ -306,11 +307,10 @@ function savedSessionToolBindings(params: SavedToolScope) {
     (bindings ??= new Map()).set(name, undefined);
   }
   for (const { name, mcpIdentity } of pin.tools) {
-    if (mcpIdentity !== null) {
-      (bindings ??= new Map()).set(
-        name,
-        sameScope && mcpIdentity !== unavailableIdentity ? mcpIdentity : undefined,
-      );
+    if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
+      (bindings ??= new Map()).set(name, undefined);
+    } else if (mcpIdentity !== null) {
+      (bindings ??= new Map()).set(name, sameScope ? mcpIdentity : reservedMcpIdentity);
     }
   }
   return bindings;
@@ -519,9 +519,7 @@ export function prepareSessionToolSurface(
         if (current) {
           return describeSessionToolDefinition(current);
         }
-        return params.legacyRefusalAliases?.has(definition.name)
-          ? unavailable(definition.name)
-          : { ...definition, mcpIdentity: unavailableIdentity };
+        return unavailable(definition.name);
       });
     } else {
       pinned = pinned?.map((definition) => recovered?.get(definition.name) ?? definition) ?? [];
@@ -562,6 +560,7 @@ export function prepareSessionToolSurface(
       for (const { name, mcpIdentity } of pinned) {
         if (
           mcpIdentity &&
+          mcpIdentity !== reservedMcpIdentity &&
           bindings.get(name) === mcpIdentity &&
           !built.has(mcpIdentity) &&
           (pending?.has(name) || rebuilding)
