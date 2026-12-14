@@ -388,7 +388,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       sessionKey: "agent:main:unbounded-compacted",
       storePath: state.statePath("transcript.sqlite"),
     };
-    importSqliteSessionRowsBatch([
+    await importSqliteSessionRowsBatch([
       {
         ...scope,
         entry: { sessionId: scope.sessionId, updatedAt: 1 },
