@@ -527,6 +527,7 @@ export function createTelegramDraftStream(params: {
     endPreviewWork();
     loop.resetThrottleWindow();
     await loop.waitForInFlight();
+    endPreviewWork();
     throwTerminalDeliveryError();
     if (streamState.stopped) {
       return;
@@ -656,7 +657,10 @@ export function createTelegramDraftStream(params: {
     retireSupersededPreviews();
     const visibleSince = streamVisibleSinceMs;
     const messageId = await takeMessageIdAfterStop({
-      stopForClear,
+      stopForClear: async () => {
+        await stopForClear();
+        endPreviewWork();
+      },
       readMessageId: () => streamMessageId,
       clearMessageId: () => {
         streamMessageId = undefined;
@@ -721,6 +725,7 @@ export function createTelegramDraftStream(params: {
     discard: async () => {
       endPreviewWork();
       await stopForClear();
+      endPreviewWork();
       observeCurrentProviderMessage();
       await Promise.all(pendingProviderObservations);
     },

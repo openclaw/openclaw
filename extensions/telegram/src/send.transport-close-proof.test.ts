@@ -200,6 +200,47 @@ describe("Telegram request contracts through real clients", () => {
     },
   );
 
+  it("frees a stopped stream's preview turn after its queued preview settles", async () => {
+    const bot = limitedClient();
+    const stopping = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 9, scope: "forum" },
+    });
+    const live = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 7, scope: "forum" },
+    });
+    const hold = { arrived: createDeferred<void>(), release: createDeferred<void>() };
+    fixture.requestHold = hold;
+    const blocker = runReplaceableTelegramRequest(
+      () => bot.api.sendMessage(-1001, "topic 5 preview", { message_thread_id: 5 }),
+      { message_thread_id: 5 },
+    );
+    try {
+      await hold.arrived.promise;
+      stopping.update("topic 9 preview");
+      const flushed = stopping.flush().catch(() => undefined);
+      const stopped = stopping.stop();
+      hold.release.resolve();
+      await blocker;
+      await flushed;
+      await stopped;
+      await vi.advanceTimersByTimeAsync(4_000);
+      live.update("topic 7 preview");
+      await live.flush();
+      expect(
+        fixture.requests
+          .filter(({ method }) => method === "sendMessage")
+          .map(({ fields }) => fields.text),
+      ).toEqual(["topic 5 preview", "topic 9 preview", "topic 7 preview"]);
+    } finally {
+      hold.release.resolve();
+      await live.stop();
+    }
+  });
+
   it("bounds a direct delete request with the control-call deadline", async () => {
     const held = { arrived: createDeferred<void>(), release: createDeferred<void>() };
     fixture.requestHold = held;
