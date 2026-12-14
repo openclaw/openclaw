@@ -515,9 +515,10 @@ describe("worker turn launcher failure recovery", () => {
 
   it.each([
     [false, new WorkerRunnerUnavailableError(), "The device runner is offline"],
+    [true, new WorkerRunnerUnavailableError(), "The device runner is offline"],
     [true, new WorkerRunnerCapacityError(), "device worker capacity remained full"],
   ] as const)(
-    "keeps placement active after a runner rejection (dispatched: %s)",
+    "preserves placement state after a runner rejection (dispatched: %s)",
     async (dispatched, error, expectedMessage) => {
       await fx.seedActivePlacement();
       const startReconcile = vi.spyOn(fx.placements, "startReconcile");
@@ -535,10 +536,16 @@ describe("worker turn launcher failure recovery", () => {
       const runLocal = vi.fn(localResult);
 
       await expect(executeTurn(provider, "run-failed", runLocal)).rejects.toThrow(expectedMessage);
+      if (error instanceof WorkerRunnerUnavailableError) {
+        expect(error.providerDispatchStarted).toBe(dispatched ? undefined : false);
+      }
       expect(runLocal).not.toHaveBeenCalled();
-      expectPlacement({ state: "active", turnClaim: null });
+      const failedAfterHandoff = dispatched && error instanceof WorkerRunnerUnavailableError;
+      expectPlacement({ state: failedAfterHandoff ? "failed" : "active", turnClaim: null });
       expect(acknowledgeCredentialDelivery).toHaveBeenCalledTimes(dispatched ? 1 : 0);
-      expectUncalled(stopTunnel, destroy, startReconcile);
+      expect(destroy).toHaveBeenCalledTimes(failedAfterHandoff ? 1 : 0);
+      expect(startReconcile).toHaveBeenCalledTimes(failedAfterHandoff ? 1 : 0);
+      expect(stopTunnel).toHaveBeenCalledTimes(failedAfterHandoff ? 1 : 0);
     },
   );
 
