@@ -708,54 +708,68 @@ describe("resident update launcher", () => {
     },
   );
 
-  it("resolves the release link target on Windows without changing non-Windows entry paths", async () => {
+  it("resolves blocked Windows release junctions via readlink while keeping normal slot paths", async () => {
     const { state, prefix, launcher } = await fixture(
       "console.log('NEW_ARGV1 ' + process.argv[1]); process.exit(78);",
       "console.log('OLD_ARGV1 ' + process.argv[1]); ready();",
     );
-    const slot = path.join(prefix, "openclaw");
-    const oldEntry = path.join(prefix, "releases", "old", "openclaw", "dist", "entry.js");
+    const realPrefix = await fs.realpath(prefix);
+    const slot = path.join(realPrefix, "openclaw");
+    const oldEntry = path.join(realPrefix, "releases", "old", "openclaw", "dist", "entry.js");
     await fs.writeFile(
       oldEntry,
       "import { fileURLToPath } from 'node:url'; console.log(JSON.stringify({ argv1: process.argv[1], url: fileURLToPath(import.meta.url) }));",
     );
 
-    if (process.platform !== "win32") {
-      const posixRun = start(launcher, ["update", "status"]);
-      expect((await posixRun.exited)[0]).toBe(0);
-      expect(JSON.parse(posixRun.stdout()).argv1).toBe(path.join(slot, "dist", "entry.js"));
-    }
-
-    const win32Preload = path.join(state, "win32-platform.mjs");
+    const win32Plain = path.join(state, "win32-plain.mjs");
     await fs.writeFile(
-      win32Preload,
+      win32Plain,
       'Object.defineProperty(process, "platform", { value: "win32" });\n',
     );
-    const cliRun = start(launcher, ["update", "status"], win32Preload);
+    const normalWin = start(launcher, ["update", "status"], win32Plain);
+    expect((await normalWin.exited)[0]).toBe(0);
+    expect(JSON.parse(normalWin.stdout()).argv1).toBe(path.join(slot, "dist", "entry.js"));
+
+    const legacyPrefix = path.join(await fs.realpath(state), "legacy-install");
+    await fs.mkdir(legacyPrefix, { recursive: true });
+    const legacySlot = path.join(legacyPrefix, "openclaw");
+    await fs.symlink(slot, legacySlot, "junction");
+    const legacyLauncher = await writeGitReleaseLauncher(legacyPrefix);
+
+    const win32Blocked = path.join(state, "win32-blocked.mjs");
+    await fs.writeFile(
+      win32Blocked,
+      `
+      import fs from "node:fs";
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const blocked = new Set(${JSON.stringify([slot, legacySlot])});
+      const realpathNative = fs.realpathSync.native;
+      fs.realpathSync.native = (target, options) => {
+        if (blocked.has(String(target))) {
+          throw Object.assign(new Error("UNKNOWN: unknown error, realpath"), { code: "UNKNOWN", errno: -4094 });
+        }
+        return realpathNative(target, options);
+      };
+      `,
+    );
+
+    const cliRun = start(launcher, ["update", "status"], win32Blocked);
     expect((await cliRun.exited)[0]).toBe(0);
     expect(JSON.parse(cliRun.stdout())).toEqual({ argv1: oldEntry, url: oldEntry });
 
     await pending(prefix);
-    const gwRun = start(launcher, ["gateway", "run"], win32Preload);
+    const gwRun = start(launcher, ["gateway", "run"], win32Blocked);
     await output(gwRun.child, "OLD_ARGV1", gwRun.stdout);
     expect(gwRun.stdout()).toContain(
-      `NEW_ARGV1 ${path.join(prefix, "releases", "new", "openclaw", "dist", "index.js")}`,
+      `NEW_ARGV1 ${path.join(realPrefix, "releases", "new", "openclaw", "dist", "index.js")}`,
     );
     expect(gwRun.stdout()).toContain(
-      `OLD_ARGV1 ${path.join(prefix, "releases", "old", "openclaw", "dist", "index.js")}`,
+      `OLD_ARGV1 ${path.join(realPrefix, "releases", "old", "openclaw", "dist", "index.js")}`,
     );
     gwRun.child.kill("SIGTERM");
     await gwRun.exited;
 
-    const legacyPrefix = path.join(state, "legacy-install");
-    await fs.mkdir(legacyPrefix, { recursive: true });
-    await fs.symlink(
-      path.join(prefix, "releases", "old", "openclaw"),
-      path.join(legacyPrefix, "openclaw"),
-      "junction",
-    );
-    const legacyLauncher = await writeGitReleaseLauncher(legacyPrefix);
-    const legacyRun = start(legacyLauncher, ["update", "status"], win32Preload);
+    const legacyRun = start(legacyLauncher, ["update", "status"], win32Blocked);
     expect((await legacyRun.exited)[0]).toBe(0);
     expect(JSON.parse(legacyRun.stdout())).toEqual({ argv1: oldEntry, url: oldEntry });
 
@@ -764,7 +778,7 @@ describe("resident update launcher", () => {
     await fs.writeFile(path.join(slot, "package.json"), JSON.stringify({ type: "module" }));
     const plainEntry = path.join(slot, "dist", "entry.js");
     await fs.writeFile(plainEntry, "console.log('PLAIN ' + process.argv[1]);");
-    const plainRun = start(launcher, ["update", "status"], win32Preload);
+    const plainRun = start(launcher, ["update", "status"], win32Blocked);
     expect((await plainRun.exited)[0]).toBe(0);
     expect(plainRun.stdout().trim()).toBe(`PLAIN ${plainEntry}`);
   });

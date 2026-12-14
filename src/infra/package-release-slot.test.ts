@@ -223,16 +223,29 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
       version: "2026.11.3",
     });
   });
+});
 
-  it("resolves release slots on Windows via readlink without traversing the slot junction", async () => {
-    const fixture = createPackageReleasePrefixFixture(dir);
-    const releaseRoot = fixture.addRelease("2026.12.1", "2026.12.1", "build-win");
-    fs.symlinkSync(releaseRoot, fixture.slot, "junction");
-    const realSlotParent = fs.realpathSync.native(path.dirname(fixture.slot));
-    const blockedSlots = new Set([
-      fixture.slot,
-      path.join(realSlotParent, path.basename(fixture.slot)),
-    ]);
+describe("Windows junction release-slot resolution", () => {
+  it("resolves single and chained slot junctions via readlink when realpath is blocked", async () => {
+    const prefix = path.join(fs.realpathSync.native(dir), "prefix");
+    const releaseRoot = path.join(prefix, "releases", "2026.12.1", "openclaw");
+    fs.mkdirSync(path.join(releaseRoot, "dist"), { recursive: true });
+    fs.writeFileSync(
+      path.join(releaseRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.12.1" }),
+    );
+    fs.writeFileSync(
+      path.join(releaseRoot, "dist", "build-info.json"),
+      JSON.stringify({ buildId: "build-win" }),
+    );
+    const slot = path.join(prefix, "openclaw");
+    fs.symlinkSync(releaseRoot, slot, "junction");
+    const legacyDir = path.join(prefix, "lib", "node_modules");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const legacySlot = path.join(legacyDir, "openclaw");
+    fs.symlinkSync(slot, legacySlot, "junction");
+
+    const blockedSlots = new Set([slot, legacySlot]);
     const untrustedMount = () =>
       Object.assign(new Error("UNKNOWN: unknown error, realpath"), {
         code: "UNKNOWN",
@@ -262,13 +275,18 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
     }) as typeof fsp.realpath);
 
     const expectedRoot = realpathNative(releaseRoot);
-    expect(readPackageReleaseSlotSync(fixture.slot)?.releaseRoot).toBe(expectedRoot);
-    expect(await readPackageReleaseIdentity(fixture.slot)).toMatchObject({
+    expect(readPackageReleaseSlotSync(slot)?.releaseRoot).toBe(expectedRoot);
+    expect(await readPackageReleaseIdentity(slot)).toMatchObject({
       path: expectedRoot,
       version: "2026.12.1",
       build: "build-win",
     });
-    expect(await capturePackageReleaseSlot(fixture.slot)).toMatchObject({
+    expect(await readPackageReleaseIdentity(legacySlot)).toMatchObject({
+      path: expectedRoot,
+      version: "2026.12.1",
+      build: "build-win",
+    });
+    expect(await capturePackageReleaseSlot(legacySlot)).toMatchObject({
       kind: "link",
       release: { path: expectedRoot, version: "2026.12.1", build: "build-win" },
     });

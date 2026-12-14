@@ -22,9 +22,12 @@ function finishSwitch() {
   if (waiting) fs.renameSync(waiting, slot);
 }
 function resolveSlot() {
-  if (process.platform !== "win32") return slot;
-  return fs.lstatSync(slot, { throwIfNoEntry: false })?.isSymbolicLink()
-    ? linked(fs.readlinkSync(slot))
-    : slot;
+  let current = slot;
+  for (let i = 0; process.platform === "win32" && i < 8; i++) {
+    if (!fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return current;
+    try { fs.realpathSync.native(current); return current; } catch (error) { if (error?.code === "ENOENT") return current; }
+    current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+  }
+  return current;
 }
 `;

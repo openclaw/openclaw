@@ -14,7 +14,7 @@ import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
-import { resolvePackageReleaseRoot } from "../infra/package-release-slot.js";
+import { resolvePackageReleaseRoot } from "../infra/package-release-slot-path.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
@@ -73,14 +73,14 @@ export async function resolveUpdateInstallationIdentity(
   if (dir) {
     return { gitCommonDir: await fs.realpath(dir) };
   }
-  const canonicalRoot = await fs.realpath(root);
+  const canonicalRoot = await resolvePackageReleaseRoot(root);
   const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
     }
     return path.resolve(resolvePrefix(env));
   });
-  const launcher = await readPackageForwardingLauncher(root);
+  const launcher = await readPackageForwardingLauncher(canonicalRoot);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
     (release.length === 2 && release[0] !== ".." && release[1] === "openclaw") ||
@@ -198,12 +198,7 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
   const prefix = resolvePrefix(env);
   const target = await resolvePackageReleaseRoot(
     forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"),
-  ).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
+  ).catch(ignoreMissingPath);
   const installedRoots: string[] = [];
   let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
@@ -289,12 +284,7 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
 export async function resolveInstalledPackageFrontend(root: string) {
   const prefix = resolvePrefix();
   const selected = await resolvePackageReleaseRoot(path.join(prefix, "openclaw")).catch(
-    (error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    },
+    ignoreMissingPath,
   );
   if (!selected) {
     return undefined;

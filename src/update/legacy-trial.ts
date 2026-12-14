@@ -3,7 +3,7 @@ import path from "node:path";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
-import { resolvePackageReleaseRoot } from "../infra/package-release-slot.js";
+import { resolvePackageReleaseRoot } from "../infra/package-release-slot-path.js";
 import { sendUpdateResultTelemetry } from "../infra/update-result-telemetry.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -38,12 +38,11 @@ async function readLegacyTrial(prefix: string) {
 
 async function matchesSelectedRelease(root: string, target: string, prefix: string) {
   const slot = servingGitReleaseSlot(prefix);
-  const [running, selected, candidate, realPrefix] = await Promise.all([
-    fs.realpath(root).catch(() => undefined),
-    resolvePackageReleaseRoot(slot).catch(() => undefined),
-    fs.realpath(path.resolve(path.dirname(slot), target)).catch(() => undefined),
-    fs.realpath(prefix).catch(() => undefined),
-  ]);
+  const [running, selected, candidate, realPrefix] = await Promise.all(
+    [root, slot, path.resolve(path.dirname(slot), target), prefix].map((entry) =>
+      resolvePackageReleaseRoot(entry).catch(() => undefined),
+    ),
+  );
   return Boolean(
     running &&
     realPrefix &&
