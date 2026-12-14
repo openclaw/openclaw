@@ -279,6 +279,7 @@ export function createAcpxRuntimeService(
         pluginConfig.probeAgent ??
         getAllowedAgents()?.map(normalizeLowercaseStringOrEmpty).find(Boolean);
       const sessionStore = createFileSessionStore({ stateDir: pluginConfig.stateDir });
+      const legacyBareSessionKeys = new Set<string>();
       const startedRuntime = await measureAcpxStartup(ctx, "runtime.create", async () => {
         const names =
           adoption.sessionNames ??
@@ -290,7 +291,6 @@ export function createAcpxRuntimeService(
               }
               throw error;
             }));
-        const legacyBareSessionKeys = new Set<string>();
         for (const name of names) {
           if (!name.endsWith(".json")) {
             continue;
@@ -347,6 +347,12 @@ export function createAcpxRuntimeService(
           (params.getSessionMaintenance ?? (() => ctx.config.session?.maintenance))(),
         );
         if (maintenance.mode !== "enforce") {
+          return;
+        }
+        if (legacyBareSessionKeys.size > 0) {
+          ctx.logger.warn(
+            `skipped pruning closed ACPX session records: ${legacyBareSessionKeys.size} records need owner repair; run openclaw doctor --fix`,
+          );
           return;
         }
         void sessionStore.prune({ olderThanMs: maintenance.pruneAfterMs }).then(
