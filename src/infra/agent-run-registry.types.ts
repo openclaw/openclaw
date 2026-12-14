@@ -47,6 +47,7 @@ export type AgentRunContext = {
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
   projectSessionMessages?: boolean;
+  projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;

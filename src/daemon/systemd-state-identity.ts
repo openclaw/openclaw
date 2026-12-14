@@ -3,10 +3,15 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { execFileUtf8 } from "./exec-file.js";
 import type { SystemdBusQuery } from "./systemd-bus-query.js";
 
-export async function readSystemdAccountHome(user: string): Promise<string | undefined> {
+export async function readSystemdAccountHome(
+  user: string,
+  remainingMs = Infinity,
+): Promise<string | undefined> {
   try {
     const key = user || "0";
-    const result = await execFileUtf8("/usr/bin/getent", ["passwd", key], { timeout: 1_000 });
+    const result = await execFileUtf8("/usr/bin/getent", ["passwd", key], {
+      timeout: Math.min(1_000, remainingMs),
+    });
     const fields = result.stdout.trim().split(":");
     const name = fields[0];
     const uid = fields[2];

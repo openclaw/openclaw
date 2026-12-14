@@ -2,8 +2,13 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
+import { resolveGatewayProfileSuffix } from "./constants.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
-import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceEnv,
+  SystemdServiceReadTarget,
+} from "./service-types.js";
 
 export function resolveWindowsServiceCommandProfile(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
@@ -54,9 +59,14 @@ export function projectWindowsServiceEnv(
 }
 
 export function mergeGatewayServiceEnv(
-  baseEnv: GatewayServiceEnv,
+  env: GatewayServiceEnv,
   command: GatewayServiceCommandConfig | null,
+  target?: SystemdServiceReadTarget,
 ): GatewayServiceEnv {
+  const baseEnv =
+    target?.scope === "system" && !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)
+      ? { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName }
+      : env;
   const windows = process.platform === "win32";
   if (!command || command.foreignServiceAccount !== undefined) {
     return baseEnv;

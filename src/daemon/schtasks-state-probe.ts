@@ -58,17 +58,18 @@ const READ_TASK = [
 function queryTaskScheduler(
   taskName: string | undefined,
   timeoutMs?: number,
-  checkUpdateAccess = false,
+  { checkUpdateAccess, deadline }: { checkUpdateAccess?: boolean; deadline?: number } = {},
 ): { status: "ok"; value: unknown } | Exclude<ScheduledTaskStateProbe, { status: "found" }> {
+  const expired = {
+    status: "unknown",
+    detail: "Scheduled Task inspection deadline expired.",
+    timeoutMs: 0,
+    diagnostic: { kind: "timeout", timeoutMs: 0 },
+  } as const;
   if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 1)) {
-    return {
-      status: "unknown",
-      detail: "Scheduled Task inspection deadline expired.",
-      timeoutMs: 0,
-      diagnostic: { kind: "timeout", timeoutMs: 0 },
-    };
+    return expired;
   }
-  const probeTimeoutMs = Math.min(
+  let probeTimeoutMs = Math.min(
     resolvePositiveTimerTimeoutMs(timeoutMs, WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS),
     WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
   );
@@ -97,21 +98,21 @@ function queryTaskScheduler(
   ].join("; ");
   let probe: SpawnSyncReturns<string>;
   try {
-    probe = spawnSync(
-      getWindowsPowerShellExePath(),
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-EncodedCommand",
-        Buffer.from(script, "utf16le").toString("base64"),
-      ],
-      {
-        env: resolveServiceManagerEnv(),
-        encoding: "utf8",
-        timeout: probeTimeoutMs,
-        windowsHide: false,
-      },
-    );
+    const executable = getWindowsPowerShellExePath(process.env, deadline);
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const env = resolveServiceManagerEnv();
+    if (deadline !== undefined) {
+      probeTimeoutMs = Math.min(probeTimeoutMs, Math.floor(remainingMonotonicMs(deadline)));
+      if (probeTimeoutMs < 1) {
+        return expired;
+      }
+    }
+    probe = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+      env,
+      encoding: "utf8",
+      timeout: probeTimeoutMs,
+      windowsHide: false,
+    });
     if (probe.error) {
       throw probe.error;
     }
@@ -171,7 +172,7 @@ export function probeScheduledTaskUpdateAccess(
 ):
   | { status: "allowed" | "elevation-required" }
   | Exclude<ScheduledTaskStateProbe, { status: "found" }> {
-  const result = queryTaskScheduler(taskName, timeoutMs, true);
+  const result = queryTaskScheduler(taskName, timeoutMs, { checkUpdateAccess: true });
   if (result.status !== "ok") {
     return result;
   }
@@ -246,8 +247,9 @@ function readTaskSnapshot(value: unknown): ScheduledTaskSnapshot | undefined {
 export function probeScheduledTaskState(
   taskName: string,
   timeoutMs?: number,
+  deadline?: number,
 ): ScheduledTaskStateProbe {
-  const result = queryTaskScheduler(taskName, timeoutMs);
+  const result = queryTaskScheduler(taskName, timeoutMs, { deadline });
   if (result.status !== "ok") {
     return result;
   }
@@ -276,7 +278,7 @@ export async function isScheduledTaskDefinitionAbsent({
   if (expired()) {
     return false;
   }
-  const probe = probeScheduledTaskState(taskName, remainingTimeout());
+  const probe = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
   if (probe.status === "unknown") {
     throw new ScheduledTaskInspectionError(probe);
   }
@@ -306,7 +308,7 @@ export async function isScheduledTaskDefinitionAbsent({
   if (expired()) {
     return false;
   }
-  const current = probeScheduledTaskState(taskName, remainingTimeout());
+  const current = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
   if (current.status === "unknown") {
     throw new ScheduledTaskInspectionError(current);
   }

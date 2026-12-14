@@ -294,7 +294,7 @@ async function readWindowsTaskCommand(
     const taskName = resolveTaskName(env);
     const registered =
       target.kind === "scheduled-task" && options?.requireLoaded
-        ? probeScheduledTaskState(taskName, remainingTimeout())
+        ? probeScheduledTaskState(taskName, remainingTimeout(), deadline)
         : undefined;
     if (registered?.status === "unknown") {
       throw new ScheduledTaskInspectionError(registered);

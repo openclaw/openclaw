@@ -37,7 +37,12 @@ import {
   type EmbeddedRunAttemptResult,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
+  type ContextHandoffRecord,
+  createNativeSessionBindingScope,
+  selectNativeSwitchHistory,
+  withContextHandoff,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   buildSessionContext,
   type SessionEntry,
@@ -543,6 +548,8 @@ export async function runAcpHarnessAttempt(params: {
   let failure: unknown;
   let cancelled = false;
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
+  // The switch view this attempt seeds, which its reply records for the run's later seeds.
+  let handoffRecord: ContextHandoffRecord | undefined;
   let assistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let assistantIdempotencyKey: string | undefined;
   let contextTokens: number | undefined;
@@ -880,25 +887,50 @@ export async function runAcpHarnessAttempt(params: {
       input.pluginRuntimeRefreshMessages !== undefined ||
       input.skipPreparedUserTurnMessage === true ||
       input.replayCurrentTranscript !== undefined;
+    const excludeCurrent = (message: AgentMessage) =>
+      !admission?.idempotencyKey ||
+      Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey;
     const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
-    const textAllowanceBytes =
+    const roomBytes =
       promptByteRoom -
       Buffer.byteLength(fixedText) -
       separatorBytes -
       Buffer.byteLength(CONTEXT_HEADER);
+    // A switch or fallback into a fresh session of this agent seeds a bounded view, sized as the
+    // text it sends within the room left after fixed input. A resumed session keeps its own
+    // context and the missed-history budget.
+    const switched =
+      lastRequestId ||
+      handoffRoute ||
+      (input.contextEngine && input.contextEngine.info.id !== "legacy")
+        ? undefined
+        : selectNativeSwitchHistory({
+            messages: buildReplayMessages(entries, previousIndex, admission?.entryId).filter(
+              excludeCurrent,
+            ),
+            route: `${input.provider}/${input.modelId}`,
+            sessionKey,
+            historyTool: targetToolNames.includes("sessions_history"),
+            searchTool: targetToolNames.includes("sessions_search"),
+            contextTokens: windowTokens,
+            config: input.config,
+            maxBytes: Math.max(0, roomBytes),
+            messageBytes: (message) =>
+              Buffer.byteLength(serializeMessages([message])) + separatorBytes,
+          });
+    handoffRecord = switched?.record;
+    // The switch cap also bounds the attachment text restored for that history.
+    const textAllowanceBytes = Math.min(roomBytes, switched?.maxBytes ?? Number.POSITIVE_INFINITY);
     const textAllowanceTokens =
       promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
-    const previous = (
-      !lastRequestId && input.hostCapabilities.prepareBoundedSeed
+    const previous =
+      switched?.messages ??
+      (!lastRequestId && input.hostCapabilities.prepareBoundedSeed
         ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
           ? []
           : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
         : buildReplayMessages(entries, previousIndex, admission?.entryId)
-    ).filter(
-      (message) =>
-        !admission?.idempotencyKey ||
-        Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
-    );
+      ).filter(excludeCurrent);
     const handoffContext = handoffRoute
       ? await assembleHandoffContext({
           instructions,
@@ -1606,7 +1638,11 @@ export async function runAcpHarnessAttempt(params: {
     )) {
       await append(message, idempotencyKey, "tool");
     }
-    const written = await append(assistant, assistantItemId, "assistant");
+    const written = await append(
+      handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
+      assistantItemId,
+      "assistant",
+    );
     assistant = written.message;
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
