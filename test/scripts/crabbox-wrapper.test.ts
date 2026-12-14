@@ -827,6 +827,7 @@ type WrapperCleanupProof =
       outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" | "failed" | "checkoutMissing";
       sameGroup?: boolean;
       receiptFailure?: boolean;
+      restoreCheckout?: boolean;
     }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
@@ -916,6 +917,7 @@ async function runWrapperCleanupProof(
   const ownerExit = outcome === "ownerExit";
   const failedWriter = outcome === "failed";
   const checkoutMissing = outcome === "checkoutMissing";
+  const restoreCheckout = proof.kind === "escaped" && proof.restoreCheckout;
   const receiptFailure = proof.kind === "escaped" && proof.receiptFailure;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const drainInterrupt = proof.kind === "drainInterrupt";
@@ -1207,6 +1209,9 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       let preparationIdentity: WrapperFixtureIdentity | undefined;
       let descendantPid = 0;
       let checkoutMoved = false;
+      let restoredCheckout:
+        | { writerAlive: boolean; ownerAlive: boolean; input: string; capture: Buffer }
+        | undefined;
       let failure: Error | undefined;
       let readinessFailure: Error | undefined;
       const readinessTimeoutMs = 8_000;
@@ -1318,6 +1323,20 @@ child.once("exit", (code, signal) => {
           });
           runner.stderr.on("data", (data) => {
             output += data;
+            if (
+              restoreCheckout &&
+              checkoutMoved &&
+              output.includes("temporary full checkout disappeared while Crabbox was running")
+            ) {
+              renameSync(unavailableCheckoutPath, identity!.cwd);
+              checkoutMoved = false;
+              restoredCheckout = {
+                writerAlive: isProcessAlive(descendantPid),
+                ownerAlive: isProcessAlive(identity!.parentPid),
+                input: readFileSync(path.join(identity!.cwd, "fixture.txt"), "utf8"),
+                capture: readFileSync(path.join(identity!.cwd, capturePath)),
+              };
+            }
           });
           exited = waitForProcessClose(runner, 20_000);
           entrypointClosed = checkoutMissing
@@ -1475,6 +1494,14 @@ child.once("exit", (code, signal) => {
           }
         }
         const result = await exited;
+        if (restoreCheckout) {
+          expect(restoredCheckout, output).toEqual({
+            writerAlive: true,
+            ownerAlive: true,
+            input: "original source\n",
+            capture: captureBytes,
+          });
+        }
         receipts?.release(wrapperPath, "release");
         if (receipts) {
           await withinTest(receipts.waitForExit(wrapperPath), testSignal);
@@ -1542,13 +1569,19 @@ child.once("exit", (code, signal) => {
         } else if (checkoutMissing) {
           expect(result, output).toEqual({ status: 1, signal: null });
           expect(output).toContain("temporary full checkout disappeared while Crabbox was running");
-          expect(output).toContain(
-            "temporary full checkout vanished before Crabbox finished syncing",
-          );
+          if (restoreCheckout) {
+            expect(output).not.toContain(
+              "temporary full checkout vanished before Crabbox finished syncing",
+            );
+          } else {
+            expect(output).toContain(
+              "temporary full checkout vanished before Crabbox finished syncing",
+            );
+            expectFileText(unavailableCheckoutPath, "fixture.txt", "original source\n");
+            expectFileBytes(unavailableCheckoutPath, capturePath, captureBytes);
+          }
           await waitForOwnedPidsToExit([identity!.parentPid, descendantPid], testSignal);
           expect(existsSync(releasePath)).toBe(false);
-          expectFileText(unavailableCheckoutPath, "fixture.txt", "original source\n");
-          expectFileBytes(unavailableCheckoutPath, capturePath, captureBytes);
         } else if (receiptFailure) {
           expect(output, output).toContain(
             "[crabbox] child cleanup failed: Managed command exited while its process group remained active",
@@ -7121,6 +7154,12 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
           { kind: "escaped" as const, outcome: "late" as const },
           { kind: "escaped" as const, outcome: "late" as const, sameGroup: true },
           { kind: "escaped" as const, outcome: "checkoutMissing" as const, sameGroup: true },
+          {
+            kind: "escaped" as const,
+            outcome: "checkoutMissing" as const,
+            sameGroup: true,
+            restoreCheckout: true,
+          },
           { kind: "drainInterrupt" as const },
           { kind: "drainInterrupt" as const, denyGroup: true },
           { kind: "escaped" as const, outcome: "signalExit" as const },
