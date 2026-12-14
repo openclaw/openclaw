@@ -15,6 +15,7 @@ import type { AgentRouteBinding } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listPluginContributionIds } from "../plugins/plugin-registry.js";
 import {
+  DEFAULT_ACCOUNT_ID,
   normalizeAccountId,
   normalizeAgentId,
   normalizeOptionalAccountId,
@@ -196,8 +197,16 @@ function buildChannelBinding(params: {
       accountId = pluginAccountId.trim();
     } else if (plugin && plugin.config.listAccountIds(params.config).length > 1) {
       accountId = "*";
-    } else if (plugin?.meta.forceAccountBinding) {
-      accountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config });
+    } else if (plugin) {
+      // A binding without an account matches only the literal `default` account,
+      // so pin it when the channel's default account has another id.
+      const defaultAccountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config });
+      if (
+        plugin.meta.forceAccountBinding ||
+        normalizeAccountId(defaultAccountId) !== DEFAULT_ACCOUNT_ID
+      ) {
+        accountId = defaultAccountId;
+      }
     }
   }
   const match: AgentRouteBinding["match"] = { channel: params.channel };

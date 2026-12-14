@@ -32,7 +32,16 @@ vi.mock("../channels/plugins/bundled.js", () => ({
       meta: { id, label: id, selectionLabel: id, docsPath: `/channels/${id}`, blurb: "Fixture" },
       capabilities: { chatTypes: ["direct"] },
       config: {
-        listAccountIds: () => (id === "whatsapp" ? ["default", "biz"] : []),
+        listAccountIds: (cfg: OpenClawConfig) =>
+          id === "whatsapp"
+            ? ["default", "biz"]
+            : Object.keys(
+                (cfg.channels as Record<string, { accounts?: object }> | undefined)?.[id]
+                  ?.accounts ?? {},
+              ),
+        defaultAccountId: (cfg: OpenClawConfig) =>
+          (cfg.channels as Record<string, { defaultAccount?: string }> | undefined)?.[id]
+            ?.defaultAccount,
         resolveAccount: () => ({}),
       },
       ...(id === "signal"
@@ -138,6 +147,28 @@ describe("agents bind/unbind commands", () => {
     expect(writeConfigFileMock).not.toHaveBeenCalled();
     await update("unbind", { agent: "ops", bind: ["telegram:work"] });
     expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
+  });
+
+  it("binds a bare channel to its only configured account when that account is not default", async () => {
+    const config = {
+      agents: explicitAgents,
+      channels: {
+        telegram: {
+          enabled: true,
+          defaultAccount: "work",
+          accounts: { work: { enabled: true, name: "Work" } },
+        },
+      },
+    } as OpenClawConfig;
+    setConfig(config);
+    await update("bind", { agent: "ops", bind: ["telegram"] });
+    const bound = { ...config, bindings: [route("telegram", "work", "ops")] };
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith(bound);
+
+    setConfig(bound);
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
+    expect(runtime.exit).not.toHaveBeenCalled();
   });
 
   it("binds a mixed batch using one manifest inventory per invocation", async () => {
