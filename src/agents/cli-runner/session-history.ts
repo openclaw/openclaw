@@ -246,7 +246,9 @@ export async function prepareCliSessionHistoryInput(
         continue;
       }
       const at = end - caption.reference.length;
-      const limit = oversized ? Math.floor(tailBudget / 2) : tailBudget;
+      const olderWindow =
+        i === 0 ? Math.min(tailBudget, MAX_CLI_SESSION_RESEED_HISTORY_CHARS) : tailBudget;
+      const limit = oversized ? Math.floor(olderWindow / 2) : tailBudget;
       const size = tailRaw.length + caption.content.length + 1;
       if (size > limit && size - at + truncationMarker.length + 1 > limit) {
         if (oversized) {

@@ -289,6 +289,7 @@ it.for([1, 2])(
 
 it.for([
   { opener: 61_000, tool: 0, fromEnd: 15_000 },
+  { opener: 30_000, tool: 0, fromEnd: 45_000 },
   { opener: 7_000, tool: 0, fromEnd: 5_800, compacted: true },
   { opener: 8, tool: 60_000, fromEnd: 15_000 },
   { opener: 3_000, tool: 30_000, fromEnd: 40_000 },
