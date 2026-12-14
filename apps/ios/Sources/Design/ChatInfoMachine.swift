@@ -10,8 +10,9 @@ struct ChatInfoMachine: Equatable {
     let runtimeID: String?
     let online: Bool
     let generation: Int
+    let running: Bool
 
-    init?(session: OpenClawChatSessionEntry?) {
+    init?(session: OpenClawChatSessionEntry?, pendingRuns: Int = 0) {
         guard let session, let placement = session.placement,
               ![.local, .reclaimed].contains(placement.state),
               !(placement.state == .failed && placement.recoveryAction == "restart"),
@@ -25,9 +26,10 @@ struct ChatInfoMachine: Equatable {
         self.runtimeID = session.agentRuntime?.id
         self.online = runner["status"]?.value as? String != "offline"
         self.generation = placement.generation
+        self.running = session.hasActiveRun == true || pendingRuns > 0
     }
 
-    @MainActor func name(in app: NodeAppModel) async -> String? {
+    @MainActor func name(in app: NodeAppModel, gatewayID: String?) async -> String? {
         struct Catalog: Decodable {
             struct Environment: Decodable {
                 let id: String
@@ -37,7 +39,9 @@ struct ChatInfoMachine: Equatable {
             let environments: [Environment]
         }
         guard app.isOperatorGatewayConnected,
-              let data = try? await app.operatorSession.request(method: "environments.list", paramsJSON: "{}"),
+              let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID),
+              let data = try? await app.operatorSession.request(
+                  method: "environments.list", paramsJSON: "{}", ifCurrentRoute: route),
               let catalog = try? await GatewayPayloadDecoding.decode(Catalog.self, from: data)
         else { return nil }
         return catalog.environments.first { $0.id == "node:" + self.deviceID }?.label?.trimmedNonEmpty
@@ -63,6 +67,12 @@ struct ChatInfoMachine: Equatable {
 }
 
 struct ChatInfoMachineRow: View {
+    private struct NameKey: Hashable {
+        let deviceID: String
+        let gatewayID: String?
+        let connected: Bool
+    }
+
     private struct Selection {
         let machine: ChatInfoMachine
         let route: GatewayNodeSessionRoute
@@ -108,9 +118,20 @@ struct ChatInfoMachineRow: View {
                 Text("Waiting for the device to reconnect.").font(OpenClawType.footnote)
                     .foregroundStyle(OpenClawBrand.textSecondary)
                     .padding(.horizontal, 16).padding(.bottom, 12)
+            } else if self.machine.running {
+                Text("Stop the current reply in the chat to stop this session.").font(OpenClawType.footnote)
+                    .foregroundStyle(OpenClawBrand.textSecondary)
+                    .padding(.horizontal, 16).padding(.bottom, 12)
             }
         }
-        .task(id: self.machine.deviceID) { self.name = await self.machine.name(in: self.app) }
+        .task(id: NameKey(
+            deviceID: self.machine.deviceID,
+            gatewayID: self.gatewayID,
+            connected: self.app.isOperatorGatewayConnected))
+        {
+            guard self.app.isOperatorGatewayConnected else { return }
+            if let name = await self.machine.name(in: self.app, gatewayID: self.gatewayID) { self.name = name }
+        }
     }
 
     private var menu: some View {
@@ -118,7 +139,7 @@ struct ChatInfoMachineRow: View {
             Button(role: .destructive) { self.select() } label: {
                 Label("Stop Session on Device…", systemImage: "stop.fill")
             }
-            .disabled(self.disabled || !self.machine.online)
+            .disabled(self.disabled || !self.machine.online || self.machine.running)
         } label: {
             Image(systemName: "ellipsis").font(OpenClawType.body).foregroundStyle(OpenClawBrand.textStrong)
                 .frame(width: 44, height: 44).contentShape(.rect)
@@ -161,7 +182,15 @@ struct ChatInfoMachineRow: View {
     private func stop() {
         guard !self.stopping, let selection else { return }
         self.selection = nil
-        guard !self.disabled, let now = self.current(), now == selection.machine, now.online else {
+        guard let now = self.current() else {
+            self.app.toasts.post(.failure(String(localized: "Reopen this chat’s details to stop the session")))
+            return
+        }
+        guard !now.running else {
+            self.app.toasts.post(.failure(String(localized: "Stop the current reply in the chat first")))
+            return
+        }
+        guard !self.disabled, now == selection.machine, now.online else {
             self.app.toasts.post(.failure(String(localized: "This session changed. Try again.")))
             return
         }

@@ -39,6 +39,13 @@ struct ChatInfoMachineTests {
         #expect(try ChatInfoMachine(session: self.session(state: "active", runner: nil)) == nil)
     }
 
+    @Test func `a running reply keeps the session from being stopped`() throws {
+        let device = #"{"kind":"device","status":"available","deviceId":"d1"}"#
+        #expect(try ChatInfoMachine(session: self.session(state: "active", runner: device))?.running == false)
+        #expect(try ChatInfoMachine(session: self.session(state: "active", runner: device), pendingRuns: 1)?
+            .running == true)
+    }
+
     @Test func `a permission refusal says why and offers no retry`() {
         let refusal = GatewayResponseError(
             method: "sessions.reclaim", code: "FORBIDDEN", message: "missing scope: operator.write", details: nil)

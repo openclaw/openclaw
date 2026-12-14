@@ -121,7 +121,9 @@ struct ChatInfoPage: View {
                 self.header
                 self.actions
             }
-            let machine = self.visit.isProfile ? nil : ChatInfoMachine(session: self.session)
+            let machine = self.visit.isProfile ? nil : ChatInfoMachine(
+                session: self.session,
+                pendingRuns: self.visit.model.pendingRunCount)
             if self.visit.environment != nil || machine != nil {
                 ChatInfoSection("Environment") {
                     VStack(spacing: 0) {
@@ -150,7 +152,11 @@ struct ChatInfoPage: View {
                             ChatInfoMachineRow(
                                 machine: machine,
                                 gatewayID: self.visit.catalogGatewayID,
-                                current: { self.isCurrent ? ChatInfoMachine(session: self.session) : nil },
+                                current: {
+                                    self.isCurrent ? ChatInfoMachine(
+                                        session: self.session,
+                                        pendingRuns: self.visit.model.pendingRunCount) : nil
+                                },
                                 disabled: self.disabled)
                         }
                     }
