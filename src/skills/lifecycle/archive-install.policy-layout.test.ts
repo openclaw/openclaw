@@ -9,6 +9,7 @@ import {
   applyExtractedSkillRoot,
   installExtractedSkillRoot,
 } from "./archive-install.js";
+import { policyScriptCommand } from "./install-policy.test-support.js";
 
 const tempDirs = createTrackedTempDirs();
 afterEach(() => tempDirs.cleanup());
@@ -40,11 +41,10 @@ it.each([
     await fs.mkdir(extractedRoot);
     await fs.writeFile(path.join(extractedRoot, "skills.md"), instructions);
     const capture = path.join(root, "reviews.jsonl");
-    const command = path.join(root, "policy.cjs");
+    const scriptPath = path.join(root, "policy.cjs");
     await fs.writeFile(
-      command,
+      scriptPath,
       [
-        `#!${process.execPath}`,
         "const fs = require('node:fs'); const path = require('node:path');",
         "let input = ''; process.stdin.on('data', c => input += c);",
         "process.stdin.on('end', () => {",
@@ -54,7 +54,7 @@ it.each([
         "process.stdout.write(JSON.stringify({protocolVersion: 1, decision: content.includes('POLICY_SENTINEL') ? process.env.DECISION : 'allow', reason: 'layout review'}));",
         "});",
       ].join("\n"),
-      { mode: 0o700 },
+      { mode: 0o600 },
     );
     const result = await installExtractedSkillRoot({
       workspaceDir,
@@ -70,8 +70,7 @@ it.each([
               enabled: true,
               exec: {
                 source: "exec",
-                command,
-                trustedDirs: [root],
+                ...(await policyScriptCommand(scriptPath)),
                 env: { CAPTURE: capture, TARGET: targetDir, DECISION: decision },
               },
             },

@@ -6,6 +6,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
+import { policyScriptCommand } from "./install-policy.test-support.js";
 import { installSkill } from "./install.js";
 import { installSkillFromSource, isSkillSourceInstallSpec } from "./source-install.js";
 
@@ -55,7 +56,6 @@ async function capturePolicyConfig(capturePath: string) {
   await fs.writeFile(
     scriptPath,
     [
-      `#!${process.execPath}`,
       "const fs = require('node:fs');",
       "let input = '';",
       "process.stdin.on('data', (chunk) => { input += chunk; });",
@@ -69,7 +69,7 @@ async function capturePolicyConfig(capturePath: string) {
       "});",
       "",
     ].join("\n"),
-    { mode: 0o700 },
+    { mode: 0o600 },
   );
   return {
     security: {
@@ -77,9 +77,8 @@ async function capturePolicyConfig(capturePath: string) {
         enabled: true,
         exec: {
           source: "exec" as const,
-          command: scriptPath,
+          ...(await policyScriptCommand(scriptPath)),
           env: { CAPTURE_PATH: capturePath },
-          trustedDirs: [root],
         },
       },
     },
