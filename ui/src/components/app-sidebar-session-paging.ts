@@ -124,19 +124,15 @@ function pageSidebarSessions(owner: SessionDataOwner, intent: "append" | "restor
   return undefined;
 }
 
-function openSidebarContinuation(
-  owner: SessionDataOwner,
-  restore: boolean,
-  previousWindow?: SessionListSnapshot,
-) {
-  let retained = previousWindow;
+function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
+  let retained: SessionListSnapshot | undefined;
   const ordinaryCount = (window: SessionListSnapshot) =>
     window.result?.sessions.filter((row) => !isCronSessionDisplayKey(row.key)).length ?? 0;
-  const keepCount = retained && owner.sessionsShowCron ? ordinaryCount(retained) : 0;
+  let keepCount = 0;
   const { sessions, gateway, connectionBootstrap } = owner.context;
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const canonical = isPrimarySessionListQuery(query);
-  const scope = {
+  let scope = {
     ...prepareSessionRefreshOptions(query, gateway.snapshot),
     excludeSubagentKeys: true,
     excludeCron: !owner.sessionsShowCron,
@@ -162,7 +158,9 @@ function openSidebarContinuation(
   let shownWhilePending = new Set<string>();
   const entry: SidebarContinuation = {
     pendingLineage,
-    scope,
+    get scope() {
+      return scope;
+    },
     error: snapshot.error,
     synchronize() {
       const connection = owner.context.gateway.snapshot;
@@ -173,8 +171,12 @@ function openSidebarContinuation(
         entry.dispose();
         entry.publish();
       } else if (scope.excludeCron === owner.sessionsShowCron) {
-        entry.dispose();
-        openSidebarContinuation(owner, false, retained ?? snapshot);
+        retained ??= snapshot;
+        keepCount = owner.sessionsShowCron ? ordinaryCount(retained) : 0;
+        observation?.dispose();
+        scope = { ...scope, excludeCron: !owner.sessionsShowCron };
+        snapshot = sessions.listSnapshot(scope);
+        observe();
       }
     },
     publish() {
@@ -214,9 +216,11 @@ function openSidebarContinuation(
       if (!connection) {
         return undefined;
       }
+      const active = observation;
       await sessions.refreshList({ ...scope, append: true });
       if (
         owner.sidebarContinuation !== entry ||
+        observation !== active ||
         !sessions.isConnectionScopeCurrent(connection) ||
         snapshot.readSucceeded === false ||
         snapshot.error
@@ -263,6 +267,10 @@ function openSidebarContinuation(
       if (!current()) {
         return;
       }
+      let outdated = false;
+      lookup.refresh = () => {
+        outdated = true;
+      };
       let worker;
       try {
         worker = (await sessions.describe({ key }, { client: connection.client })).session;
@@ -276,6 +284,10 @@ function openSidebarContinuation(
         }
       }
       if (current()) {
+        if (outdated) {
+          enqueue();
+          return;
+        }
         attempt = 0;
         lookup.row = worker?.key === key && !worker.archived ? worker : null;
         lookup.refresh = enqueue;
@@ -342,7 +354,7 @@ function openSidebarContinuation(
 
   owner.sidebarContinuation = entry;
   let observation: ReturnType<typeof sessions.observeList> | undefined;
-  observation = sessions.observeList(scope, (next) => {
+  function apply(next: SessionListSnapshot) {
     if (owner.sidebarContinuation !== entry) {
       return;
     }
@@ -363,17 +375,23 @@ function openSidebarContinuation(
       }
     }
     entry.publish();
-  });
-  if (owner.sidebarContinuation !== entry) {
-    observation.dispose();
-    return undefined;
   }
-  if (retained) {
-    const minimumRows = Math.max(
-      scope.limit ?? 0,
-      retained.pagination?.count ?? retained.result?.sessions.length ?? 0,
-    );
-    void observation.refresh({ minimumRows }).catch(() => undefined);
+  function observe() {
+    const selected = scope;
+    const source = sessions.observeList(selected, apply);
+    if (owner.sidebarContinuation !== entry || scope !== selected) {
+      source.dispose();
+      return;
+    }
+    observation = source;
+    if (retained) {
+      const minimumRows = Math.max(
+        scope.limit ?? 0,
+        retained.pagination?.count ?? retained.result?.sessions.length ?? 0,
+      );
+      void source.refresh({ minimumRows }).catch(() => undefined);
+    }
   }
-  return entry;
+  observe();
+  return owner.sidebarContinuation === entry ? entry : undefined;
 }

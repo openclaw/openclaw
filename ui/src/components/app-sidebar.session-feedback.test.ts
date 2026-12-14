@@ -735,6 +735,36 @@ describe("sidebar session feedback", () => {
     expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
   });
 
+  it("keeps a resolved parent through a schedule change and rechecks an overlapping refresh", async () => {
+    const { sidebar, first, list, parent, worker, child, describeWorker } = await mountWorkerPage();
+    list.mockResolvedValue({
+      ...sessionsResult([...first.sessions, child]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    const children = () =>
+      sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    await vi.waitFor(() => expect(children()).toContain(child.key));
+    const pending = createDeferred<{ session: GatewaySessionRow }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
+    try {
+      setSessionsShowCron(sidebar.sessionOrganizer, true);
+      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledTimes(2));
+      expect.soft(children()).toContain(child.key);
+      await sidebar.sessionData.context.sessions.refreshList({
+        ...sidebar.sessionData.sidebarContinuation!.scope,
+        force: true,
+      });
+    } finally {
+      pending.resolve({ session: { ...worker, spawnedBy: "agent:main:stale" } });
+    }
+    await vi.waitFor(() => {
+      expect(describeWorker).toHaveBeenCalledTimes(3);
+      expect(children()).toContain(child.key);
+    });
+  });
+
   it("waits for recovery when the next sidebar page is temporarily unavailable", async () => {
     const { first, button, list } = await mountPagedSidebar("agent:main:current");
     vi.useFakeTimers();
