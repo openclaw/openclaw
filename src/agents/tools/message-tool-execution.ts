@@ -31,6 +31,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
 import { isProvenDeliveryNotSentError } from "../../infra/delivery-recovery.shared.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
@@ -793,18 +794,21 @@ function* createMessageToolSteps(
                 notice: partialRunNotice,
               });
             }
-            if (
-              run &&
-              postDispatched &&
-              !isProvenDeliveryNotSentError(error) &&
-              !collectNestedErrorCandidates(error).some(
-                (cause) => asOptionalRecord(cause)?.deliveryStatus === "rejected",
-              )
-            ) {
+            if (run && postDispatched) {
+              const refused =
+                isProvenDeliveryNotSentError(error) ||
+                collectNestedErrorCandidates(error).some(
+                  (cause) => asOptionalRecord(cause)?.deliveryStatus === "rejected",
+                );
+              if (refused) {
+                decisions.recordTypedDenial(error);
+              }
               return jsonResult({
-                post: "unconfirmed",
+                post: refused ? "not_posted" : "unconfirmed",
                 session: "not_started",
-                notice: uncertainRunNotice,
+                notice: refused
+                  ? `Nothing was posted: ${formatErrorMessage(error)}`
+                  : uncertainRunNotice,
               });
             }
             const partialResult = projectScheduledMessageActionPartialResult({

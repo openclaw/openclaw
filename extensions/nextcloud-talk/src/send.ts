@@ -1,4 +1,5 @@
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -128,6 +129,7 @@ export async function sendMessageNextcloudTalk(
   const message = convertMarkdownTables(text.trim(), tableMode);
 
   await opts.onPlatformSendDispatch?.();
+  let attempted = false;
   const { response, release, signature, confirmedEndpoint } = await postNextcloudTalkBot({
     context,
     path: `${roomToken}/message`,
@@ -137,8 +139,19 @@ export async function sendMessageNextcloudTalk(
       ...(opts.silent ? { silent: true } : {}),
     },
     signedValue: message,
-    beforeRequest: opts.assertDirectAdapterHandoff,
+    beforeRequest: () => {
+      opts.assertDirectAdapterHandoff?.();
+      attempted = true;
+    },
     auditContext: "nextcloud-talk-send",
+  }).catch((error: unknown) => {
+    if (attempted || error instanceof PlatformMessageNotDispatchedError) {
+      throw error;
+    }
+    throw new PlatformMessageNotDispatchedError(
+      error instanceof Error ? error.message : "Talk could not start the request.",
+      { cause: error },
+    );
   });
 
   try {

@@ -24,6 +24,7 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type {
   MessageActionInput,
   MessageActionResult,
@@ -666,9 +667,31 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
             deliveryStatus: "rejected",
           }),
         );
-        await expect(
-          tool.execute("refused", { ...args, run: true, message: "Rejected post." }),
-        ).rejects.toThrow("permission denied");
+        const denied = await tool.execute("refused", {
+          ...args,
+          run: true,
+          message: "Rejected post.",
+        });
+        expect(denied.details).toMatchObject({
+          post: "not_posted",
+          session: "not_started",
+          notice: expect.stringContaining("permission denied"),
+        });
+        post.mockRejectedValueOnce(
+          new PlatformMessageNotDispatchedError("blocked before request", {
+            cause: new Error("network policy"),
+          }),
+        );
+        const blocked = await tool.execute("network-policy", {
+          ...args,
+          run: true,
+          message: "Check the delivery.",
+        });
+        expect(blocked.details).toMatchObject({
+          post: "not_posted",
+          session: "not_started",
+          notice: expect.stringContaining("blocked before request"),
+        });
         expect(sessionsSend).toHaveBeenCalledOnce();
         vi.spyOn(messageActionRunner, "runMessageAction").mockRejectedValueOnce(reset);
         await expect(tool.execute("before-dispatch", { ...args, run: true })).rejects.toThrow(

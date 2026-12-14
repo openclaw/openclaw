@@ -187,6 +187,31 @@ it.each(["message", "reaction", "preflight"] as const)(
   15_000,
 );
 
+it("keeps a blocked network preflight distinct from a dispatched Talk request", async () => {
+  const received = vi.fn();
+  await withServer(
+    (request, response) => {
+      received();
+      request.resume();
+      response.end();
+    },
+    async (baseUrl) => {
+      const dispatch = vi.fn().mockResolvedValue(undefined);
+      const pending = sendMessageNextcloudTalk("room:abc123", "hello", {
+        cfg: { channels: { "nextcloud-talk": { baseUrl, botSecret: "test-secret" } } },
+        onPlatformSendDispatch: dispatch,
+      });
+      const failure = await observe(pending).result;
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(received).not.toHaveBeenCalled();
+      expect(failure).toMatchObject({
+        name: "PlatformMessageNotDispatchedError",
+        cause: expect.any(Error),
+      });
+    },
+  );
+});
+
 it.each(["direct", "redirect", "conflict"] as const)(
   "reports accepting room evidence for %s delivery",
   async (scenario) => {
