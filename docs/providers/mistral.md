@@ -195,10 +195,12 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     the selected value as `reasoning_effort`. Use **low** to minimize reasoning;
     Large 4 does not accept `none`.
 
-    For [GLM 5.3 and GLM 5.3 Flash](https://docs.mistral.ai/inference/conversations/reasoning),
+    For [GLM 5.3, GLM 5.3 Flash, and GLM 5.4](https://docs.mistral.ai/inference/conversations/reasoning),
     choose **low**, **high** (OpenClaw default), or **max**. These models do not accept `none`.
-    OpenClaw does not send `reasoning_effort` to GLM 5.4 or DeepSeek V4.1 Flash 1017 yet;
-    to choose an effort for them, set `compat.reasoningEffortMap` on the model as shown below.
+
+    For DeepSeek V4.1 Flash 1017, choose **off**, **low**, **high** (OpenClaw default),
+    **xhigh**, or **max**. OpenClaw sends `none` for **off**.
+
     Update the Mistral plugin to use the new controls. A catalog refresh alone is not enough.
 
     Mistral Small 4 and Medium 3.5 default to **off**. For these models, OpenClaw

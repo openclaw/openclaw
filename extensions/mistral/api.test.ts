@@ -122,16 +122,6 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
-  it.each(["zai-glm-5-4", "deepseek-v4-1-flash-1017"])(
-    "sends no effort for %s until its accepted efforts are confirmed",
-    (id) => {
-      expect(normalizedModel({ id, reasoning: true }).compat).toEqual({
-        ...transportCompat,
-        supportsReasoningEffort: false,
-      });
-    },
-  );
-
   it("keeps a configured supportsReasoningEffort opt-in", () => {
     const normalized = normalizedModel({
       id: "mistral-large-2512",
@@ -455,7 +445,21 @@ describe("mistral reasoning_effort request shape", () => {
 });
 
 describe("Mistral thinking controls", () => {
-  const context = { provider: "mistral", modelId: "zai-glm-5-4", agentRuntime: "openclaw" };
+  const context = { provider: "mistral", modelId: "unmapped", agentRuntime: "openclaw" };
+
+  it.each([
+    ["zai-glm-5-4", ["low", "high", "max"]],
+    ["deepseek-v4-1-flash-1017", ["off", "low", "high", "xhigh", "max"]],
+  ] as const)("sends the advertised efforts for %s", (modelId, levels) => {
+    const profile = resolveThinkingProfile({ ...context, modelId });
+    expect(profile?.defaultLevel).toBe("high");
+    expect(profile?.levels.map(({ id }) => id)).toEqual(levels);
+    for (const level of levels) {
+      expect(mistralRequestParams({ id: modelId, reasoning: true }, level)).toMatchObject({
+        reasoning_effort: level === "off" ? "none" : level,
+      });
+    }
+  });
 
   it("hides effort choices without a usable mapping on the direct route", () => {
     const off = { levels: [{ id: "off" }], defaultLevel: "off" };
@@ -467,9 +471,6 @@ describe("Mistral thinking controls", () => {
         compat: { supportedReasoningEfforts: [] },
       }),
     ).toEqual(off);
-    expect(resolveThinkingProfile({ ...context, modelId: "deepseek-v4-1-flash-1017" })).toEqual(
-      off,
-    );
     expect(
       resolveThinkingProfile({
         ...context,
