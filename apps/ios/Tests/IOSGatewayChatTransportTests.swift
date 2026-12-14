@@ -311,6 +311,8 @@ struct IOSGatewayChatTransportTests {
         unreadAckAdvertisement: Bool? = true,
         streamDeltas: Bool = false,
         swarmError: GatewayResponseError? = nil,
+        healthOK: Bool = false,
+        rejectFirstProjectCreate: Bool = false,
         modelCatalog: (@Sendable () async -> String)? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
@@ -324,6 +326,18 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
+                if rejectFirstProjectCreate, request.method == "sessions.create", request.params["projectId"] != nil,
+                   await recorder.all().first(where: { $0.method == "sessions.create" })?.id == request.id
+                {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": [
+                            "code": "INTERNAL",
+                            "message": "project creation failed",
+                        ],
+                    ])))
+                    return
+                }
                 if request.method == "chat.send" {
                     // A run can end before its chat.send acknowledgement reaches the client.
                     let runId = try #require(request.params["idempotencyKey"]?.value as? String)
@@ -370,7 +384,7 @@ struct IOSGatewayChatTransportTests {
                 case "session.reactions.set": #"{"messageId":"saved-1","reactions":[]}"#
                 default:
                     [
-                        "health": #"{"ok":false}"#,
+                        "health": healthOK ? #"{"ok":true}"# : #"{"ok":false}"#,
                         "sessions.list": #"{"sessions":[]}"#,
                         "skills.status":
                             #"{"workspaceDir":"/fixture","managedSkillsDir":"/fixture/skills","skills":[]}"#,
@@ -1154,7 +1168,110 @@ struct IOSGatewayChatTransportTests {
         #expect(model.isNewChatDraft)
         #expect(model.input == "Keep this in the selected project")
         #expect(model.errorText?.contains("Couldn’t start a chat in this project.") == true)
+        #expect(model.errorText?.contains("Choose another project, or try again.") == true)
         #expect(model.messages.allSatisfy { $0.role != "user" })
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func `typed first send creates the selected project before chat send`(worktree: Bool) async throws {
+        try await self.withSessionTransport(healthOK: true) { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            let draftKey = model.sessionKey
+            model.selectNewChatDraftProject(
+                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: worktree),
+                for: draftKey)
+            model.input = "Start in the selected project"
+
+            let send = try #require(model.send())
+            await send.value
+
+            let requests = await recorder.all()
+            let create = try #require(requests.first { $0.method == "sessions.create" })
+            let sent = try #require(requests.first { $0.method == "chat.send" })
+            #expect(create.params["key"]?.value as? String == draftKey)
+            #expect(create.params["projectId"]?.value as? String == "sample-studio")
+            #expect(create.params["worktree"]?.value as? Bool == worktree)
+            #expect(sent.params["sessionKey"]?.value as? String == draftKey)
+            let createIndex = try #require(requests.firstIndex { $0.method == "sessions.create" })
+            let sendIndex = try #require(requests.firstIndex { $0.method == "chat.send" })
+            #expect(createIndex < sendIndex)
+        }
+    }
+
+    @Test @MainActor
+    func `changing the selection after a failed creation attempt moves the draft to a fresh unbound key`() async throws {
+        try await self.withSessionTransport(healthOK: true, rejectFirstProjectCreate: true) { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            let draftKey = model.sessionKey
+            model.selectNewChatDraftProject(
+                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
+                for: draftKey)
+            model.input = "Keep this in the selected project"
+
+            let send = try #require(model.send())
+            await send.value
+
+            #expect(model.isNewChatDraft)
+            #expect(model.input == "Keep this in the selected project")
+            #expect(model.errorText?.contains("Choose another project, or try again.") == true)
+
+            model.selectNewChatDraftProject(nil, for: model.sessionKey)
+            #expect(model.sessionKey != draftKey)
+            #expect(model.newChatDraftProject == nil)
+            #expect(model.input == "Keep this in the selected project")
+            #expect(model.isNewChatDraft)
+
+            let retry = try #require(model.send())
+            await retry.value
+
+            let requests = await recorder.all()
+            let sends = requests.filter { $0.method == "chat.send" }
+            #expect(sends.count == 1)
+            #expect(sends.first?.params["sessionKey"]?.value as? String == model.sessionKey)
+            #expect(requests.allSatisfy {
+                $0.method != "sessions.create" || $0.params["key"]?.value as? String != model.sessionKey
+            })
+        }
+    }
+
+    @Test @MainActor
+    func `retrying the same selection after a failed creation attempt keeps the draft key`() async throws {
+        try await self.withSessionTransport(healthOK: true, rejectFirstProjectCreate: true) {
+            transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            let draftKey = model.sessionKey
+            let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
+            model.selectNewChatDraftProject(project, for: draftKey)
+            model.input = "Retry in the selected project"
+
+            let first = try #require(model.send())
+            await first.value
+            #expect(model.errorText?.contains("Choose another project, or try again.") == true)
+
+            model.selectNewChatDraftProject(project, for: model.sessionKey)
+            #expect(model.sessionKey == draftKey)
+            #expect(model.input == "Retry in the selected project")
+
+            let retry = try #require(model.send())
+            await retry.value
+
+            #expect(model.sessionKey == draftKey)
+            let requests = await recorder.all()
+            let creates = requests.filter { $0.method == "sessions.create" }
+            #expect(creates.count == 2)
+            #expect(creates.allSatisfy { $0.params["key"]?.value as? String == draftKey })
+            let sent = try #require(requests.last { $0.method == "chat.send" })
+            #expect(sent.params["sessionKey"]?.value as? String == draftKey)
+        }
     }
 
     @Test func `verbosity patches preserve set and clear values`() async throws {

@@ -1131,6 +1131,7 @@ extension OpenClawChatViewModel {
         let agentID: String?
         var project: OpenClawChatDraftProject?
         var projectApplied = false
+        var projectCreationAttempted = false
         var settings = OpenClawChatSessionSettingsPatch()
         var settingsApplied = false
         var requestsComposerFocus = false
@@ -1166,7 +1167,30 @@ extension OpenClawChatViewModel {
 
     public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
         guard self.canSelectNewChatDraftProject, self.sessionKey == key else { return }
+        guard let draft = self.newChatDraft, draft.project != project else { return }
+        if draft.projectCreationAttempted {
+            guard self.canCreateSessionForImmediateSwitch() else { return }
+            self.moveNewChatDraft(toFreshKeyWith: project)
+            return
+        }
         self.newChatDraft?.project = project
+    }
+
+    private func moveNewChatDraft(toFreshKeyWith project: OpenClawChatDraftProject?) {
+        guard let draft = self.newChatDraft else { return }
+        let preservedInput = self.input
+        let freshKey = self.generatedNewSessionKey(agentID: draft.agentID)
+        var fresh = NewChatDraft(
+            key: freshKey,
+            agentID: draft.agentID,
+            requestsComposerFocus: draft.requestsComposerFocus)
+        fresh.project = project
+        fresh.settings = draft.settings
+        self.newChatDraft = fresh
+        self.switchSession(to: freshKey)
+        if self.sessionKey == freshKey {
+            self.input = preservedInput
+        }
     }
 
     @discardableResult
@@ -1242,6 +1266,8 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Connect to start this chat in the selected project.")
             return false
         }
+        guard self.newChatDraft?.key == draft.key, self.newChatDraft?.project == project else { return false }
+        self.newChatDraft?.projectCreationAttempted = true
         do {
             try await self.transport.createDraftProjectSession(
                 key: draft.key,
@@ -1254,12 +1280,17 @@ extension OpenClawChatViewModel {
         } catch {
             if self.isCurrentSession(session) {
                 self.reportFailure(
-                    String(localized: "Couldn’t start a chat in this project."),
+                    String(localized: "Couldn’t start a chat in this project. Choose another project, or try again."),
                     error,
                     while: "create project chat")
             }
             return false
         }
+    }
+
+    public func prepareNewChatDraftProjectForTurn(focusedSessionKey: String) async -> Bool {
+        guard self.sessionKey == focusedSessionKey else { return true }
+        return await self.prepareNewChatDraftProject(for: self.currentSessionSnapshot())
     }
 
     func prepareNewChatDraftSettings(for session: SessionSnapshot) async -> Bool {

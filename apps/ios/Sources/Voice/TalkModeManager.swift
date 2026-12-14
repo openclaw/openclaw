@@ -296,6 +296,8 @@ final class TalkModeManager {
     private var interruptOnSpeech: Bool = true
     private var gatewaySpeechLocaleID: String?
     private var mainSessionKey: String = "main"
+    @ObservationIgnored
+    var newChatDraftProjectPreparation: (@MainActor (String) async -> Bool)?
     private var fallbackVoiceId: String?
     private var lastPlaybackWasPCM: Bool = false
     private var speechGeneration = 0
@@ -2144,6 +2146,16 @@ final class TalkModeManager {
             return
         }
         guard self.isCurrentTranscriptProcessing(generation) else { return }
+        if let preparation = self.newChatDraftProjectPreparation,
+           await !preparation(context.sessionKey)
+        {
+            guard self.isCurrentTranscriptProcessing(generation) else { return }
+            let status = String(
+                localized: "Couldn’t start a chat in this project. Choose another project, or try again.")
+            streamingOwner.terminalStatus = (status, .idle, .localized(status), .replyFailed)
+            GatewayDiagnostics.log("talk: project preparation failed; turn not sent")
+            return
+        }
         // The message is what the person said and nothing else: chat history shows it as their turn on every
         // client. chat.send has no per-turn instruction field, so the spoken-style note and the interruption
         // point stay off the wire (as in the Control UI's Talk) until the Gateway can carry them separately.

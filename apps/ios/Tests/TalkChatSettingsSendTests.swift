@@ -30,6 +30,26 @@ private actor TalkChatSendRecorder {
     }
 }
 
+private struct TalkDraftProjectWireEntry: Sendable {
+    let method: String
+    let key: String?
+    let projectId: String?
+    let worktree: Bool?
+    let sessionKey: String?
+}
+
+private actor TalkDraftProjectWireRecorder {
+    private var entries: [TalkDraftProjectWireEntry] = []
+
+    func record(_ entry: TalkDraftProjectWireEntry) {
+        self.entries.append(entry)
+    }
+
+    func all() -> [TalkDraftProjectWireEntry] {
+        self.entries
+    }
+}
+
 @MainActor
 struct TalkChatSettingsSendTests {
     /// Drives a real native split Talk turn (transcript to `chat.send`) against a fixture Gateway
@@ -304,5 +324,157 @@ struct TalkChatSettingsSendTests {
                 "content": [["type": "text", "text": "Unrelated answer"]],
             ],
         ]
+    }
+
+    private struct DraftProjectTurnFixture {
+        let talkMode: TalkModeManager
+        let gateway: GatewayNodeSession
+        let model: OpenClawChatViewModel
+        let wire: TalkDraftProjectWireRecorder
+        let turnOutcomes: (stream: AsyncStream<String>, continuation: AsyncStream<String>.Continuation)
+    }
+
+    private static func setupDraftProjectTurn(
+        worktree: Bool,
+        createFails: Bool) async throws -> DraftProjectTurnFixture
+    {
+        let talkMode = TalkModeManager(allowSimulatorCapture: true)
+        let gateway = GatewayNodeSession()
+        let wire = TalkDraftProjectWireRecorder()
+        let turnOutcomes = AsyncStream<String>.makeStream()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let data: Data = switch message {
+            case let .data(value): value
+            case let .string(value): Data(value.utf8)
+            @unknown default: Data()
+            }
+            let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            guard let method = frame["method"] as? String, method != "connect" else { return }
+            let params = frame["params"] as? [String: Any] ?? [:]
+            await wire.record(TalkDraftProjectWireEntry(
+                method: method,
+                key: params["key"] as? String,
+                projectId: params["projectId"] as? String,
+                worktree: params["worktree"] as? Bool,
+                sessionKey: params["sessionKey"] as? String))
+            var payload: [String: Any] = [:]
+            switch method {
+            case "talk.config":
+                payload = ["config": ["talk": [
+                    "provider": "xiaomi",
+                    "providers": ["xiaomi": ["model": "speech-model"]],
+                    "resolved": ["provider": "xiaomi", "config": ["model": "speech-model"]],
+                ]]]
+            case "health":
+                payload = ["ok": true]
+            case "sessions.create":
+                if createFails, params["projectId"] != nil {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": #require(frame["id"] as? String), "ok": false,
+                        "error": ["code": "INTERNAL", "message": "the selected project is unavailable"],
+                    ])))
+                    return
+                }
+                payload = ["key": params["key"] ?? ""]
+            case "chat.history":
+                payload = ["sessionKey": params["sessionKey"] ?? "", "messages": []]
+            case "sessions.list":
+                payload = ["sessions": []]
+            case "chat.metadata":
+                payload = ["swarmEnabled": false]
+            case "chat.send":
+                let runId = try #require(params["idempotencyKey"] as? String)
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "event", "event": "chat",
+                    "payload": ["runId": runId, "state": "final", "message": "Reply"],
+                ])))
+                payload = ["runId": runId, "status": "started"]
+            case "talk.speak":
+                turnOutcomes.continuation.yield(method)
+                await MainActor.run { talkMode.stop() }
+            default:
+                payload = [:]
+            }
+            try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                "type": "res", "id": #require(frame["id"] as? String), "ok": true, "payload": payload,
+            ])))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                capabilities: [GatewayServerCapability.chatSendRoutingContract.rawValue]))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        try await gateway.connect(
+            url: #require(URL(string: "ws://talk-draft-project-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in turnOutcomes.continuation.yield("gateway disconnected") },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main"))
+        try #require(model.startNewChatDraft())
+        let draftKey = model.sessionKey
+        model.selectNewChatDraftProject(
+            OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: worktree),
+            for: draftKey)
+        talkMode.attachGateway(gateway)
+        talkMode.updateMainSessionKey(draftKey)
+        talkMode.updateGatewayConnected(true)
+        talkMode.newChatDraftProjectPreparation = { sessionKey in
+            await model.prepareNewChatDraftProjectForTurn(focusedSessionKey: sessionKey)
+        }
+        return DraftProjectTurnFixture(
+            talkMode: talkMode, gateway: gateway, model: model, wire: wire, turnOutcomes: turnOutcomes)
+    }
+
+    private enum ProjectTurn: CaseIterable, Sendable {
+        case checkout, worktree, pushToTalk
+    }
+
+    @Test(.testWaitLimit, arguments: ProjectTurn.allCases)
+    private func `first Talk turn creates the selected project before chat send`(turn: ProjectTurn) async throws {
+        let worktree = turn != .checkout
+        let fixture = try await Self.setupDraftProjectTurn(worktree: worktree, createFails: false)
+        defer { fixture.talkMode.stop() }
+        if turn == .pushToTalk {
+            let capture = try await fixture.talkMode.beginPushToTalk()
+            await fixture.talkMode._test_handlePushToTalkTranscript(
+                "What is the time?", isFinal: false, captureId: capture.captureId)
+            #expect(fixture.talkMode.endPushToTalk(captureId: capture.captureId).status == "queued")
+        } else {
+            await fixture.talkMode._debug_sendSpokenTurn("What is the time?")
+        }
+        var outcomes = fixture.turnOutcomes.stream.makeAsyncIterator()
+        #expect(await outcomes.next() == "talk.speak")
+        await fixture.gateway.disconnect()
+
+        let wire = await fixture.wire.all().filter { $0.method == "sessions.create" || $0.method == "chat.send" }
+        #expect(wire.map(\.method) == ["sessions.create", "chat.send"])
+        let create = try #require(wire.first)
+        #expect(create.key == "agent:main:\(fixture.model.sessionKey)")
+        #expect(create.projectId == "sample-studio")
+        #expect(create.worktree == worktree)
+        #expect(wire.last?.sessionKey == fixture.model.sessionKey)
+    }
+
+    @Test(.testWaitLimit)
+    func `Talk keeps the selected project draft when preparation fails`() async throws {
+        let fixture = try await Self.setupDraftProjectTurn(worktree: true, createFails: true)
+        defer { fixture.talkMode.stop() }
+        await fixture.talkMode._debug_sendSpokenTurn("What is the time?")
+        #expect(fixture.talkMode
+            .statusText == "Couldn’t start a chat in this project. Choose another project, or try again.")
+        await fixture.gateway.disconnect()
+
+        let wire = await fixture.wire.all()
+        #expect(wire.contains { $0.method == "sessions.create" && $0.projectId == "sample-studio" })
+        #expect(wire.allSatisfy { $0.method != "chat.send" })
+        #expect(fixture.model.isNewChatDraft)
+        #expect(fixture.model.newChatDraftProject == OpenClawChatDraftProject(
+            id: "sample-studio", name: "Sample Studio", worktree: true))
     }
 }

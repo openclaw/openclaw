@@ -1505,6 +1505,10 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        self.talkMode.newChatDraftProjectPreparation = { [weak self] sessionKey in
+            guard let self, let viewModel = self.chatPresentation.viewModel else { return true }
+            return await viewModel.prepareNewChatDraftProjectForTurn(focusedSessionKey: sessionKey)
+        }
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default
         let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange
