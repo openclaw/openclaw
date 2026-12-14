@@ -4,6 +4,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readConversationDeliveryInDatabase } from "../config/sessions/conversation-delivery-store.kernel.js";
+import { readSessionColdNodeProtection } from "../config/sessions/session-cold-storage-eligibility.js";
 import { deleteOrphanedTranscriptIndexRowsInTransaction } from "../config/sessions/session-transcript-index.js";
 import { deriveDeliveryQueueRetentionColumns } from "../infra/delivery-queue-retention-columns.js";
 import { countFailedDeliveryQueueEntriesInDatabase } from "../infra/delivery-queue-sqlite.kernel.js";
@@ -379,21 +380,21 @@ describe("sqlite hot query plans", () => {
         ["idx_agent_session_nodes_entry_not_valid"],
       );
     }
-    check(
-      `SELECT session_key, current_session_id, entry_json
-         FROM session_nodes
-         WHERE has_optional_references = 1
-            OR current_session_id IN (?, ?)
-            OR session_key IN (SELECT session_key FROM session_windows WHERE session_id IN (?, ?))`,
-      ["session-1", "session-2", "session-1", "session-2"],
-      [
-        "MULTI-INDEX OR",
-        "idx_agent_session_nodes_optional_references",
-        "idx_agent_session_nodes_current_session_id",
-        "sqlite_autoindex_session_nodes_1",
-      ],
-      ["SCAN session_nodes"],
-    );
+    {
+      const plans: string[] = [];
+      {
+        using _ = observeQueries(/^select .* from "session_nodes" /i, (sql, params) => {
+          plans.push(explainQueryPlan(db, sql, params));
+        });
+        readSessionColdNodeProtection({ db }, 0, new Set(), ["session-1", "session-2"]);
+      }
+      expect(plans).toHaveLength(1);
+      expect(plans[0]).toContain("MULTI-INDEX OR");
+      expect(plans[0]).toContain("idx_agent_session_nodes_optional_references");
+      expect(plans[0]).toContain("idx_agent_session_nodes_current_session_id");
+      expect(plans[0]).toContain("sqlite_autoindex_session_nodes_1");
+      expect(plans[0]).not.toContain("SCAN session_nodes");
+    }
     check(
       `SELECT te.event_json FROM transcript_events AS te
        JOIN transcript_event_identities AS ti ON ti.session_id = te.session_id AND ti.seq = te.seq

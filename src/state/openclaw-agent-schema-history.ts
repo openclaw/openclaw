@@ -38,7 +38,10 @@ import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
-import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
+import {
+  withLegacyAgentStorageSchema,
+  withoutAgentOptionalReferencesIndex,
+} from "./openclaw-agent-storage-schema.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentToolUsage,
@@ -323,10 +326,8 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX = OPENCLAW_AGENT_SCHEMA_SQL.replace(
-  /\nCREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references\b[^;]*;\n/gu,
-  "",
-);
+export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX =
+  withoutAgentOptionalReferencesIndex(OPENCLAW_AGENT_SCHEMA_SQL);
 const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX.replace(
   ",\n  archive_undo_marker TEXT\n",
   "\n",
