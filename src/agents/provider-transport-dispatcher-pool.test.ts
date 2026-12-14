@@ -1,8 +1,13 @@
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import type { Socket } from "node:net";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { fetchWithProviderHttpGuard } from "../plugin-sdk/provider-http.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { hasProviderTransportDispatcherPool } from "./provider-runtime-lifecycle.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
 
@@ -10,6 +15,25 @@ afterEach(async () => {
   await closeProviderTransportDispatcherPool();
   vi.unstubAllEnvs();
 });
+
+it.skipIf(!resolveSystemBin("openssl"))(
+  "releases a settled request while its TLS connection remains reusable",
+  async () => {
+    await promisify(execFile)(
+      resolveTestNodeExecPath(),
+      [
+        "--expose-gc",
+        "--import",
+        "./scripts/tsx.mjs",
+        fileURLToPath(
+          new URL("./provider-transport-dispatcher-pool.test-support.ts", import.meta.url),
+        ),
+      ],
+      { timeout: 15_000 },
+    );
+  },
+  20_000,
+);
 
 it("keeps request credentials separate and closes reused sockets at host shutdown", async () => {
   vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "0");
