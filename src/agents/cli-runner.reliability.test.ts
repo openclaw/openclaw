@@ -18,7 +18,6 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { ContextEngine } from "../context-engine/types.js";
 import {
   markMcpLoopbackRequestFinished,
   markMcpLoopbackRequestStarted,
@@ -1831,40 +1830,6 @@ describe("runCliAgent reliability", () => {
       expect(userMessage).not.toHaveProperty("display");
     },
   );
-
-  it("passes input provenance on the context-engine afterTurn user message", async () => {
-    queueRuns({ stdout: "done" });
-    const afterTurn = vi.fn<NonNullable<ContextEngine["afterTurn"]>>(async () => undefined);
-    const provenance = {
-      kind: "inter_session",
-      sourceTool: "subagent_announce",
-      sourceRole: "subagent",
-      sourceSessionKey: "agent:main:subagent:ce-child",
-    } as const;
-    const context = makeClaudePreparedContext({
-      sessionKey: "agent:main:ce-provenance",
-      runId: "run-ce-provenance",
-    });
-    context.params.inputProvenance = provenance;
-    context.contextEngine = {
-      info: { id: "test-ce", name: "Test CE" },
-      ingest: async () => ({ ingested: true }),
-      assemble: async ({ messages }) => ({ messages, estimatedTokens: 0 }),
-      compact: async () => ({ ok: true, compacted: false }),
-      afterTurn,
-    };
-    context.contextEngineTurnPrompt = "hi";
-
-    await runPreparedCliAgent(context);
-
-    expect(afterTurn).toHaveBeenCalledOnce();
-    const snapshot = afterTurn.mock.calls[0]?.[0];
-    const userMessage = snapshot?.messages
-      .slice(snapshot.prePromptMessageCount)
-      .find((message) => message.role === "user");
-    expect(userMessage).toMatchObject({ role: "user", content: "hi", provenance });
-    expect(userMessage).not.toHaveProperty("display");
-  });
 
   it("emits agent_end with failure details when the CLI run fails", async () => {
     const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();

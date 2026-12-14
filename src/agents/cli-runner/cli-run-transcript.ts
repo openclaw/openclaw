@@ -762,9 +762,7 @@ export async function finalizeCliContextEngineTurn(params: {
     const prePromptMessages = params.historyMessages;
     const turnMessages: AgentMessage[] = [];
     if (context.contextEngineTurnPrompt) {
-      turnMessages.push(
-        buildCliHookUserMessage(context.contextEngineTurnPrompt, runParams.inputProvenance),
-      );
+      turnMessages.push(buildCliHookUserMessage(context.contextEngineTurnPrompt));
     }
     if (params.assistantText) {
       turnMessages.push(
