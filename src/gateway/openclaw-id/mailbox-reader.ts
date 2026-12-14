@@ -317,9 +317,6 @@ export function startMailboxReader(params: {
         let batch: ReceiveMailResponse | undefined;
         if (retry && pendingAck && pendingAck.cursor !== null) {
           retry = false;
-          if (pendingAck.prefixExpiries && receiptCount(pendingAck) >= MAX_RECEIPTS) {
-            continue;
-          }
           const next = await read(pendingAck.cursor, 0).catch((error: unknown) => {
             params.log.warn(`openclaw-id: mailbox retry read failed: ${String(error)}`);
           });

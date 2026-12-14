@@ -327,6 +327,21 @@ describe("mailbox reader callbacks", () => {
     },
   );
 
+  it("rechecks a blocked redemption after its invite expires with all receipts still live", async () => {
+    const f = await mailboxFixture();
+    const second = ids(99, 100);
+    await seed(f, ids(100), second);
+    const wrong = await f.mail(await f.register(60, "first"), "other");
+    const blocked = await f.mail(await f.register(10, "second"), "other");
+    const invite = await f.register(20);
+    f.page("2", "3", wrong, blocked, await f.mail(invite, "invited"));
+    await deliver(f, invite.inviteId, 1, true);
+    expect(f.onRefused.mock.calls).toEqual([refusal(wrong), refusal(blocked, "expired")]);
+    await f.restore();
+    await f.settle("3", [...second, wrong.message_id]);
+    await f.expectAck("1", ids(100), f.accepted[0]);
+  });
+
   async function memberFixture() {
     const f = await mailboxFixture();
     const member = {
