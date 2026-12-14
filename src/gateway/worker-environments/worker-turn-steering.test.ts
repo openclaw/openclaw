@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import type {
   WorkerTurnSteerFrame,
   WorkerTurnSteerReceiptState,
   WorkerTurnSteerWithdrawFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
   bindMessageInjectionAdmission,
   MessageInjectionAcceptedUnconfirmedError,
@@ -106,6 +107,23 @@ describe("worker turn steering", () => {
     expect(options.onQueueAccepted).toHaveBeenCalledOnce();
     expect(options.onQueueAccepted).toHaveBeenCalledWith(false);
     expect(recorder.markBlocked).not.toHaveBeenCalled();
+  });
+
+  it("refuses text that fits alone but not once its context is added, and keeps the turn", async () => {
+    const { steering, frames, options } = setup();
+    steering.attach((frame) => frames.push(frame) > 0, true);
+    const oversized = steering.messageInjection.queueMessageAsync(
+      "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES - 16),
+      { ...options, currentInboundContext: { text: "inbound context" } },
+      { assertCurrent: () => {}, prepareCurrent: async () => {}, compatAssertCurrent: () => {} },
+    );
+    oversized.catch(() => undefined);
+    await nextEventLoopTurn();
+
+    expect(frames).toEqual([]);
+    await expect(oversized).rejects.toBeInstanceOf(MessageInjectionClosedError);
+    expect(options.onQueueAccepted).not.toHaveBeenCalled();
+    expect(steering.messageInjection.isAvailable()).toBe(true);
   });
 
   it("keeps input queued for an older worker, a failed send, or attachments", async () => {
@@ -320,6 +338,43 @@ describe("worker turn steering", () => {
       await expect(result).rejects.toMatchObject({ runtimeReason: "transcript_commit_timeout" });
       await expect(result).rejects.toBeInstanceOf(MessageInjectionWithdrawnError);
       expect(options.onQueueSettled).toHaveBeenCalledOnce();
+    });
+
+    it("counts preparation against the delivery deadline", async () => {
+      vi.useFakeTimers();
+      try {
+        const late = setup(true, true, 100);
+        late.steering.attach((frame) => late.frames.push(frame) > 0, true);
+        const latePreparing = createDeferred<undefined>();
+        late.recorder.resolveMessage.mockReturnValueOnce(latePreparing.promise);
+        const expired = late.send();
+        expired.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(101);
+        latePreparing.resolve(undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(late.frames).toEqual([]);
+        await expect(expired).rejects.toMatchObject({
+          runtimeReason: "transcript_commit_timeout",
+        });
+        await expect(expired).rejects.toBeInstanceOf(MessageInjectionWithdrawnError);
+        expect(late.options.onQueueAccepted).toHaveBeenCalledWith(false);
+
+        const slow = setup(true, true, 100);
+        slow.steering.attach((frame) => slow.frames.push(frame) > 0, true);
+        const slowPreparing = createDeferred<undefined>();
+        slow.recorder.resolveMessage.mockReturnValueOnce(slowPreparing.promise);
+        slow.send().catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(60);
+        slowPreparing.resolve(undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(slow.frames.map((frame) => frame.event)).toEqual(["worker.turn.steer"]);
+        await vi.advanceTimersByTimeAsync(39);
+        expect(slow.frames).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(2);
+        expect(slow.frames.map((frame) => frame.event)).toEqual(withdrawnAtDeadline);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("keeps an input committed before or despite its delivery deadline", async () => {
