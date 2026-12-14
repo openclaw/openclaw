@@ -1625,6 +1625,32 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
       "2",
     ]),
   ).toMatchObject({ pairs: 3, aaPairs: 2 });
+  for (const args of [
+    [],
+    ["--output"],
+    ["--output", "/unused", "--unknown"],
+    ["--output", "/unused", "--minutes", "9"],
+    ["--output", "/unused", "--minutes", "10.5"],
+    ["--output", "/unused", "--minutes", "Infinity"],
+    ["--output", "/unused", "--clients", "1"],
+    ["--output", "/unused", "--agents", "0"],
+    ["--output", "/unused", "--runs", "0"],
+    ["--output", "/unused", "--plugins", "3"],
+    ["--output", "/unused", "--plugins", "41"],
+    ["--output", "/unused", "--list-weight", "0"],
+    ["--output", "/unused", "--list-weight", "65"],
+    ["--output", "/unused", "--pairs", "0"],
+    ["--output", "/unused", "--aa-pairs", "1"],
+    ["--output", "/unused", "--base", "/base", "--pairs", "1", "--aa-pairs", "2"],
+    ["--output", "/unused", "--mode", "invalid"],
+    ["--output", "/unused", "--port", "18789"],
+    ["--output", "/unused", "--port", "65536"],
+  ]) {
+    expect(() => parseStressOptions(args), JSON.stringify(args)).toThrow();
+  }
+});
+
+it("requires an explicit valid heap memory budget", () => {
   const heapPreload = fileURLToPath(
     new URL("../../scripts/perf/sre-heap-ballast-preload.mjs", import.meta.url),
   );
@@ -1645,25 +1671,6 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
     ["--output", "/unused", "--memory-limit-mib", "0"],
     ["--output", "/unused", "--memory-limit-mib", "1.5"],
     ["--output", "/unused", "--memory-limit-mib", "9007199254740991"],
-    [],
-    ["--output"],
-    ["--output", "/unused", "--unknown"],
-    ["--output", "/unused", "--minutes", "9"],
-    ["--output", "/unused", "--minutes", "10.5"],
-    ["--output", "/unused", "--minutes", "Infinity"],
-    ["--output", "/unused", "--clients", "1"],
-    ["--output", "/unused", "--agents", "0"],
-    ["--output", "/unused", "--runs", "0"],
-    ["--output", "/unused", "--plugins", "3"],
-    ["--output", "/unused", "--plugins", "41"],
-    ["--output", "/unused", "--list-weight", "0"],
-    ["--output", "/unused", "--list-weight", "65"],
-    ["--output", "/unused", "--pairs", "0"],
-    ["--output", "/unused", "--aa-pairs", "1"],
-    ["--output", "/unused", "--base", "/base", "--pairs", "1", "--aa-pairs", "2"],
-    ["--output", "/unused", "--mode", "invalid"],
-    ["--output", "/unused", "--port", "18789"],
-    ["--output", "/unused", "--port", "65536"],
   ]) {
     expect(() => parseStressOptions(args), JSON.stringify(args)).toThrow();
   }
