@@ -96,10 +96,11 @@ skip the row scan for such archives. Neither schema marker advances, and no stor
 transcript, archive or index row changes.
 
 Fresh databases declare the table in the canonical schema. Existing SQLite stores create
-it on first use: the cold maintenance write that records the first verified archive
-installs it with idempotent `CREATE TABLE IF NOT EXISTS`. The upgrade performs no bulk
-work. Admission accepts a store without the table, and discovery rescans every archive
-until the table exists. Deleting a session or completing a restoration deletes the
+it on first use: the first full discovery pass that finds a fully clean file archive asks
+the cold maintenance write to install it with idempotent `CREATE TABLE IF NOT EXISTS`, and
+the next full pass records the first verified marks. Stores without file archives never
+create it. The upgrade performs no bulk work. Admission accepts a store without the table,
+and discovery rescans every archive until marks are recorded. Deleting a session or completing a restoration deletes the
 archive row, and the foreign key cascade removes its mark. Writing transcript rows back
 into a cold session (a restoration's row phase or the cold navigation migration) clears
 the mark's verification in the same transaction. Other transcript writers refuse cold sessions.
