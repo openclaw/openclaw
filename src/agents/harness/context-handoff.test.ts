@@ -128,7 +128,7 @@ it("keeps a late attachment in its admitted turn on the switched model's later t
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   // The attachment resolves after admission and is recorded as its own user row.
   const pending = [
-    Object.assign(userTurn(`PENDING: review this ${"spec ".repeat(1_500)}`), {
+    Object.assign(userTurn(`PENDING: review this ${"spec ".repeat(5_000)}`), {
       idempotencyKey: "k-1",
     }),
     Object.assign(userTurn("[attachment]"), {
@@ -142,6 +142,10 @@ it("keeps a late attachment in its admitted turn on the switched model's later t
   const later = viewOf(next, B, next.length - 1)!;
   expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(later.messages.slice(first.messages.length)).toEqual(next.slice(-2));
+  // On a cold switch after that request completed, the caption and attachment stay one unit.
+  const cold = viewOf(next, "google/gemini", next.length - 1)!;
+  const kept = cold.messages.filter((message) => pending.includes(message));
+  expect(kept).toEqual(kept.length ? pending : []);
 });
 
 it("prices every switch view from what it sends, after a held summary is gone too", () => {

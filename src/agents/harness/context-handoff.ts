@@ -766,8 +766,8 @@ export function selectSwitchView(params: {
         )
       : -1;
     const sourceStart = kept >= 0 ? kept : first;
-    // Whole groups: a user row, or a reply with the tool results and rows that follow it; a
-    // group also runs on until every call in it has its result.
+    // Whole groups: a user row with its late attachments, or a reply with the tool results and
+    // rows that follow it; a group also runs on until every call in it has its result.
     const items: HandoffItem<AgentMessage[]>[] = [];
     let elided = false;
     for (let index = sourceStart; index < historyEnd; index++) {
@@ -779,7 +779,9 @@ export function selectSwitchView(params: {
       const stubbed = withoutContextUsage(elidedResult);
       if (
         group &&
-        ((message.role !== "user" && message.role !== "assistant") || insidePair(index))
+        ((message.role !== "user" && message.role !== "assistant") ||
+          insidePair(index) ||
+          (message.role === "user" && isLateMedia(message)))
       ) {
         group.value.push(stubbed);
         group.bytes += replayMessageBytes(stubbed);
