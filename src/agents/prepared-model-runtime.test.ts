@@ -714,6 +714,45 @@ it("reprepares run admission when config publication supersedes its unfinished b
   }
 });
 
+it("keeps the fresh admission retry after discarding a superseded selection", async () => {
+  mocks.configuredAgentIds = ["default"];
+  const selectedConfig = { messages: { responsePrefix: "selected" } };
+  const current = { messages: { responsePrefix: "current" } };
+  await refresh(selectedConfig, { gatewayLifecycle: true, catalogMode: "static" });
+  const selected = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))!
+    .pluginGeneration;
+  await refresh(
+    { messages: { responsePrefix: "replaced" } },
+    { gatewayLifecycle: true, catalogMode: "static" },
+  );
+  const gate = createEnteredGate();
+  mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+    await gate.wait();
+    return { entries: [] };
+  });
+  const admission = acquireRun(
+    { ...fixture.agentInput("default", selectedConfig), loadRuntimePlugins: true },
+    { catalogMode: "static", selectedPluginGeneration: selected },
+  );
+  void admission.catch(() => {});
+  let publication: Promise<void> | undefined;
+  try {
+    await gate.entered;
+    publication = refresh(current, { gatewayLifecycle: true, catalogMode: "static" });
+    gate.release();
+    await publication;
+    await using lease = await admission;
+    expect(lease.snapshot.config).toEqual(current);
+    expect(lease.snapshot.isCurrent()).toBe(true);
+  } finally {
+    gate.release();
+    await Promise.allSettled([
+      publication,
+      admission.then((lease) => lease[Symbol.asyncDispose]()),
+    ]);
+  }
+});
+
 describe("prepared runtime generation admission", () => {
   const agentInput = (
     config: OpenClawConfig = {},

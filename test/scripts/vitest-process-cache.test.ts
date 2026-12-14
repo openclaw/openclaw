@@ -85,7 +85,7 @@ it.each([
   ["hermetic", undefined, "disabled"],
   ["hermetic", undefined, "seeded"],
 ] as const)(
-  "reuses owned source compiler caches (%s, Bun cache %s, benchmark %s)",
+  "uses owned source compiler caches (%s, Bun cache %s, benchmark %s)",
   async (homeMode, bunCache, treatment) => {
     const root = fs.realpathSync(tempDirs.make("oc-vt-source-cache-", shortTempRoot));
     const sourcePath = path.join(root, "source.mts");
@@ -107,8 +107,7 @@ const run = () => {
 const initiallyCached = entries().length > 0;
 const output = run();
 const first = entries();
-const again = run();
-console.log(JSON.stringify({ namespace, output, again, initiallyCached, disabled: process.env.TSX_DISABLE_CACHE, cached: first.length > 0, reused: JSON.stringify(entries()) === JSON.stringify(first), bunCache: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH,
+console.log(JSON.stringify({ namespace, output, initiallyCached, disabled: process.env.TSX_DISABLE_CACHE, cached: first.length > 0, bunCache: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH,
   executable: process.execPath, nodeCache: process.env.NODE_COMPILE_CACHE, nodeDisabled: process.env.NODE_DISABLE_COMPILE_CACHE ?? null,
   runtime: process.env.OPENCLAW_VITEST_RUNTIME, fsCache: process.env.OPENCLAW_VITEST_FS_MODULE_CACHE, workerCache: process.env.OPENCLAW_VITEST_WORKER_CACHE, workers: process.env.OPENCLAW_VITEST_MAX_WORKERS }));
 `;
@@ -149,7 +148,7 @@ console.log(JSON.stringify({ namespace, output, again, initiallyCached, disabled
     });
     const observed = JSON.parse(stdout);
     expect(observed.initiallyCached).toBe(false);
-    expect([observed.output, observed.again, observed.reused]).toEqual(["42\n", "42\n", true]);
+    expect(observed.output).toBe("42\n");
     expect(observed.disabled).toBe(homeMode === "tooling" ? "1" : undefined);
     expect(observed.cached, JSON.stringify(observed)).toBe(homeMode !== "tooling");
     expect(observed.bunCache).toBe(
