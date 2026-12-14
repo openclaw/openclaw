@@ -151,7 +151,11 @@ Ask the agent directly to start work. On eligible requests, `sessions_create`
 starts a top-level session as you by default. The worker uses its own tools,
 model and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults)
 from the first message. The agent can include a `message` or use the returned
-`sessionKey` with `sessions_send` to send the brief later.
+`sessionKey` with `sessions_send` to send the brief later. Later sends still
+follow [session visibility](#visibility) and messaging rules. A top-level
+worker has no parent link, so `tree` visibility can leave it out of reach.
+If the coordinator cannot message the worker later, include the brief in
+`message` when creating the chat.
 
 For both top-level chats and child chats, stopping the coordinator cancels
 an opening message the worker hasn't accepted yet. A saved chat stays
