@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { startQaMockOpenAiServer } from "../../../../extensions/qa-lab/api.js";
-import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import {
   disconnectGatewayClient,
   startGatewayWithClient,
 } from "../../../../src/gateway/test-helpers.e2e.js";
-import { buildMockOpenAiResponsesProvider } from "../../../../src/gateway/test-openai-responses-model.js";
+import { createOpenAiResponsesModelConfig } from "../../../helpers/openai-responses-model-fixture.js";
 import { runQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 import { withFixturePlugin } from "./fixture-plugin-config.js";
@@ -98,27 +98,28 @@ it("keeps the agent run on message observations when channel preparation throws"
         );
         process.on(eventName, observe);
         mock = await startQaMockOpenAiServer();
-        const provider = buildMockOpenAiResponsesProvider(`${mock.baseUrl}/v1`, "gpt-preparation-run");
-        const config = withFixturePlugin(
-          {
-            agents: {
-              defaults: {
-                workspace: workspaceDir,
-                skipBootstrap: true,
-                model: { primary: provider.modelRef },
-                models: { [provider.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
-              },
-              entries: { main: {} },
-            },
-            models: { mode: "replace", providers: { [provider.providerId]: provider.config } },
-            gateway: { auth: { mode: "token", token }, controlUi: { enabled: false } },
-            plugins: { slots: { memory: "none" } },
-          } satisfies OpenClawConfig,
-          pluginDir,
-          CHANNEL,
-        );
+        const providerId = "mock-openai";
+        const modelId = "gpt-preparation-run";
+        const modelRef = `${providerId}/${modelId}`;
+        const config = createOpenAiResponsesModelConfig({
+          baseUrl: mock.baseUrl,
+          providerId,
+          modelId,
+          reasoning: false,
+          toolProfile: "full",
+        });
+        config.agents!.defaults!.workspace = workspaceDir;
+        config.agents!.defaults!.models![modelRef]!.params = {
+          transport: "sse",
+          openaiWsWarmup: false,
+        };
+        config.agents!.entries = { main: {} };
+        // Expose the actual message tool, without unrelated discovery/code-mode hops.
+        config.tools = { profile: "full", allow: ["message"], codeMode: false, toolSearch: false };
+        config.gateway = { auth: { mode: "token", token }, controlUi: { enabled: false } };
+        const fixtureConfig = withFixturePlugin(config, pluginDir, CHANNEL);
         gateway = await startGatewayWithClient({
-          cfg: config,
+          cfg: fixtureConfig,
           configPath,
           token,
           clientDisplayName: "vitest-message-preparation-run",
@@ -136,10 +137,18 @@ it("keeps the agent run on message observations when channel preparation throws"
             deliver: false,
             idempotencyKey: randomUUID(),
           });
-          await gateway.client.request("agent.wait", { runId: started.runId, timeoutMs: 30_000 });
-          await expect
-            .poll(() => observations.slice(firstObservation).filter((entry) => entry.kind === "sent"))
-            .toHaveLength(1);
+          // Queue custody is pending, not terminal; retain the original wait budget.
+          const deadline = Date.now() + 30_000;
+          let settled: { runId: string; status: string };
+          do {
+            settled = await gateway.client.request("agent.wait", {
+              runId: started.runId,
+              timeoutMs: Math.max(1, deadline - Date.now()),
+            });
+            if (settled.status !== "pending") break;
+            await sleep(Math.max(0, Math.min(100, deadline - Date.now())));
+          } while (Date.now() < deadline);
+          expect(settled).toMatchObject({ runId: started.runId, status: "ok" });
           const turn = observations.slice(firstObservation);
           expect(turn.filter((entry) => entry.kind === "before")).toEqual([
             { kind: "before", runId: started.runId },
@@ -151,7 +160,14 @@ it("keeps the agent run on message observations when channel preparation throws"
           expect(turn.filter((entry) => entry.kind === "send")).toEqual(
             to === "room-ok" ? [{ kind: "send", to }] : [],
           );
-          expect(turn.filter((entry) => entry.kind === "sent")).toEqual([
+          await expect
+            .poll(() =>
+              observations.slice(firstObservation).filter((entry) => entry.kind === "sent"),
+            )
+            .toHaveLength(1);
+          expect(
+            observations.slice(firstObservation).filter((entry) => entry.kind === "sent"),
+          ).toEqual([
             {
               kind: "sent",
               to,

@@ -2584,7 +2584,9 @@ describe("deliverOutboundPayloads", () => {
       { runId: "admitted-run", hookRunId: "legacy-hook-run", expectedRunId: "admitted-run" },
       { runId: undefined, hookRunId: "legacy-hook-run", expectedRunId: "legacy-hook-run" },
       { runId: undefined, hookRunId: undefined, expectedRunId: undefined },
-    ].flatMap((identity) => [1, 2].map((payloadCount) => ({ ...identity, payloadCount }))),
+    ].flatMap((identity) =>
+      [1, 2].map((payloadCount) => Object.assign({}, identity, { payloadCount })),
+    ),
   )(
     "preserves run correlation when preparation metadata is rejected: %j",
     async ({ runId, hookRunId, expectedRunId, payloadCount }) => {
