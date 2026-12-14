@@ -796,7 +796,36 @@ it("ignores manual and unrelated automation replies in a former conversation", a
       },
     ],
   });
-  expect(statusText(await render())).toMatch(/^On.*all succeeded/);
+  const view = await render();
+  expect(statusText(view)).toBe("On");
+  expect(view.querySelector(".scribe-run")?.textContent).toContain("Unavailable");
+});
+
+it("recovers an older shared-chat failure and leaves unreadable reports unconfirmed", async () => {
+  const old = { ...childRun(), sessionKey: "s-review", summary: "Truncated" };
+  const recent = Array.from({ length: 100 }, () => ({
+    ...userText("Later"),
+    timestamp: nextReview,
+  }));
+  const { job, render, request } = reviewHistory([reviewReceipt(nextReview), old], {
+    "s-review": recent,
+  });
+  job.state = { ...job.state, lastRunAtMs: nextReview };
+  const answer = request.getMockImplementation()!;
+  let readable = true;
+  request.mockImplementation(async (method, params) => {
+    if (method !== "cron.history") return answer(method, params);
+    if (!params?.cursor) return { messages: recent, nextCursor: "older" };
+    if (!readable || params.cursor !== "older") throw new Error("Unavailable");
+    return { messages: [{ ...scheduledReply(), ...statusLine("failed", "Source offline") }] };
+  });
+  const view = await render();
+  expect(statusText(view)).toContain("1 of 2 recent runs failed");
+  expect(view.querySelectorAll(".scribe-run")[1]?.textContent).toContain("Source offline");
+  readable = false;
+  const incomplete = await render();
+  expect(statusText(incomplete)).not.toContain("all succeeded");
+  expect(incomplete.querySelectorAll(".scribe-run")[1]?.textContent).toContain("Unavailable");
 });
 
 it("counts only confirmed saves from the settled run across a cancellation and a skip", async () => {

@@ -709,16 +709,29 @@ async function loadRuns(
         run.sessionKey === session?.key
           ? parseScribeResult(messages, { run: execution })
           : undefined;
-      if (!turn || turn.index < 0) {
-        const history = await host
-          .request<{ messages?: unknown[] }>("cron.history", {
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      while (!turn || turn.index < 0) {
+        const page = await host
+          .request<{ messages?: unknown[]; nextCursor?: string }>("cron.history", {
             id: job.id,
             runId: run.runId,
             runAtMs: run.runAtMs,
-            limit: 20,
+            limit: 100,
+            ...(cursor && { cursor }),
           })
           .catch(() => undefined);
-        turn = parseScribeResult(history?.messages ?? [], { run: execution });
+        const retained = page?.messages ?? [];
+        turn = parseScribeResult(retained, { run: execution });
+        cursor = page?.nextCursor;
+        if (
+          !cursor ||
+          seen.has(cursor) ||
+          (messageTime(retained[0]) ?? Infinity) < execution.start
+        ) {
+          break;
+        }
+        seen.add(cursor);
       }
       run.report ??= turn.result;
       if (needsTurn) {

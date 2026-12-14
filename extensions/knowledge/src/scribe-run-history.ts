@@ -36,6 +36,9 @@ export const when = (ms: number) => {
 export const plural = (key: string, n: number) =>
   t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
 
+const unconfirmed = (run: ScribeRun) =>
+  !run.report && run.status !== "skipped" && !schedulerFailed(run);
+
 export function runsSummary(runs: ScribeRun[]) {
   if (!runs.length) {
     return "";
@@ -47,6 +50,9 @@ export function runsSummary(runs: ScribeRun[]) {
       runs.length === 1 ? "knowledge.scribes.runs.failedOne" : "knowledge.scribes.runs.failed",
       { count: String(failed), total: runs.length.toLocaleString() },
     );
+  }
+  if (runs.some(unconfirmed)) {
+    return "";
   }
   return skipped
     ? t(
@@ -104,6 +110,8 @@ export function renderScribeRunHistory(
     const failed = runFailed(run);
     if (failed) {
       end.append(statusChip("failing"));
+    } else if (unconfirmed(run)) {
+      end.append(chip(t("knowledge.common.unavailable")));
     }
     let summary: string | HTMLElement = schedulerFailed(run) ? "" : runText(run);
     if (job && run.runId && run.sessionKey && run.sessionKey !== session?.key) {
