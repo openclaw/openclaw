@@ -291,6 +291,7 @@ function matchesMatrixToolContextRoom(params: {
 
 const matrixChannelOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
+  sendPayloadGroupsMedia: true,
   chunker: (text, limit) => chunkMarkdownTextWithMode(text, limit, "length"),
   chunkerMode: "markdown",
   textChunkLimit: 4000,
@@ -299,6 +300,7 @@ const matrixChannelOutbound: ChannelOutboundAdapter = {
     durableFinal: {
       text: true,
       media: true,
+      payload: true,
       replyTo: true,
       thread: true,
       messageSendingHooks: true,
@@ -364,7 +366,7 @@ const matrixMessageAdapter = {
       afterCommit: true,
       reconcileUnknownSend: true,
     },
-    reconcileUnknownSendKinds: { text: true, media: true },
+    reconcileUnknownSendKinds: { text: true, media: true, payload: true },
     reconcileUnknownSend: async (ctx) =>
       await (await loadMatrixChannelRuntime()).reconcileMatrixUnknownSend(ctx),
     afterUnknownSendTerminal: async (ctx) =>

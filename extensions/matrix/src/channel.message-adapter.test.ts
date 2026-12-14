@@ -210,6 +210,27 @@ describe("matrix channel message adapter", () => {
       proofs: {
         text: proveText,
         media: proveMedia,
+        payload: async () => {
+          const outbound = matrixPlugin.outbound;
+          if (!outbound?.sendPayload) {
+            throw new Error("Expected Matrix payload sender");
+          }
+          expect(outbound.sendPayloadGroupsMedia).toBe(true);
+          mocks.sendMessageMatrix.mockClear();
+          await outbound.sendPayload({
+            ...sendContext,
+            text: "caption",
+            payload: {
+              text: "caption",
+              mediaUrls: ["https://example.org/a.pdf", "https://example.org/b.pdf"],
+            },
+          });
+          expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+          expect(mocks.sendMessageMatrix.mock.calls.map((call) => call[2]?.mediaUrl)).toEqual([
+            "https://example.org/a.pdf",
+            "https://example.org/b.pdf",
+          ]);
+        },
         replyTo: proveReplyThread,
         thread: proveReplyThread,
         messageSendingHooks: () => {

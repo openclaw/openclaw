@@ -9,7 +9,6 @@ import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtim
 import type { CoreConfig } from "../types.js";
 import {
   createMatrixPlannedEvents,
-  isMatrixMissingAttachmentGuardEvent,
   isMatrixMissingAttachmentPlan,
   loadMatrixDeliveryPlan,
   persistMatrixDeliveryPlan,
@@ -40,6 +39,8 @@ import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt
 import { normalizeThreadId, resolveMatrixRoomId } from "./send/targets.js";
 import {
   EventType,
+  MATRIX_MISSING_ATTACHMENT_ERROR,
+  MATRIX_MISSING_ATTACHMENT_NOTICE,
   MSC4357_LIVE_KEY,
   MsgType,
   RelationType,
@@ -207,7 +208,9 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
-      let missingAttachment = storedPlan ? isMatrixMissingAttachmentPlan(storedPlan) : false;
+      let missingAttachment =
+        opts.partialDelivery === "missing-attachment" ||
+        (storedPlan ? isMatrixMissingAttachmentPlan(storedPlan) : false);
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -254,8 +257,7 @@ export async function sendMessageMatrix(
             throw error;
           });
           if (!media) {
-            const notice = "[File not found. Send a working link or attach the file directly.]";
-            textChunks = chunkMatrixText(`${messageText}\n\n${notice}`, {
+            textChunks = chunkMatrixText(`${messageText}\n\n${MATRIX_MISSING_ATTACHMENT_NOTICE}`, {
               cfg,
               accountId: opts.accountId,
             }).chunks;
@@ -341,7 +343,11 @@ export async function sendMessageMatrix(
           await prepareContent(buildTextContent(chunk, textRelation), "text", chunk);
         }
         plannedEvents = durableIdentity
-          ? createMatrixPlannedEvents({ identity: durableIdentity, events })
+          ? createMatrixPlannedEvents({
+              identity: durableIdentity,
+              events,
+              ...(missingAttachment ? { transactionVariant: "missing-attachment" } : {}),
+            })
           : events.map((event) => ({
               content: event.content,
               receiptKind: event.receiptKind,
@@ -355,56 +361,68 @@ export async function sendMessageMatrix(
       const acceptedEvents: MatrixReceiptEvent[] = [];
       const acceptedContents: string[] = [];
       let lastMessageId = "";
-      for (const planned of plannedEvents) {
-        if (isMatrixMissingAttachmentGuardEvent(planned)) {
-          continue;
-        }
-        const eventId = await client.sendMessage(
-          roomId,
-          planned.content,
-          planned.transactionId || undefined,
-          durableIdentity
-            ? async (dispatch) => {
-                await persistMatrixDeliveryPlan({
-                  identity: durableIdentity,
-                  accountId: opts.accountId,
-                  roomId,
-                  transactionScopeId: transactionScopeId!,
-                  wireEventType: dispatch.eventType,
-                  events: plannedEvents,
-                  dispatch,
-                  ...(missingAttachment ? { partialDelivery: "missing-attachment" as const } : {}),
-                });
-                await opts.onPlatformSendDispatch?.();
-              }
-            : opts.onPlatformSendDispatch,
-        );
-        lastMessageId = eventId || lastMessageId;
-        if (!eventId) {
-          continue;
-        }
-        const eventReplyToId = resolveMatrixReplyToEventId(planned.content);
-        const acceptedEvent: MatrixReceiptEvent = {
-          messageId: eventId,
-          kind: planned.receiptKind,
-          ...(eventReplyToId ? { replyToId: eventReplyToId } : {}),
-        };
-        acceptedEvents.push(acceptedEvent);
-        const visibleContent = planned.content.body ?? "";
-        acceptedContents.push(visibleContent);
-        await opts.onDeliveryResult?.({
-          messageId: eventId,
-          roomId,
-          primaryMessageId: eventId,
-          receipt: createMatrixSendReceipt({
+      try {
+        for (const planned of plannedEvents) {
+          const eventId = await client.sendMessage(
             roomId,
-            events: [acceptedEvent],
-            threadId,
-          }),
-          content: visibleContent,
+            planned.content,
+            planned.transactionId || undefined,
+            durableIdentity
+              ? async (dispatch) => {
+                  await persistMatrixDeliveryPlan({
+                    identity: durableIdentity,
+                    accountId: opts.accountId,
+                    roomId,
+                    transactionScopeId: transactionScopeId!,
+                    wireEventType: dispatch.eventType,
+                    events: plannedEvents,
+                    dispatch,
+                    ...(missingAttachment
+                      ? { partialDelivery: "missing-attachment" as const }
+                      : {}),
+                  });
+                  await opts.onPlatformSendDispatch?.();
+                }
+              : opts.onPlatformSendDispatch,
+          );
+          lastMessageId = eventId || lastMessageId;
+          if (!eventId) {
+            continue;
+          }
+          const eventReplyToId = resolveMatrixReplyToEventId(planned.content);
+          const acceptedEvent: MatrixReceiptEvent = {
+            messageId: eventId,
+            kind: planned.receiptKind,
+            ...(eventReplyToId ? { replyToId: eventReplyToId } : {}),
+          };
+          acceptedEvents.push(acceptedEvent);
+          const visibleContent = planned.content.body ?? "";
+          acceptedContents.push(visibleContent);
+          await opts.onDeliveryResult?.({
+            messageId: eventId,
+            roomId,
+            primaryMessageId: eventId,
+            receipt: createMatrixSendReceipt({
+              roomId,
+              events: [acceptedEvent],
+              threadId,
+            }),
+            content: visibleContent,
+          });
+        }
+      } catch (error) {
+        if (acceptedEvents.length === 0) {
+          throw error;
+        }
+        const receipt = createMatrixSendReceipt({ roomId, events: acceptedEvents, threadId });
+        throw createChannelPartialDeliveryError(error, {
+          messageIds: receipt.platformMessageIds,
+          threadId: receipt.threadId,
+          receipt,
+          content: acceptedContents.join("\n"),
+          visibleReplySent: true,
         });
       }
-
       const receipt = createMatrixSendReceipt({
         roomId,
         events: acceptedEvents,
@@ -412,17 +430,15 @@ export async function sendMessageMatrix(
       });
       if (missingAttachment) {
         if (!receipt.platformMessageIds.length) {
-          throw new Error("File not found. Send a working link or attach the file directly.");
+          throw new Error(MATRIX_MISSING_ATTACHMENT_ERROR);
         }
-        throw createChannelPartialDeliveryError(
-          new Error("File not found. Send a working link or attach the file directly."),
-          {
-            messageIds: receipt.platformMessageIds,
-            threadId: receipt.threadId,
-            receipt,
-            visibleReplySent: true,
-          },
-        );
+        throw createChannelPartialDeliveryError(new Error(MATRIX_MISSING_ATTACHMENT_ERROR), {
+          messageIds: receipt.platformMessageIds,
+          threadId: receipt.threadId,
+          receipt,
+          content: acceptedContents.join("\n"),
+          visibleReplySent: true,
+        });
       }
       return {
         messageId: lastMessageId || "unknown",

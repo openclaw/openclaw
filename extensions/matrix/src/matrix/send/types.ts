@@ -34,6 +34,9 @@ export const EventType = {
 } as const;
 
 export const MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY = "com.openclaw.finalized_preview" as const;
+export const MATRIX_MISSING_ATTACHMENT_ERROR =
+  "File not found. Send a working link or attach the file directly.";
+export const MATRIX_MISSING_ATTACHMENT_NOTICE = `[${MATRIX_MISSING_ATTACHMENT_ERROR}]`;
 
 export type MatrixDirectAccountData = Record<string, string[]>;
 
@@ -93,6 +96,7 @@ export type MatrixSendOpts = {
   deliveryQueueId?: string;
   deliveryPartIndex?: number;
   deliveryPartCount?: number;
+  partialDelivery?: "missing-attachment";
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
   signal?: AbortSignal;

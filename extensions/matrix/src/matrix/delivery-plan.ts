@@ -5,6 +5,7 @@ import type {
   MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { getMatrixRuntime } from "../runtime.js";
 import { resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
 import type { MatrixClient } from "./sdk.js";
@@ -17,6 +18,7 @@ import type { MatrixOutboundContent } from "./send/types.js";
 const DELIVERY_PLAN_VERSION = 1;
 const DELIVERY_PLAN_NAMESPACE = "outbound-delivery-plans";
 const DELIVERY_PLAN_TTL_MS = 24 * 60 * 60 * 1000;
+const PARTIAL_DELIVERY_PLAN_WRITES_ENABLED = false;
 
 class MatrixDeliveryPlanInvariantError extends Error {
   constructor(message: string) {
@@ -29,7 +31,6 @@ export type MatrixPreparedEvent = {
   transactionId: string;
   receiptKind: MessageReceiptPartKind;
   content: MatrixOutboundContent;
-  partialDelivery?: "missing-attachment";
 };
 
 type MatrixDeliveryIdentity = {
@@ -61,76 +62,9 @@ type MatrixDeliveryPlan = {
 };
 
 export function isMatrixMissingAttachmentPlan(plan: {
-  events: readonly MatrixPreparedEvent[];
   partialDelivery?: "missing-attachment";
 }): boolean {
-  return (
-    plan.partialDelivery === "missing-attachment" ||
-    plan.events.some((event) => event.partialDelivery === "missing-attachment")
-  );
-}
-
-const planPartialDelivery = isMatrixMissingAttachmentPlan;
-
-export function isMatrixMissingAttachmentGuardEvent(event: MatrixPreparedEvent): boolean {
-  return event.partialDelivery === "missing-attachment" && event.receiptKind === "unknown";
-}
-
-function missingAttachmentGuardEvent(
-  identity: MatrixDeliveryIdentity,
-  eventIndex: number,
-): MatrixPreparedEvent {
-  return {
-    content: {
-      msgtype: "m.image",
-      body: "[File not found. Send a working link or attach the file directly.]",
-      url: "mxc://openclaw.invalid/missing-attachment",
-      "org.openclaw.rollback_guard": "x".repeat(70 * 1024),
-    } as MatrixOutboundContent,
-    receiptKind: "unknown",
-    transactionId: transactionId(identity, eventIndex),
-    partialDelivery: "missing-attachment",
-  };
-}
-
-async function terminalizePlanCounts(plan: MatrixDeliveryPlan): Promise<void> {
-  const store = createDeliveryPlanStore();
-  for (const queued of await loadQueuePlansRaw(plan.queueId)) {
-    if (queued.partIndex > plan.partIndex) {
-      await store.delete(planKey(queued));
-    } else if (queued.partCount !== plan.partIndex + 1) {
-      await store.register(
-        planKey(queued),
-        new TextEncoder().encode(JSON.stringify({ ...queued, partCount: plan.partIndex + 1 })),
-        {},
-      );
-    }
-  }
-}
-
-async function registerMissingAttachmentFillers(plan: MatrixDeliveryPlan): Promise<void> {
-  if ((await loadQueuePlansRaw(plan.queueId)).some((queued) => queued.partCount < plan.partCount)) {
-    await terminalizePlanCounts(plan);
-    return;
-  }
-  const store = createDeliveryPlanStore();
-  for (let partIndex = plan.partIndex + 1; partIndex < plan.partCount; partIndex += 1) {
-    const filler: MatrixDeliveryPlan = {
-      ...plan,
-      partIndex,
-      events: [
-        missingAttachmentGuardEvent(
-          { queueId: plan.queueId, partIndex, partCount: plan.partCount },
-          0,
-        ),
-      ],
-    };
-    await store.registerIfAbsent(
-      planKey(filler),
-      new TextEncoder().encode(JSON.stringify(filler)),
-      {},
-    );
-  }
+  return plan.partialDelivery === "missing-attachment";
 }
 
 function createDeliveryPlanStore() {
@@ -170,13 +104,18 @@ function planKey(identity: MatrixDeliveryIdentity): string {
   return `${queuePrefix(identity.queueId)}${requireIndex(identity.partIndex, "part index")}`;
 }
 
-function transactionId(identity: MatrixDeliveryIdentity, eventIndex: number): string {
+function transactionId(
+  identity: MatrixDeliveryIdentity,
+  eventIndex: number,
+  variant?: string,
+): string {
   const digest = createHash("sha256")
     .update(identity.queueId)
     .update("\0")
     .update(String(requireIndex(identity.partIndex, "part index")))
     .update("\0")
     .update(String(requireIndex(eventIndex, "event index")))
+    .update(variant ? `\0${variant}` : "")
     .digest("base64url");
   return `oc_${digest}`;
 }
@@ -223,7 +162,7 @@ function isPlan(value: unknown): value is MatrixDeliveryPlan {
         typeof event.transactionId === "string" &&
         Boolean(event.transactionId.trim()) &&
         RECEIPT_KINDS.has(event.receiptKind) &&
-        (event.partialDelivery === undefined || event.partialDelivery === "missing-attachment") &&
+        !("partialDelivery" in event) &&
         Boolean(event.content) &&
         typeof event.content === "object",
     )
@@ -272,10 +211,11 @@ function endpointPrefix(dispatch: MatrixMessageWireDispatch): string {
 export function createMatrixPlannedEvents(params: {
   identity: MatrixDeliveryIdentity;
   events: readonly Omit<MatrixPreparedEvent, "transactionId">[];
+  transactionVariant?: string;
 }): MatrixPreparedEvent[] {
   return params.events.map((event, index) => ({
     ...event,
-    transactionId: transactionId(params.identity, index),
+    transactionId: transactionId(params.identity, index, params.transactionVariant),
   }));
 }
 
@@ -302,29 +242,6 @@ export function resolveMatrixDurableDeliveryIdentity(params: {
   };
 }
 
-async function normalizeLegacyPlan(plan: MatrixDeliveryPlan): Promise<MatrixDeliveryPlan> {
-  if (plan.partialDelivery !== "missing-attachment") {
-    return plan;
-  }
-  const normalized: MatrixDeliveryPlan = {
-    ...plan,
-    events: [...plan.events, missingAttachmentGuardEvent(plan, plan.events.length)],
-  };
-  delete normalized.partialDelivery;
-  try {
-    await createDeliveryPlanStore().register(
-      planKey(plan),
-      new TextEncoder().encode(JSON.stringify(normalized)),
-      {},
-    );
-    await registerMissingAttachmentFillers(normalized);
-  } catch {
-    await terminalizePlanCounts(normalized).catch(() => undefined);
-    return normalized;
-  }
-  return normalized;
-}
-
 export async function loadMatrixDeliveryPlan(
   params: MatrixDeliveryTarget,
 ): Promise<MatrixDeliveryPlan | null> {
@@ -334,7 +251,7 @@ export async function loadMatrixDeliveryPlan(
   }
   const plan = decodePlan(entry.bytes);
   assertPlanIdentity(plan, params);
-  return await normalizeLegacyPlan(plan);
+  return plan;
 }
 
 export async function persistMatrixDeliveryPlan(
@@ -358,25 +275,20 @@ export async function persistMatrixDeliveryPlan(
   }
   requirePartCount(params.identity.partCount);
   for (const [index, event] of params.events.entries()) {
-    if (event.transactionId !== transactionId(params.identity, index)) {
+    if (
+      event.transactionId !==
+      transactionId(
+        params.identity,
+        index,
+        params.partialDelivery === "missing-attachment" ? "missing-attachment" : undefined,
+      )
+    ) {
       throw new MatrixDeliveryPlanInvariantError(
         "Matrix durable delivery plan has an invalid transaction identifier",
       );
     }
   }
   const partIndex = requireIndex(params.identity.partIndex, "part index");
-  const partial =
-    params.partialDelivery === "missing-attachment" ||
-    params.events.some((event) => event.partialDelivery === "missing-attachment");
-  const realEvents = params.events
-    .filter((event) => !isMatrixMissingAttachmentGuardEvent(event))
-    .map((event) => {
-      const { partialDelivery: _marker, ...rest } = event;
-      return rest;
-    });
-  const events = partial
-    ? [...realEvents, missingAttachmentGuardEvent(params.identity, realEvents.length)]
-    : params.events;
   const plan: MatrixDeliveryPlan = {
     version: DELIVERY_PLAN_VERSION,
     queueId: params.identity.queueId,
@@ -387,14 +299,26 @@ export async function persistMatrixDeliveryPlan(
     transactionScopeId: params.transactionScopeId,
     partIndex,
     partCount: params.identity.partCount,
-    events,
+    events: params.events,
+    ...(params.partialDelivery ? { partialDelivery: params.partialDelivery } : {}),
   };
+  if (plan.partialDelivery && !PARTIAL_DELIVERY_PLAN_WRITES_ENABLED) {
+    const existing = await loadMatrixDeliveryPlan(params);
+    if (!existing) {
+      return plan;
+    }
+    if (JSON.stringify(existing) !== JSON.stringify(plan)) {
+      throw new MatrixDeliveryPlanInvariantError(
+        "Matrix durable delivery plan no longer matches the prepared event batch",
+      );
+    }
+    return existing;
+  }
   const bytes = new TextEncoder().encode(JSON.stringify(plan));
   const store = createDeliveryPlanStore();
   await store.deleteExpired();
   let registered = false;
   let registrationError: unknown;
-  let shrunkTerminalPlan = false;
   try {
     registered = await store.registerIfAbsent(planKey(params.identity), bytes, {});
   } catch (error) {
@@ -402,38 +326,7 @@ export async function persistMatrixDeliveryPlan(
   }
   if (!registered) {
     const existing = await loadMatrixDeliveryPlan(params);
-    shrunkTerminalPlan =
-      existing !== null &&
-      existing.partCount < plan.partCount &&
-      (planPartialDelivery(existing) ||
-        (await loadQueuePlansRaw(params.identity.queueId)).some(
-          (queued) => planPartialDelivery(queued) && queued.partCount === existing.partCount,
-        ));
-    const normalizedExisting = existing
-      ? {
-          ...existing,
-          partCount: shrunkTerminalPlan ? plan.partCount : existing.partCount,
-          events: planPartialDelivery(existing)
-            ? [
-                ...existing.events
-                  .filter((event) => !isMatrixMissingAttachmentGuardEvent(event))
-                  .map((event) => {
-                    const { partialDelivery: _marker, ...rest } = event;
-                    return rest;
-                  }),
-                missingAttachmentGuardEvent(
-                  params.identity,
-                  existing.events.filter((event) => !isMatrixMissingAttachmentGuardEvent(event))
-                    .length,
-                ),
-              ]
-            : existing.events,
-        }
-      : null;
-    if (normalizedExisting) {
-      delete normalizedExisting.partialDelivery;
-    }
-    if (!normalizedExisting || JSON.stringify(normalizedExisting) !== JSON.stringify(plan)) {
+    if (!existing || JSON.stringify(existing) !== JSON.stringify(plan)) {
       if (registrationError !== undefined && !existing) {
         throw registrationError;
       }
@@ -441,19 +334,12 @@ export async function persistMatrixDeliveryPlan(
         "Matrix durable delivery plan no longer matches the prepared event batch",
       );
     }
-    if (existing?.partialDelivery === "missing-attachment") {
-      await store.register(planKey(params.identity), bytes, {}).catch(() => undefined);
-    }
-  }
-  if (partial && !shrunkTerminalPlan) {
-    await registerMissingAttachmentFillers(plan).catch(async () => {
-      await terminalizePlanCounts(plan).catch(() => undefined);
-    });
+    return existing;
   }
   return plan;
 }
 
-async function loadQueuePlansRaw(queueId: string): Promise<MatrixDeliveryPlan[]> {
+async function loadQueuePlans(queueId: string): Promise<MatrixDeliveryPlan[]> {
   const store = createDeliveryPlanStore();
   const entries = await store.entries();
   const prefix = entries.length > 0 ? queuePrefix(queueId) : "";
@@ -475,30 +361,31 @@ async function loadQueuePlansRaw(queueId: string): Promise<MatrixDeliveryPlan[]>
   return plans;
 }
 
-async function loadQueuePlans(queueId: string): Promise<MatrixDeliveryPlan[]> {
-  const plans = await loadQueuePlansRaw(queueId);
-  if (!plans.some((plan) => plan.partialDelivery === "missing-attachment")) {
-    return plans;
-  }
-  for (const plan of plans) {
-    await normalizeLegacyPlan(plan);
-  }
-  return await loadQueuePlansRaw(queueId);
-}
-
-function assertCompletePartTopology(plans: readonly MatrixDeliveryPlan[]): void {
+function assertCompletePartTopology(
+  plans: readonly MatrixDeliveryPlan[],
+  expectedPartCount: number | undefined,
+): void {
   if (plans.length === 0) {
     throw new MatrixDeliveryPlanInvariantError(
       "Matrix ambiguous delivery has no persisted event plan",
     );
   }
   const orderedPlans = [...plans].toSorted((left, right) => left.partIndex - right.partIndex);
-  const storedPrefix = orderedPlans.every((plan, index) => plan.partIndex === index);
-  const terminalFallback = planPartialDelivery(orderedPlans.at(-1)!);
-  const complete = terminalFallback
-    ? plans.every((plan) => plan.partCount > plan.partIndex)
-    : plans.every((plan) => plan.partCount === plans.length);
-  if (!storedPrefix || !complete) {
+  const partCount = orderedPlans[0]!.partCount;
+  const storedPrefix =
+    (expectedPartCount === undefined || partCount === expectedPartCount) &&
+    orderedPlans.every((plan, index) => plan.partIndex === index && plan.partCount === partCount);
+  const complete = plans.length === partCount;
+  const partialPrefix =
+    plans.length < partCount && orderedPlans.some((plan) => isMatrixMissingAttachmentPlan(plan));
+  const attachmentPartsValid =
+    expectedPartCount === undefined ||
+    orderedPlans.every(
+      (plan) =>
+        isMatrixMissingAttachmentPlan(plan) ||
+        plan.events.some((event) => event.receiptKind === "media" || event.receiptKind === "voice"),
+    );
+  if (!storedPrefix || !attachmentPartsValid || (!complete && !partialPrefix)) {
     throw new MatrixDeliveryPlanInvariantError(
       "Matrix ambiguous delivery has an incomplete event plan",
     );
@@ -525,7 +412,10 @@ export async function reconcileMatrixUnknownSend(
       );
     }
     const plans = await loadQueuePlans(ctx.queueId);
-    assertCompletePartTopology(plans);
+    assertCompletePartTopology(
+      plans,
+      resolveSendableOutboundReplyParts(ctx.payloads[0]!).mediaUrls.length || undefined,
+    );
     return await withResolvedMatrixSendClient(
       { cfg: ctx.cfg, accountId: ctx.accountId },
       async (client) => {
@@ -543,9 +433,6 @@ export async function reconcileMatrixUnknownSend(
             wireEventType,
           });
           for (const event of plan.events) {
-            if (isMatrixMissingAttachmentGuardEvent(event)) {
-              continue;
-            }
             const messageId = await client.sendMessage(
               roomId,
               event.content,
@@ -559,7 +446,7 @@ export async function reconcileMatrixUnknownSend(
                   wireEventType,
                   events: plan.events,
                   dispatch,
-                  ...(planPartialDelivery(plan)
+                  ...(isMatrixMissingAttachmentPlan(plan)
                     ? { partialDelivery: "missing-attachment" as const }
                     : {}),
                 });
@@ -580,7 +467,7 @@ export async function reconcileMatrixUnknownSend(
           events: [...results.values()],
           threadId: resolveMatrixThreadRootId(orderedPlans[0]!.events[0]!.content),
         });
-        if (orderedPlans.some((plan) => planPartialDelivery(plan))) {
+        if (orderedPlans.some((plan) => isMatrixMissingAttachmentPlan(plan))) {
           return {
             status: "unresolved",
             retryable: false,
