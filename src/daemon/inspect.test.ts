@@ -11,6 +11,7 @@ import {
 } from "./inspect.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { findInstalledSystemdGatewayScope } from "./systemd-scope.js";
+import * as systemdFiles from "./systemd-service-files.js";
 
 const nativePlistHost = vi.hoisted(() => process.platform === "darwin");
 const loadedSystemdUnits = vi.hoisted(() =>
@@ -96,6 +97,9 @@ const originalPlatform = process.platform;
 
 beforeEach(() => {
   loadedSystemdUnits.mockReset().mockResolvedValue([]);
+  vi.spyOn(systemdFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
 });
 
 afterEach(() => {
@@ -220,6 +224,19 @@ it.skipIf(originalPlatform === "win32").each(["", ".bak"])(
     ]);
   },
 );
+
+it("keeps the current Gateway loaded by a drop-in out of legacy cleanup", async () => {
+  const { home, write, userDir } = nativeFixture("linux");
+  const sourcePath = path.join(userDir, "clawdbot-gateway.service");
+  await write(sourcePath, CLAWDBOT_GATEWAY_CONTENTS);
+  vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+    kind: "command",
+    command: { sourcePath, programArguments: ["/usr/bin/openclaw", "gateway", "run"] },
+  });
+  const env = { HOME: home, DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus" };
+  expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
+  expect((await listManagedOpenClawGatewayServices(env)).services).toMatchObject([{ sourcePath }]);
+});
 
 it("resets inline metadata for an unbranded systemd command", async () => {
   const { home, write } = nativeFixture("linux");
@@ -552,7 +569,7 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   for (const [label, args] of [
     [
       "org.example.shell",
-      ["/bin/sh", "-c", "clawdbot gateway run || exec openclaw --profile rescue gateway run"],
+      ["/bin/sh", "-c", "clawdbot gateway status || exec openclaw --profile rescue gateway run"],
     ],
     [
       "org.example.env",

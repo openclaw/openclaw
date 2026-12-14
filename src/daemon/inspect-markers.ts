@@ -3,6 +3,7 @@ import path from "node:path";
 import { safeRealpathSync } from "@openclaw/fs-safe/path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { splitTopLevelStages } from "../agents/tool-display-exec-shell.js";
 import { isHelpOrVersionInvocation } from "../cli/argv-invocation.js";
 import { resolveGatewayCommandPath } from "../cli/gateway-run-argv.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
@@ -37,28 +38,56 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
-function classifyGatewayCommand(
+type GatewayCommand = "maintenance" | "unknown" | { marker: Marker | null };
+
+export function classifyGatewayCommand(
   programArguments: string[],
   workingDirectory?: string,
   environment?: unknown,
-): "maintenance" | "unknown" | { marker: Marker | null } {
-  let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
-  let compound = false;
-  if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
-    const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
-      allowCombinedC: true,
-    });
-    const inner = command ? splitShellArgs(command) : null;
-    if (!command || !inner) {
-      return "unknown";
+): GatewayCommand {
+  const args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
+  if (!POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
+    return classifyGatewayArgv(args, workingDirectory, environment);
+  }
+  const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+  });
+  if (!command) {
+    return "unknown";
+  }
+  const compound = hasTopLevelShellControlOperator(command);
+  let result: GatewayCommand = "unknown";
+  for (const stage of compound ? splitTopLevelStages(command) : [command]) {
+    const inner = splitShellArgs(stage);
+    if (!inner) {
+      continue;
     }
-    compound = hasTopLevelShellControlOperator(command);
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
-    args = resolveCarrierCommandArgv(inner) ?? inner;
+    const job = classifyGatewayArgv(
+      resolveCarrierCommandArgv(inner) ?? inner,
+      workingDirectory,
+      environment,
+    );
+    if (typeof job === "object") {
+      if (!compound || job.marker === "openclaw") {
+        return job;
+      }
+      result = { marker: null };
+    } else if (result === "unknown") {
+      result = job;
+    }
   }
-  args = resolveCarrierCommandArgv(args) ?? args;
+  return result;
+}
+
+function classifyGatewayArgv(
+  programArguments: string[],
+  workingDirectory?: string,
+  environment?: unknown,
+): GatewayCommand {
+  const args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
     return "unknown";
@@ -82,7 +111,7 @@ function classifyGatewayCommand(
   if (marker && subcommand !== undefined && subcommand !== "run") {
     return "maintenance";
   }
-  return { marker: compound ? null : marker };
+  return { marker };
 }
 
 function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {

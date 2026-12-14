@@ -23,6 +23,7 @@ import {
 } from "./inspect-files.js";
 import {
   areSystemdCommandsMaintenance,
+  classifyGatewayCommand,
   hasGatewayServiceMarker,
   detectSystemdGatewayExecutionMarker,
   detectLaunchdGatewayExecutionMarker,
@@ -37,8 +38,12 @@ import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { decodeLaunchdPlistMetadata } from "./launchd-plist.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
-import { listLoadedSystemdUnits } from "./systemd-loaded-unit-inventory.js";
-import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
+import { hasSystemdManager, listLoadedSystemdUnits } from "./systemd-loaded-unit-inventory.js";
+import {
+  readSystemdServiceCommandLocation,
+  resolveSystemdServiceName,
+  resolveSystemdUnitPath,
+} from "./systemd-service-files.js";
 import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadDirectories,
@@ -373,6 +378,36 @@ async function scanGatewayServices(
         );
       }
       for (const svc of userServices) {
+        if (
+          svc.legacy &&
+          svc.sourcePath &&
+          LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`) &&
+          (await hasSystemdManager("user", env))
+        ) {
+          const target = { scope: "user" as const, unitName: svc.label, unitPath: svc.sourcePath };
+          const loaded = await readSystemdServiceCommandLocation(env, target).catch(
+            (error: unknown) => {
+              if (hasCommandProcessCleanupError(error)) {
+                throw error;
+              }
+              errors.push({
+                source: target.unitPath,
+                message: "Loaded systemd Gateway definition could not be inspected.",
+              });
+              return null;
+            },
+          );
+          if (loaded?.kind !== "not-loaded") {
+            const command = loaded?.command;
+            const effective =
+              command &&
+              classifyGatewayCommand(command.programArguments, command.workingDirectory || home);
+            const marker = typeof effective === "object" ? effective.marker : null;
+            svc.marker = marker ?? undefined;
+            svc.legacy = marker === "clawdbot" && command?.sourcePath === svc.sourcePath;
+            svc.managedGateway = marker === "openclaw";
+          }
+        }
         push(svc);
       }
       for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
