@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
+import { text as readRequestBody } from "node:stream/consumers";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
@@ -360,6 +362,94 @@ describe("Slack platform-authoritative automatic room history", () => {
         queued.abort();
         await edit(26, { text: "Monday" });
         expect(readBody()).toBe(fileOnly);
+        expect(handleSlackMessage).toHaveBeenCalledOnce();
+        expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it("keeps edits between thread history pages", async () => {
+    const f = fixture(3, "all");
+    f.ctx.cfg.messages = { ackReactionScope: "off", inbound: { debounceMs: 0 } };
+    f.ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
+    await captureRuntimeConfigAsyncReader()();
+    const root = { ts: "30.000", user: "U1", text: "thread root" };
+    const original = { ts: "38.000", user: "U2", text: "Thursday", thread_ts: root.ts };
+    const later = { ts: "39.000", user: "U1", text: "other note" };
+    const now = Date.now();
+    await f.seed(
+      {
+        sessionId: "warm-thread",
+        updatedAt: now,
+        lastInteractionAt: now,
+        sessionStartedAt: 30_000,
+      },
+      `agent:main:slack:channel:c1:thread:${root.ts}`,
+    );
+    const heldPage = Promise.withResolvers<ServerResponse>();
+    await withServer(
+      (request, response) => {
+        void readRequestBody(request).then((body) => {
+          const query = new URLSearchParams(body);
+          response.writeHead(200, { "content-type": "application/json" });
+          if (request.url === "/api/conversations.replies" && query.get("cursor") === "page-two") {
+            heldPage.resolve(response);
+            return;
+          }
+          const page =
+            query.get("limit") === "1"
+              ? { messages: [root] }
+              : { messages: [original], response_metadata: { next_cursor: "page-two" } };
+          response.end(JSON.stringify({ ok: true, ...page }));
+        }, heldPage.reject);
+      },
+      async (url) => {
+        const app = new App({
+          token: "synthetic-token",
+          signingSecret: "synthetic-secret",
+          botId: "B1",
+          botUserId: "B1",
+          tokenVerificationEnabled: false,
+          clientOptions: { slackApiUrl: `${url}/api/`, retryConfig: { retries: 0 } },
+        });
+        const ctx = f.createContext(app);
+        const handleSlackMessage = vi.fn(createSlackMessageHandler({ ctx }));
+        registerSlackMessageEvents({ ctx, handleSlackMessage });
+        const submitted = vi.fn<NonNullable<typeof ctx.dispatchReplyFromConfig>>();
+        ctx.dispatchReplyFromConfig = submitted.mockImplementation(async ({ dispatcher }) => ({
+          queuedFinal: false,
+          counts: dispatcher.getQueuedCounts(),
+          deferredToActiveRun: "followup",
+        }));
+        const handling = handleSlackMessage(
+          { ...f.message, ts: "40.000", thread_ts: root.ts },
+          { source: "app_mention", wasMentioned: true, awaitDispatch: true },
+        );
+        let pageTwo: ServerResponse | undefined;
+        try {
+          pageTwo = await Promise.race([
+            heldPage.promise,
+            handling.then(() => {
+              throw new Error("Slack turn completed before requesting page two");
+            }),
+          ]);
+          vi.mocked(enqueueRoutedSystemEvent).mockClear();
+          await channelEvents(app)({
+            type: "message",
+            subtype: "message_changed",
+            message: { ...original, text: "Friday" },
+            event_ts: "41.000",
+          });
+        } finally {
+          pageTwo?.end(JSON.stringify({ ok: true, messages: [later] }));
+          await handling;
+        }
+        expect(submitted).toHaveBeenCalledOnce();
+        const payload = submitted.mock.calls[0]?.[0].ctx;
+        const edited = payload?.InboundHistory?.find((entry) => entry.messageId === original.ts);
+        expect(edited?.body).toBe("Friday");
+        expect(payload?.RawBody).toContain("current request");
+        expect(payload?.Body).not.toContain("Thursday");
         expect(handleSlackMessage).toHaveBeenCalledOnce();
         expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
       },

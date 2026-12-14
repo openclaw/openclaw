@@ -215,6 +215,7 @@ export async function resolveSlackThreadHistory(params: {
   limit?: number;
   oldest?: string;
   excludedMessageIds?: ReadonlySet<string>;
+  onRetained?: (messages: readonly SlackThreadStarter[]) => void;
   onOmission?: (reason: string) => void;
   assertCurrent?: () => void;
 }): Promise<SlackThreadStarter[]> {
@@ -226,7 +227,7 @@ export async function resolveSlackThreadHistory(params: {
   const fetchLimit = 200;
   const readText =
     inferSlackChannelType(params.channelId) === "im" ? readNonBlankString : normalizeOptionalString;
-  const retained: Array<[message: SlackRepliesPageMessage, text: string]> = [];
+  const retained: SlackThreadStarter[] = [];
   let cursor: string | undefined;
   let pagesFetched = 0;
 
@@ -262,10 +263,10 @@ export async function resolveSlackThreadHistory(params: {
         ) {
           continue;
         }
-        if (retained.some(([entry]) => entry.ts === msg.ts)) {
+        if (retained.some((entry) => entry.ts === msg.ts)) {
           continue;
         }
-        retained.push([msg, text]);
+        retained.push(toSlackHistoryMessage(msg, text));
       }
       if (retained.length > maxMessages) {
         retained.splice(0, retained.length - maxMessages);
@@ -275,6 +276,9 @@ export async function resolveSlackThreadHistory(params: {
       if (response.has_more && !cursor) {
         params.onOmission?.("Slack returned an incomplete thread page without a cursor");
         return [];
+      }
+      if (!cursor || pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES) {
+        params.onRetained?.(retained);
       }
     } while (cursor && pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES);
 
@@ -286,7 +290,7 @@ export async function resolveSlackThreadHistory(params: {
       return [];
     }
 
-    return retained.map(([message, text]) => toSlackHistoryMessage(message, text));
+    return retained;
   } catch (err) {
     params.assertCurrent?.();
     params.onOmission?.(formatErrorMessage(err));

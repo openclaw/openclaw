@@ -36,6 +36,7 @@ export function watchSlackRoomHistory(
   let release: (() => void) | undefined;
   const stop = () => {
     release?.();
+    release = undefined;
     rows = () => [];
   };
   const retainQueuedRows: PendingHistory["retainQueuedRows"] = (pending, until) => {
@@ -54,10 +55,12 @@ export function watchSlackRoomHistory(
       }
     },
     select(entries: readonly HistoryEntry[]) {
-      rows = () => entries;
-      if (entries.length) {
-        release ??= watch(() => rows());
+      if (!entries.length) {
+        stop();
+        return;
       }
+      rows = () => entries;
+      release ??= watch(() => rows());
     },
     pending(payload: { InboundHistory?: HistoryEntry[] }): PendingHistory {
       rows = () => payload.InboundHistory ?? [];
