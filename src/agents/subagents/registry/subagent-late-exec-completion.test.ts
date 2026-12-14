@@ -5,7 +5,11 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  withinTest,
+  withTestTimeout,
+} from "../../../../test/helpers/promise.js";
 import {
   captureCompletedLateExecResult,
   runAgentTurnWithOutcome,
@@ -592,12 +596,22 @@ describe("late command completion", () => {
     },
   );
 
-  it.for(["retry", "unknown", "stop", "deadline", "link-retry", "link-unknown"] as const)(
+  it.for([
+    "retry",
+    "unknown",
+    "stop",
+    "deadline",
+    "link-retry",
+    "link-unknown",
+    "link-unknown-deadline",
+  ] as const)(
     "owns first correction persistence through the execution runner (%s)",
     async (mode, { signal }) => {
       const f = await setup();
-      const linking = mode === "link-retry" || mode === "link-unknown";
-      const unknown = mode === "unknown" || mode === "link-unknown";
+      const expiresDuringReadback = mode === "link-unknown-deadline";
+      const linking = mode === "link-retry" || mode === "link-unknown" || expiresDuringReadback;
+      const unknown = mode === "unknown" || mode === "link-unknown" || expiresDuringReadback;
+      let readbackUnavailable = expiresDuringReadback;
       const target = {
         agentId: "main",
         storePath: f.requester.target.storePath,
@@ -626,7 +640,8 @@ describe("late command completion", () => {
             value.run_id === f.run.runId &&
             (linking
               ? rowToSubagentRunRecord(value)?.lateExecCompletion?.runId === "C1" &&
-                !rowToSubagentRunRecord(value)?.lateExecCompletion?.pendingMessage
+                !rowToSubagentRunRecord(value)?.lateExecCompletion?.pendingMessage &&
+                !rowToSubagentRunRecord(value)?.lateExecCompletion?.settled
               : value.payload_json.includes('"pendingMessage":')),
         );
         if (!row) {
@@ -660,6 +675,9 @@ describe("late command completion", () => {
         vi.spyOn(persistence, "restoreSubagentRunsFromDisk").mockImplementation(async (params) => {
           retrying.resolve();
           await release.promise;
+          if (readbackUnavailable) {
+            throw new Error("Registry readback unavailable across the correction deadline");
+          }
           return restore(params);
         });
       } else {
@@ -785,9 +803,19 @@ describe("late command completion", () => {
           }
           expect(event.onTerminal).not.toHaveBeenCalled();
           expect(event.onFailed).not.toHaveBeenCalled();
+          if (expiresDuringReadback) {
+            const clock = vi
+              .spyOn(Date, "now")
+              .mockReturnValue(original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
+            restoreClock = () => clock.mockRestore();
+          }
         }
         release.resolve();
-        await expect(running).resolves.toBe(result);
+        await expect(
+          expiresDuringReadback
+            ? withTestTimeout(running, 3000, "Link reconciliation outlived its correction deadline")
+            : running,
+        ).resolves.toBe(result);
         expect(execute).toHaveBeenCalledOnce();
         expect(event.onFailed).not.toHaveBeenCalled();
         expect(event.onTerminal).toHaveBeenCalledWith(
@@ -800,7 +828,23 @@ describe("late command completion", () => {
         if (mode === "deadline") {
           await f.deliver();
         }
-        if (mode === "stop" || mode === "deadline") {
+        if (expiresDuringReadback) {
+          await expect(
+            persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "fenced" })),
+          ).rejects.toMatchObject({ outcome: "committed" });
+          readbackUnavailable = false;
+          await restore({ runs: subagentRuns });
+          const dispatch = vi
+            .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
+            .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+          await f.deliver();
+          expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(payloads).toHaveLength(1);
+          await expect(
+            persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "reconciled" })),
+          ).resolves.toBe("reconciled");
+        } else if (mode === "stop" || mode === "deadline") {
           expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
           expect(payloads).toHaveLength(1);
         } else {
@@ -838,6 +882,7 @@ describe("late command completion", () => {
         expect(f.persisted().execution).toEqual(original.execution);
         expect(f.persisted().delivery).toEqual(original.delivery);
       } finally {
+        readbackUnavailable = false;
         release.resolve();
         await Promise.allSettled([running]);
         restoreClock?.();

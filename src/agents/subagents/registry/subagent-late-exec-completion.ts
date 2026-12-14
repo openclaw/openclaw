@@ -137,6 +137,12 @@ export async function bindLateExecCompletion(params: {
   }
   const context = captureOpenClawStateWorkerContext();
   const startedLinkingAt = Date.now();
+  const linkExpired = () =>
+    Date.now() >=
+    (getCurrentSubagentRunOwner(subagentRuns, source)?.execution.endedAt ??
+      source.execution.endedAt ??
+      startedLinkingAt) +
+      SESSION_DELIVERY_DEADLINE_MS;
   let child: TranscriptLease | undefined;
   try {
     let bound: Awaited<ReturnType<typeof updateLateExecCompletion>>;
@@ -145,6 +151,9 @@ export async function bindLateExecCompletion(params: {
     for (;;) {
       params.assertCurrent();
       assertSubagentRegistryWriteSourceCurrent(context);
+      if (linkExpired()) {
+        return undefined;
+      }
       let writing = false;
       try {
         if (reconcileLink) {
@@ -175,6 +184,9 @@ export async function bindLateExecCompletion(params: {
         const lease = child;
         lease.assertCurrent();
         params.assertCurrent();
+        if (linkExpired()) {
+          return undefined;
+        }
         if (
           current.lateExecCompletion &&
           [
@@ -219,7 +231,11 @@ export async function bindLateExecCompletion(params: {
       } catch (error) {
         params.assertCurrent();
         assertSubagentRegistryWriteSourceCurrent(context);
-        if (isDefiniteRecoveryRefusal(error) || isSessionDeliveryGenerationRevokedError(error)) {
+        if (
+          linkExpired() ||
+          isDefiniteRecoveryRefusal(error) ||
+          isSessionDeliveryGenerationRevokedError(error)
+        ) {
           return undefined;
         }
         reconcileLink ||=
