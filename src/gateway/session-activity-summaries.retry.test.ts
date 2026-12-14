@@ -828,6 +828,8 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   it("pauses the overloaded model while serving another model, then retries at the queue tail", async ({
     signal,
   }) => {
+    const retryArmed = createDeferred();
+    const time = await restartWithClock(() => retryArmed.resolve());
     const first = await addSession(1);
     const next = await addSession(2);
     const blocker = await addSession(3, "healthy");
@@ -880,9 +882,11 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       expect(complete).toHaveBeenCalledTimes(3);
       expect(view(first)?.state).toBe("updating");
       expect(view(next)?.state).toBe("updating");
-      release.resolve(result);
-      await vi.advanceTimersByTimeAsync(30_000);
+      await withinTest(retryArmed.promise, signal);
+      const retry = time.advanceBy(30_000);
       await withinTest(retried.promise, signal);
+      release.resolve(result);
+      await retry;
       expect(view(first)?.state).toBe("current");
       expect(view(next)?.state).toBe("current");
       const requests = complete.mock.calls.map(

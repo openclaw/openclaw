@@ -143,7 +143,10 @@ export function resolveBundledWebProviderResolutionConfig(params: {
     env: params.env,
     workspaceDir: params.workspaceDir,
     applyAutoEnable: true,
-    ...(manifestRecords ? { manifestRegistry: getManifestRecordsRegistry(manifestRecords) } : {}),
+    manifestRegistry:
+      manifestRecords && manifestRecords !== currentSnapshot?.plugins
+        ? getManifestRecordsRegistry(manifestRecords)
+        : currentSnapshot?.manifestRegistry,
     ...(currentSnapshot?.discovery ? { discovery: currentSnapshot.discovery } : {}),
     resolveBundledPluginIds: () => {
       manifestRecords ??= loadInstalledWebProviderManifestRecords(params);

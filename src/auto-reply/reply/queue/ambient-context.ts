@@ -120,16 +120,34 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     return undefined;
   }
   const { readBody, close } = history.active;
+  const { ownBlock, replyTarget } = history;
   const changes = new Map<string, string>();
+  let resolvedReplyTarget:
+    | { original: string; replacement: string; historyBlock: string; historyWithQuote?: string }
+    | undefined;
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
     const offset = lines.length - rows.length;
+    let quoteEdit:
+      | { replacement: string; rowIndex: number; historyWithoutCaption?: string }
+      | undefined;
     for (const [i, { editable }] of rows.entries()) {
       if (!editable) {
         continue;
       }
       try {
-        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
+        const body = readBody(editable.entry);
+        lines[offset + i] = editable.format(body) ?? "";
+        if (block === ownBlock && editable.entry === replyTarget?.entry) {
+          const replacement = replyTarget.renderEdit();
+          if (replacement !== undefined) {
+            quoteEdit = {
+              replacement: replacement.quote,
+              rowIndex: offset + i,
+              historyWithoutCaption: editable.format(replacement.historyWithoutCaption, true),
+            };
+          }
+        }
       } catch {
         diagnosticLogger.warn(
           "followup queue kept a captured group history line after a read failure",
@@ -140,18 +158,33 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     if (updated !== block) {
       changes.set(block, updated);
     }
+    if (quoteEdit && replyTarget) {
+      resolvedReplyTarget = {
+        original: replyTarget.original,
+        replacement: quoteEdit.replacement,
+        historyBlock: block,
+        historyWithQuote:
+          quoteEdit.historyWithoutCaption === undefined
+            ? undefined
+            : lines
+                .with(quoteEdit.rowIndex, quoteEdit.historyWithoutCaption)
+                .join(String.fromCharCode(10)),
+      };
+    }
   }
   try {
     if (input?.retirementRequested || isFollowupRunAborted(source)) {
       return undefined;
     }
-    if (history.ownBlock) {
-      readBlock(history.ownBlock, history.own);
+    if (ownBlock) {
+      readBlock(ownBlock, history.own);
     }
     if (history.attached && history.carried.length) {
       readBlock(carriedHistoryBlock(history), history.carried);
     }
-    return changes.size ? changes : undefined;
+    return changes.size || resolvedReplyTarget
+      ? { changes, replyTarget: resolvedReplyTarget }
+      : undefined;
   } finally {
     if (input?.injection && !input.injection.accepted) {
       void input.injectionOrder.settled.then((accepted) => {
@@ -184,14 +217,22 @@ export function consumePendingGroupHistory(
     sources.length > 1
       ? new Map(edits.map((edit, index) => [queuedContextLabel(index), edit]))
       : undefined;
-  function refreshBlocks(text: string, view = { pending: new Map(edits[0]) }) {
+  function makeView() {
+    return { pending: new Map(edits[0]?.changes), replyTarget: edits[0]?.replyTarget };
+  }
+  function refreshBlocks(text: string, view = makeView()) {
+    let quoteIndex = -1;
+    let quotePrefix = "";
     const blocks = text.split("\n\n");
     for (const [i, block] of blocks.entries()) {
       let prefix = "";
       if (sections) {
         const label = block.split("\n", 1)[0]!;
         if (sections.has(label)) {
-          view.pending = new Map(sections.get(label));
+          const edit = sections.get(label);
+          view.pending = new Map(edit?.changes);
+          view.replyTarget = edit?.replyTarget;
+          quoteIndex = -1;
           if (block === label) {
             continue;
           }
@@ -199,7 +240,17 @@ export function consumePendingGroupHistory(
         }
       }
       const original = block.slice(prefix.length);
-      const updated = view.pending.get(original);
+      let updated = view.pending.get(original);
+      if (view.replyTarget) {
+        if (original === view.replyTarget.original) {
+          quoteIndex = i;
+          quotePrefix = prefix;
+        } else if (quoteIndex >= 0 && original === view.replyTarget.historyBlock) {
+          blocks[quoteIndex] = quotePrefix + view.replyTarget.replacement;
+          updated = view.replyTarget.historyWithQuote ?? updated;
+          quoteIndex = -1;
+        }
+      }
       if (updated !== undefined) {
         blocks[i] = prefix + updated;
         view.pending.delete(original);
@@ -208,7 +259,7 @@ export function consumePendingGroupHistory(
     return blocks.join("\n\n");
   }
   function project<T extends CurrentInboundPromptContext>(context: T) {
-    const view = { pending: new Map(edits[0]) };
+    const view = makeView();
     const fragments = context.fragments?.map((fragment) => {
       const text = refreshBlocks(fragment.text, view);
       return text === fragment.text ? fragment : { ...fragment, text };

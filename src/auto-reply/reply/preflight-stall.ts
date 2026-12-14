@@ -9,12 +9,9 @@ export function startMemoryFlushStallGuard(
   model: { provider?: string; model?: string },
   abortSignal: AbortSignal | undefined,
 ) {
-  if (!replyOperation) {
-    return undefined;
-  }
   const windowMs = resolveCompactionTimeoutMs(cfg);
   const parentWaitDeadline = () => Date.now() + windowMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
-  const parentWait = replyOperation.watchdog.beginWait({
+  const parentWait = replyOperation?.watchdog.beginWait({
     kind: "deferred_maintenance",
     deadlineAtMs: parentWaitDeadline(),
     isCurrent: () => true,
@@ -41,9 +38,9 @@ export function startMemoryFlushStallGuard(
       return {
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
-            replyOperation.watchdog.progress("semantic", "memory_flush:model_output");
+            replyOperation?.watchdog.progress("semantic", "memory_flush:model_output");
             timer.refresh();
-            parentWait.updateDeadline(parentWaitDeadline());
+            parentWait?.updateDeadline(parentWaitDeadline());
           }
         },
       };
@@ -51,8 +48,8 @@ export function startMemoryFlushStallGuard(
     stop() {
       clearTimeout(timer);
       if (!stall) {
-        replyOperation.watchdog.progress("semantic", "memory_flush:exited");
-        parentWait.close();
+        replyOperation?.watchdog.progress("semantic", "memory_flush:exited");
+        parentWait?.close();
       }
     },
   };

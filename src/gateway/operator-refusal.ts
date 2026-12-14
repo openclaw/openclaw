@@ -57,6 +57,10 @@ const refusalCauses = {
     why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
     nextStep: "Create an agent-turn automation in a sandboxed session.",
   },
+  "managed-skill-read-only": {
+    why: "This run is read-only.",
+    nextStep: "Present the proposed skill change in your reply for later authorized application.",
+  },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
     nextStep: "Ask a Gateway admin to change the session's tool policy, or use another session.",

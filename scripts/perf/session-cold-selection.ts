@@ -33,6 +33,9 @@ const { values } = parseArgs({
     windows: { type: "string", default: "16" },
     "entry-module": { type: "string" },
     "cleanup-pending": { type: "string" },
+    "protected-prefix": { type: "string" },
+    "incoming-references": { type: "string" },
+    "max-transcripts": { type: "string" },
   },
 });
 assert(values["state-dir"], "--state-dir is required");
@@ -62,6 +65,8 @@ type Fixture = {
   bodyBytes: number;
   windows?: number;
   cleanupPending?: number;
+  protectedPrefix?: number;
+  incomingReferences?: number;
 };
 process.env.OPENCLAW_STATE_DIR = root;
 process.env.OPENCLAW_HOME = path.join(root, "home");
@@ -86,6 +91,10 @@ try {
     );
     const fixture: Fixture = {
       sessions: positive(values.sessions),
+      protectedPrefix: values["protected-prefix"] ? positive(values["protected-prefix"]) : 0,
+      incomingReferences: values["incoming-references"]
+        ? positive(values["incoming-references"])
+        : 0,
       hot: positive(values.hot),
       ...(values.recent !== undefined ? { recent: positive(values.recent) } : {}),
       events: positive(values.events),
@@ -95,7 +104,11 @@ try {
         ? { cleanupPending: Number(values["cleanup-pending"]) }
         : {}),
     };
-    assert((fixture.recent ?? 0) <= fixture.hot && fixture.hot <= fixture.sessions);
+    const prefix = fixture.protectedPrefix ?? 0;
+    const incoming = fixture.incomingReferences ?? 0;
+    assert((fixture.recent ?? 0) + prefix <= fixture.hot && fixture.hot <= fixture.sessions);
+    assert(incoming <= fixture.sessions - fixture.hot);
+    assert(!incoming || (prefix > 0 && incoming >= prefix));
     assert(fixture.cleanupPending === undefined || [0, 1].includes(fixture.cleanupPending));
     const { prepareColdTranscriptPayload } =
       await import("../../src/config/sessions/transcript-payload.js");
@@ -103,7 +116,7 @@ try {
       agent.runOpenClawAgentWriteTransaction(({ db }) => {
         // sqlite-allow-raw -- Synthetic fixture insertion into the real admitted schema.
         const node = db.prepare(
-          "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,entry_valid) VALUES(?,?,?,?,1)",
+          "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,entry_valid,has_optional_references) VALUES(?,?,?,?,1,?)",
         );
         const window = db.prepare(
           "INSERT INTO session_windows(session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES(?,?,1,?,?)",
@@ -133,17 +146,27 @@ try {
           const key = `agent:main:${sessionId}`;
           const hotIndex = index - (fixture.sessions - fixture.hot);
           const updatedAt = hotIndex >= 0 && hotIndex < (fixture.recent ?? 0) ? 100 : 1;
+          const offset = hotIndex - (fixture.recent ?? 0);
           node.run(
             key,
             sessionId,
             JSON.stringify({
               sessionId,
               updatedAt,
+              ...(index < incoming
+                ? {
+                    previousSessionId: id(
+                      fixture.sessions - fixture.hot + (fixture.recent ?? 0) + (index % prefix),
+                    ),
+                  }
+                : {}),
+              ...(!incoming && offset >= 0 && offset < prefix ? { resumeAfterRestart: {} } : {}),
               ...(values.entry
                 ? { label: "synthetic metadata ".repeat(Math.ceil(fixture.bodyBytes / 19)) }
                 : {}),
             }),
             updatedAt,
+            Number(index < incoming),
           );
           window.run(sessionId, key, updatedAt, updatedAt);
           watermark.run(sessionId, `generation-${index}`);
@@ -215,7 +238,11 @@ try {
         liveSessionKeys: [],
         cooledSessionIds: [],
         beforeMs: 100,
-        maxTranscripts: fixture.cleanupPending === undefined ? fixture.hot : 128,
+        maxTranscripts: values["max-transcripts"]
+          ? positive(values["max-transcripts"])
+          : fixture.cleanupPending === undefined
+            ? fixture.hot
+            : 128,
         maxBytes: 64 * 1024 * 1024,
       };
     const worker:
@@ -263,6 +290,8 @@ try {
         "Prepare historical windows with --entry --windows 2 or more",
       );
     }
+    const startIndex = (fixture.recent ?? 0) + (fixture.protectedPrefix ?? 0);
+    const expected = ids.slice(startIndex, startIndex + input.maxTranscripts);
     const run = () => {
       if (reclaim && historySnapshot) {
         try {
@@ -359,9 +388,9 @@ try {
       } else {
         const result = owner.selectSessionColdBatch(input);
         assert(result.found);
-        assert.equal(
-          result.value.plans.length,
-          Math.min(fixture.hot - (fixture.recent ?? 0), input.maxTranscripts),
+        assert.deepEqual(
+          result.value.plans.map((plan) => plan.sessionId),
+          expected,
         );
         input.cleanupCursor = result.value.cleanupCursor;
       }
