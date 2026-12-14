@@ -664,30 +664,17 @@ it("preserves budgeted split-turn eligibility for large single-turn sessions in 
         defaults: {
           model: { primary: "fixture/model" },
           workspace: state.workspaceDir,
+          sandbox: { mode: "all" as const, workspaceAccess: "none" as const },
         },
       },
     };
-    const beforeWorkspaceSetting = await prepareGatewaySessionCompaction({
-      agentId: wsTarget.agentId,
-      cfg,
-      entry: wsEntry,
-      sessionId: wsTarget.sessionId,
-      sessionKey: wsTarget.sessionKey,
-      sessionStoreKey: wsTarget.sessionKey,
-      storePath: wsTarget.storePath,
-    });
-    expect(beforeWorkspaceSetting.reason).toBe("Nothing to compact (session too small)");
-
     await fs.mkdir(path.join(state.workspaceDir, ".openclaw"), { recursive: true });
     await fs.writeFile(
       path.join(state.workspaceDir, ".openclaw", "settings.json"),
-      JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+      JSON.stringify({ compaction: { keepRecentTokens: 24_000 } }),
       "utf8",
     );
-    const { clearPreparedEmbeddedAgentSettings } = await import("../agent-project-settings.js");
-    clearPreparedEmbeddedAgentSettings([wsTarget.sessionId]);
-
-    const afterWorkspaceSetting = await prepareGatewaySessionCompaction({
+    const sandboxed = await prepareGatewaySessionCompaction({
       agentId: wsTarget.agentId,
       cfg,
       entry: wsEntry,
@@ -696,6 +683,6 @@ it("preserves budgeted split-turn eligibility for large single-turn sessions in 
       sessionStoreKey: wsTarget.sessionKey,
       storePath: wsTarget.storePath,
     });
-    expect(afterWorkspaceSetting.reason).toBeUndefined();
+    expect(sandboxed.reason).toBeUndefined();
   });
 });

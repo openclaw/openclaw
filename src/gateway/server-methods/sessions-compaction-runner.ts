@@ -1,7 +1,5 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { DEFAULT_COMPACTION_SETTINGS } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
-import { createPreparedEmbeddedAgentSettingsManager } from "../../agents/agent-project-settings.js";
-import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
@@ -22,7 +20,6 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { readTranscriptStatsAsync } from "../../config/sessions/session-transcript-stats.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { resolveGatewaySessionModelForRun } from "../session-model-for-run.js";
 
 type GatewaySessionCompactionParams = {
@@ -36,46 +33,6 @@ type GatewaySessionCompactionParams = {
   sessionStoreKey: string;
   storePath: string;
 };
-
-function resolveGatewayCompactionWorkspaceDir(
-  params: GatewaySessionCompactionParams,
-  entry: SessionEntry = params.entry,
-): string {
-  return (
-    resolveIngressWorkspaceOverrideForSessionRun({
-      spawnedBy: entry.spawnedBy,
-      workspaceDir: entry.spawnedWorkspaceDir,
-      cwd: entry.spawnedCwd,
-    }) ?? resolveAgentWorkspaceDir(params.cfg, params.agentId)
-  );
-}
-
-function resolveGatewayCompactionKeepRecentTokens(
-  params: GatewaySessionCompactionParams,
-  entry: SessionEntry = params.entry,
-): number {
-  const configured = params.cfg.agents?.defaults?.compaction?.keepRecentTokens;
-  if (configured !== undefined) {
-    return configured;
-  }
-  const workspaceDir = resolveGatewayCompactionWorkspaceDir(params, entry);
-  try {
-    return createPreparedEmbeddedAgentSettingsManager({
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-      cwd: workspaceDir,
-      agentDir: resolveAgentDir(params.cfg, params.agentId),
-      cfg: params.cfg,
-      pluginMetadataSnapshot: getCurrentPluginMetadataSnapshot({
-        config: params.cfg,
-        env: process.env,
-        workspaceDir,
-      }),
-    }).getCompactionKeepRecentTokens();
-  } catch {
-    return DEFAULT_COMPACTION_SETTINGS.keepRecentTokens;
-  }
-}
 
 export async function prepareGatewaySessionCompaction(
   params: GatewaySessionCompactionParams,
@@ -108,6 +65,7 @@ export async function prepareGatewaySessionCompaction(
     const stats = await readTranscriptStatsAsync(transcriptTarget);
     return { entry, reason: stats.eventCount === 0 ? "no transcript" : undefined };
   }
+  const minimumKeepRecentTokens = params.cfg.agents?.defaults?.compaction?.keepRecentTokens ?? 1;
   const memory = captureSessionActorTranscriptRead(transcriptTarget, params.abortSignal);
   if (memory) {
     const sessionManager = await SessionManager.openAsync(
@@ -146,7 +104,7 @@ export async function prepareGatewaySessionCompaction(
         const preflight = preflightManualSessionCompaction(sessionManager.getBranch(), {
           enabled: true,
           reserveTokens: 0,
-          keepRecentTokens: resolveGatewayCompactionKeepRecentTokens(params, entry),
+          keepRecentTokens: minimumKeepRecentTokens,
         });
         if (!preflight.compactable) {
           reason = preflight.reason;
@@ -157,7 +115,7 @@ export async function prepareGatewaySessionCompaction(
   }
   const prepared = await readPreparedSessionCompactionInWorker(
     transcriptTarget,
-    { kind: "preflight", keepRecentTokens: resolveGatewayCompactionKeepRecentTokens(params) },
+    { kind: "preflight", keepRecentTokens: minimumKeepRecentTokens },
     params.abortSignal,
     resolveCompactionTimeoutMs(params.cfg),
   );
@@ -210,7 +168,12 @@ export async function runGatewaySessionCompaction(
     configuredWindow !== undefined && sessionWindow !== undefined
       ? Math.min(configuredWindow, sessionWindow)
       : (configuredWindow ?? sessionWindow);
-  const workspaceDir = resolveGatewayCompactionWorkspaceDir(params);
+  const workspaceDir =
+    resolveIngressWorkspaceOverrideForSessionRun({
+      spawnedBy: params.entry.spawnedBy,
+      workspaceDir: params.entry.spawnedWorkspaceDir,
+      cwd: params.entry.spawnedCwd,
+    }) ?? resolveAgentWorkspaceDir(params.cfg, params.agentId);
   const runTarget = resolveManualCompactionRunTarget({
     ...params,
     provider: resolvedModel.provider,

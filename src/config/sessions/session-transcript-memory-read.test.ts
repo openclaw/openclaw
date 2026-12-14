@@ -780,34 +780,23 @@ it("preserves budgeted split-turn eligibility for large single-turn sessions in 
           defaults: {
             model: { primary: "fixture/model" },
             workspace: workspaceDir,
+            sandbox: { mode: "all" as const, workspaceAccess: "none" as const },
           },
         },
       };
-      const beforeWorkspaceSetting = await prepareGatewaySessionCompaction({
-        ...workspaceBudgetTurn.scope,
-        cfg,
-        sessionStoreKey: workspaceBudgetTurn.scope.sessionKey,
-        entry,
-      });
-      expect(beforeWorkspaceSetting.reason).toBe("Nothing to compact (session too small)");
-
       await fs.mkdir(path.join(workspaceDir, ".openclaw"), { recursive: true });
       await fs.writeFile(
         path.join(workspaceDir, ".openclaw", "settings.json"),
-        JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+        JSON.stringify({ compaction: { keepRecentTokens: 24_000 } }),
         "utf8",
       );
-      const { clearPreparedEmbeddedAgentSettings } =
-        await import("../../agents/agent-project-settings.js");
-      clearPreparedEmbeddedAgentSettings([workspaceBudgetTurn.scope.sessionId]);
-
-      const afterWorkspaceSetting = await prepareGatewaySessionCompaction({
+      const sandboxed = await prepareGatewaySessionCompaction({
         ...workspaceBudgetTurn.scope,
         cfg,
         sessionStoreKey: workspaceBudgetTurn.scope.sessionKey,
         entry,
       });
-      expect(afterWorkspaceSetting.reason).toBeUndefined();
+      expect(sandboxed.reason).toBeUndefined();
     });
   } finally {
     await fs.rm(workspaceDir, { recursive: true, force: true });
