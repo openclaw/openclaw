@@ -33,7 +33,7 @@ type LocalUserMessageInput = {
   createdAt: number;
   pending?: {
     error?: string;
-    id: string;
+    id?: string;
     state?: string;
   };
   replyToId?: string;
@@ -132,7 +132,7 @@ export function buildLocalUserMessage(
       ...(input.pending
         ? {
             kind: "pending-send",
-            id: input.pending.id,
+            ...(input.pending.id ? { id: input.pending.id } : {}),
             ...(input.pending.state ? { state: input.pending.state } : {}),
             ...(input.pending.error ? { error: input.pending.error } : {}),
           }

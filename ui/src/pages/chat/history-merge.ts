@@ -33,7 +33,6 @@ import {
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
-import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
 
@@ -540,20 +539,33 @@ function retirePendingUserEntries(
   acceptedRunIds: ReadonlySet<string>,
   awaitTranscriptReceipt = false,
 ): SessionProjectionState {
-  const entries = projection.entries.filter(
-    (entry) =>
-      !(
-        entry.pending &&
-        entry.identity?.role === "user" &&
-        !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) &&
-        (entry.identity.id === null || isPendingSendMessage(entry.message)) &&
-        entry.identity.sequence === null &&
-        acceptedRunIds.has(entry.pendingRunId ?? "")
-      ),
-  );
-  return entries.length === projection.entries.length
-    ? projection
-    : { ...projection, entries, messages: entries.map((entry) => entry.message) };
+  let changed = false;
+  const entries = projection.entries.flatMap((entry) => {
+    if (
+      !entry.pending ||
+      entry.identity?.role !== "user" ||
+      entry.identity.id !== null ||
+      entry.identity.sequence !== null ||
+      !acceptedRunIds.has(entry.pendingRunId ?? "")
+    ) {
+      return entry;
+    }
+    if (awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) {
+      const message = asNullableRecord(entry.message);
+      const pending = asNullableRecord(message?.["__openclaw"]);
+      if (pending?.kind !== "pending-send") {
+        return entry;
+      }
+      const { kind: _kind, state: _state, ...metadata } = pending;
+      changed = true;
+      return { ...entry, message: { ...message, __openclaw: metadata } };
+    }
+    changed = true;
+    return [];
+  });
+  return changed
+    ? { ...projection, entries, messages: entries.map((entry) => entry.message) }
+    : projection;
 }
 
 export function shouldDisplayChatSubmission(

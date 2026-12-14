@@ -2,6 +2,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -22,10 +23,7 @@ import {
 } from "./chat-commands.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
-import {
-  publishChatSessionProjectionMessages,
-  reduceChatSessionProjection,
-} from "./history-merge.ts";
+import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -135,6 +133,7 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
+  const steerTargetRunId = host.chatRunId ?? undefined;
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
     const { executeSlashCommand } = await retryControlUiImport(
@@ -192,13 +191,24 @@ export async function dispatchCapturedChatSlashCommand(
         text: args,
         attachments,
         runId: pendingRunId,
-        pending: { id: pendingRunId, state: "sending" },
+        steerTargetRunId,
+        pending: { state: "sending" },
         createdAt: Date.now(),
       },
       "available",
     );
-    if (message) {
-      reduceChatSessionProjection(host, { type: "sendPending", runId: pendingRunId, message });
+    if (message && host.chatSubmissions) {
+      const submission = host.chatSubmissions.retain({
+        kind: "delivered",
+        deliveryKey: chatOutboxDeliveryKey(host, target, pendingRunId),
+        owner: target.client,
+        sessionKey: target.sessionKey,
+        agentId: target.agentId,
+        sessionId: host.currentSessionId ?? undefined,
+        pendingRunId,
+        message,
+      });
+      admitChatSubmission(host, undefined, submission);
     }
   }
 
