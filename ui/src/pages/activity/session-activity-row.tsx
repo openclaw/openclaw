@@ -42,7 +42,7 @@ import { activityRunInspectorHref } from "./run-inspector-model.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
 import { ActivitySessionImages } from "./session-activity-images.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
-import { activityRowIdentity, sessionActivityOwner } from "./session-activity.ts";
+import { activityRowIdentity, sessionActivityCreator } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 registerEnglishCatalog(registerSessionOrganizationEnglish);
@@ -102,17 +102,7 @@ export function SessionLinkView(props: {
   const SessionLink = dynamic(() => (target() ? "a" : "span"));
   const agents = sharedAgentsProjection(context.agents);
   const agentIdentity = sharedAgentIdentityProjection(context.agentIdentity);
-  const owner = createMemo(() =>
-    sessionActivityOwner(
-      props.row,
-      agents.read().agentsList,
-      agentIdentity.read().get(props.row.agentId),
-    ),
-  );
-  const creator = createMemo(() => {
-    const actor = props.row.createdActor ?? props.row.owner?.actor;
-    return actor?.type === "human" && actor.id ? actor : null;
-  });
+  const creator = createMemo(() => sessionActivityCreator(props.row));
   const agentIdentityById = createMemo(() => {
     const identity = agentIdentity.read().get(agentId());
     return identity ? { [agentId()]: identity } : {};
@@ -224,20 +214,31 @@ export function SessionLinkView(props: {
       }}
     >
       <div class="activity-feed__session" data-activity-session={props.row.key}>
-        <span class="activity-feed__lead">
+        <span
+          class={[
+            "activity-feed__lead",
+            "session-row__lead",
+            { "session-row__lead--creator": creator() !== null },
+          ]}
+        >
+          <Show when={creator()}>
+            {(actor) => (
+              <Show
+                when={
+                  actor().avatarUrl?.trim() ||
+                  !isUnresolvedPerson({ id: actor().id, name: actor().label })
+                }
+                fallback={<UnknownPersonAvatar />}
+              >
+                <SessionOwnerChip owner={actor()} attribution="created" />
+              </Show>
+            )}
+          </Show>
           <SessionAgentAvatar
             agentId={agentId()}
             agents={agents.read().agentsList?.agents ?? []}
             agentIdentityById={agentIdentityById()}
           />
-          <Show
-            when={!isUnresolvedPerson(owner()) || owner().avatarUrl}
-            fallback={<UnknownPersonAvatar />}
-          >
-            <Show when={creator()}>
-              {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
-            </Show>
-          </Show>
         </span>
         <span class="activity-feed__session-main">
           <SessionLink

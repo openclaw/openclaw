@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { ARTIFACT_DOWNLOAD_PATH } from "../../packages/gateway-protocol/src/artifact-download.js";
+import { createHttpRequestAbortSignal } from "../infra/http-request-lifecycle.js";
 import { ScratchFileExpiredError } from "../infra/scratch-expiry.js";
 import { normalizeChatImageRenditionWidth } from "../shared/chat-image-renditions.js";
 import {
@@ -66,21 +67,26 @@ export async function handleArtifactDownloadHttpRequest(
     }
     assertGrantCurrent();
   };
+  const requestAbort = createHttpRequestAbortSignal(req, res);
+  using _ = { [Symbol.dispose]: requestAbort.cleanup };
   let prepared: ArtifactDownloadResponse | undefined;
   const thumbnail = grantSource.image && url.searchParams.get("variant") === "thumbnail";
   try {
     assertCurrent();
-    prepared = await grantSource.read({
-      expectedDigest: grantSource.digest,
-      method: thumbnail ? "GET" : req.method,
-      headers: thumbnail
-        ? {}
-        : {
-            range: req.headers.range,
-            "if-range": req.headers["if-range"],
-            "if-none-match": req.headers["if-none-match"],
-          },
-    });
+    prepared = await grantSource.read(
+      {
+        expectedDigest: grantSource.digest,
+        method: thumbnail ? "GET" : req.method,
+        headers: thumbnail
+          ? {}
+          : {
+              range: req.headers.range,
+              "if-range": req.headers["if-range"],
+              "if-none-match": req.headers["if-none-match"],
+            },
+      },
+      requestAbort.signal,
+    );
     assertCurrent();
     if (thumbnail) {
       if (!prepared?.body || prepared.stream) {
@@ -151,7 +157,7 @@ export async function handleArtifactDownloadHttpRequest(
       assertGrantCurrent = retained.assertCurrent;
       await pipeline(
         async function* (options) {
-          const signal = options!.signal!;
+          const signal = AbortSignal.any([options!.signal!, requestAbort.signal]);
           for await (const chunk of stream(signal)) {
             signal.throwIfAborted();
             assertCurrent();
