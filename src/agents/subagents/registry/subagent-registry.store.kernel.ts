@@ -19,13 +19,11 @@ const CREATE_SUBAGENT_MAINTENANCE_INDEX_SQL =
   "CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected ON subagent_runs(created_at, run_id) WHERE maintenance_protected IS NULL OR maintenance_protected != 0;";
 
 function ensureSubagentMaintenanceIndex(db: EngineConnection): void {
-  const exists =
-    /* sqlite-allow-raw -- Check first-use partial index before installing it. */ db
-      .prepare("SELECT 1 FROM main.sqlite_schema WHERE type = 'index' AND name = ? LIMIT 1")
-      .get(SUBAGENT_MAINTENANCE_INDEX_NAME) !== undefined;
-  if (!exists) {
-    db.exec(CREATE_SUBAGENT_MAINTENANCE_INDEX_SQL);
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (schema?.indexes.has(SUBAGENT_MAINTENANCE_INDEX_NAME)) {
+    return;
   }
+  db.exec(CREATE_SUBAGENT_MAINTENANCE_INDEX_SQL);
 }
 
 export function hasParentStoreColumns(db: EngineConnection): boolean {
