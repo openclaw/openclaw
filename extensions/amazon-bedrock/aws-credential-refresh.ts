@@ -61,6 +61,7 @@ type ImdsAttemptObservation = {
   inRemoteProvider: boolean;
   earlierProviderFailed: boolean;
   inInstanceMetadata: boolean;
+  ec2MetadataBackedProvider: boolean;
   providerStage?: string;
   metadataTokenRequested: boolean;
   outcomes: ImdsRequestOutcome[];
@@ -297,6 +298,7 @@ function createImdsAttemptObservation(signal?: AbortSignal): ImdsAttemptObservat
     inRemoteProvider: false,
     earlierProviderFailed: false,
     inInstanceMetadata: false,
+    ec2MetadataBackedProvider: false,
     providerStage: undefined,
     metadataTokenRequested: false,
     outcomes: [],
@@ -310,6 +312,7 @@ function enterProviderStage(observation: ImdsAttemptObservation, stage: string) 
   }
   observation.providerStage = stage;
   observation.metadataTokenRequested = false;
+  observation.ec2MetadataBackedProvider = false;
 }
 
 function observeProviderStage(observation: ImdsAttemptObservation, first: unknown): boolean {
@@ -350,11 +353,17 @@ function createCredentialChainLogger(baseLogger?: SdkLogger): SdkLogger {
       }
       return;
     }
+    if (first === "@aws-sdk/credential-provider-ini - credential_source is Ec2InstanceMetadata") {
+      observation.ec2MetadataBackedProvider = true;
+      return;
+    }
     if (!observation.inRemoteProvider && typeof first === "string") {
       const detail = /^@smithy\/property-provider (?:->|\(!\)) (.*)$/s.exec(first)?.[1];
+      const ec2BackedProvider =
+        observation.inInstanceMetadata || observation.ec2MetadataBackedProvider;
       if (
         detail !== undefined &&
-        !INSTANCE_METADATA_PROVIDER_ERROR.test(detail) &&
+        !(ec2BackedProvider && INSTANCE_METADATA_PROVIDER_ERROR.test(detail)) &&
         !UNCONFIGURED_PROVIDER_ERRORS.some((pattern) => pattern.test(detail))
       ) {
         observation.earlierProviderFailed = true;

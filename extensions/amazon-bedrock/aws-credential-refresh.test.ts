@@ -816,14 +816,20 @@ it("preserves the SDK console warning when AWS_PROFILE and static env credential
   }
 });
 
-it("does not retry a configured credential_process failure", async () => {
+it.each([
+  {
+    label: "helper configuration failure",
+    message: "token fetch failed: helper configuration missing",
+  },
+  { label: "instance metadata diagnostic", message: "instance metadata service unavailable" },
+])("does not retry a configured credential_process failure: $label", async ({ message }) => {
   const dir = tempDirs.make("bedrock-credential-helper-");
   const counter = path.join(dir, "invocations.txt");
   const helper = path.join(dir, "helper.cjs");
   await writeFile(
     helper,
     `require("node:fs").appendFileSync(${JSON.stringify(counter)}, "x\\n");` +
-      `console.error("token fetch failed: helper configuration missing");` +
+      `console.error(${JSON.stringify(message)});` +
       `process.exit(1);`,
   );
   const configFile = path.join(dir, "config");
