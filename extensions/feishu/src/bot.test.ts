@@ -623,7 +623,7 @@ describe("handleFeishuMessage command authorization", () => {
     },
     {
       name: "explicit disabled",
-      feishu: { groupPolicy: "disabled", groups: { "oc_policy": {} } },
+      feishu: { groupPolicy: "disabled", groups: { oc_policy: {} } },
       accountPolicy: "disabled",
       allowed: false,
     },
@@ -666,11 +666,11 @@ describe("handleFeishuMessage command authorization", () => {
       allowed: false,
     },
     { name: "listed group", feishu: { groupAllowFrom: ["oc_policy"] }, allowed: true },
-    { name: "explicit group", feishu: { groups: { "oc_policy": {} } }, allowed: true },
+    { name: "explicit group", feishu: { groups: { oc_policy: {} } }, allowed: true },
     { name: "wildcard defaults", feishu: { groups: { "*": {} } }, allowed: false },
     {
       name: "disabled group",
-      feishu: { groupPolicy: "open", groups: { "oc_policy": { enabled: false } } },
+      feishu: { groupPolicy: "open", groups: { oc_policy: { enabled: false } } },
       accountPolicy: "open",
       allowed: false,
     },
