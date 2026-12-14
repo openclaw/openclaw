@@ -12,11 +12,6 @@ export type CodexAsyncDeliverySettlement = "settled" | "retry";
 export type CodexAppServerEventProjectorOptions = {
   agentHookContext?: Parameters<typeof runAgentHarnessBeforeCompactionHook>[0]["ctx"];
   codexRuntime?: CodexRuntimeUpdateFacts;
-  hasLocalAuthorizationRefusal?: (query: {
-    threadId: string;
-    turnId?: string;
-    message: string;
-  }) => boolean;
   initialContextTokens?: number;
   nativePostToolUseRelayEnabled?: boolean;
   asyncUserMessageAllowed?: boolean;

@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { CodexAppServerClient } from "./client.js";
 import * as fixture from "./event-projector.compact.test-support.js";
 import {
   describe,
@@ -26,8 +27,9 @@ import {
   vi,
   expectUsageFields,
 } from "./event-projector.test-harness.js";
+import { recordCodexLocalAuthorizationRefusal } from "./local-authorization-refusals.js";
 import { prepareCodexServerNotification } from "./protocol-validators.js";
-import { resolveCodexPromptError } from "./usage-limit-error.js";
+import { readCodexRuntimeUpdateFacts, resolveCodexPromptError } from "./usage-limit-error.js";
 registerCodexEventProjectorTestLifecycle();
 
 describe("CodexAppServerEventProjector terminal errors", () => {
@@ -293,31 +295,47 @@ describe("CodexAppServerEventProjector terminal errors", () => {
   const denialMessage = `unexpected status 403 Forbidden: ${JSON.stringify(denialBody)}`;
   const denialInfo = { httpConnectionFailed: { httpStatusCode: 403 } };
   it.each([false, true])(
-    "keeps only the verified owner action (completed=%s)",
+    "keeps only the verified owner action via production client lookup and leaves unrecorded 403 generic (completed=%s)",
     async (completed) => {
       const action =
         "Codex cannot verify the owner of this model request. Start a fresh request before retrying.";
-      const projector = await createProjector(undefined, {
-        hasLocalAuthorizationRefusal: ({ threadId, turnId, message }) =>
-          threadId === THREAD_ID && turnId === TURN_ID && message === action,
-      });
       const body = JSON.stringify({
         type: "error",
         status: 403,
         error: { type: "invalid_request_error", code: "model_permission_denied", message: action },
       });
-      await fail(
-        projector,
-        {
-          message: `unexpected status 403 Forbidden: ${body}, url: http://127.0.0.1:43210/PRIVATE/responses`,
-          codexErrorInfo: denialInfo,
-        },
-        completed,
-      );
-      expect(readAttemptTerminal(fixture.result(projector)).promptError).toMatchObject({
+      const rawMessage = `unexpected status 403 Forbidden: ${body}, url: http://127.0.0.1:43210/PRIVATE/responses`;
+      const recordedClient = {
+        getServerVersion: () => "0.177.3",
+      } as unknown as CodexAppServerClient;
+      recordCodexLocalAuthorizationRefusal(recordedClient, {
+        threadId: THREAD_ID,
+        turnId: TURN_ID,
+        message: action,
+      });
+      const recordedProjector = await createProjector(undefined, {
+        codexRuntime: readCodexRuntimeUpdateFacts(recordedClient),
+      });
+      await fail(recordedProjector, { message: rawMessage, codexErrorInfo: denialInfo }, completed);
+      expect(readAttemptTerminal(fixture.result(recordedProjector)).promptError).toMatchObject({
         code: "model_request_policy_denied",
         message: action,
       });
+
+      const unrecordedClient = {
+        getServerVersion: () => "0.177.3",
+      } as unknown as CodexAppServerClient;
+      const unrecordedProjector = await createProjector(undefined, {
+        codexRuntime: readCodexRuntimeUpdateFacts(unrecordedClient),
+      });
+      await fail(
+        unrecordedProjector,
+        { message: rawMessage, codexErrorInfo: denialInfo },
+        completed,
+      );
+      const unrecordedError = readAttemptTerminal(fixture.result(unrecordedProjector)).promptError;
+      expect(unrecordedError).not.toBeInstanceOf(AgentHarnessModelRequestPolicyError);
+      expect(unrecordedError).toMatchObject({ message: rawMessage, status: 403 });
     },
   );
 

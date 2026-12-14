@@ -531,16 +531,6 @@ export abstract class CodexTurnProjection {
           codexRuntime: this.options.codexRuntime,
           threadId: this.threadId,
           turnId: this.turnId,
-          ...(this.options.hasLocalAuthorizationRefusal
-            ? {
-                hasLocalAuthorizationRefusal: (message: string) =>
-                  this.options.hasLocalAuthorizationRefusal!({
-                    threadId: this.threadId,
-                    turnId: this.turnId,
-                    message,
-                  }),
-              }
-            : {}),
         },
       ) ?? params.fallbackMessage;
     this.hostPromptErrorMessage =
