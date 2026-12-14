@@ -89,7 +89,7 @@ function readMcpParamDeclarations(inputSchema: unknown): {
 
 /**
  * Mcp-Name and Mcp-Param-* headers SEP-3415 requires on the requests that carry an event name.
- * A schema with a forbidden annotation fails subscribe and refresh, because the event type must
+ * A schema with a forbidden annotation fails poll, subscribe and refresh, because the event type must
  * not be offered. Unsubscribe still goes out with the valid headers so cleanup is not stranded.
  */
 function buildMcpEventRoutingHeaders(

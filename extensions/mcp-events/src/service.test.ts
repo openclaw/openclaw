@@ -269,6 +269,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
             }
             if (method === "events/poll") {
               polled.push(params);
+              requestSchemas.push(inputSchema);
               const next = pollReplies.shift() ?? {
                 events: [],
                 cursor: params.cursor ?? "cursor-0",
@@ -813,6 +814,14 @@ describe("MCP Events callback and subscription lifecycle", () => {
     await current.start();
     expect(polled.at(-1)?.cursor).toBe("cursor-3");
     expect(diagnostics()).toMatchObject([{ bindingId: binding.bindingId, delivery: "poll" }]);
+  });
+
+  it("passes the event type's inputSchema to the poll request", async () => {
+    offered = ["poll"];
+    current = new McpEventsService(deps);
+    await current.start();
+    expect(polled).toHaveLength(1);
+    expect(requestSchemas).toEqual([definition.inputSchema]);
   });
 
   it("re-polls a queued batch when its cursor write fails, without a duplicate queue row", async () => {

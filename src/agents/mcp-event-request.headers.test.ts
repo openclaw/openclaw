@@ -122,7 +122,7 @@ function sentHeaders() {
 }
 
 async function send(
-  method: "events/subscribe" | "events/unsubscribe" | "events/list",
+  method: "events/poll" | "events/subscribe" | "events/unsubscribe" | "events/list",
   requestParams: Record<string, unknown> | undefined,
   schema?: unknown,
 ) {
@@ -154,6 +154,19 @@ it.each(["events/subscribe", "events/unsubscribe"] as const)(
     expect(headers).not.toHaveProperty("mcp-param-severity");
   },
 );
+
+it("sends Mcp-Name and the annotated argument as Mcp-Param on events/poll", async () => {
+  const headers = await send(
+    "events/poll",
+    { name: "incident.created", arguments: { region: "us-west1" }, cursor: null },
+    inputSchema,
+  );
+  expect(headers).toMatchObject({
+    "mcp-method": "events/poll",
+    "mcp-name": "incident.created",
+    "mcp-param-region": "us-west1",
+  });
+});
 
 it("sends no event headers on events/list", async () => {
   const headers = await send("events/list", undefined);

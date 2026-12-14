@@ -508,6 +508,7 @@ export class McpEventsService {
             maxEvents: MAX_POLL_EVENTS,
           },
           this.signal,
+          binding.facts.definition.inputSchema,
         ),
         binding.facts.definition,
       );
