@@ -12,6 +12,7 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../../skills/runtime/run-usage.js";
@@ -145,7 +146,10 @@ it.each([
         storePath,
         sessionId: entry.sessionId,
       });
-      expect(events.filter((event) => event.type === "message")).toMatchObject([
+      const messages = events.filter(
+        (event) => isIndexedSessionEntry(event) && event.type === "message",
+      );
+      expect(messages).toMatchObject([
         { message: { role: "assistant", content: [{ type: "text", text: result }] } },
       ]);
     }

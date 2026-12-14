@@ -2,6 +2,9 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
+import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
+import { sessionEntryViewPrecondition } from "../../../config/sessions/session-entry-view.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
@@ -208,11 +211,15 @@ async function sendSubagentAnnounceDirectlyBound(
       !parentOnly &&
       !deliveryTarget.deliver &&
       params.sourceRunId &&
-      requesterEntry?.$movedRunId === params.sourceRunId &&
+      requesterEntry?.$movedRunId &&
+      matchesPersistedClientRunId(requesterEntry.$movedRunId, params.sourceRunId) &&
       trustedCompletionEvent?.status === "ok" &&
       !trustedCompletionEvent.noVisibleResult &&
       requesterEntry.forkSource?.sessionKey === trustedCompletionEvent.childSessionKey &&
-      requesterEntry.forkSource.sessionId === trustedCompletionEvent.childSessionId &&
+      trustedCompletionEvent.childSessionId &&
+      isSameSessionOccurrence(requesterEntry.forkSource, {
+        sessionId: trustedCompletionEvent.childSessionId,
+      }) &&
       !trustedCompletionEvent.attachments?.length &&
       !trustedCompletionEvent.mediaUrls?.length
     ) {
@@ -222,8 +229,7 @@ async function sendSubagentAnnounceDirectlyBound(
         sessionKey: canonicalRequesterSessionKey,
         agentId: requesterAgentId,
         storePath: requester.storePath,
-        expectedSessionId: requesterSessionId,
-        expectedLifecycleRevision: requesterLifecycleRevision ?? null,
+        ...sessionEntryViewPrecondition(requesterEntry),
         idempotencyKey: params.directIdempotencyKey,
         text: trustedCompletionEvent.result,
         assertCurrent: () => {
