@@ -39,6 +39,29 @@ openclaw uninstall --all --yes
 openclaw uninstall --dry-run
 ```
 
+## Partial state cleanup
+
+A `Retained config` message means configuration and its required included files
+were kept so a later run can still identify custom workspaces inside the state
+directory. Other safe state cleanup continues, but the command exits with status
+`1` because removal is incomplete. A dry run reports the same partial result
+without changing files.
+
+On retry, explicitly supply the same `OPENCLAW_CONFIG_PATH`, `OPENCLAW_STATE_DIR`,
+`OPENCLAW_WORKSPACE_DIR`, and any other path-resolution environment settings.
+Removed environment files may no longer supply those values.
+
+To finish cleanup, either:
+
+- Move the custom workspaces outside the state directory, update the
+  configuration, and retry `--state`.
+- Intentionally select `--state --workspace` to remove the workspaces and the
+  files they contain.
+
+If the configuration identifying a custom workspace is already gone, uninstall
+cannot reliably rediscover that location. Built-in default workspace directories
+are rediscovered independently of the agent roster.
+
 ## Notes
 
 Uninstall reports each requested scope and exits nonzero if any requested cleanup fails or is blocked. A failed gateway service inspection, stop, or uninstall blocks state and workspace mutation, but independent macOS app cleanup is still attempted. After service teardown is safe, other permitted scopes continue so failures can be reported together. On non-macOS systems, `--app` reports that the scope is not applicable.
@@ -48,8 +71,8 @@ Uninstall reports each requested scope and exits nonzero if any requested cleanu
 - Before removing state, `--state` requires exclusive state ownership. If an
   unmanaged or externally supervised Gateway is still running, uninstall
   refuses and asks you to stop it first.
-- `--state` preserves configured workspace directories unless `--workspace` is
-  also selected.
+- `--state` preserves configured and built-in default workspace directories
+  unless `--workspace` is also selected.
 - `--state` has no separate cleanup target for update recovery captures. In the
   default layout they stay in `<stateDir>.update-captures/`, beside the selected
   state directory. See
