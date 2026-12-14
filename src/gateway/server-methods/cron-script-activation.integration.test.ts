@@ -179,7 +179,11 @@ it("runs a script copy only with the cloner’s authority across another operato
         "script copy",
       );
       const staleSource = expectDefined(stale.operatorSource, "copy source");
-      staleSource.executionRevision = "retained-stale-execution";
+      stale.payload = {
+        ...payload,
+        kind: "script",
+        script: "await probe({}); return { checked: true };",
+      };
       await saveCronStore(storePath, stored);
       await expect(toggle(true)).rejects.toThrow(/sign-in.*Automations/i);
       for (const patch of [
@@ -208,6 +212,13 @@ it("runs a script copy only with the cloner’s authority across another operato
         ),
         patch: unchangedSave,
       };
+      await expect(
+        rpc(cloner, "cron.update", {
+          ...save,
+          patch: { ...unchangedSave, schedule: { kind: "every", everyMs: 7_200_000 } },
+        }),
+      ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
+      expect((await loadCronStore(storePath)).jobs).toEqual(beforeDeniedSave);
       await expect(rpc(manager, "cron.update", save)).rejects.toThrow(
         /original requester|person who made it/,
       );

@@ -216,21 +216,22 @@ export function reconcileCronOperatorSource(params: {
     );
   }
   let authorized = captured !== undefined;
-  if (!authorized && previous && previousJob) {
+  const payload = params.updatePatch?.payload;
+  const copySettings = job.requiresOperatorSource && !(payload && "script" in payload);
+  if (previous && previousJob && (!authorized || copySettings)) {
     const previousExecutionRevision = resolveCronOperatorExecutionRevision(previousJob);
     const stale = previous.executionRevision !== previousExecutionRevision;
     const metadataOnly = params.updatePatch && isCronMetadataOnlyPatch(params.updatePatch);
-    if (
-      (metadataOnly || (stale && !job.enabled)) &&
-      executionRevision === previousExecutionRevision
-    ) {
+    const unchanged = executionRevision === previousExecutionRevision;
+    if (!authorized && (metadataOnly || (stale && !job.enabled)) && unchanged) {
       job.operatorSource = previous;
       return;
     }
-    if (stale) {
+    const controlOnly = cronJobControlInputsEqual(previousJob, job, previousExecutionRevision);
+    if (stale && (!authorized || (!unchanged && controlOnly))) {
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
-    authorized = cronJobControlInputsEqual(previousJob, job, previousExecutionRevision);
+    authorized ||= controlOnly;
   }
   if (source?.kind === "gateway") {
     if (!authorized) {
