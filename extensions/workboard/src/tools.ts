@@ -12,7 +12,11 @@ import { buildWorkboardParallelismPatch } from "./card-parallelism.js";
 import { redactClaimToken } from "./card-redaction.js";
 import { buildWorkboardCardUpdatePatch } from "./card-update.js";
 import type { WorkboardClassificationChange } from "./classification-palette.js";
-import { linkAddedAttachmentToOpenReview, type OpenReviewGateway } from "./openreview-sync.js";
+import {
+  backfillWorkboardReviewLinks,
+  linkAddedAttachmentToOpenReview,
+  type OpenReviewGateway,
+} from "./openreview-sync.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import type { WorkboardInteractionStamp } from "./store-inputs.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
@@ -767,6 +771,22 @@ export function createWorkboardTools(params: {
           ...(result.entry ? { entry: result.entry } : {}),
           changed: result.changed,
         });
+      },
+    },
+    {
+      name: "workboard_review_backfill",
+      label: "Workboard Review Backfill",
+      description:
+        "Link every document a card references to OpenReview, idempotently: stored attachments, path artifacts, and URLs/paths written in notes and comments. Returns a report with created/updated/unchanged/skipped/error and the named reason per card entry; a repeat run changes nothing. Never moves a card's own status.",
+      parameters: strictObject({}),
+      execute: async () => {
+        const gateway = params.openReviewGateway;
+        if (!gateway) {
+          throw new Error(
+            "The OpenReview backfill needs the Gateway plugin runtime; retry from a running Gateway.",
+          );
+        }
+        return jsonResult(await backfillWorkboardReviewLinks({ store, gateway }));
       },
     },
     ...createWorkboardOrchestrationTools({

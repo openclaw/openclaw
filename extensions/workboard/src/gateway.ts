@@ -34,6 +34,7 @@ import {
 import {
   backfillWorkboardReviewLinks,
   linkAddedAttachmentToOpenReview,
+  linkCardTextReferencesToOpenReview,
   type OpenReviewGateway,
 } from "./openreview-sync.js";
 import {
@@ -543,7 +544,18 @@ export function registerWorkboardGatewayMethods(params: {
     const patch = await prepareWorkspaceInput(request, readPatch(request.params), "patch");
     assertSupportedMetadataKeys(patch.metadata);
     const expectedUpdatedAt = readExpectedUpdatedAt(request.params);
-    return redactCardResult(store.update(readId(request.params), patch, { expectedUpdatedAt }));
+    const card = await store.update(readId(request.params), patch, { expectedUpdatedAt });
+    // A notes edit can add or change document references: rescan them after the write.
+    if (openReview?.enabled() ?? true) {
+      await linkCardTextReferencesToOpenReview({
+        store,
+        gateway: api.runtime.gateway,
+        card,
+        cardId: card.id,
+        controlUiBasePath: api.config.gateway?.controlUi?.basePath,
+      });
+    }
+    return redactCardResult(Promise.resolve(card));
   });
   register("workboard.cards.start", WRITE_SCOPE, (request) =>
     dispatchCards(request, { supportsMaxStarts: false, directCard: true }),
@@ -560,7 +572,22 @@ export function registerWorkboardGatewayMethods(params: {
   register("workboard.cards.delete", WRITE_SCOPE, ({ params: input }) =>
     store.delete(readId(input), { expectedUpdatedAt: readExpectedUpdatedAt(input) }),
   );
-  cardMutation("comment", (id, input) => store.addComment(id, input));
+  // One reference scan per stored comment: a comment body can name documents, so the
+  // automatic OpenReview linking runs over the card's notes and comments after the write
+  // (see openreview-sync.ts). The comment write itself never fails for a review problem.
+  register("workboard.cards.comment", WRITE_SCOPE, async ({ params: input }) => {
+    const card = await store.addComment(readId(input), input);
+    if (openReview?.enabled() ?? true) {
+      await linkCardTextReferencesToOpenReview({
+        store,
+        gateway: api.runtime.gateway,
+        card,
+        cardId: card.id,
+        controlUiBasePath: api.config.gateway?.controlUi?.basePath,
+      });
+    }
+    return redactCardResult(Promise.resolve(card));
+  });
   cardMutation("link", (id, input) => store.addLink(id, input));
   register("workboard.cards.linkDependency", WRITE_SCOPE, ({ params: input }) => {
     const { parentId, childId } = input;

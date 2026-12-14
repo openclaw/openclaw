@@ -77,6 +77,352 @@ function sha256Hex(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+/**
+ * CARDLINK-NACHZUG-20261214: free-text references inside a card's notes and comments. The
+ * scan mirrors `openclaw-fuer-david/src/documents.ts` (Node side) so the Workboard automation
+ * links the same references the "Fuer David" detail shows: http(s) URLs, absolute paths and
+ * file-like relative paths; fenced and 4-column code blocks are examples, Markdown punctuation
+ * is trimmed.
+ */
+const TEXT_REF =
+  /(?:^|[\s(\[<"'`])((?:https?):\/\/[^\s<>"'`]+)|(?:^|[\s(\[<"'`])(\/[A-Za-z0-9._~%+-]+(?:\/[A-Za-z0-9._~%+-]+)*(?:[?#][A-Za-z0-9._~%+&=@-]*)?)|(?:^|[\s(\[<"'`])([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[A-Za-z][A-Za-z0-9]{0,7})/gmu;
+
+const FENCE = /^ {0,3}(\x60{3,}|~{3,})/u;
+
+function scanText(value: string): string {
+  const lines: string[] = [];
+  let fence: string | undefined;
+  for (const rawLine of value.split(/\r?\n/u)) {
+    const fenceMatch = FENCE.exec(rawLine);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (fence === undefined) {
+        fence = marker;
+      } else if (
+        marker[0] === fence[0] &&
+        marker.length >= fence.length &&
+        !rawLine.trim().slice(marker.length).trim()
+      ) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (fence !== undefined) {
+      continue;
+    }
+    if (/^(?: {4}|\t)/u.test(rawLine)) {
+      continue;
+    }
+    lines.push(rawLine);
+  }
+  return lines.join("\n");
+}
+
+/** Markdown punctuation around a reference ("(url).", "`path`") is not part of it. */
+function trimRefText(value: string): string {
+  let ref = value;
+  for (;;) {
+    const last = ref.charAt(ref.length - 1);
+    if (!last) {
+      return ref;
+    }
+    if (".;:!?,".includes(last) || last === "*") {
+      ref = ref.slice(0, -1);
+      continue;
+    }
+    if (last === ")" || last === "]" || last === "}") {
+      const open = last === ")" ? "(" : last === "]" ? "[" : "{";
+      let opens = 0;
+      let closes = 0;
+      for (const character of ref) {
+        opens += character === open ? 1 : 0;
+        closes += character === last ? 1 : 0;
+      }
+      if (closes > opens) {
+        ref = ref.slice(0, -1);
+        continue;
+      }
+    }
+    return ref;
+  }
+}
+
+/** The documentId (or p.documentId) of a reference - only that makes a free-text ref a target. */
+function documentIdOf(ref: string): string | undefined {
+  const queryAt = ref.indexOf("?");
+  if (queryAt < 0) {
+    return undefined;
+  }
+  const query = ref.slice(queryAt + 1).split("#")[0] ?? "";
+  for (const part of query.split("&")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) {
+      continue;
+    }
+    let key: string;
+    let value: string;
+    try {
+      key = decodeURIComponent(part.slice(0, eq));
+      value = decodeURIComponent(part.slice(eq + 1));
+    } catch {
+      continue;
+    }
+    if ((key === "documentId" || key === "p.documentId") && value.trim()) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+export type WorkboardTextReference = { kind: "url" | "path"; ref: string };
+
+function textRefsFrom(raw: unknown): WorkboardTextReference[] {
+  if (typeof raw !== "string" || !raw) {
+    return [];
+  }
+  const refs: WorkboardTextReference[] = [];
+  for (const match of scanText(raw).matchAll(TEXT_REF)) {
+    const matched = match[1] ?? match[2] ?? match[3];
+    if (!matched) {
+      continue;
+    }
+    const ref = trimRefText(matched);
+    if (ref) {
+      refs.push({ kind: match[1] ? "url" : "path", ref });
+    }
+  }
+  return refs;
+}
+
+/** Comment bodies, youngest first; only string bodies, a broken body never throws. */
+function commentBodiesOf(card: WorkboardCard): string[] {
+  const raw: unknown = card.metadata?.comments;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const kept: Array<{ body: string; createdAt: number | undefined; index: number }> = [];
+  raw.forEach((item, index) => {
+    const record = asRecord(item);
+    if (record && typeof record.body === "string") {
+      const at = record.createdAt;
+      kept.push({
+        body: record.body,
+        createdAt: typeof at === "number" && Number.isFinite(at) ? at : undefined,
+        index,
+      });
+    }
+  });
+  kept.sort(
+    (left, right) =>
+      (right.createdAt ?? Number.NEGATIVE_INFINITY) -
+        (left.createdAt ?? Number.NEGATIVE_INFINITY) || right.index - left.index,
+  );
+  return kept.map((entry) => entry.body);
+}
+
+/** Every distinct text reference of a card: notes first, then comments (youngest first). */
+export function cardTextReferences(card: WorkboardCard): WorkboardTextReference[] {
+  const refs: WorkboardTextReference[] = [];
+  const seen = new Set<string>();
+  const push = (list: WorkboardTextReference[]) => {
+    for (const reference of list) {
+      if (seen.has(reference.ref)) {
+        continue;
+      }
+      seen.add(reference.ref);
+      refs.push(reference);
+    }
+  };
+  push(textRefsFrom(card.notes));
+  for (const body of commentBodiesOf(card)) {
+    push(textRefsFrom(body));
+  }
+  return refs;
+}
+
+/** Docreview reference/idempotency key for one text reference; deterministic, replay-safe. */
+export function workboardReferenceReference(cardId: string, ref: string): string {
+  return `workboard-reference:${cardId}:${ref}`;
+}
+
+export type WorkboardReferenceSyncResult = {
+  ref: string;
+  kind: "url" | "path";
+  entryId: string;
+  review: WorkboardReviewLink;
+  request: "created" | "updated" | "unchanged" | "none";
+};
+
+const REFERENCE_URL_NO_ID_DETAIL =
+  "The URL names no OpenReview document id (query documentId or p.documentId); only a stored document can be linked.";
+const REFERENCE_REQUEST_FAILED = "The review request could not be recorded";
+
+/**
+ * Links one text reference from the card's notes/comments. A URL that carries a document id
+ * becomes a review request pointing at that link; a URL without one is a named `skipped` state.
+ * A path (absolute or file-like relative) is ingested through `docreview.document.ingest` under
+ * a deterministic reference; a refusal (format/roots) becomes a named `skipped` state. Never
+ * throws for ingest problems; the caller decides how loud a failed state write is.
+ */
+export async function syncWorkboardReferenceReview(params: {
+  store: WorkboardStore;
+  gateway: OpenReviewGateway;
+  card: WorkboardCard;
+  cardId: string;
+  reference: WorkboardTextReference;
+  controlUiBasePath?: string;
+}): Promise<WorkboardReferenceSyncResult> {
+  const { store, gateway, card, cardId, reference } = params;
+  const ref = reference.ref;
+  const entryId = workboardReviewRequestId(cardId, `reference:${ref}`);
+  const documentId = documentIdOf(ref);
+  if (reference.kind === "url") {
+    if (!documentId) {
+      // A plain URL is not an ingestible host path and names no stored document: name the gap.
+      return {
+        ref,
+        kind: "url",
+        entryId,
+        review: { state: "skipped", detail: REFERENCE_URL_NO_ID_DETAIL },
+        request: "none",
+      };
+    }
+    if (hasReviewRequest(card, entryId, documentId)) {
+      return {
+        ref,
+        kind: "url",
+        entryId,
+        review: { state: "ingested", documentId, link: ref },
+        request: "unchanged",
+      };
+    }
+    let review: WorkboardReviewLink = { state: "ingested", documentId, link: ref };
+    let request: WorkboardReferenceSyncResult["request"] = "none";
+    try {
+      request = await upsertRequest({
+        store,
+        cardId,
+        card: params.card,
+        scope: undefined,
+        controlUiBasePath: params.controlUiBasePath,
+        entryId,
+        documentId,
+        label: ref,
+        link: ref,
+      });
+    } catch (error) {
+      review = {
+        state: "error",
+        detail: `${REFERENCE_REQUEST_FAILED}: ${formatErrorMessage(error)}`,
+        documentId,
+        link: ref,
+      };
+    }
+    return { ref, kind: "url", entryId, review, request };
+  }
+  // A path reference: a standing request for this reference is the idempotent fast path.
+  if (card.metadata?.reviewRequests?.some((request) => request.id === entryId)) {
+    return { ref, kind: "path", entryId, review: { state: "ingested" }, request: "unchanged" };
+  }
+  const ingestReference = workboardReferenceReference(cardId, ref);
+  const outcome = await ingestViaGateway(gateway, "docreview.document.ingest", {
+    path: ref,
+    reference: ingestReference,
+    idempotencyKey: ingestReference,
+  });
+  let review = reviewOf(outcome);
+  let request: WorkboardReferenceSyncResult["request"] = "none";
+  if (outcome.state === "ingested") {
+    try {
+      request = await upsertRequest({
+        store,
+        cardId,
+        card: params.card,
+        scope: undefined,
+        controlUiBasePath: params.controlUiBasePath,
+        entryId,
+        documentId: outcome.documentId,
+        label: ref,
+        link: outcome.link,
+      });
+    } catch (error) {
+      review = {
+        state: "error",
+        detail: `${REFERENCE_REQUEST_FAILED}: ${formatErrorMessage(error)}`,
+        documentId: outcome.documentId,
+        link: outcome.link,
+      };
+    }
+  }
+  return { ref, kind: "path", entryId, review, request };
+}
+
+function failedReferenceSync(
+  cardId: string,
+  reference: WorkboardTextReference,
+  error: unknown,
+): WorkboardReferenceSyncResult {
+  return {
+    ref: reference.ref,
+    kind: reference.kind,
+    entryId: workboardReviewRequestId(cardId, `reference:${reference.ref}`),
+    review: { state: "error", detail: formatErrorMessage(error) },
+    request: "none",
+  };
+}
+
+/** One backfill item for a text reference; the named reason is never empty for skip/error. */
+function referenceItem(result: WorkboardReferenceSyncResult): WorkboardReviewBackfillItem {
+  const state = backfillItemState(result);
+  return {
+    kind: "reference",
+    id: result.entryId,
+    label: result.ref,
+    state,
+    ...(state === "skipped" || state === "error"
+      ? { reason: result.review.detail ?? "No reason was recorded." }
+      : {}),
+    ...(result.review.documentId ? { documentId: result.review.documentId } : {}),
+    ...(result.review.link ? { link: result.review.link } : {}),
+  };
+}
+
+/**
+ * The comment/notes hook: best effort relative to the write that already succeeded. A review
+ * problem is recorded on the card's review requests by the sync itself; only a failure that
+ * left no state is logged and dropped, so a comment or notes edit never reports an error for
+ * a reference it could not link.
+ */
+export async function linkCardTextReferencesToOpenReview(params: {
+  store: WorkboardStore;
+  gateway: OpenReviewGateway | undefined;
+  card: WorkboardCard;
+  cardId: string;
+  controlUiBasePath?: string;
+}): Promise<void> {
+  if (!params.gateway) {
+    return;
+  }
+  for (const reference of cardTextReferences(params.card)) {
+    try {
+      await syncWorkboardReferenceReview({
+        store: params.store,
+        gateway: params.gateway,
+        card: params.card,
+        cardId: params.cardId,
+        reference,
+        ...(params.controlUiBasePath === undefined
+          ? {}
+          : { controlUiBasePath: params.controlUiBasePath }),
+      });
+    } catch (error) {
+      log.warn(
+        `openreview reference link ${reference.ref} on card ${params.cardId} failed: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
+}
+
 /** The `docReviewCode` travel detail the docreview RPC attaches to refused requests. */
 function docReviewErrorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) {
@@ -325,7 +671,7 @@ export type WorkboardReviewBackfillItemState =
   | "error";
 
 export type WorkboardReviewBackfillItem = {
-  kind: "attachment" | "artifact";
+  kind: "attachment" | "artifact" | "reference";
   id: string;
   label: string;
   state: WorkboardReviewBackfillItemState;
@@ -438,6 +784,19 @@ export async function backfillWorkboardReviewLinks(params: {
           : { controlUiBasePath: params.controlUiBasePath }),
       }).catch(failedFileSync);
       cardItems.push(itemFromSync("artifact", artifact.id, label, result));
+    }
+    for (const reference of cardTextReferences(card)) {
+      const result = await syncWorkboardReferenceReview({
+        store,
+        gateway,
+        card,
+        cardId: card.id,
+        reference,
+        ...(params.controlUiBasePath === undefined
+          ? {}
+          : { controlUiBasePath: params.controlUiBasePath }),
+      }).catch((error) => failedReferenceSync(card.id, reference, error));
+      cardItems.push(referenceItem(result));
     }
     if (cardItems.length > 0) {
       items += cardItems.length;

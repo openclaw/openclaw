@@ -7,12 +7,14 @@ import { expect, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import {
+  backfillWorkboardReviewLinks,
   resolveWorkboardOpenReviewEnabled,
   syncWorkboardAttachmentReview,
   type OpenReviewGateway,
 } from "./openreview-sync.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
 import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
+import { createWorkboardTools } from "./tools.js";
 
 const INGEST_LINK = "/openreview?p.documentId=doc-1";
 
@@ -235,4 +237,107 @@ test("the operator switch defaults to on and only an explicit false turns it off
   expect(resolveWorkboardOpenReviewEnabled({ openReview: { enabled: false } })).toBe(false);
   // A typo keeps the default so a mistyped value cannot silently disable the linking.
   expect(resolveWorkboardOpenReviewEnabled({ openReview: "off" })).toBe(true);
+});
+
+test("a path reference in a comment is ingested and linked once; the backfill never duplicates it", async () => {
+  const { store } = createWorkboardSqliteTestHarness();
+  const { gateway, method } = fakeGateway();
+  const card = await store.create({ title: "Comment reference" });
+  await store.addComment(card.id, { body: "Please review /exports/bericht.md before we ship." });
+
+  const first = await backfillWorkboardReviewLinks({ store, gateway });
+  const firstItem = (first.results.find((entry) => entry.cardId === card.id)?.items ?? []).find(
+    (item) => item.kind === "reference",
+  );
+  expect(firstItem?.state).toBe("created");
+  expect(firstItem?.label).toBe("/exports/bericht.md");
+  expect(firstItem?.link).toBe(INGEST_LINK);
+  expect(method.last).toBe("docreview.document.ingest");
+  expect(method.calls).toBe(1);
+
+  const cardAfter = (await store.get(card.id))!;
+  expect(cardAfter.metadata?.reviewRequests).toHaveLength(1);
+  expect(cardAfter.metadata?.reviewRequests?.[0]?.link).toBe(INGEST_LINK);
+  expect(cardAfter.status).toBe(card.status);
+
+  const second = await backfillWorkboardReviewLinks({ store, gateway });
+  const secondItem = (second.results.find((entry) => entry.cardId === card.id)?.items ?? []).find(
+    (item) => item.kind === "reference",
+  );
+  expect(secondItem?.state).toBe("unchanged");
+  expect(method.calls).toBe(1);
+  expect((await store.get(card.id))!.metadata?.reviewRequests ?? []).toHaveLength(1);
+});
+
+test("a URL without a document id and a refused path become named states with a reason", async () => {
+  const { store } = createWorkboardSqliteTestHarness();
+  const gateway = {
+    request: async (_name: string, params: Record<string, unknown>) => {
+      const path = typeof params.path === "string" ? params.path : "";
+      if (path.includes("outside")) {
+        throw Object.assign(new Error("path outside the review roots"), {
+          details: { docReviewCode: "path-outside-roots" },
+        });
+      }
+      throw new Error("gateway exploded");
+    },
+  } as OpenReviewGateway;
+  const card = await store.create({
+    title: "Named states",
+    notes: "Link: https://review.example.test/doc-9\nA: /outside/secret.md\nB: /root/boom.md",
+  });
+  const report = await backfillWorkboardReviewLinks({ store, gateway });
+  const items = report.results.find((entry) => entry.cardId === card.id)?.items ?? [];
+  const urlItem = items.find((item) => item.label === "https://review.example.test/doc-9");
+  expect(urlItem?.state).toBe("skipped");
+  expect(urlItem?.reason).toContain("document id");
+  const refusedItem = items.find((item) => item.label === "/outside/secret.md");
+  expect(refusedItem?.state).toBe("skipped");
+  expect(refusedItem?.reason).toContain("review roots");
+  const failedItem = items.find((item) => item.label === "/root/boom.md");
+  expect(failedItem?.state).toBe("error");
+  expect(failedItem?.reason).toContain("exploded");
+  expect(report.skipped).toBe(2);
+  expect(report.errors).toBe(1);
+  expect((await store.get(card.id))!.metadata?.reviewRequests ?? []).toHaveLength(0);
+});
+
+test("the backfill covers notes and comments together", async () => {
+  const { store } = createWorkboardSqliteTestHarness();
+  let counter = 0;
+  const gateway = {
+    request: async () => {
+      counter += 1;
+      return {
+        document: { id: "doc-" + counter },
+        revision: { id: "rev-" + counter },
+        link: "/openreview?p.documentId=doc-" + counter,
+      };
+    },
+  } as OpenReviewGateway;
+  const card = await store.create({ title: "Notes and comments", notes: "Spec: /notes/a.md" });
+  await store.addComment(card.id, { body: "Also see /comments/b.md" });
+  const report = await backfillWorkboardReviewLinks({ store, gateway });
+  const labels = (report.results.find((entry) => entry.cardId === card.id)?.items ?? [])
+    .filter((item) => item.kind === "reference")
+    .map((item) => item.label)
+    .toSorted();
+  expect(labels).toEqual(["/comments/b.md", "/notes/a.md"]);
+  expect((await store.get(card.id))!.metadata?.reviewRequests ?? []).toHaveLength(2);
+});
+
+test("the workboard_review_backfill tool is registered and runs the backfill", async () => {
+  const { store } = createWorkboardSqliteTestHarness();
+  const { gateway } = fakeGateway();
+  const tools = createWorkboardTools({ store, openReviewGateway: gateway });
+  const backfill = tools.find((tool) => tool.name === "workboard_review_backfill");
+  expect(backfill).toBeDefined();
+  const card = await store.create({ title: "Tool", notes: "Docs: /notes/tool.md" });
+  await (backfill as { execute: (a: string, b: unknown) => Promise<unknown> }).execute(
+    "call-1",
+    {},
+  );
+  const cardAfter = (await store.get(card.id))!;
+  expect(cardAfter.metadata?.reviewRequests).toHaveLength(1);
+  expect(cardAfter.metadata?.reviewRequests?.[0]?.link).toBe(INGEST_LINK);
 });

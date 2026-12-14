@@ -129,7 +129,8 @@
       "workboard_set_dispatch_mode",
       "workboard_update",
       "workboard_review_request",
-      "workboard_review_request_resolve"
+      "workboard_review_request_resolve",
+      "workboard_review_backfill"
     ]
   },
   "commandAliases": [
@@ -259,6 +260,9 @@
       "optional": true
     },
     "workboard_review_request_resolve": {
+      "optional": true
+    },
+    "workboard_review_backfill": {
       "optional": true
     }
   },

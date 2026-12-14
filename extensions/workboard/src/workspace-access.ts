@@ -75,6 +75,7 @@ export const WORKBOARD_CARD_TOOL_NAMES = [
   "workboard_update",
   "workboard_review_request",
   "workboard_review_request_resolve",
+  "workboard_review_backfill",
 ] as const;
 
 const WORKBOARD_TOOL_NAMES = [
