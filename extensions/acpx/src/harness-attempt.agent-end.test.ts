@@ -2421,6 +2421,47 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     );
   }, 25_000);
 
+  it("retries a backend error that follows a silent reply after a usage update", async () => {
+    const usage: AcpRuntimeEvent = {
+      type: "status",
+      text: "usage updated",
+      tag: "usage_update",
+      used: 10_000,
+      size: 1_048_576,
+    };
+    const prompts: string[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        prompts.push(params.turn.text);
+        await params.onPromptStarted?.({ authoritative: true });
+        const output = (text: string) =>
+          params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+        if (prompts.length === 1) {
+          await output("Opened the PR.");
+          params.onEvent?.(usage);
+          await output("\n\nNO_REPLY\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n");
+        } else {
+          await output("Gates passed.");
+        }
+        params.onEvent?.(usage);
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(
+      makeInput({ onPartialReply }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(prompts.at(-1)).toBe("continue");
+    expect(result.assistantTexts).toEqual(["Opened the PR.\n\nGates passed."]);
+    expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/NOT_FOUND|NO_REPLY/);
+  }, 10_000);
+
   it("stops during the retry backoff without sending the continue prompt", async () => {
     const abort = new AbortController();
     streamMock.consume.mockImplementation(
