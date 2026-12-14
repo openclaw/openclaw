@@ -3435,6 +3435,7 @@ JS
         test -f "$repo/dist/entry.js"
       )
       serving=old verify_gateway_release "$launcher" "{\\"commit\\":\\"$OPENCLAW_VERSION\\"}" && exit 1
+      verify_gateway_release "$launcher" "{\\"commit\\":\\"$(git -C "$repo" rev-parse HEAD^)\\"}" && exit 1
       plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }
       git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
       trial releases/older/openclaw
@@ -3470,6 +3471,8 @@ JS
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).not.toContain("Unexpected checkout");
+    expect(result.stdout).toContain("Run openclaw update from the active installation.");
+    expect(result.stderr).toContain("Run openclaw update from the active installation.");
     expect(result.stdout.trim().split("\n").slice(-3)).toEqual([
       "blocked-release",
       "blocked-release",

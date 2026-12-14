@@ -3133,7 +3133,7 @@ install_openclaw_from_git() {
             return 1
         fi
         if [[ "${gateway_before_install:-}" == blocked-release ]]; then
-            ui_error "Could not safely update the running Gateway. Check openclaw update status before reinstalling."
+            ui_error "This installer cannot safely switch the running Gateway. Run openclaw update from the active installation."
             return 1
         elif [[ "$gateway_before_install" == "running-release "* || "$gateway_before_install" == "verify-release "* ]]; then
             if ! { IFS= read -r -d '' service_node && IFS= read -r -d '' launcher; } < <(
@@ -3626,8 +3626,13 @@ let matches = false;
 try {
   if (expected.commit) {
     const build = require(service.layout.packageRootReal + "/dist/build-info.json");
-    matches = rpc?.ok && service.targetRole !== "diagnostic-only" && service.runtime?.status === "running" &&
-      build.commit === expected.commit && build.buildId && rpc.server?.buildId === build.buildId;
+    const serving = rpc?.ok && service.targetRole !== "diagnostic-only" && service.runtime?.status === "running" &&
+      build.buildId && rpc.server?.buildId === build.buildId;
+    if (serving && build.commit && build.commit !== expected.commit) {
+      console.error("The Gateway is running a different revision. Run openclaw update from the active installation.");
+      process.exit(1);
+    }
+    matches = serving && build.commit === expected.commit;
   } else {
     matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
   }
