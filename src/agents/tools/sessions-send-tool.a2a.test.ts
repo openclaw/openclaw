@@ -216,6 +216,44 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       "mediaUrls",
     );
   });
+  it.each(["confirmed", "vetoed", "rewritten", "partial"])(
+    "intersects a pending final caption with a %s stream",
+    async (mode) => {
+      const text = "alpha beta gamma";
+      const captionRemainder = mode === "rewritten" ? "edited" : "beta gamma";
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply(text),
+          finalParts: [
+            {
+              text,
+              mediaUrls: [file],
+              delivery: { ...pending, route: undefined, mediaRoutes: [route], captionRemainder },
+            },
+          ],
+          streamedParts: text.split(" ").map((sourceText) => ({
+            sourceText,
+            mediaUrls: [],
+            delivery:
+              mode === "vetoed" && sourceText !== "alpha"
+                ? { status: "rejected" as const }
+                : mode === "partial" && sourceText === "gamma"
+                  ? undefined
+                  : sent,
+          })),
+        },
+      });
+      expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject(
+        mode === "rewritten"
+          ? [{ message: "edited" }]
+          : mode === "partial"
+            ? [{ message: "gamma" }]
+            : [],
+      );
+    },
+  );
+
   it.each(["the rest", "updated ending"])(
     "resumes a streamed caption with %s",
     async (remainder) => {

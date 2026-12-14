@@ -70,19 +70,22 @@ function approvedCaption(block: FollowupStreamedPart) {
 }
 
 function remainingStreamText(
-  texts: readonly string[],
+  parts: readonly FollowupReplyPart[],
   blocks: readonly FollowupStreamedPart[],
   target: SourceDeliveryTarget,
   streamedOnly: boolean,
   fallback: boolean,
 ) {
   const matched = new Set<FollowupStreamedPart>();
+  const remainders = parts.map(({ delivery }) =>
+    delivery?.status === "pending" ? delivery.captionRemainder : undefined,
+  );
   const last = blocks.at(-1);
   if (!last) {
-    return { missing: texts, matched };
+    return { missing: parts.map((part, i) => remainders[i] ?? part.text), matched };
   }
   const start = last.assistantMessageStartIndex ?? last.assistantMessageIndex;
-  const spans = texts.map((text) => text.match(/\s*\S/gu) ?? []);
+  const spans = parts.map(({ text }) => text.match(/\s*\S/gu) ?? []);
   const chars: string[] = spans.flat();
   const boundaries: number[] = [];
   let position = 0;
@@ -143,10 +146,20 @@ function remainingStreamText(
     offset = end;
   }
   const missing = boundaries.map((from, index) => {
-    return chars
-      .slice(from, limitToMatched ? offset : boundaries[index + 1])
-      .join("")
-      .trim();
+    const remainder = remainders[index];
+    const end = limitToMatched ? offset : (boundaries[index + 1] ?? chars.length);
+    if (remainder !== undefined) {
+      const text = parts[index]!.text;
+      if (!text.endsWith(remainder)) {
+        return remainder;
+      }
+      const length = Array.from(remainder.replace(/\s+/gu, "")).length;
+      return chars
+        .slice(end - length, end)
+        .join("")
+        .trim();
+    }
+    return chars.slice(from, end).join("").trim();
   });
   return { missing, matched };
 }
@@ -197,7 +210,7 @@ function resolveSelfReplyParts(
       })
     : blocks;
   const { missing, matched } = remainingStreamText(
-    streamedOnly ? [reply.text] : parts.map((part) => part.text),
+    streamedOnly ? [{ text: reply.text }] : parts,
     textBlocks,
     target,
     streamedOnly,
@@ -239,12 +252,7 @@ function resolveSelfReplyParts(
     }
   }
   const outstanding: FollowupReplyPart[] = parts.map(({ text, delivery, audioAsVoice }, index) => ({
-    text:
-      replyPartOutcome(delivery, target) || !text
-        ? ""
-        : ((delivery?.status === "pending" ? delivery.captionRemainder : undefined) ??
-          missing[index] ??
-          ""),
+    text: replyPartOutcome(delivery, target) || !text ? "" : (missing[index] ?? ""),
     mediaUrls: finalFiles[index]?.flatMap((item) => (item && !item.covered ? [item.url] : [])),
     audioAsVoice,
   }));
