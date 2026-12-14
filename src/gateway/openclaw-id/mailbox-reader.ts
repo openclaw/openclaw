@@ -126,6 +126,12 @@ function emailReceipt(message: MailboxMessage, cursor: string, clawId: string) {
   return { id: message.message_id, expiresAt: message.expires_at };
 }
 
+function hasReceipt(receipts: MailboxAck["incorrectEmail"], message: MailboxMessage) {
+  return receipts.some(
+    ({ id, expiresAt }) => id === message.message_id && expiresAt === message.expires_at,
+  );
+}
+
 export function startMailboxReader(params: {
   clawId: string;
   client: DiscoveryClient;
@@ -168,10 +174,7 @@ export function startMailboxReader(params: {
           const live = pendingAck.incorrectEmail.filter(({ expiresAt }) => expiresAt > now);
           if (needsSave || live.length !== pendingAck.incorrectEmail.length) {
             const next = { cursor: pendingAck.cursor, incorrectEmail: live };
-            await params.sink.saveCursor(
-              cursor,
-              live.length || !pendingAck.incorrectEmail.length ? next : undefined,
-            );
+            await params.sink.saveCursor(cursor, live.length ? next : undefined);
             pendingAck = next;
             needsSave = false;
             continue;
@@ -191,10 +194,14 @@ export function startMailboxReader(params: {
           if (controller.signal.aborted) {
             return;
           }
+          const receipts = pendingAck.incorrectEmail;
           if (
             !next?.messages.length ||
-            next.messages.filter((message) => message.payload.kind === "invite_redemption").length +
-              pendingAck.incorrectEmail.length >
+            next.messages.filter(
+              (message) =>
+                message.payload.kind === "invite_redemption" && !hasReceipt(receipts, message),
+            ).length +
+              receipts.length >
               MAILBOX_PAGE_SIZE
           ) {
             continue;
@@ -250,12 +257,7 @@ export function startMailboxReader(params: {
           if (controller.signal.aborted) {
             return;
           }
-          if (
-            message.payload.kind === "invite_redemption" &&
-            prior?.some(
-              ({ id, expiresAt }) => id === message.message_id && expiresAt === message.expires_at,
-            )
-          ) {
+          if (message.payload.kind === "invite_redemption" && prior && hasReceipt(prior, message)) {
             if (after === null) {
               incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
             }
@@ -304,8 +306,7 @@ export function startMailboxReader(params: {
         }
         if (batch.messages.length > 0) {
           complete = true;
-          needsSave =
-            (after !== null || incorrectEmail.length > 0) && pendingAck?.cursor !== batch.cursor;
+          needsSave = incorrectEmail.length > 0 && pendingAck?.cursor !== batch.cursor;
           pendingAck = { cursor: batch.cursor, incorrectEmail };
         } else {
           cursor = batch.cursor;

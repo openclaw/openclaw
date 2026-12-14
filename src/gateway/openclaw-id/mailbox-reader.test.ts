@@ -176,9 +176,9 @@ describe("mailbox reader callbacks", () => {
     expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
-  it.each(["other@example.test", null])(
-    "delivers the intended redemption while the preceding ACK fails (email: %s)",
-    async (email) => {
+  it.each(["wrong email", "missing email", "restart near capacity"])(
+    "delivers the intended redemption while the preceding ACK fails: %s",
+    async (scenario) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const claw = await linkedClaw();
       const invite = await ownerInvite(claw, { email: "invited@example.test", expiresIn: 10 });
@@ -193,8 +193,20 @@ describe("mailbox reader callbacks", () => {
         return { ...message, message_id: crypto.randomUUID().replaceAll("-", "") };
       };
       const other: MailboxMessage = await mail("other");
-      other.from.email = email;
+      const restart = scenario === "restart near capacity";
+      if (scenario === "missing email") {
+        other.from.email = null;
+      }
       const intended = await mail("invited");
+      const sink = createMailboxSink(claw.authority, claw.clawId);
+      const ids = other.from.email ? [other.message_id] : [];
+      if (restart) {
+        ids.unshift(...Array.from({ length: 98 }, (_, i) => i.toString(16).padStart(32, "0")));
+        await sink.saveCursor(null, {
+          cursor: "1",
+          incorrectEmail: ids.map((id) => ({ id, expiresAt: other.expires_at })),
+        });
+      }
       let failed = Promise.withResolvers<void>();
       const saved = Promise.withResolvers<void>();
       const ackMail = vi.fn().mockRejectedValue(new Error("unavailable"));
@@ -203,7 +215,7 @@ describe("mailbox reader callbacks", () => {
       reader = startMailboxReader({
         clawId: claw.clawId,
         cursor: null,
-        sink: createMailboxSink(claw.authority, claw.clawId),
+        sink,
         client: {
           ...createDiscoveryClient({
             baseUrl: "https://discovery.example.test",
@@ -218,7 +230,7 @@ describe("mailbox reader callbacks", () => {
               return new Promise<never>(() => {});
             }
             if (after === "1") {
-              return { messages: [intended], cursor: "2" };
+              return { messages: restart ? [other, intended] : [intended], cursor: "2" };
             }
             throw new Error("read failed");
           },
@@ -243,13 +255,15 @@ describe("mailbox reader callbacks", () => {
         claw.authority.current()?.authority?.invites[invite.inviteId]?.pending?.account_id,
       ).toBe("invited");
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBeNull();
-      const ids = email ? [other.message_id] : [];
       expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, "2", ids);
+      if (!ids.length) {
+        expect(sink.pendingAck).toBeUndefined();
+      }
       ackMail.mockResolvedValue(undefined);
       await vi.advanceTimersByTimeAsync(10_000);
       await saved.promise;
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("2");
-      expect(onRefused).toHaveBeenCalledTimes(1);
+      expect(onRefused).toHaveBeenCalledTimes(restart ? 0 : 1);
       expect(onEffects).toHaveBeenCalledTimes(1);
     },
   );
