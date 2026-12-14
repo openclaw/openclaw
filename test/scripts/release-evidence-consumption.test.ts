@@ -169,7 +169,7 @@ describe("recovery qualification integrity at consumption", () => {
     ["missing admission", "unexpected request fields"],
     ["forged admission", "artifact"],
     ["wrong run", "runId does not match"],
-    ["wrong aggregate attempt", "manifest artifact is not compatible"],
+    ["wrong aggregate attempt", "manifest artifact binding mismatch"],
     ["missing recovery authentication", "authenticated operator"],
     ["artifact bytes", "artifact"],
     ["missing child", "aggregate changed original children"],

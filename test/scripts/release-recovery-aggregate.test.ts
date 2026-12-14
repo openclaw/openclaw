@@ -454,7 +454,7 @@ it("authenticates the sealed recovery attempt while npm and Docker keep their or
       artifact: { ...retained.artifact, name: "full-release-validation-991-1" },
     };
   });
-  await expect(acquire(2)).rejects.toThrow("manifest artifact is not compatible");
+  await expect(acquire(2)).rejects.toThrow("manifest artifact binding mismatch");
   expect(rerun).not.toHaveBeenCalled();
 });
 
