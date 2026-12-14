@@ -172,7 +172,7 @@ function classifyGatewayArgv(
   const usesPath = entryIndex === 0 && !entry.includes("/") && process.platform !== "win32";
   const cwd = runtimeCwd === undefined ? workingDirectory : runtimeCwd;
   const script =
-    !usesPath && cwd && path.isAbsolute(cwd) && !path.isAbsolute(entry)
+    !usesPath && cwd && !path.isAbsolute(entry)
       ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory: cwd }) ?? entry)
       : entry;
   const maintenance = subcommand !== undefined && subcommand !== "run";
