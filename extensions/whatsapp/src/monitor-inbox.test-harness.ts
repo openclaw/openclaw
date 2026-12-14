@@ -6,6 +6,8 @@ import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-i
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
+import { closeOpenClawStateDatabaseByPathAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import {
@@ -65,7 +67,6 @@ const channelActivityMocks = vi.hoisted(() => ({
 const pluginRuntimeMocks = vi.hoisted(() => {
   type StoreEntry = { key: string; value: unknown; createdAt: number };
   const stores = new Map<string, Map<string, StoreEntry>>();
-  let stateDir = `/tmp/openclaw-whatsapp-ingress-${Date.now()}-${Math.random()}`;
 
   const openKeyedStore = vi.fn((options: { namespace: string }) => {
     let store = stores.get(options.namespace);
@@ -100,11 +101,9 @@ const pluginRuntimeMocks = vi.hoisted(() => {
 
   return {
     openKeyedStore,
-    stateDir: () => stateDir,
     reset: () => {
       stores.clear();
       openKeyedStore.mockClear();
-      stateDir = `/tmp/openclaw-whatsapp-ingress-${Date.now()}-${Math.random()}`;
     },
   };
 });
@@ -355,16 +354,58 @@ export function getAuthDir(): string {
 }
 
 export function installWebMonitorInboxUnitTestHooks() {
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      const errors: unknown[] = [];
+      try {
+        resetLogger();
+        setLoggerOverride(null);
+        vi.useRealTimers();
+        if (authDir) {
+          fsSync.rmSync(authDir, { recursive: true, force: true });
+          authDir = undefined;
+        }
+      } catch (error) {
+        errors.push(error);
+      }
+      // Listener drain does not close the database resources. Join every owned
+      // database before unlinking its root, including after a failed test.
+      const closed = await Promise.allSettled(
+        [...tempDirs.dirs].map((root) =>
+          closeOpenClawStateDatabaseByPathAsync(path.join(root, "state", "openclaw.sqlite")),
+        ),
+      );
+      const closeErrors = closed.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      errors.push(...closeErrors);
+      if (closeErrors.length === 0) {
+        try {
+          cleanup();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1 && errors[0] instanceof Error) {
+        throw errors[0];
+      }
+      if (errors.length > 0) {
+        throw new AggregateError(errors, "WhatsApp inbox test cleanup failed");
+      }
+    }),
+  );
+
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();
     inboundWork.reset();
     channelActivityMocks.recordChannelActivity.mockClear();
     pluginRuntimeMocks.reset();
+    const stateDir = tempDirs.make("openclaw-whatsapp-ingress-");
     setWhatsAppRuntime({
       channel: createPluginRuntimeMock().channel,
       state: {
-        resolveStateDir: pluginRuntimeMocks.stateDir,
+        resolveStateDir: () => stateDir,
         openKeyedStore: pluginRuntimeMocks.openKeyedStore,
         openKeyedStoreV2: pluginRuntimeMocks.openKeyedStore,
         openChannelIngressQueue: (
@@ -380,15 +421,5 @@ export function installWebMonitorInboxUnitTestHooks() {
     }
     resetWebInboundDedupe();
     authDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "openclaw-auth-"));
-  });
-
-  afterEach(() => {
-    resetLogger();
-    setLoggerOverride(null);
-    vi.useRealTimers();
-    if (authDir) {
-      fsSync.rmSync(authDir, { recursive: true, force: true });
-      authDir = undefined;
-    }
   });
 }

@@ -1,4 +1,4 @@
-import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import {
   acquireTranscriptLease,
@@ -10,6 +10,7 @@ import {
 } from "../../../gateway/operator-run-recovery.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../../gateway/server-plugin-in-process-authority.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { chatRef, type ChatRef } from "../../../sessions/chat-ref.js";
@@ -31,12 +32,21 @@ import {
   subagentLateExecCompletionRunId,
   subagentLateExecCompletionSourceId,
 } from "./subagent-controller-inputs.js";
-import { SESSION_DELIVERY_DEADLINE_MS } from "./subagent-registry-helpers.js";
+import {
+  GATEWAY_ADMISSION_RETRY_DELAY_MS,
+  SESSION_DELIVERY_DEADLINE_MS,
+} from "./subagent-registry-helpers.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-import { getSubagentRunsForChildSession, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  getCurrentSubagentRunOwner,
+  getSubagentRunsForChildSession,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
+  restoreSubagentRunsFromDisk,
+  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -46,7 +56,7 @@ function permitsLateExecCompletion(entry: SubagentRunRecord): boolean {
     entry.completionTarget === "parent" &&
     entry.watchdogStopped === true &&
     entry.cleanup === "keep" &&
-    entry.execution.outcome?.status === "error" &&
+    (entry.execution.outcome === undefined || entry.execution.outcome.status === "error") &&
     !isSubagentCompletionCancelled(entry) &&
     entry.suppressAnnounceReason === undefined &&
     ![...getSubagentRunsForChildSession(entry.childSessionKey, entry.childAgentId)].some(
@@ -81,8 +91,7 @@ async function updateLateExecCompletion(
 
 async function freezeLateExecCompletion(
   observed: SubagentRunRecord,
-  runId: string,
-  answer: { text: string; turnTainted?: true },
+  payload: NonNullable<SubagentRunRecord["lateExecCompletion"]>,
   assertCurrent: () => void,
 ) {
   return updateLateExecCompletion(
@@ -94,21 +103,14 @@ async function freezeLateExecCompletion(
       }
       if (
         !correction ||
-        ![correction.runId, ...(correction.previousRunIds ?? [])].includes(runId) ||
+        entry.execution.outcome?.status !== "error" ||
+        ![correction.runId, ...(correction.previousRunIds ?? [])].includes(payload.runId) ||
         !permitsLateExecCompletion(entry) ||
         Date.now() >= (entry.execution.endedAt ?? Date.now()) + SESSION_DELIVERY_DEADLINE_MS
       ) {
         return undefined;
       }
-      return {
-        runId,
-        pendingMessage: [
-          "[Subagent Context] The same task completed after the earlier failure. Review the corrected result below; this is not a new assignment. Keep the result in this parent session. If the current conversation is the OpenClaw chat and your permitted message tool can reply to it, report the reviewed outcome with a final reply to the current chat, without a channel or target. Do not send this correction elsewhere.",
-          wrapPromptDataBlock({ label: "Task", text: entry.task }),
-          wrapPromptDataBlock({ label: "Report", text: answer.text }),
-        ].join("\n"),
-        ...(answer.turnTainted ? { turnTainted: true } : {}),
-      };
+      return payload;
     },
     assertCurrent,
   );
@@ -119,7 +121,7 @@ export async function bindLateExecCompletion(params: {
   continuationRunId: string;
   child: ChatRef;
   assertCurrent: () => void;
-}): Promise<((result: AgentTurnExecutionResult) => Promise<void>) | undefined> {
+}): Promise<(() => Promise<void>) | undefined> {
   const sources = [
     ...getSubagentRunsForChildSession(params.child.sessionKey, params.child.agentId),
   ].filter((entry) =>
@@ -169,46 +171,128 @@ export async function bindLateExecCompletion(params: {
     if (!bound?.lateExecCompletion || bound.lateExecCompletion.settled) {
       return undefined;
     }
-    return async ({ outcome }) => {
-      if (
-        outcome.kind !== "settled" ||
-        outcome.status !== "ok" ||
-        outcome.result.meta?.yielded ||
-        outcome.result.meta?.continuationPending ||
-        outcome.result.unfinishedPlanSaved ||
-        outcome.result.meta?.terminalReply?.disposition !== "visible"
-      ) {
-        return;
-      }
-      const completedChild = await acquireTranscriptLease(params.child, {
-        sessionId: source.childSessionIdentity!.sessionId,
-        lifecycleRevision: source.childSessionIdentity!.lifecycleRevision,
-      });
-      try {
-        const assertCompletedCurrent = () => {
-          params.assertCurrent();
-          completedChild.assertCurrent();
-        };
-        assertCompletedCurrent();
-        const answer = await readSubagentRunFinalAnswerEvidence({
-          ...source,
-          runId: params.continuationRunId,
-        });
-        if (!answer?.text) {
-          return;
-        }
-        const frozen = await freezeLateExecCompletion(
-          source,
-          params.continuationRunId,
-          answer,
-          assertCompletedCurrent,
+    const context = captureOpenClawStateWorkerContext();
+    const { scheduleSubagentRegistrySweep } = await import("./subagent-registry.js");
+    return async () => {
+      const deadline =
+        (getCurrentSubagentRunOwner(subagentRuns, source)?.execution.endedAt ??
+          source.execution.endedAt ??
+          Date.now()) + SESSION_DELIVERY_DEADLINE_MS;
+      let completedChild: TranscriptLease | undefined;
+      let payload: NonNullable<SubagentRunRecord["lateExecCompletion"]> | undefined;
+      let reconcile = false;
+      let reportedFailure = false;
+      const currentOwner = () => getCurrentSubagentRunOwner(subagentRuns, source);
+      const retired = () => {
+        const current = currentOwner();
+        const correction = current?.lateExecCompletion;
+        return (
+          !current ||
+          !permitsLateExecCompletion(current) ||
+          !correction ||
+          correction.settled ||
+          (!correction.pendingMessage &&
+            (Date.now() >= deadline ||
+              ![correction.runId, ...(correction.previousRunIds ?? [])].includes(
+                params.continuationRunId,
+              )))
         );
-        if (frozen?.lateExecCompletion?.pendingMessage) {
-          const { scheduleSubagentRegistrySweep } = await import("./subagent-registry.js");
-          scheduleSubagentRegistrySweep({ delayMs: 0 });
+      };
+      const assertCompletedCurrent = () => {
+        params.assertCurrent();
+        assertSubagentRegistryWriteSourceCurrent(context);
+        completedChild?.assertCurrent();
+        if (retired()) {
+          throw new Error("Late correction capture was retired");
+        }
+      };
+      try {
+        for (;;) {
+          params.assertCurrent();
+          assertSubagentRegistryWriteSourceCurrent(context);
+          let writing = false;
+          try {
+            if (currentOwner()?.lateExecCompletion?.pendingMessage) {
+              return;
+            }
+            if (reconcile) {
+              await restoreSubagentRunsFromDisk({
+                runs: subagentRuns,
+                context,
+                assertCurrent: () => {
+                  params.assertCurrent();
+                  assertSubagentRegistryWriteSourceCurrent(context);
+                },
+              });
+              reconcile = false;
+              continue;
+            }
+            if (retired()) {
+              return;
+            }
+            completedChild ??= await acquireTranscriptLease(params.child, {
+              sessionId: source.childSessionIdentity!.sessionId,
+              lifecycleRevision: source.childSessionIdentity!.lifecycleRevision,
+            });
+            assertCompletedCurrent();
+            if (!payload) {
+              const answer = await readSubagentRunFinalAnswerEvidence({
+                ...source,
+                runId: params.continuationRunId,
+              });
+              assertCompletedCurrent();
+              if (!answer?.text) {
+                throw new Error("Confirmed late task report is not available yet");
+              }
+              payload = {
+                runId: params.continuationRunId,
+                pendingMessage: [
+                  "[Subagent Context] The same task completed after the earlier failure. Review the corrected result below; this is not a new assignment. Keep the result in this parent session. If the current conversation is the OpenClaw chat and your permitted message tool can reply to it, report the reviewed outcome with a final reply to the current chat, without a channel or target. Do not send this correction elsewhere.",
+                  wrapPromptDataBlock({ label: "Task", text: bound.task }),
+                  wrapPromptDataBlock({ label: "Report", text: answer.text }),
+                ].join("\n"),
+                ...(answer.turnTainted ? { turnTainted: true } : {}),
+              };
+            }
+            writing = true;
+            const frozen = await freezeLateExecCompletion(source, payload, assertCompletedCurrent);
+            if (frozen?.lateExecCompletion?.pendingMessage) {
+              return;
+            }
+          } catch (error) {
+            params.assertCurrent();
+            assertSubagentRegistryWriteSourceCurrent(context);
+            if (
+              retired() ||
+              isDefiniteRecoveryRefusal(error) ||
+              isSessionDeliveryGenerationRevokedError(error)
+            ) {
+              return;
+            }
+            reconcile ||=
+              hasSqliteWorkerOutcomeUnknown(error) ||
+              (writing &&
+                !(
+                  error instanceof SubagentRegistryWriteError && error.outcome === "not-committed"
+                ));
+            if (!reportedFailure) {
+              reportedFailure = true;
+              subagentRegistryLog.warn(
+                "late task report capture is pending; retaining completion",
+                {
+                  runId: source.runId,
+                  error,
+                },
+              );
+            }
+          }
+          await delay(
+            Math.min(GATEWAY_ADMISSION_RETRY_DELAY_MS, Math.max(0, deadline - Date.now())),
+          );
         }
       } finally {
-        completedChild.release();
+        completedChild?.release();
+        scheduleSubagentRegistrySweep({ delayMs: 0 });
       }
     };
   } catch (error) {
@@ -263,12 +347,24 @@ export async function deliverLateExecCompletion(
       throw new Error("Late subagent completion owner is unavailable");
     }
   };
-  const settle = () =>
-    updateLateExecCompletion(
-      observed,
-      () => ({ runId: correction!.runId, settled: true }),
-      assertCurrent,
-    );
+  const settle = async () => {
+    try {
+      await updateLateExecCompletion(
+        observed,
+        () => ({ runId: correction!.runId, settled: true }),
+        assertCurrent,
+      );
+    } catch (error) {
+      if (!hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
+      }
+      await restoreSubagentRunsFromDisk({
+        runs: subagentRuns,
+        context,
+        assertCurrent: () => assertSubagentRegistryWriteSourceCurrent(context),
+      });
+    }
+  };
   try {
     assertCurrent();
     const current = subagentRuns.get(observed.runId)!;

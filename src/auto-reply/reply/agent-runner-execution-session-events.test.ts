@@ -112,11 +112,6 @@ describe("ordinary session event execution", () => {
     expect(bind).toHaveBeenCalledWith(
       expect.objectContaining({ sourceRunId: "original-producer" }),
     );
-    expect(complete).toHaveBeenCalledWith(
-      expect.objectContaining({
-        outcome: expect.objectContaining({ kind: "settled", status: "ok" }),
-      }),
-    );
     expect(event.onTerminal).not.toHaveBeenCalled();
     release.resolve();
     await operation;
