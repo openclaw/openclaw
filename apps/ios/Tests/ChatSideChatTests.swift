@@ -34,6 +34,8 @@ struct ChatSideChatTests {
         #expect(failure(["code": AnyCodable("SESSION_COMPANION_BUSY")]) ==
             "Side chat is already answering a question.")
         #expect(failure([:]) == "Side chat couldn’t answer this question.")
+        let deadline = NSError(domain: "Gateway", code: 5, userInfo: [NSLocalizedDescriptionKey: "timed out"])
+        #expect(ChatSideChatClient.failure(deadline) == "Side chat timed out")
     }
 
     @Test func `questions use the Gateway Unicode scalar limit after trimming`() {

@@ -11,10 +11,20 @@ struct ChatSideChatExchange: Decodable, Equatable, Identifiable {
     }
 }
 
+struct ChatSideChatOwner: Hashable {
+    let gatewayID: String
+    let profileID: String?
+}
+
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
+    let owner: ChatSideChatOwner
     let client: ChatSideChatClient
     let transcript: ChatSideChatTranscript
+
+    @MainActor var isUnfinished: Bool {
+        self.transcript.pending != nil || self.transcript.failed != nil
+    }
 }
 
 struct ChatSideChatClient {
@@ -84,7 +94,13 @@ struct ChatSideChatClient {
         return ChatSideChatExchange(question: question, answer: answer.answer, ts: answer.ts)
     }
 
+    nonisolated static func isClientDeadline(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == "Gateway" && error.code == 5
+    }
+
     nonisolated static func failure(_ error: Error) -> String {
+        if self.isClientDeadline(error) { return String(localized: "Side chat timed out") }
         let details = (error as? GatewayResponseError)?.details ?? [:]
         if details["code"]?.value as? String == "SESSION_COMPANION_BUSY" {
             return String(localized: "Side chat is already answering a question.")

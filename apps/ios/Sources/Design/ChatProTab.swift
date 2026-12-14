@@ -48,23 +48,30 @@ struct ChatProTab: View {
         self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
     }
 
+    private var sideChatOwner: ChatSideChatOwner? {
+        guard let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
+              let info = self.appModel.connection.operator.connectedInfo else { return nil }
+        return ChatSideChatOwner(gatewayID: gatewayID, profileID: info.profileID)
+    }
+
     private var openSideChat: (() -> Void)? {
         guard let supported = self.sideChatRoute, supported.generation == self.sideChatGeneration,
-              let model = self.viewModel else { return nil }
+              let owner = self.sideChatOwner, let model = self.viewModel else { return nil }
         return {
-            guard supported.generation == self.sideChatGeneration, self.viewModel === model else { return }
-            self.sideChatVisits = self.sideChatVisits.filter { _, visit in
-                visit.client.route == supported.route &&
-                    (visit.transcript.pending != nil || visit.transcript.failed != nil)
-            }
-            if let unfinished = self.sideChatVisits[model.currentSessionTarget] {
-                unfinished.transcript.refreshFailedQuestion()
-                self.sideChat = unfinished
-                return
-            }
+            guard supported.generation == self.sideChatGeneration, self.viewModel === model,
+                  self.sideChatOwner == owner else { return }
+            self.sideChatVisits = self.sideChatVisits.filter { _, visit in visit.owner == owner && visit.isUnfinished }
             let client = ChatSideChatClient(
                 gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
-            let visit = ChatSideChatVisit(client: client, transcript: ChatSideChatTranscript())
+            if let unfinished = self.sideChatVisits[model.currentSessionTarget] {
+                let visit = unfinished.client.route == supported.route ? unfinished :
+                    ChatSideChatVisit(owner: owner, client: client, transcript: unfinished.transcript)
+                visit.transcript.refreshFailedQuestion()
+                self.sideChatVisits[client.target] = visit
+                self.sideChat = visit
+                return
+            }
+            let visit = ChatSideChatVisit(owner: owner, client: client, transcript: ChatSideChatTranscript())
             self.sideChatVisits[client.target] = visit
             self.sideChat = visit
         }
@@ -257,7 +264,8 @@ struct ChatProTab: View {
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
-                self.sideChatVisits.removeAll()
+                guard let owner = self.sideChatOwner else { return }
+                self.sideChatVisits = self.sideChatVisits.filter { _, visit in visit.owner == owner }
             }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRoute = nil
