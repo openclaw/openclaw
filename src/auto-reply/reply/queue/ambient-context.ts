@@ -120,6 +120,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     return undefined;
   }
   const { readBody, close } = history.active;
+  const { ownBlock, replyTarget } = history;
   const changes = new Map<string, string>();
   let replyHistoryBlock: string | undefined;
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
@@ -132,7 +133,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
       try {
         const line = editable.format(readBody(editable.entry));
         lines[offset + i] = line ?? "";
-        if (line && block === history.ownBlock && editable.entry === history.replyTarget?.entry) {
+        if (line && block === ownBlock && editable.entry === replyTarget?.entry) {
           replyHistoryBlock = block;
         }
       } catch {
@@ -150,17 +151,19 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     if (input?.retirementRequested || isFollowupRunAborted(source)) {
       return undefined;
     }
-    if (history.ownBlock) {
-      readBlock(history.ownBlock, history.own);
+    if (ownBlock) {
+      readBlock(ownBlock, history.own);
     }
     if (history.attached && history.carried.length) {
       readBlock(carriedHistoryBlock(history), history.carried);
     }
-    const replyTarget =
-      replyHistoryBlock && history.replyTarget
-        ? { ...history.replyTarget, historyBlock: replyHistoryBlock }
+    const resolvedReplyTarget =
+      replyHistoryBlock && replyTarget
+        ? { ...replyTarget, historyBlock: replyHistoryBlock }
         : undefined;
-    return changes.size || replyTarget ? { changes, replyTarget } : undefined;
+    return changes.size || resolvedReplyTarget
+      ? { changes, replyTarget: resolvedReplyTarget }
+      : undefined;
   } finally {
     if (input?.injection && !input.injection.accepted) {
       void input.injectionOrder.settled.then((accepted) => {
