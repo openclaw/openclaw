@@ -28,7 +28,9 @@ const SCRIPT_PATH = "scripts/test-install-sh-docker.sh";
 const INSTALL_E2E_DOCKER_PATH = "scripts/test-install-sh-e2e-docker.sh";
 const INSTALL_E2E_RUNNER_PATH = "scripts/docker/install-sh-e2e/run.sh";
 const DOCKER_SETUP_PATH = "scripts/docker/setup.sh";
+const PODMAN_SETUP_PATH = "scripts/podman/setup.sh";
 const PODMAN_QUADLET_TEMPLATE_PATH = "scripts/podman/openclaw.container.in";
+const PODMAN_RUN_PATH = "scripts/run-openclaw-podman.sh";
 const SMOKE_RUNNER_PATH = "scripts/docker/install-sh-smoke/run.sh";
 const NONROOT_DOCKERFILE_PATH = "scripts/docker/install-sh-nonroot/Dockerfile";
 const NONROOT_RUNNER_PATH = "scripts/docker/install-sh-nonroot/run.sh";
@@ -1047,6 +1049,17 @@ printf 'status=%s\\n' "$status"
       "chromium) set -- --no-shell",
       "headless-shell) set -- --only-shell",
     );
+  });
+
+  it.each([
+    [DOCKER_SETUP_PATH, "run_docker_pull"],
+    [PODMAN_SETUP_PATH, "run_podman_pull"],
+    [PODMAN_SETUP_PATH, "run_podman_build"],
+    [PODMAN_RUN_PATH, "run_podman_detached"],
+  ])("ships %s %s wired to the host timeout owner (static packaging contract)", (file, helper) => {
+    // This guards packaged adapter ownership; it does not measure timeout enforcement.
+    const body = extractScript(file, new RegExp("(" + helper + "\\(\\) \\{[\\s\\S]*?\\n\\})", "u"));
+    expect(body).toMatch(/openclaw_host_timeout_cmd "\$[A-Z_]+" (?:docker|podman) /u);
   });
 
   it("validates Docker timezones against the selected image runtime", () => {
