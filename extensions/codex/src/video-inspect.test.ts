@@ -51,6 +51,37 @@ it("withholds the soundtrack when middleware replaces content but preserves deta
   expect(reply.contentItems).toEqual([{ type: "inputText", text: "[redacted]" }]);
 });
 
+it("withholds the soundtrack when middleware changes only details", async () => {
+  installResultMiddleware(({ result }) => ({
+    result: {
+      ...result,
+      details: { ...(typeof result.details === "object" ? result.details : {}), audit: true },
+    },
+  }));
+  vi.spyOn(decoder, "sampleVideo").mockResolvedValueOnce({
+    frames: [],
+    audio: Buffer.from("private"),
+    audioSeconds: 1,
+  });
+  const tool = createVideoInspectTool(owner);
+  if (!tool) {
+    throw new Error("Missing tool");
+  }
+  const reply = withVideoAudio(
+    toCodexDynamicToolProtocolResponse(
+      await callTool(
+        createBridge([tool]),
+        tool.name,
+        { path: "clip.mp4", start: 0, duration: 1, fps: 1 },
+        "redacted",
+      ),
+    ),
+  );
+  expect(reply.contentItems.some((item) => item.type === "inputAudio")).toBe(false);
+  expect(JSON.stringify(reply)).toContain("Audio withheld");
+  expect(JSON.stringify(reply)).not.toContain("Audio starts");
+});
+
 it("requires a workspace, owner, supported model and unsandboxed execution", () => {
   for (const patch of [
     { agentHarnessId: "openclaw" },
@@ -117,7 +148,10 @@ it("only adds the audio for this call to the final Codex reply", async () => {
     ),
   ).toBe(false);
   const protocol = toCodexDynamicToolProtocolResponse(first);
-  expect(withVideoAudio(protocol).contentItems.at(-1)).toEqual({
+  const delivered = withVideoAudio(protocol);
+  expect(JSON.stringify(delivered)).not.toContain("Audio withheld");
+  expect(JSON.stringify(delivered)).toContain("Audio attached");
+  expect(delivered.contentItems.at(-1)).toEqual({
     type: "inputAudio",
     audioUrl: "data:audio/wav;base64," + audio.toString("base64"),
   });
