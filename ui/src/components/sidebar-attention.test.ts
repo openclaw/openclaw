@@ -208,6 +208,23 @@ describe("model auth attention", () => {
       search: "?provider=openai",
     });
   });
+  it("shares a dismissal only when both agents use the same shared account", () => {
+    const snapshot = authStatus(1, "ok");
+    const profile = {
+      profileId: "openai:team",
+      type: "api_key",
+      status: "static",
+      reconnectRequired: true,
+      shared: true,
+    } as const;
+    snapshot.providers[0]!.profiles = [profile];
+    const first = authItems("main", snapshot)[0]!;
+    const second = authItems("writer", snapshot)[0]!;
+    expect(second.dismissal).toEqual(first.dismissal);
+    expect(second.inlineAction?.agentId).toBe("writer");
+    snapshot.providers[0]!.profiles = [{ ...profile, shared: undefined }];
+    expect(authItems("writer", snapshot)[0]?.dismissal).not.toEqual(first.dismissal);
+  });
   it("keeps identical provider warnings distinct across agents", () => {
     expect(authItems("main")[0]?.signature).toBe("agent:main\nopenai");
     expect(authItems("writer")[0]?.signature).toBe("agent:writer\nopenai");

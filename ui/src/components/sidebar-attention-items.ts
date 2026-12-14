@@ -106,7 +106,7 @@ export function buildSidebarAttentionEntries(params: {
           provider.provider,
           provider.displayName,
           modelAccountLabel(profile),
-          `${signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
+          `${profile.shared ? provider.provider : signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
           profile.type,
           profile,
         );

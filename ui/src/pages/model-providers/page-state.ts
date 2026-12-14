@@ -1,4 +1,4 @@
-import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
+import type { ModelsProbeResult } from "../../api/types.ts";
 import type { AddedChatModel } from "./add-provider-activation.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { DefaultsDraft } from "./data.ts";
@@ -13,7 +13,7 @@ export type ModelProvidersState = {
   keyDraft: string;
   profileOrders: Record<string, string[]>;
   profileNamePreviews: Record<string, string>;
-  addProvider: { provider: string; profile?: ModelAuthStatusProfile } | null;
+  addProvider: { provider: string; profile?: { id: string; label: string } } | null;
   addProviderKey: string;
   addStartChat: AddedChatModel | null;
   defaultsDraft: DefaultsDraft | null;

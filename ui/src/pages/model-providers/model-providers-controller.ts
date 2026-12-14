@@ -245,7 +245,10 @@ export function createModelProviders(
     },
   });
   function openApiKey(provider: string, profile?: ModelAuthStatusProfile) {
-    state.addProvider = { provider, profile };
+    state.addProvider = {
+      provider,
+      profile: profile && { id: profile.profileId, label: modelAccountLabel(profile) },
+    };
     state.addProviderKey = "";
     state.addStartChat = null;
     setMessage("add", null);
@@ -691,7 +694,7 @@ export function createModelProviders(
       addProviderOpen: state.addProvider !== null,
       addProviderId: state.addProvider?.provider ?? "",
       ...(state.addProvider?.profile && {
-        addProviderAccount: modelAccountLabel(state.addProvider.profile),
+        addProviderAccount: state.addProvider.profile.label,
       }),
       addProviderKey: state.addProviderKey,
       onRefresh: () =>

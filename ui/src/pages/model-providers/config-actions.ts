@@ -75,7 +75,7 @@ export function createModelProviderConfigActions(deps: {
     agentId: string;
     provider: string;
     configKey: string;
-    adding: boolean;
+    action: "edit" | "add";
     profileId: string;
     activate: boolean;
     ownsProbe: () => boolean;
@@ -132,9 +132,14 @@ export function createModelProviderConfigActions(deps: {
     if (result.status === "ok") {
       return {
         kind: "success",
-        text: t(params.adding ? "modelProviders.add.verified" : "modelProviders.apiKey.verified", {
-          provider: params.provider,
-        }),
+        text: t(
+          params.action === "add"
+            ? "modelProviders.add.verified"
+            : "modelProviders.apiKey.verified",
+          {
+            provider: params.provider,
+          },
+        ),
       };
     }
     const reason = formatUiExternalText(
@@ -218,7 +223,7 @@ export function createModelProviderConfigActions(deps: {
                   agentId,
                   provider,
                   configKey,
-                  adding,
+                  action: adding ? "add" : "edit",
                   profileId: receipt.profileId,
                   activate,
                   ownsProbe: () => isCurrent() && isLatestProbe(),
@@ -253,7 +258,7 @@ export function createModelProviderConfigActions(deps: {
             client,
             agentId,
             provider: configKey,
-            profileId: target?.profile?.profileId,
+            profileId: target?.profile?.id,
             apiKey,
             success: t(adding ? "modelProviders.add.saved" : "modelProviders.apiKey.saved", {
               provider,
