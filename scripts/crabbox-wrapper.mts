@@ -63,6 +63,7 @@ import {
   finalizeManagedChild,
   hasUnjoinedWork,
   loadManagedChildSpawner,
+  signalExitCode,
 } from "./lib/managed-child-process.mts";
 import {
   claimManagedCleanup,
@@ -102,8 +103,18 @@ if (args[0] === "--") {
   args.shift();
 }
 if (args[0] === "staging") {
+  const stop = new AbortController();
+  let receivedSignal: Signal | undefined;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      receivedSignal ??= signal;
+      stop.abort(new Error("Staging recovery interrupted by " + receivedSignal));
+    });
+  }
+  await claimManagedCleanup();
   const { runStagingCommand } = await import("./crabbox-staging.mts");
   const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
+    signal: stop.signal,
     cwd: repoRoot,
     binary:
       findCrabboxBinary({
@@ -115,7 +126,7 @@ if (args[0] === "staging") {
   await new Promise<void>((done, reject) => {
     process.stdout.write("", (error) => (error ? reject(error) : done()));
   });
-  process.exit(status);
+  process.exit(receivedSignal ? signalExitCode(receivedSignal) : status);
 }
 const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;

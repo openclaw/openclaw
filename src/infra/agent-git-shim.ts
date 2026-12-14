@@ -169,12 +169,42 @@ query_repository() {
       done
       return 1 ;;
     blobless)
-      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|log[.]follow)$' 2>/dev/null) || return 1
+      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.]sparsecheckout|extensions[.]partialclone|log[.]follow)$' 2>/dev/null) || return 1
       remote_settings="
 $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
+    checkout_blobs)
+      legacy_promisor=\${remote_settings##*'
+extensions.partialclone '}
+      legacy_promisor=\${legacy_promisor%%'
+'*}
+      origin_seen= origin_filter= alternate_first=
+      while IFS= read -r setting; do
+        case $setting in
+          remote.*'.promisor '*)
+            enabled=\${setting##*'.promisor '}
+            case $enabled in
+              [Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) ;;
+              *) enabled=$(printf '%d' "\${enabled%[kKmMgG]}" 2>/dev/null) && [ "$enabled" != 0 ] || continue ;;
+            esac ;;
+        esac
+        case $setting in
+          core.sparsecheckout|'core.sparsecheckout '*) return 1 ;;
+          'remote.origin.partialclonefilter '*) origin_seen=1; origin_filter=\${setting#* } ;;
+          remote.origin.promisor|'remote.origin.promisor '*) origin_seen=1 ;;
+          remote./*|"remote.$legacy_promisor.partialclonefilter "*|"remote.$legacy_promisor.promisor"|"remote.$legacy_promisor.promisor "*) ;;
+          remote.*'.partialclonefilter '*|remote.*.promisor|remote.*'.promisor '*)
+            if [ -z "$origin_seen" ] || [ "$legacy_promisor" = origin ]; then alternate_first=1; fi ;;
+        esac
+      done <<EOF
+$remote_settings
+EOF
+      [ "$origin_filter" = blob:none ] && [ "$alternate_first" = 1 ] || return 1
+      changes=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" diff-index --cached --raw --no-abbrev --no-renames --no-relative --no-ext-diff --no-textconv --no-color "\${checkout_target}^{commit}" -- 2>/dev/null) || return 1
+      printf '%s\\n' "$changes" | awk '$1 ~ /^:(100[0-7][0-7][0-7]|120000)$/ && !seen[$3]++ { print $3 }'
+      ;;
     log_follow) "$git" "$@" config --bool --get log.follow 2>/dev/null ;;
     register_remotes)
       fetch_cwd=
@@ -318,12 +348,15 @@ EOF
       # A path consumes the marker too; a valid revision leaves it as the last ID.
       [ "\${resolved##*
 }" = "$revision_marker" ] ;;
-    fetch|fetch_blobs)
-      negotiation=consecutive
+    fetch|fetch_blobs|fetch_checkout_blobs)
       # A have commit implies its blobs exist. For known missing blobs that can
       # suppress explicit wants; blob-only roots need no history negotiation.
-      [ "$query" != fetch_blobs ] || negotiation=noop
-      GIT_NO_LAZY_FETCH=1 "$git" "$@" -c fetch.negotiationAlgorithm=$negotiation fetch --quiet --filter=blob:none --no-tags --no-write-fetch-head --no-auto-maintenance --recurse-submodules=no origin --stdin <<EOF
+      case $query in
+        fetch) set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
+        fetch_blobs) set -- "$@" -c fetch.negotiationAlgorithm=noop fetch --filter=blob:none ;;
+        fetch_checkout_blobs) set -- "$@" fetch --refetch --no-prune --no-prune-tags --no-write-commit-graph --refmap= ;;
+      esac
+      GIT_NO_LAZY_FETCH=1 "$git" "$@" --quiet --no-tags --no-write-fetch-head --no-auto-maintenance --recurse-submodules=no origin --stdin <<EOF
 $missing
 EOF
       ;;
@@ -670,7 +703,10 @@ $oid"
 $objects
 EOF
   [ -n "$missing" ] || return 0
-  query_repository fetch "$@" && return 0
+  if query_repository fetch "$@"; then
+    case $verb in checkout|switch) prepare_checkout_blobs "$@" ;; esac
+    return 0
+  fi
   echo 'OpenClaw: could not fetch the requested object from origin with history negotiation; command not run. Fetch it explicitly from the remote that owns it, then retry.' >&2
   return 1
 }
@@ -701,6 +737,21 @@ EOF
   done <<EOF
 $expressions
 EOF
+}
+prepare_checkout_blobs() {
+  [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
+  checkout_target=$(
+    shift "$global_count"
+    [ "$#" = 3 ] || exit 1
+    case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) exit 1 ;; esac
+    [ "$3" = "$missing" ] || exit 1
+    printf '%s\\n' "$missing"
+  ) || return 0
+  missing=$(query_repository checkout_blobs "$@") || return 0
+  [ -n "$missing" ] || return 0
+  missing=$(query_repository missing_blobs "$@") || return 0
+  [ -n "$missing" ] || return 0
+  query_repository fetch_checkout_blobs "$@" 2>/dev/null || :
 }
 check_shared_shallow() {
   # Both the primary checkout and its linked worktrees share this shallow file.
