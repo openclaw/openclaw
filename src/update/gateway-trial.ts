@@ -11,6 +11,7 @@ import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -29,6 +30,7 @@ import {
 const log = createSubsystemLogger("gateway/update-run");
 
 export function schedulePluginMaintenance(): void {
+  const scheduledAtMs = Date.now();
   wakeUpdateRunWatcher(undefined, () =>
     withCommandProcessScope(async () => {
       const phase = (await readTrial(resolvePrefix()))?.phase;
@@ -77,7 +79,7 @@ export function schedulePluginMaintenance(): void {
         step = result.step;
         const targets = result.plugins?.reloadTargets ?? [];
         pluginIds = targets.map((target) => target.pluginId);
-        let activated = targets.length === 0;
+        let activated = !result.plugins?.changed;
         if (targets.length > 0) {
           if (!reload) {
             throw new Error("The serving Gateway was not found for plugin reload");
@@ -109,7 +111,12 @@ export function schedulePluginMaintenance(): void {
         }
         getAsyncWorkSignal()?.throwIfAborted();
         step.endedAtMs = Date.now();
-        settlePluginConvergence = result.converged && activated;
+        settlePluginConvergence =
+          result.converged &&
+          activated &&
+          !getActivePluginRegistry()?.plugins.some(
+            (plugin) => plugin.activated && plugin.status === "error",
+          );
       } catch (error) {
         if (getAsyncWorkSignal()?.aborted) {
           return;
@@ -133,7 +140,12 @@ export function schedulePluginMaintenance(): void {
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after?.version === VERSION &&
-        (!pluginStep || pluginStep.status === "pending" || pluginStep.status === "in_progress") &&
+        (lastRun.reason !== "already-current" ||
+          (lastRun.finishedAtMs !== null && lastRun.finishedAtMs <= scheduledAtMs)) &&
+        (!pluginStep ||
+          pluginStep.status === "in_progress" ||
+          (pluginStep.status === "pending" &&
+            (step.status === "failed" || settlePluginConvergence))) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, { ...step, settlePluginConvergence });

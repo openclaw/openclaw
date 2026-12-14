@@ -39,6 +39,9 @@ import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import * as pluginRuntime from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -362,6 +365,56 @@ it.each(["timestamps", "gitCommit"] as const)(
     } else {
       expect(reload).not.toHaveBeenCalled();
     }
+  },
+);
+
+it.each(["loaded", "changed again", "registration failed"] as const)(
+  "settles a pending plugin repair only after a clean restart (%s)",
+  async (outcome) => {
+    await useState("openclaw-boot-plugin-repair-");
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({
+        id: "example",
+        status: outcome === "registration failed" ? "error" : "loaded",
+      }),
+    );
+    vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(registry);
+    const prior = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+    await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+    const run = await writes.createUpdateRunAsync({ trigger: "api" });
+    await writes.recordUpdateRunStepAsync(run.runId, { step: "plugins", status: "pending" });
+    await writes.finishUpdateRunAsync(run.runId, {
+      status: "skipped",
+      reason: "already-current",
+      after: { version: VERSION },
+    });
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "ok",
+          changed: outcome === "changed again",
+          reloadTargets: [],
+        }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
+      outcome === "loaded"
+        ? []
+        : [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })],
+    );
+    const retry = await getUpdateRunAsync(run.runId);
+    expect(retry?.steps.find(({ step }) => step === "plugins")?.status).toBe(
+      outcome === "loaded" ? "completed" : "pending",
+    );
   },
 );
 

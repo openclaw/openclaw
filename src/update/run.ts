@@ -161,11 +161,20 @@ export async function prepareUpdate(params: {
       timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
     });
-    await recordStep({
-      ...step,
-      settlePluginConvergence: converged && !plugins?.reloadTargets?.length,
+    // Repairs can replace serving code even when a removed install leaves no reload target.
+    const needsActivation = converged && plugins?.changed === true;
+    await recordStep(
+      needsActivation
+        ? { ...step, status: "pending", endedAtMs: undefined }
+        : { ...step, settlePluginConvergence: converged && !plugins?.reloadTargets?.length },
+    );
+    await finishRun({
+      status: "skipped",
+      reason: "already-current",
+      ...(needsActivation
+        ? { after: { version: serving.version, buildId: serving.selection?.capture.release.build } }
+        : {}),
     });
-    await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
     return { status: "current", version, pluginsChanged: plugins?.changed === true };
   };

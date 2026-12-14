@@ -78,7 +78,7 @@ export function registerAlreadyCurrentUpdateTests() {
         }),
         changed: true,
         detail: undefined,
-        settles: true,
+        settles: false,
         exitCode: 0,
       },
       ...["an OpenClaw peer-link repair", "a stale npm-over-bundled removal"].map((name) => ({
@@ -86,7 +86,7 @@ export function registerAlreadyCurrentUpdateTests() {
         result: pluginResult({ changed: true, reloadTargets: [] }),
         changed: true,
         detail: undefined,
-        settles: true,
+        settles: false,
         exitCode: 0,
       })),
       ...["plugin-config-conflict", "plugin-convergence"].map((reason) => ({
@@ -181,7 +181,13 @@ export function registerAlreadyCurrentUpdateTests() {
         const record = await getUpdateRunAsync(run.runId);
         expect(record).toMatchObject({ status: "skipped", reason: "already-current" });
         const plugins = record?.steps.find(({ step }) => step === "plugins");
-        expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
+        if (expected.changed) {
+          expect(record?.after.version).toBe("2026.11.21");
+          expect(plugins?.status).toBe("pending");
+          expect(plugins?.endedAtMs).toBeUndefined();
+        } else {
+          expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
+        }
         expect(plugins?.detail).toBe(expected.detail);
         const pending = selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }));
         expect(pending).toEqual(
