@@ -1,10 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
+import { resolveAgentHarnessBeforePromptBuildResult } from "./prompt-compaction-hook-helpers.js";
 
 const KEY = "agent:main:main";
 const hosts: Array<Awaited<ReturnType<typeof createAdmittedHostCapabilityTestFixture>>> = [];
@@ -15,6 +21,7 @@ afterEach(() => {
     host.closeAdmission();
   }
   vi.restoreAllMocks();
+  resetGlobalHookRunner();
   resetAgentRunRegistryForTest();
   clearRuntimeConfigSnapshot();
 });
@@ -22,6 +29,7 @@ afterEach(() => {
 async function observeHostTool(
   hostScope: "conversation" | "turn" | undefined,
   steerEligible?: boolean,
+  promptHook?: { toolsAllow?: string[] },
 ) {
   setRuntimeConfigSnapshot({});
   let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
@@ -62,6 +70,19 @@ async function observeHostTool(
         includePluginTools: true,
       },
     }) ?? [];
+  if (promptHook) {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_prompt_build", handler: () => promptHook }]),
+    );
+    await host.runWithScope(() =>
+      resolveAgentHarnessBeforePromptBuildResult({
+        prompt: "hello",
+        developerInstructions: { build: () => "base" },
+        messages: [],
+        ctx: { runId: `run-${hostScope ?? "unset"}`, sessionKey: KEY },
+      }),
+    );
+  }
   await tools.find((tool) => tool.name === "file_fetch")?.execute("tool-call", {});
   expect(identity?.sessionEventToolsAllow).toEqual(expect.arrayContaining(["file_fetch"]));
   return identity;
@@ -85,6 +106,23 @@ it.for([
   "uses only the host-prepared steering fact ($hostScope, $steerEligible)",
   async ({ hostScope, steerEligible, eligible }) => {
     const identity = await observeHostTool(hostScope, steerEligible);
+    expect(identity?.sessionEventSteerEligible).toBe(eligible);
+  },
+);
+
+it.for([
+  { name: "no hook allowlist", toolsAllow: undefined, eligible: true },
+  { name: "a wildcard hook allowlist", toolsAllow: ["*"], eligible: true },
+  { name: "a narrowing hook allowlist", toolsAllow: ["file_fetch"], eligible: undefined },
+  { name: "an empty hook allowlist", toolsAllow: [], eligible: undefined },
+] as const)(
+  "settles host-created tool steering after before_prompt_build with $name",
+  async ({ toolsAllow, eligible }) => {
+    const identity = await observeHostTool(
+      "conversation",
+      true,
+      toolsAllow ? { toolsAllow: [...toolsAllow] } : {},
+    );
     expect(identity?.sessionEventSteerEligible).toBe(eligible);
   },
 );
