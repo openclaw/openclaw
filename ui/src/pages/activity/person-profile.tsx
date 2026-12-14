@@ -382,7 +382,7 @@ function UsageAxis(props: { usage: PersonUsage; phone: boolean }) {
     (ticks) => {
       const width = axis.getBoundingClientRect().width;
       if (!ticks?.length || !width) {
-        return;
+        return undefined;
       }
       const bounds = ticks.map(({ x }, index) => {
         const size = axis.children[index]!.getBoundingClientRect().width;
