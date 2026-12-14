@@ -830,7 +830,7 @@ export function createGatewayCronTargetResolver(
           ? { kind: "requester", requester: scheduledRequester }
           : source
             ? { kind: "manual", source }
-            : job.schedule.kind === "at"
+            : automationEndsAfterSuccess(job)
               ? { kind: "scheduled", pendingHandoff: true }
               : { kind: "scheduled" },
       },

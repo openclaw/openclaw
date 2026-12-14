@@ -423,6 +423,8 @@ describe("runEmbeddedAttemptPromptPhase", () => {
   it("honors a tool-policy failure published during prompt assembly", async () => {
     const fixture = createFixture();
     const failure = new Error("explicit tool allowlist is empty");
+    const beforePrompt = vi.fn(async () => {});
+    fixture.input.attempt.beforePrompt = beforePrompt;
     mocks.applyPromptToolsAllow.mockImplementationOnce(() => {
       fixture.input.prepared.toolCatalog.emptyExplicitToolAllowlistError = failure;
       return fixture.input.prepared.promptToolPolicy.current;
@@ -436,6 +438,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(fixture.readState().promptError).toBe(failure);
     expect(fixture.readState().promptErrorSource).toBe("precheck");
     expect(mocks.submitPrompt).not.toHaveBeenCalled();
+    expect(beforePrompt).not.toHaveBeenCalled();
   });
 
   it("reads yield state after submission fails and publishes abort state before recovery", async () => {

@@ -362,9 +362,6 @@ export async function completeEmbeddedAttemptAfterTurn(
       success: !lifecycleForAgentEnd.aborted && !promptError,
       hasHookError: agentEndError !== undefined,
     });
-    if (hookRunner?.hasHooks("agent_end")) {
-      await attempt.beforePrompt?.();
-    }
     await runAgentEndSideEffectsAsync({
       [completedTurnMessageAnchor]:
         sourceTarget && terminalEntry && reachedPromptBoundary

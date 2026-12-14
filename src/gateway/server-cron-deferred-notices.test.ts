@@ -367,7 +367,14 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
-it.each(["pending", "first main", "overlap", "handed off", "batch refused"] as const)(
+it.each([
+  "pending",
+  "trigger once",
+  "first main",
+  "overlap",
+  "handed off",
+  "batch refused",
+] as const)(
   "retries a queued one-shot webhook after interruption only before handoff (%s)",
   async (handoff) => {
     const due = Date.now();
@@ -376,7 +383,13 @@ it.each(["pending", "first main", "overlap", "handed off", "batch refused"] as c
       ...receiver,
       sessionTarget: freshMain ? "main" : receiver.sessionTarget,
       id: "one-shot",
-      schedule: { kind: "at", at: new Date(due).toISOString() },
+      schedule:
+        handoff === "trigger once"
+          ? { kind: "every", everyMs: 60_000 }
+          : { kind: "at", at: new Date(due).toISOString() },
+      ...(handoff === "trigger once" && {
+        trigger: { script: "return { fire: true };", once: true },
+      }),
       state: { nextRunAtMs: due },
     });
     const texts = ["Import finished", "Report ready"];
@@ -399,7 +412,7 @@ it.each(["pending", "first main", "overlap", "handed off", "batch refused"] as c
     job.state.runningAtMs = due + 1;
     if (freshMain) {
       expect(loadSessionEntryReadOnly({ sessionKey: "agent:main:main" })?.sessionId).toBeTruthy();
-    } else if (handoff !== "pending") {
+    } else if (handoff !== "pending" && handoff !== "trigger once") {
       const notices = await prepareAutomationSystemEvents(SESSION, job, job.state.runningAtMs);
       if (handoff === "batch refused") {
         const db = openOpenClawStateDatabase().db;
