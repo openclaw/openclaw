@@ -497,6 +497,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                 )
               : {}),
             authProfileId: cliAuthProfileId,
+            authProfileIdSource:
+              cliAuthProfileId === harnessAuthSelection.authProfileId
+                ? harnessAuthSelection.authProfileIdSource
+                : "auto",
             imagePrompt: params.body,
             images: params.opts.images,
             imageOrder: params.opts.imageOrder,
