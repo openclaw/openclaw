@@ -240,9 +240,9 @@ extension OpenClawChatViewModel {
         in incoming: [OpenClawChatMessageContent],
         from existing: [OpenClawChatMessageContent]) -> [OpenClawChatMessageContent]
     {
-        var previous = existing.lazy.filter { $0.mimeType?.hasPrefix("audio/") == true }.makeIterator()
+        var previous = existing.lazy.filter { $0.mediaKind == .audio }.makeIterator()
         var result = incoming
-        for index in incoming.indices where incoming[index].mimeType?.hasPrefix("audio/") == true {
+        for index in incoming.indices where incoming[index].mediaKind == .audio {
             guard let audio = previous.next() else { break }
             if incoming[index].durationSeconds == nil, let duration = audio.durationSeconds {
                 result[index].durationSeconds = duration
