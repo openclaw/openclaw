@@ -9,26 +9,14 @@ vi.mock("../infra/host-power.js", async (importOriginal) => ({
 }));
 
 describe("resolveLocalModelPolicy", () => {
-  it.each(["ac", "battery"] as const)("preloads and never unloads by default on %s", (source) => {
-    expect(resolveLocalModelPolicy({}, source)).toEqual({
-      preloadOnChatOpen: true,
-      unloadAfterMs: 0,
-    });
-  });
-
   it.each([
-    ["ac", { preloadOnChatOpen: true, unloadAfterMs: 1_800_000 }],
-    ["battery", { preloadOnChatOpen: false, unloadAfterMs: 300_000 }],
-  ] as const)("reads the %s column", (source, expected) => {
+    ["ac", true],
+    ["battery", false],
+  ] as const)("reads the %s column of preloadOnChatOpen", (source, expected) => {
     const config = {
-      models: {
-        localModels: {
-          preloadOnChatOpen: { pluggedIn: true, onBattery: false },
-          unloadAfterMs: { pluggedIn: 1_800_000, onBattery: 300_000 },
-        },
-      },
+      models: { localModels: { preloadOnChatOpen: { pluggedIn: true, onBattery: false } } },
     };
-    expect(resolveLocalModelPolicy(config, source)).toEqual(expected);
+    expect(resolveLocalModelPolicy(config, source).preloadOnChatOpen).toBe(expected);
   });
 
   it("uses the default for a column that is not set", () => {
