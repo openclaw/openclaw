@@ -1,5 +1,3 @@
-/** Terminal identity rules used to reconcile live and durable assistant projections. */
-
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { asNullableRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,7 +15,6 @@ import {
 
 const contentIdentityEncoder = new TextEncoder();
 
-/** A run's selected text reply can inherit its terminal tool stop reason. */
 export function isToolUsePersistedFinalRow(message: unknown): boolean {
   const record = readRecord(message);
   return record?.["stopReason"] === "toolUse" && !isSessionProjectionToolContinuation(message);
@@ -35,7 +32,6 @@ type TerminalProjectionRun = {
   acceptedFinalMessageIdentities?: readonly string[];
 };
 
-/** Tool-bearing assistant rows are continuations even without a tool stop reason. */
 export function isSessionProjectionToolContinuation(message: unknown): boolean {
   const record = readRecord(message);
   if (
@@ -47,10 +43,6 @@ export function isSessionProjectionToolContinuation(message: unknown): boolean {
   ) {
     return true;
   }
-  // A tool stop reason alone marks a continuation only when the row carries no
-  // displayable text: a run's selected final answer is persisted with the
-  // run's terminal stop reason even when the row itself is pure text, and such
-  // a final must still reconcile with its unkeyed live projection.
   return record?.stopReason === "toolUse" && !hasDisplayableSessionMessage(message);
 }
 
@@ -114,8 +106,6 @@ export function readFinalContentIdentity(message: unknown): string | null {
   const metadata = readRecord(record?.["__openclaw"]);
   const hash = sha256.create();
   try {
-    // Receipt lists outlive visible rows; retain a full-content digest rather
-    // than another serialized copy of every accepted terminal reply.
     writeStableStringify(
       [
         identity?.role ?? "assistant",
@@ -151,7 +141,6 @@ function hasTerminalStopReason(message: unknown): boolean {
   );
 }
 
-/** Read stable persisted identity first, falling back to canonical display content. */
 export function readSessionProjectionFinalMessageIdentity(message: unknown): string | null {
   if (!hasDisplayableSessionMessage(message)) {
     return null;
@@ -159,7 +148,6 @@ export function readSessionProjectionFinalMessageIdentity(message: unknown): str
   return readPersistedFinalIdentity(message) ?? readFinalContentIdentity(message);
 }
 
-/** Check whether a displayable terminal may recover a prior empty terminal. */
 export function canRecoverSessionProjectionFinal(
   currentMessage: unknown,
   incomingMessage: unknown,
@@ -173,7 +161,6 @@ export function canRecoverSessionProjectionFinal(
   );
 }
 
-/** Check whether a run has already accepted the same terminal reply. */
 export function hasSessionProjectionAcceptedFinal(
   run: TerminalProjectionRun | undefined,
   message: unknown,
@@ -187,7 +174,6 @@ export function hasSessionProjectionAcceptedFinal(
   );
 }
 
-/** Match an unsequenced live terminal to exactly one durable same-run terminal row. */
 export function findUniqueSnapshotTerminalMatch(
   current: TerminalProjectionEntry,
   matches: readonly TerminalProjectionEntry[],
@@ -221,7 +207,6 @@ export function findUniqueSnapshotTerminalMatch(
     if (runId) {
       snapshot.forEach((candidate, index) => {
         if (candidate.identity?.runId === runId) {
-          // Keep indexOf's first-occurrence identity when a snapshot repeats an entry.
           if (!indexes.has(candidate)) {
             indexes.set(candidate, index);
           }
@@ -257,7 +242,6 @@ export function findUniqueSnapshotTerminalMatch(
       (metadata?.runTerminal === true ||
         (entry.identity?.runId === current.identity?.runId &&
           (hasTerminalStopReason(entry.message) ||
-            // A later same-run assistant row disproves an inherited tool-stop final.
             (isToolUsePersistedFinalRow(entry.message) &&
               hasTerminalSnapshotPosition(entry, false)))) ||
         hasTerminalSnapshotPosition(entry, true)) &&
@@ -275,7 +259,6 @@ export function findUniqueSnapshotTerminalMatch(
   };
 }
 
-/** Check whether ordinary single-match promotion needs terminal-content verification. */
 export function isUnsequencedLiveTerminal(
   current: TerminalProjectionEntry,
   run: TerminalProjectionRun | undefined,

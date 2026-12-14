@@ -56,7 +56,6 @@ import { emitPluginInstallSecurityEvent } from "./security-events.js";
 
 const DEFAULT_GIT_TIMEOUT_MS = 120_000;
 
-/** Resolved Git source metadata persisted into plugin install records. */
 type GitPluginResolution = {
   url: string;
   ref?: string;
@@ -194,7 +193,6 @@ export async function installPluginFromGitSpec(
       mode: effectiveMode,
     };
 
-    // npm follows links and config committed in the clone, so it runs only after acceptance.
     if (!params.dryRun) {
       await params.onPluginArtifactAccept?.(artifact);
       logger.info?.("Installing plugin dependencies with npm…");
@@ -293,7 +291,6 @@ export async function installPluginFromGitSpec(
     ok: false as const,
     error: `failed to replace managed git plugin repository: ${String(error)}`,
   }));
-  // The directory owner settles its stage before the preparation's original error escapes.
   const result = preparation ? await preparation : undefined;
   if (!published.ok) {
     return published;

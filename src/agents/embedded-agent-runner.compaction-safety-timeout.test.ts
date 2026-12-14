@@ -86,8 +86,6 @@ it("treats a caller-supplied deadlineAt as epoch ms", async () => {
   const settled = pending.catch((error: unknown) =>
     error instanceof Error ? error.message : String(error),
   );
-  // Subtracting a monotonic timestamp from this epoch value would leave the budget at
-  // decades, so the caller's 20ms ceiling would be enforced as the whole 30ms window.
   await vi.advanceTimersByTimeAsync(20);
   expect(signal?.aborted).toBe(true);
   expect(await settled).toBe("Compaction timed out");

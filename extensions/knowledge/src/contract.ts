@@ -185,13 +185,9 @@ const RecordsOutput = Type.Object({
     }),
   ),
 });
-// Agent tool inputs select data, never response shape: the UI-only *_detail
-// operations keep the presentation options.
 const AgentRecordsInput = Type.Omit(RecordsInput, ["includeCards", "includeEndpoints"], {
   additionalProperties: false,
 });
-// Agent tools return a lean projection by default (see tool-results.ts); every
-// other caller, and an agent asking for full detail, gets the complete output.
 const receipt = Type.Union([LeanReceipt, Receipt]);
 const chroniclePage = Type.Union([LeanChronicleOutput, ChronicleOutput]);
 const lastSeen = Type.Union([LeanLastSeenOutput, LastSeenOutput]);
@@ -232,7 +228,6 @@ export const contract = defineFeatureContract({
       kind: "query",
       description:
         "List records by structured date. Filter by entity, since/until, order, or group=source. Default timeField is occurred_at; use recorded_at/updated_at for Knowledge changes or due_at for commitments. For events since a date use since and order=asc. mode=day takes date, optional week (Monday–Sunday) and timezone; date-only events stay on their authored day. mode=last_seen takes entity and optional occurredOnOrBefore; a mention is not proof of contact and null means no eligible dated record. Use knowledge_records for month/year-only claims. Follow nextOffset with unchanged filters and snapshot.",
-      // The selected-agent proxy calls service operations by name, without tool selectors.
       direct: { input: TimelineInput, output: ChronicleOutput },
       input: Type.Object(
         {
@@ -624,6 +619,24 @@ export const contract = defineFeatureContract({
       output: LeanRecordOutput,
       tool: { name: "knowledge_record", label: "Inspect knowledge" },
     },
+    notify_record: {
+      kind: "action",
+      description:
+        "Mention a person in a conversation and open this Knowledge record from their Inbox.",
+      input: Type.Object(
+        {
+          id: RecordInput.properties.id,
+          sessionKey: Type.String({ minLength: 1, maxLength: 512 }),
+          profileId: Type.String({ minLength: 1, maxLength: 256 }),
+          requestId,
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object(
+        { messageId: text(256), replayed: Type.Boolean() },
+        { additionalProperties: false },
+      ),
+    },
     record_detail: {
       kind: "query",
       description:
@@ -734,13 +747,7 @@ type FullOutputs = {
   lookup: typeof LookupOutput;
   ontology: typeof OntologyOutput;
 };
-// Agent-only reads; the Control UI uses their *_detail operations.
 type AgentOnly = "record" | "records" | "connections";
-/**
- * The contract as the service implements it and as Control UI, operator and
- * command callers receive it: every operation returns its complete output.
- * Only agent tool calls are projected to the lean shapes.
- */
 export type FullOutputContract = Omit<typeof contract, "operations"> & {
   operations: {
     [K in Exclude<keyof Operations, AgentOnly>]: Operations[K] extends { direct: infer S }

@@ -12,7 +12,6 @@ export class TemplateGatewayConsentError extends Error {
   }
 }
 
-/** Bind the browser's reviewed plugin facts to the immutable Add/Update plan. */
 export function bindTemplatePluginInstallConsent(
   reviews: readonly TemplatePluginReview[],
   acknowledgements: readonly TemplatePluginAcknowledgement[] | undefined,

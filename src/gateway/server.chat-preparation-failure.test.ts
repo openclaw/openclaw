@@ -1,4 +1,3 @@
-// Real WebSocket coverage for failures returned before any agent runtime lifecycle exists.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -45,8 +44,6 @@ afterEach(async () => {
   clearConfigCache();
 });
 
-// Memory flush/preflight compaction failed during preparation: the runner returns
-// its failure payload without ever starting a runtime lifecycle.
 const failure = expectDefined(
   buildKnownAgentRunFailureReplyPayload({
     err: new Error("Preflight compaction required but failed: Aborted"),
@@ -76,7 +73,6 @@ test.each(["direct", "queued"] as const)(
         await dispatcher.waitForIdle();
         return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
       }
-      // The queued runner reports its rejected preparation through the batch completion.
       expect(replyOptions?.turnAdoptionLifecycle?.onDeferred?.()).toBe(true);
       await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
       await replyOptions?.onQueuedFollowupReplyBatch?.({
@@ -99,7 +95,6 @@ test.each(["direct", "queued"] as const)(
           frame.payload?.runId === runId &&
           frame.payload?.state === "error",
       );
-      // Observe early rejection while the RPC settles; the await below still checks it.
       void terminal.catch(() => undefined);
       const started = await rpcReq(socket, "chat.send", {
         sessionKey: scope.sessionKey,
@@ -117,7 +112,6 @@ test.each(["direct", "queued"] as const)(
       await settled;
       socket.close();
     }
-    // A client that missed the live broadcast still sees what failed and the next step.
     const reader = await gateway.openWs();
     try {
       await connectOk(reader);

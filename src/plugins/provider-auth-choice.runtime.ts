@@ -19,7 +19,6 @@ export function resolvePluginProviders(
   if (!preparedInstallRecords) {
     return resolvePluginProvidersImpl(params);
   }
-  // The async auth owner supplies fresh installer facts and retains their cache through its consumer.
   const pluginMetadataSnapshot = loadInstalledPluginIndexWithDiscovery({
     config: params.config,
     workspaceDir: params.workspaceDir,

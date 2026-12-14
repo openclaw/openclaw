@@ -39,8 +39,6 @@ import {
   executeOpenClawStateWorker,
 } from "./openclaw-state-worker-store.js";
 
-// Kill the real worker mid-operation, then refuse its lease release. Recovery must
-// retain cleanup custody without permanently refusing later requests.
 const fault = vi.hoisted(() => ({
   marker: "close-wedge-kill-marker",
   enabled: new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT),
@@ -386,7 +384,6 @@ it("recovers retained borrowers after native loss without replaying the failed o
     Atomics.store(faultState, 0, 0);
     expect(() => claim.assertCurrent()).toThrow();
 
-    // Another live chat retains this borrower while the failed command settles.
     expect(await readEntries(sibling, "recovered")).toMatchObject({ entries: [] });
     const replacement = sibling.capturePreparedGenerationClaim();
     expect(replacement?.identity).toBe(claim.identity);

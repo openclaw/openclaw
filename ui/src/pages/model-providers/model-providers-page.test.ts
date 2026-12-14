@@ -689,7 +689,6 @@ describe("ModelProvidersPage agent scope", () => {
     expect(modal.textContent).toContain("Remove saved access to OpenAI");
     expect(requestCount(request, "models.authLogout")).toBe(0);
     modal.querySelector<HTMLButtonElement>("button.danger")!.click();
-    // The saved API-key profile is a provider-wide sign-out; nothing goes through config.
     await waitForSolid(() =>
       expect(request.mock.calls.filter(([method]) => method === "models.authLogout")).toEqual([
         ["models.authLogout", { provider: "openai", agentId: "main" }],
@@ -1214,14 +1213,12 @@ it("applies provider navigation without replacing an edited search during revali
   const page = appendPage(context);
   const routeData = { ...createEmptyModelProvidersRouteData(context), provider: "openai" };
   page.routeData = routeData;
-  // Nothing is connected, so a provider link lands on the catalog search.
   const search = () => page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
   await waitForSolid(() => expect(search()?.value).toBe("openai"));
 
   search().value = "anthropic";
   search().dispatchEvent(new Event("input", { bubbles: true }));
   await page.updateComplete;
-  // Route revalidation can publish its pending state before new route data arrives.
   Object.assign(page, { loaderPending: true });
   await page.updateComplete;
   Object.assign(page, { loaderPending: false });
@@ -1232,6 +1229,5 @@ it("applies provider navigation without replacing an edited search during revali
   page.routeData = { ...routeData, provider: "minimax-portal" };
   await waitForSolid(() => expect(search()?.value).toBe("minimax"));
   page.routeData = { ...routeData, provider: "" };
-  // A cleared link clears the search, too.
   await waitForSolid(() => expect(search()?.value ?? "").toBe(""));
 });

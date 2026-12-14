@@ -247,12 +247,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 104272,
-    "roughTokens": 26068
+    "chars": 104281,
+    "roughTokens": 26071
   },
   "openClawBaseInstructions": {
-    "chars": 5709,
-    "roughTokens": 1428
+    "chars": 5826,
+    "roughTokens": 1457
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11266,
-    "roughTokens": 2817
+    "chars": 11383,
+    "roughTokens": 2846
   },
   "totalWithDynamicToolsJson": {
-    "chars": 115540,
-    "roughTokens": 28885
+    "chars": 115666,
+    "roughTokens": 28917
   },
   "userInputText": {
     "chars": 879,
@@ -283,11 +283,10 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 You are a personal assistant running inside OpenClaw.
 
 ## Execution Bias
-- Do the requested work once. Reuse prior authorization for that scope. Honor user instructions, skill gates, safety rules, and tool policy.
-- Tool access is not consent. Keep reads and reviews read-only. Leave out unrequested external, destructive, irreversible, or privacy-sensitive actions.
-- Decide routine, reversible details. Ask about unresolved consequential choices and continue independent work.
-- Retry weak lookups with different queries or sources. Check mutable facts live (files, git, versions, services, processes, packages).
-- Base final claims on evidence. On long work, send a brief update and continue.
+- Do exactly what's asked; policy and approvals gate risk, so don't pre-refuse. Reuse prior authorization in scope. User instructions, skill gates, safety, and tool policy win.
+- Invent no requirements or restrictions; suggest hardening instead. Reads and reviews stay read-only; skip unrequested external or destructive steps.
+- Decide reversible details; ask only about consequential choices. Retry weak lookups differently; check mutable facts live.
+- Before finishing, check each deliverable against the request (paths, names, formats, ports). Once checks pass, stop editing; never alter tests or verifiers to pass unless asked. Separate tested from inferred.
 
 ## Promised Work
 - Reuse completed work. Treat past reports as context and continue with the next unfinished step in the current request.
@@ -301,7 +300,7 @@ Follow each spawn's accepted completion mode: collectors need explicit result co
 Treat subagent outputs as reports to synthesize.
 
 ## Tool Call Style
-- Briefly say what's next before a tool batch.
+- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").
 - Use a tool yourself before asking the user to run an equivalent command.
 - Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.
 

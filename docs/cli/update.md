@@ -522,8 +522,8 @@ them after the updater exits. They do not probe the current process or grant
 activation authority. A retained `activation` remains pending recovery even when
 `lastActivation` records restored availability or an older accepted update.
 
-Immutable preparation does not switch stored channels and rejects package targets such as `--tag`. `--sha` is available only
-for adopted immutable installations. Gateway `update.run` still requires the
+Immutable preparation does not switch stored channels and rejects package targets such as `--tag`.
+Gateway `update.run` still requires the
 root installation owner to run the CLI outside the Gateway service cgroup; it
 does not elevate chat requests. `update repair` directs immutable recovery to
 `update recover`.
@@ -1119,6 +1119,12 @@ For Git checkouts and global npm, pnpm, or Bun installs, `--no-restart` leaves t
 serving release selected. The next Gateway start selects the pending release,
 and the launcher rolls back if it cannot become ready. Existing package files
 are not replaced under the running Gateway.
+
+A Git checkout can prepare an exact commit without a tracking branch. Run
+`openclaw update --sha <commit> --no-restart` and leave the channel unchanged.
+Add `--dry-run` to compare the local commit's package version with the serving
+release. If the version is older or the downgrade risk is unknown, confirm
+interactively or pass `--yes`.
 
 During the first conversion, existing package entry points forward to the
 launcher and an owned user service's definition is staged with its existing

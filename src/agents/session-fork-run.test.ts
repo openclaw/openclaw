@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -11,12 +12,14 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { modelConfig } from "./context-config.test-support.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 let state: OpenClawTestState;
 const model = { provider: "openai", model: "gpt-test" };
@@ -56,7 +59,6 @@ it("admits a fork only when the source group's policy exposes every fork tool", 
   await expect(fork(groupTools(["exec"]))).resolves.toEqual({
     workspaceDir: state.workspaceDir,
   });
-  // The group comes from the source session key, not from a live turn.
   await expect(fork(groupTools(["skill_workshop"]))).resolves.toBeUndefined();
 });
 
@@ -75,7 +77,6 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
   const source = await groupSession();
   setActivePluginRegistry(createEmptyPluginRegistry());
   onTestFinished(resetPluginRuntimeStateForTest);
-  // Shaped like an ACP agent harness: it owns its own provider id and nothing else.
   registerAgentHarness({
     id: "acp-antigravity",
     label: "Antigravity",
@@ -95,7 +96,6 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
   await expect(fork({ provider: "acp-antigravity", model: "gemini-4-neon" })).rejects.toThrow(
     "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime",
   );
-  // A provider config gives the built-in runtime a route, whatever the harness.
   await expect(
     fork(
       { provider: "acp-antigravity", model: "gemini-4-neon" },
@@ -149,6 +149,8 @@ describe("settled fork cache identity and fastMode propagation", () => {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
+    routePeerId?: string;
+    execution?: { tools: string[]; unresolvedToolNames: string[] };
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -167,7 +169,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
-        tools: [],
+        unresolvedToolNames: params.execution?.unresolvedToolNames,
+        tools: [
+          { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
+        ],
       });
       await manager.appendMessageAsync({
         role: "user",
@@ -193,6 +198,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
       });
       expect(anchor).toBeDefined();
 
+      if (params.routePeerId) {
+        vi.spyOn(
+          conversationRegistry,
+          "resolveCurrentSessionPrimaryConversation",
+        ).mockResolvedValue({ routeContext: { peerId: params.routePeerId } } as never);
+      }
       const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
         payloads: [],
         meta: {
@@ -205,12 +216,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
           config: { agents: { defaults: { fastModeDefault: true } } },
           source: anchor!,
           prompt: " ",
-          tools: [],
+          tools: params.execution?.tools ?? [],
           runId: `test-prewarm-${params.label}`,
           owner: "core:prompt-cache-keep-warm",
           model: { provider: "openai", model: "gpt-5.6" },
           workspaceDir: fixtureState.workspaceDir,
-          cachePrewarm: true,
+          ...(params.execution ? {} : { cachePrewarm: true }),
           timeoutMs: 30_000,
         },
         async (res) => res,
@@ -224,6 +235,26 @@ describe("settled fork cache identity and fastMode propagation", () => {
     return { capturedCall, sourceSessionId };
   }
 
+  it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {
+    const replacement = createMcpStubTool("weather", "weather-probe");
+    const ordinary = createStubTool("read");
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "unresolved-execution",
+      boundaryCount: 0,
+      execution: { tools: ["read"], unresolvedToolNames: [replacement.name, ordinary.name] },
+    });
+    const pin = capturedCall!.sessionForkRequest!.pin!;
+    const listed = listSessionForkTools(pin, [
+      replacement,
+      createStubTool(replacement.name.toUpperCase()),
+      ordinary,
+    ]);
+    expect(listed.map((entry) => entry.name)).toEqual(["history_tool", "read"]);
+    expect(listed[1]?.execute).toBe(ordinary.execute);
+    expect(pin.tools).toContainEqual(expect.objectContaining({ name: "history_tool" }));
+    expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
+  });
+
   it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {
     const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({
       label: "settled-fast-default",
@@ -235,6 +266,15 @@ describe("settled fork cache identity and fastMode propagation", () => {
       prefix: "Pinned system prompt",
       sessionId: sourceSessionId,
     });
+  });
+
+  it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "settled-route-peer",
+      boundaryCount: 1,
+      routePeerId: "direct:peer",
+    });
+    expect(capturedCall?.conversationRoutePeerId).toBe("direct:peer");
   });
 
   it("respects session-level fastMode: false over agents.defaults.fastModeDefault: true", async () => {

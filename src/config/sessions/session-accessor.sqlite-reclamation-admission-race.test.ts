@@ -92,7 +92,6 @@ it.runIf(process.platform !== "win32")(
     const replacementPath = path.join(directory, "replacement.sqlite");
     const alias = path.join(directory, "alias.sqlite");
     await replaceSessionEntry(scope(originalPath), { sessionId, updatedAt: 1 });
-    // Close/checkpoint before copying so both files start with the same durable row and revision.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     fs.copyFileSync(originalPath, replacementPath);

@@ -31,7 +31,6 @@ describe("control-plane-rate-limit", () => {
     consume("config.apply", baseMs, device("dev-old"));
     consume("config.apply", baseMs + 4 * 60_000, recent);
 
-    // Prune at baseMs + 6 minutes — "dev-old" is > 5 min stale, "dev-recent" is only 2 min
     expect(pruneStaleControlPlaneBuckets(baseMs + 6 * 60_000)).toBe(1);
     expect(consume("config.apply", baseMs + 6 * 60_000, recent).allowed).toBe(true);
   });
@@ -73,8 +72,6 @@ describe("control-plane-rate-limit", () => {
       consumeDevice(`new-${index}`);
     }
 
-    // A fresh budget proves the oldest bucket was evicted, without exposing
-    // the internal map solely for tests.
     expect(consumeDevice("oldest").allowed).toBe(true);
   });
 });

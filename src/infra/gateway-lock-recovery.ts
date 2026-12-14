@@ -266,7 +266,6 @@ function assertComparablePidStopped(pid: number, startTime?: number | null) {
   }
 }
 
-/** The supervisor verifies termination. OpenClaw verifies which holders belonged to it. */
 function assertTerminatedNamespace(
   inspection: Awaited<ReturnType<typeof inspectGatewayLockRecovery>>,
   namespace: unknown,
@@ -300,7 +299,6 @@ function assertTerminatedNamespace(
     ) {
       throw new Error(`${label} does not belong to the supplied namespace.`);
     }
-    // A local PID can still be live under another UTS hostname or after inode reuse.
     if (sharesPidNumbers) {
       assertComparablePidStopped(pid, startTime);
     }
@@ -313,7 +311,6 @@ function assertTerminatedNamespace(
     if (!holder) {
       throw new Error(`Cannot identify the Gateway holder at ${observed.path}.`);
     }
-    // Only locally comparable PIDs can be checked without a recorded PID 1 start time.
     const matchesIncarnation =
       holder.pidNsInitStartTicks === undefined
         ? ownNamespace
@@ -366,7 +363,6 @@ export async function recoverGatewayLock(
       observed.holder,
       process.platform,
       {
-        // Doctor's restoration reservation has no heartbeat.
         lockPath: isReservation ? undefined : observed.path,
       },
     );
@@ -417,8 +413,6 @@ export async function recoverGatewayLock(
       });
       held.push(lock);
       if (pathname === inspection.reservation?.path) {
-        // The state owner lock already excludes new Doctor reservations. Release
-        // restoration priority before database admission needs to identify its holder.
         lock.release();
       }
     }

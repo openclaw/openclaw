@@ -40,8 +40,6 @@ const FORBIDDEN_INSECURE_TLS_MESSAGE =
 const FORBIDDEN_RUNTIME_TRANSPORT_OVERRIDE_MESSAGE =
   "Runtime auth request overrides do not allow proxy or TLS transport settings";
 
-// Provider/model/caller request inputs are merged through one path so SSRF,
-// header precedence, and Copilot dynamic headers stay consistent.
 type ResolveProviderRequestPolicyConfigParams = {
   provider?: string;
   api?: RequestApi;
@@ -65,8 +63,6 @@ type ResolveProviderRequestPolicyConfigParams = {
 
 function sanitizeConfiguredRequestString(value: unknown, path: string): string | undefined {
   if (typeof value !== "string") {
-    // Config transport overrides are sanitized after secrets runtime resolution.
-    // Fail closed if a raw SecretRef leaks into this path instead of silently dropping it.
     assertSecretInputResolved({ value, path });
     return undefined;
   }
@@ -82,7 +78,6 @@ export function resolveConfiguredBearerToken(value: SecretInput): string {
   return token;
 }
 
-/** Sanitizes provider-level request overrides after secret resolution. */
 export function sanitizeConfiguredProviderRequest(
   request: ConfiguredProviderRequest | undefined,
 ): ProviderRequestTransportOverrides | undefined {
@@ -185,7 +180,6 @@ export function sanitizeConfiguredProviderRequest(
   };
 }
 
-/** Sanitizes model-level request overrides after secret resolution. */
 export function sanitizeConfiguredModelProviderRequest(
   request: ConfiguredModelProviderRequest | undefined,
 ): ModelProviderRequestTransportOverrides | undefined {
@@ -201,7 +195,6 @@ export function sanitizeConfiguredModelProviderRequest(
   };
 }
 
-/** Merges model request overrides, preserving the latest private-network policy. */
 export function mergeModelProviderRequestOverrides(
   ...overrides: Array<ModelProviderRequestTransportOverrides | undefined>
 ): ModelProviderRequestTransportOverrides | undefined {
@@ -247,8 +240,6 @@ export function normalizeBaseUrl(
   return raw.replace(/\/+$/, "");
 }
 
-// Header keys are compared case-insensitively and prototype-polluting names are
-// dropped before values are attached to outbound provider requests.
 export function mergeProviderRequestHeaders<T>(
   ...headerSets: Array<Record<string, T> | undefined>
 ): Record<string, T> | undefined {
@@ -343,7 +334,6 @@ function resolveAuthOverride(params: {
 
 type ResolvedProviderRequestAuthConfig = ReturnType<typeof resolveAuthOverride>;
 
-/** Sanitizes runtime-only provider request overrides for auth request paths. */
 function sanitizeRuntimeProviderRequestOverrides(
   request: ProviderRequestTransportOverrides | undefined,
 ): ProviderRequestTransportOverrides | undefined {
@@ -364,7 +354,6 @@ function sanitizeRuntimeProviderRequestOverrides(
   };
 }
 
-/** Applies provider-prepared runtime auth overrides to a resolved model. */
 export function applyPreparedRuntimeAuthToModel<
   T extends {
     provider: string;
@@ -408,8 +397,6 @@ export function applyPreparedRuntimeAuthToModel<
     ...(preparedAuth.baseUrl ? { baseUrl: preparedAuth.baseUrl } : {}),
     headers: requestConfig.headers,
   };
-  // Private transport readers must observe the same exchanged auth/headers as the model.
-  // Keep authored network policy while replacing credential-bearing request facts.
   return attachProviderAuthAuthority(
     inheritModelProviderRequestRouteFacts(
       model,
@@ -563,7 +550,6 @@ export function resolveProviderRequestPolicyConfig(
     params.precedence === "caller-wins"
       ? mergeProviderRequestHeaders(mergedDefaults, unprotectedCallerHeaders)
       : mergeProviderRequestHeaders(unprotectedCallerHeaders, mergedDefaults);
-  // Runtime/caller policy takes precedence over model config.
   const allowPrivateNetwork = params.allowPrivateNetwork ?? params.request?.allowPrivateNetwork;
 
   return {
@@ -585,7 +571,6 @@ export function resolveProviderRequestPolicyConfig(
   };
 }
 
-/** Resolves request config used during model/catalog setup paths. */
 export function resolveProviderRequestConfig(params: {
   provider: string;
   api?: RequestApi;
@@ -603,9 +588,6 @@ export function resolveProviderRequestConfig(params: {
   return {
     api: resolved.api,
     baseUrl: resolved.baseUrl,
-    // Model resolution intentionally excludes attribution headers. Those are
-    // applied later at transport/request time so native-host gating stays tied
-    // to the final resolved route instead of the catalog/config merge step.
     headers: resolved.extraHeaders.headers,
     extraHeaders: resolved.extraHeaders,
     auth: resolved.auth,
@@ -667,7 +649,6 @@ type ModelWithProviderRequestRouteFacts = {
   [MODEL_PROVIDER_REQUEST_ROUTE_FACTS_SYMBOL]?: ProviderRequestRouteFacts;
 };
 
-/** Attaches model-scoped provider request transport metadata without mutating the model. */
 export function attachModelProviderRequestTransport<TModel extends object>(
   model: TModel,
   request: ModelProviderRequestTransportOverrides | undefined,
@@ -684,7 +665,6 @@ export function getModelProviderRequestTransport(
   return (model as ModelWithProviderRequestTransport)[MODEL_PROVIDER_REQUEST_TRANSPORT_SYMBOL];
 }
 
-/** Resolves and attaches the final provider route against one lifecycle-owned metadata generation. */
 export function attachModelProviderRequestRouteFacts<TModel extends ProviderRequestRouteModel>(
   model: TModel,
   providerMetadataOwners: PluginMetadataSnapshotOwnerMaps | undefined,
@@ -720,7 +700,6 @@ export function getModelProviderRequestRouteFacts(
   return (model as ModelWithProviderRequestRouteFacts)[MODEL_PROVIDER_REQUEST_ROUTE_FACTS_SYMBOL];
 }
 
-/** Re-resolves a projected transport model against the source model's metadata generation. */
 export function inheritModelProviderRequestRouteFacts<TModel extends ProviderRequestRouteModel>(
   source: object,
   target: TModel,

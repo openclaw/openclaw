@@ -47,7 +47,6 @@ async function persistMatrixCredentials(
   const key = matrixCredentialsStoreKey(normalizedAccountId);
   await updateMatrixKeyedState(store, key, (current) => {
     result = "saved";
-    // A delayed login backfill must not resurrect credentials after logout.
     if (backfill && isMatrixCredentialRevocation(current, normalizedAccountId)) {
       result = "skipped";
       return current;

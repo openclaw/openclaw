@@ -77,7 +77,6 @@ function readCompactedModelContextPageSequences(
   return Array.from(iterateSqliteQuerySync(database.db, pages), (row) => row.seq);
 }
 
-/** Borrow the active-path owner before projecting payloads in a compacted model window. */
 export function readCompactedModelContextNavigation(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -86,15 +85,18 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
+  options?: { includeObservedSeqs?: boolean; throughEntryId?: string },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      // Opaque imported ancestry needs the full tree's retained-anchor normalization.
-      if (projection.hasUnindexedPrefix) {
+      if (
+        projection.hasUnindexedPrefix ||
+        (options?.throughEntryId !== undefined &&
+          projection.state.leafEventId !== options.throughEntryId)
+      ) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
-      // Resets use paired retention; absent boundaries still need exact prefix byte costs.
       if (boundary?.event_type !== "compaction") {
         return undefined;
       }
@@ -114,7 +116,6 @@ export function readCompactedModelContextNavigation(
                 .where("identity.session_id", "=", sessionId)
                 .where("identity.event_id", "=", keepId),
             )?.active_position;
-      // Unknown/off-branch keep markers retain the canonical reader's behavior.
       if (start === undefined || start > boundary.active_position) {
         return undefined;
       }
@@ -143,9 +144,6 @@ export function readCompactedModelContextNavigation(
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
-      // The discarded prefix reaches the window only through unplaced background results,
-      // placements of those results, and the latest thinking level. Select just those rows,
-      // plus any row whose dependency facts cannot be certified.
       const prefix = iterateSqliteQuerySync(
         database.db,
         activeRows
@@ -160,7 +158,6 @@ export function readCompactedModelContextNavigation(
             eb.or([
               eb("identity.event_type", "is", null),
               eb("identity.event_type", "in", ["thinking_level_change", "reset", "branch_summary"]),
-              // Context-eligible messages never carry dependency navigation.
               eb.and([
                 eb("facts.seq", "is", null),
                 eb.or([
@@ -191,7 +188,6 @@ export function readCompactedModelContextNavigation(
             ]),
           ),
       );
-      // Mirror canonical pending-result retention over the discarded prefix.
       const pending = new Map<string, (typeof window)[number]>();
       let thinking: (typeof window)[number] | undefined;
       for (const row of prefix) {
@@ -206,7 +202,6 @@ export function readCompactedModelContextNavigation(
           thinking = row;
           continue;
         }
-        // Missing identities or dependency facts cannot certify what the prefix omits.
         if (row.dependency_navigation_json === null) {
           return undefined;
         }
@@ -220,7 +215,6 @@ export function readCompactedModelContextNavigation(
         try {
           placement = readBackgroundResultPlacement(entry);
         } catch {
-          // The canonical reader owns invalid-placement errors.
           return undefined;
         }
         for (const id of placement?.resultEntryIds ?? []) {
@@ -255,7 +249,6 @@ export function readCompactedModelContextNavigation(
             !isTranscriptArtifactProvider(entry.message.provider))
         );
       });
-      // Without a model state in the window, inference may still depend on an old assistant.
       if (!hasModel) {
         return undefined;
       }
@@ -263,7 +256,6 @@ export function readCompactedModelContextNavigation(
       const entries: ContextEntry[] = [];
       for (const identity of [...carried, ...window]) {
         const entry = rows.get(identity.event_seq)?.entry;
-        // Native duplicate-member semantics must agree with the recorded identity.
         if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
           return undefined;
         }
@@ -273,7 +265,6 @@ export function readCompactedModelContextNavigation(
         } catch {
           return undefined;
         }
-        // A window placement naming an already placed prefix result needs the full path.
         if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
           return undefined;
         }
@@ -283,19 +274,20 @@ export function readCompactedModelContextNavigation(
       return {
         rows,
         entries,
-        observedSeqs: readCompactedModelContextPageSequences(
-          database,
-          sessionId,
-          start,
-          projection.state.indexedSeq,
-          window,
-        ),
+        observedSeqs:
+          options?.includeObservedSeqs === false
+            ? []
+            : readCompactedModelContextPageSequences(
+                database,
+                sessionId,
+                start,
+                projection.state.indexedSeq,
+                window,
+              ),
       };
     });
-    // Stale projections keep the original read path; readers never reconcile the writer.
     return result.kind === "value" ? result.value : undefined;
   } catch (error) {
-    // Cold storage retains the original reader's payload and error contract.
     if (error instanceof SessionTranscriptColdError) {
       return undefined;
     }

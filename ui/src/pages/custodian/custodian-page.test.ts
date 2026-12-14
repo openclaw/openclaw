@@ -719,7 +719,6 @@ describe("custodian page", () => {
     await waitForFast(() =>
       expect(page.querySelectorAll(".custodian__change-card")).toHaveLength(3),
     );
-    // Continuation follows the cursor, even for a short page.
     expect(page.querySelector(".custodian__history-more")).not.toBeNull();
     expect(page.querySelector(".custodian__change-source")?.textContent).toContain("system-agent");
     expect(page.querySelector(".custodian__change-paths")?.hasAttribute("open")).toBe(false);

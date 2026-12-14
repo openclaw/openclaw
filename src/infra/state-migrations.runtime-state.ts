@@ -93,8 +93,6 @@ function retireLegacyConfigHealthSource(params: {
     return;
   }
 
-  // Released macOS builds can recreate this source after it was archived.
-  // Once reconciled into SQLite, retaining it causes every run to warn again.
   try {
     fs.rmSync(params.sourcePath, { force: true });
     params.changes.push("Removed regenerated config health legacy source");
@@ -200,7 +198,6 @@ export function migrateLegacyConfigHealth(params: {
       warnings: [`Failed migrating legacy config health state: ${String(error)}`],
     };
   }
-  // Retire only after COMMIT so a failed transaction remains retryable.
   retireLegacyConfigHealthSource({ sourcePath, changes, warnings });
   return { changes, warnings };
 }

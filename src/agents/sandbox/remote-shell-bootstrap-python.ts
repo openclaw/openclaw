@@ -1,7 +1,5 @@
 import { GUEST_FILESYSTEM_RENAME_NO_REPLACE_PYTHON } from "@openclaw/fs-safe/guest";
 
-// A shared sticky ancestor protects names by owner. The runtime itself cannot
-// rely on sticky protection because its workspace entries are not owner-checked.
 const REMOTE_WORKSPACE_CUSTODY = [
   "uid = os.geteuid()",
   "def refuse(path, reason):",

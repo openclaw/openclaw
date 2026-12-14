@@ -7,11 +7,9 @@ type WorkerInferenceProfile = {
   profileSnapshot: { settings?: unknown };
 };
 
-/** Inference placement is a recorded provider-profile choice, not a worker fallback. */
 export function workerInferencePlacement(
   environment: WorkerInferenceProfile,
 ): "gateway" | "worker" {
-  // Other providers own their settings grammar, including an inference key.
   if (environment.providerId !== DEVICE_WORKER_PROVIDER_ID) {
     return "gateway";
   }
@@ -28,7 +26,6 @@ export function workerInferencePlacement(
   return "worker";
 }
 
-/** Invalid profiles stay visible for diagnosis without advertising worker inference. */
 export function workerInferenceMetadata(environment: WorkerInferenceProfile): {
   inference?: "worker";
 } {

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { AgentsDeleteResult, AgentsListResult } from "../../api/types.ts";
+import type { AgentsDeleteResult } from "../../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { AgentsListResult } from "../../api/types.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";

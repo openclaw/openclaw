@@ -1,4 +1,3 @@
-// Synthetic canonical admission ordering and lifecycle proof; checks use real native SQLite.
 import { fork } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -33,8 +32,6 @@ import {
   openOpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 
-// Most cases inspect one returned handle after the scoped operation, without
-// competing opens. Retention tests keep their work inside the actual owner.
 function openOpenClawAgentDatabaseAsync(
   options: Parameters<typeof openOpenClawAgentDatabase>[0],
   integrityCheck?: "full",
@@ -87,7 +84,6 @@ function seed(freshIdentity = false) {
   expect(database.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   const pathname = database.path;
   closeOpenClawAgentDatabasesForTest();
-  // Independent fixture writers revoke prior facts; scan-dependent cases request full verification.
   if (freshIdentity) {
     fs.copyFileSync(pathname, `${pathname}.replacement`);
     fs.renameSync(`${pathname}.replacement`, pathname);
@@ -206,13 +202,11 @@ describe("physical-open admission ordering", () => {
     "rejects %s replacement before exposure",
     (replacement) => {
       const { options, pathname, writer } = seed(true);
-      // Ownership is immutable once admitted; reject incompatible replacement files on load.
       if (replacement === "agent-id") {
         writer.exec("UPDATE schema_meta SET agent_id='replacement' WHERE meta_key='primary'");
       } else if (replacement === "role") {
         writer.exec("UPDATE schema_meta SET role='global' WHERE meta_key='primary'");
       } else {
-        // A replacement must be newer before admission captures its schema facts.
         writer.exec("PRAGMA user_version=9999;");
       }
       const trace = tracePhysicalChecks(pathname);
@@ -576,7 +570,6 @@ describe("asynchronous canonical admission", () => {
       } else if (replacement === "role") {
         writer.exec("UPDATE schema_meta SET role='global'");
       } else {
-        // Foreign writes after admission are outside the runtime ownership contract.
         writer.exec("PRAGMA user_version=9999;");
       }
       const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");

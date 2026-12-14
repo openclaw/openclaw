@@ -1,6 +1,4 @@
 import { Type } from "typebox";
-// Embedded system prompt tests cover prompt assembly for provider guidance,
-// delegation mode, workspace-only safety, memory sections, and active processes.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearMemoryPluginState,
@@ -61,8 +59,6 @@ function fixedEmbeddedPromptInputs(): Parameters<typeof buildConfiguredAgentSyst
 
 describe("buildConfiguredAgentSystemPrompt", () => {
   afterEach(() => {
-    // Memory prompt sections are shared plugin state, so each prompt-rendering
-    // test leaves the global registry clean.
     clearMemoryPluginState();
   });
 
@@ -76,10 +72,14 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt).toContain("read exact `<location>`");
     const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
-    expect(executionBias).toContain("Do the requested work once");
-    expect(executionBias).toContain("Keep reads and reviews read-only");
+    expect(executionBias).toContain("policy and approvals gate risk, so don't pre-refuse");
+    expect(executionBias).toContain("Invent no requirements or restrictions");
+    expect(executionBias).not.toContain("Tool access is not consent");
+    expect(executionBias).toContain("Reads and reviews stay read-only");
+    expect(executionBias).toContain("never alter tests or verifiers to pass unless asked");
+    expect(executionBias).toContain("Separate tested from inferred");
     for (const boundary of [
-      "user instructions",
+      "User instructions",
       "prior authorization",
       "skill gates",
       "safety",
@@ -161,7 +161,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [sessions],
       });
 
-      // The trigger stays in the prompt; sessions_create's description carries the details.
       expect(prompt.includes("`sessions_create`")).toBe(surface === "create");
       expect(prompt).not.toContain("## Delegation");
     },

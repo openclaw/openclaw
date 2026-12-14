@@ -149,7 +149,6 @@ function exerciseGuidedAdapters(): RunGuidedOnboarding {
     const activation = await activate({
       kind: selected.kind,
       modelRef: selected.modelRef,
-      // The adapter must replace this client-side context with Gateway detection.workspace.
       workspace: "/client/workspace",
       surface: "cli",
       runtime,
@@ -625,7 +624,6 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
 
   it("bounds a late restart verification call by the remaining deadline", async () => {
     const now = vi.spyOn(performance, "now").mockReturnValue(45_500).mockReturnValueOnce(1_000);
-    // Wall clock jumps backward 90s -- must not inflate the monotonic remaining budget.
     const dateNow = vi.spyOn(Date, "now").mockReturnValue(-90_000);
     const callGatewayMock = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
       options.onHelloOk?.(
@@ -645,7 +643,6 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
       dateNow.mockRestore();
     }
 
-    // remaining = 45_000 - 44_500 = 500 (monotonic, despite Date.now at -90_000)
     expect(
       callGatewayMock.mock.calls.find(
         ([options]) => options.method === "openclaw.setup.verify",
@@ -772,7 +769,6 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
       const callGatewayMock = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
         methods.push(options.method);
         if (options.method === "openclaw.chat") {
-          // One-shot requests need the same signed device across connections.
           const owner = options.deviceIdentity?.deviceId ?? `connection:${++connections}`;
           if (chatOwner && chatOwner !== owner) {
             throw new Error("OpenClaw session belongs to another caller.");

@@ -18,7 +18,6 @@ function object(properties: Record<string, JsonSchema>, title?: string): JsonSch
 }
 
 describe("config form and navigation", () => {
-  // Raw diffs use the already-warmed parser, as in the complete view suite.
   beforeAll(async () => {
     await warmJson5();
   });

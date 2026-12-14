@@ -380,7 +380,6 @@ describe("harness context engine lifecycle", () => {
   });
 
   it("keeps persisted runtime-context carriers in place during assembly", async () => {
-    // Assembly must preserve the earlier request prefix, including its carrier.
     const visibleUser = textMessage("user", "visible ask", 1);
     const persistedCarrier = runtimeContextMessage("persisted runtime context", 2);
     const visibleAssistant = textMessage("assistant", "visible answer", 3);
@@ -538,7 +537,6 @@ describe("harness context engine lifecycle", () => {
     }
   });
 
-  // Malformed plugin results must fail before poisoning activeSession.messages.
   it.each([
     { result: undefined, error: /context engine "broken-engine"[\s\S]*messages/ },
     { result: { messages: null, estimatedTokens: 0 }, error: /messages of type null/ },

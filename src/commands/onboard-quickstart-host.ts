@@ -15,7 +15,6 @@ import { startOnboardingGatewayProcess } from "./onboard-gateway-process.js";
 import { resolveLocalControlUiProbeLinks, waitForGatewayReachable } from "./onboard-helpers.js";
 import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
-/** Start the foreground Gateway with fresh plugin facts after onboarding installs. */
 export async function runQuickstartForegroundGateway(params: {
   runtime: RuntimeEnv;
   suppressTokenOutput?: boolean;
@@ -63,7 +62,6 @@ export async function runQuickstartForegroundGateway(params: {
         if (params.firstRunChat) {
           sessionKey = await requestOnboardingWelcome(config);
         }
-        // Browser failure must not end the process that now owns the Gateway.
         const handoff = await Promise.race([
           stopped,
           runBrowserHatchHandoff({

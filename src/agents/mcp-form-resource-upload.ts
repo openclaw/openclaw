@@ -1,6 +1,5 @@
 import type { McpAppFormOrigin } from "./mcp-ui-resource.js";
 
-/** Select the workspace adapter only from the existing transport owner's local-file fact. */
 export async function prepareMcpAppFormUpload(origin: McpAppFormOrigin) {
   origin.assertCurrent();
   if (origin.runtime.canReadLocalFiles?.(origin.serverName) !== true) {

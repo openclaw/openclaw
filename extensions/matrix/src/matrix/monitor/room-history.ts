@@ -1,33 +1,10 @@
-/**
- * Per-room group chat history tracking for Matrix.
- *
- * Maintains a shared per-room message queue and per-(agentId, roomId) watermarks so
- * each agent independently tracks which messages it has already consumed. This design
- * lets multiple agents in the same room see independent history windows:
- *
- * - dev replies to @dev msgB (watermark advances to B) → room queue still has [A, B]
- * - spark replies to @spark msgC → spark watermark starts at 0 and sees [A, B, C]
- *
- * Race-condition safety: the watermark only advances to the snapshot index taken at
- * dispatch time, NOT to the queue's end at reply time.  Messages that land in the queue
- * while the agent is processing stay visible to the next trigger for that agent.
- *
- * Thread-scoped history uses a separate sub-queue per Matrix thread root. Main-room
- * history and thread history must not share watermarks or pending context.
- */
-
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { setBoundedMap } from "./bounded-cache.js";
 
-/** Maximum entries retained per room (hard cap to bound memory). */
 const DEFAULT_MAX_QUEUE_SIZE = 200;
-/** Maximum number of rooms to retain queues for (FIFO eviction beyond this). */
 const DEFAULT_MAX_ROOM_QUEUES = 1000;
-/** Maximum number of (agentId, roomId) watermark entries to retain. */
 const MAX_WATERMARK_ENTRIES = 5000;
-/** Maximum prepared trigger snapshots retained per room for retry reuse. */
 const MAX_PREPARED_TRIGGER_ENTRIES = 500;
-/** Maximum thread queues retained per room (FIFO eviction beyond this). */
 const MAX_THREAD_QUEUES_PER_ROOM = 200;
 
 export type { HistoryEntry };
@@ -53,7 +30,6 @@ type PreparedTriggerResult = {
 
 type HistoryQueue = {
   entries: QueuedHistoryEntry[];
-  /** Absolute index of entries[0] — increases as old entries are trimmed. */
   baseIndex: number;
   preparedTriggers: Map<string, PreparedTriggerResult>;
 };
@@ -69,7 +45,6 @@ export function createRoomHistoryTracker(
   maxPreparedTriggerEntries = MAX_PREPARED_TRIGGER_ENTRIES,
 ) {
   const roomQueues = new Map<string, RoomQueue>();
-  /** Maps `{agentId, roomId, scope}` → absolute consumed-up-to index */
   const agentWatermarks = new Map<string, number>();
 
   function clearWatermarks(roomId: string, threadRootId?: string): void {
@@ -100,7 +75,6 @@ export function createRoomHistoryTracker(
         threadQueues: new Map(),
       };
       roomQueues.set(roomId, queue);
-      // FIFO eviction to prevent unbounded growth across many rooms
       if (roomQueues.size > maxRoomQueues) {
         const oldest = roomQueues.keys().next().value;
         if (oldest !== undefined) {
@@ -174,7 +148,6 @@ export function createRoomHistoryTracker(
 
   function rememberWatermark(key: string, snapshotIdx: number): void {
     const nextSnapshotIdx = Math.max(agentWatermarks.get(key) ?? 0, snapshotIdx);
-    // Refresh insertion order so capped-map eviction removes the stalest pair, not an active one.
     agentWatermarks.delete(key);
     setBoundedMap(agentWatermarks, key, nextSnapshotIdx, maxWatermarkEntries);
   }
@@ -201,7 +174,6 @@ export function createRoomHistoryTracker(
     retryKey: string,
     prepared: PreparedTriggerResult,
   ): PreparedTriggerResult {
-    // Refresh insertion order so capped eviction keeps actively retried events hot.
     queue.preparedTriggers.delete(retryKey);
     setBoundedMap(queue.preparedTriggers, retryKey, prepared, maxPreparedTriggerEntries);
     return prepared;
@@ -243,7 +215,6 @@ export function createRoomHistoryTracker(
     if (!(limit <= 0 || queue.entries.length === 0)) {
       const key = wmKey(agentId, roomId, threadRootId);
       const wm = startAbsOverride ?? agentWatermarks.get(key) ?? 0;
-      // startAbs: the first absolute index the agent hasn't seen yet
       const startAbs = Math.max(wm, queue.baseIndex);
       const startRel = startAbs - queue.baseIndex;
       const endRel = Math.max(
@@ -322,8 +293,6 @@ export function createRoomHistoryTracker(
       const key = wmKey(agentId, roomId, threadRootId);
       const queue = findScopedQueue(roomId, threadRootId);
       if (!queue) {
-        // The room or thread was evicted while this trigger was in flight. Keep eviction
-        // authoritative so a late completion cannot recreate a stale watermark.
         agentWatermarks.delete(key);
         return;
       }
@@ -335,9 +304,6 @@ export function createRoomHistoryTracker(
       }
       const consumableSnapshotIdx =
         firstReservedRel >= 0 ? queue.baseIndex + firstReservedRel : snapshot.snapshotIdx;
-      // Monotone write: never regress an already-advanced watermark.
-      // Guards against out-of-order completion when two triggers for the same
-      // (agentId, roomId) are in-flight concurrently.
       rememberWatermark(key, consumableSnapshotIdx);
       const retryKey = preparedTriggerKey(agentId, messageId);
       if (retryKey) {

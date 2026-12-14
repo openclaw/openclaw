@@ -446,7 +446,6 @@ it("associates a required spawn creator without inventing profile contributions 
     }),
     [childKey]: child,
   };
-  // Spawn and sandbox metadata cannot qualify an unverified creator as a profile.
   store["agent:main:unqualified"] = session("unqualified", 2, {
     createdVia: "spawn",
     sandbox: "required",
@@ -496,7 +495,6 @@ it("associates a required spawn creator without inventing profile contributions 
   });
   expect(ownerFirst.sessions[0]?.key).toBe(childKey);
 
-  // Reassignment must not erase the creator's Activity association or fabricate their input.
   child.owner = { actor: { type: "agent", id: "main" } };
   const associated = await listSessionFixture({
     ...query,

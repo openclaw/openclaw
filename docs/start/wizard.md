@@ -107,8 +107,10 @@ after a one-line pointer to the [security guide](/gateway/security). Quick start
 records the security acknowledgment; Custom setup shows the full security note
 and asks for confirmation. Quick start uses full access, leaves telemetry consent unset, and skips memory import and app
 recommendations. Custom setup keeps the telemetry choice, access mode,
-and optional setup prompts. Both lanes require an explicit provider choice before
-a live completion or any provider installation, model selection, or credential write.
+and optional setup prompts. Both lanes ask **Keep OpenClaw running in the
+background?** (step 5) before installing the background service, and both require
+an explicit provider choice before a live completion or any provider installation,
+model selection, or credential write.
 
 Quick start follows this path:
 

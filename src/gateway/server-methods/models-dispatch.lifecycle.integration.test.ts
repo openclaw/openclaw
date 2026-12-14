@@ -461,7 +461,6 @@ it(
         key: "agent:main:default-refresh",
       });
       expect(inherited.entry.modelOverrideSource).toBe("default");
-      // Reconstruct a persisted default snapshot written by an older Gateway.
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey: inherited.key },
         {

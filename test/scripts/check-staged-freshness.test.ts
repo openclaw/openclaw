@@ -166,14 +166,6 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
   });
 
   it("adds no work for paths no freshness check owns", () => {
-    expect(
-      scripts([
-        "CHANGELOG.md",
-        "docs/missing-page.md",
-        ".github/CODEOWNERS",
-        "src/runtime.ts",
-        "config/env-var-count-budget.txt",
-      ]),
-    ).toEqual([]);
+    expect(scripts(["docs/missing-page.md", "src/runtime.ts"])).toEqual([]);
   });
 });

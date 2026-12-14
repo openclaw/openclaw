@@ -50,9 +50,6 @@ export async function resolveDiscordUserAllowlist(params: {
   }
   const fetcher = params.fetcher ?? fetch;
 
-  // Lazy-load guilds: only fetch when an entry actually needs username search.
-  // This prevents listGuilds() failures (permissions, network) from blocking
-  // resolution of plain user-id entries that don't need guild data at all.
   let guilds: Promise<DiscordGuildSummary[]> | undefined;
   const getGuilds = () =>
     (guilds ??= listGuilds(token, fetcher, {

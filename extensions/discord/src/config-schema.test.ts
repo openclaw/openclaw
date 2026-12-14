@@ -30,7 +30,6 @@ it.each([
       ? [{ policy: "allowlist", allowFrom: ["111111111111111111"] }, undefined, undefined]
       : [undefined, "allowlist", ["111111111111111111"]],
   );
-  // Check the public boundary: runtime preprocessing would hide a bad baseline cutoff.
   expect(
     validateJsonSchemaValue({
       schema: DiscordChannelConfigSchema.schema,

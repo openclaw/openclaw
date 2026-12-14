@@ -7,13 +7,8 @@ import { readAgentModelCatalog } from "../../lib/model-catalog-store.ts";
 import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
 import { modelProviderErrorMessage, type ModelProviderRowMessage } from "./config-mutation.ts";
 
-/** The model a just-added key was activated with; the add dialog offers to chat with it. */
 export type AddedChatModel = { provider: string; id: string; name: string; agentRuntime?: string };
 
-/**
- * Activates a just-saved key for an agent with no usable model through the same owner and
- * connection check as Test & use, so adding the first provider ends with a model ready to chat.
- */
 export async function activateAddedKey(params: {
   context: ApplicationContext;
   client: GatewayBrowserClient;
@@ -39,7 +34,6 @@ export async function activateAddedKey(params: {
   }
   if (!result.ok || !result.modelRef) {
     const reason = formatUiExternalText(result.error ?? t("modelProviders.requestFailed"));
-    // Credential and account refusals are errors; other checks leave the key unproven.
     const rejected = result.status === "auth" || result.status === "billing";
     return {
       message: {
@@ -68,7 +62,6 @@ export async function activateAddedKey(params: {
     name: known?.name ?? id,
     ...(agentRuntime ? { agentRuntime } : {}),
   };
-  // The first line summarizes; later lines are notices, such as a small context window.
   const notices = formatUiExternalText((result.lines ?? []).slice(1).join(" "));
   return {
     message: {

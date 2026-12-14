@@ -148,13 +148,11 @@ function ToolCardModes(props: {
   file: DiffFilePaths;
 }) {
   const modes = ["diff", "raw"] as const;
-  // Tool call IDs repeat across messages, so every tab and panel includes its message key.
   const id = () => `${props.messageKey}:${props.card.id}`;
   const initialMode = createMemo(() =>
     props.isError || props.outcome === "skipped" ? "raw" : "diff",
   );
   const [active, setActive] = createSignal<string>(initialMode);
-  // Keep prepared syntax and reader scroll on revisits without mounting unseen tabs.
   const [visited, setVisited] = createSignal<readonly string[]>(() => [initialMode()]);
   return (
     <div class="chat-tool-card__modes">
@@ -230,7 +228,6 @@ function prepareOutput(
   output: ToolCardOutput | undefined,
   options: ToolRenderOptions,
 ) {
-  // Only output consumers adopt the live text; structural display stays independent.
   const current = output
     ? { ...originalCard, outputText: output.outputText, liveOutput: output.liveOutput }
     : originalCard;

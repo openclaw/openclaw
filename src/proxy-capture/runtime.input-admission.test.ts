@@ -63,7 +63,6 @@ it.each(["cold", "write"] as const)("reserves bytes during %s admission", async 
       const settings = resolveDebugProxySettings(state.env);
       Object.assign(settings, { enabled: true, sessionId: "input-admission" });
       const finalize = () => finalizeDebugProxyCaptureAsync(settings);
-      // Leave 5 MiB for two 2 MiB inputs and their metadata; reservations allocate no payload.
       const otherInputs = [64, 64, 64, 59].map((size) => reserveInput(size * MIB));
       const releaseInputs = () => otherInputs.forEach((input) => input.release());
       const data =

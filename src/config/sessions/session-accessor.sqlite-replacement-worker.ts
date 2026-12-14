@@ -245,7 +245,6 @@ export async function withSessionEntryWorker<T>(
   let outcome: Result<T, unknown>;
   try {
     if (operationMode === "write" && prepare) {
-      // Cold native admission still owns the writer; snapshot planning releases it.
       const opened = await runOpenClawAgentWorkerWrite(
         options,
         async () => {
@@ -278,7 +277,6 @@ export async function withSessionEntryWorker<T>(
                   return execution.fileIdentity;
                 },
                 runExisting(readSource, operation, readOptions) {
-                  // Lend the existing scope so a failed read unwinds before native cleanup.
                   return execution.runExisting(
                     readSource,
                     (worker) => {
@@ -328,9 +326,7 @@ export async function withSessionEntryWorker<T>(
         "Session mutation completed before executor cleanup failed",
         { errors: cleanupErrors.map((error) => formatErrorMessage(error)) },
       );
-    } catch {
-      // Diagnostics cannot make an acknowledged mutation appear replayable.
-    }
+    } catch {}
   }
   if (!outcome.ok) {
     throw outcome.error;
@@ -435,7 +431,6 @@ export async function runSessionEntryWorkerMutation<T>(
           lifecycle.onLifecycleCommitted?.(receipt.pendingArchiveRecovery);
         }
       } finally {
-        // Result adoption precedes observers, but its failure cannot retain publication custody.
         const published = retainedPublication.settle(receipt, unknown);
         if (published) {
           publishCommittedSessionIdentity(
@@ -478,7 +473,6 @@ export async function runSessionEntryWorkerMutation<T>(
           if (outcome.ok) {
             completed = outcome.value;
           }
-          // Close joins publication and FIFO scope; late results cannot borrow a successor.
           if (await settle(publication, identity)) {
             throwSessionWorkerOutcomeUnknown(
               unknownMessage,

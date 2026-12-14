@@ -135,7 +135,6 @@ it.each([
   { recommended: false, delayed: false, verified: true, welcome: "declined" },
   { recommended: true, delayed: false, welcome: "saved" },
   { recommended: true, delayed: false, cancel: true },
-  // The Gateway's own routing is not a choice: Start Chat must not pin it on the session.
   { recommended: true, delayed: false, runtimeSource: "implicit" as const },
 ])(
   "Model choice defaults to the first available recommendation or model (recommended: $recommended, delayed: $delayed, runtime: $runtimeSource)",

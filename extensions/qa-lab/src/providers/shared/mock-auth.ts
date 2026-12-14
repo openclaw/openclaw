@@ -27,9 +27,6 @@ export function applyQaMockAuthProfileConfig(params: {
   return next;
 }
 
-// The runtime requires matching API-key profiles even though the mock accepts any
-// credential. Stage them in each isolated agent store before the first request;
-// the placeholder deliberately cannot be mistaken for a real provider key.
 export async function stageQaMockAuthProfiles(params: {
   cfg: OpenClawConfig;
   stateDir: string;

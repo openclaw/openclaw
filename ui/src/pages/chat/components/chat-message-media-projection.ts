@@ -108,8 +108,6 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
   const layout = asNonArrayRecord(asNonArrayRecord(record["__openclaw"]).mediaImageLayout);
   const slots = Array.isArray(layout.slots) ? layout.slots.map(asNonArrayRecord) : [];
   const factIndexes = slots.length > 0 ? new Set(slots.map((slot) => slot.factIndex)) : undefined;
-  // Reject ambiguous layouts before deduplication: fact positions, including
-  // holes and duplicate sources, are the persisted attachment identity.
   const validLayout =
     factIndexes !== undefined &&
     !(Array.isArray(layout.suppressedFactIndexes) && layout.suppressedFactIndexes.length > 0) &&
@@ -142,7 +140,6 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
       if (item.type === "attachment") {
         positionedSources.add(item.attachment.url);
         if (resolveAttachmentImageKind(item.attachment) === "raster") {
-          // Tiles and their gallery must share the same projected image identity.
           const image = {
             ...item.attachment,
             alt: item.attachment.label,
@@ -198,11 +195,9 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
         appendImageBlock(blockImages, { ...metadata, artifactId: metadata.artifactId });
       }
     }
-    // Separate blocks are separate attachments, including identical uploads.
     images.push(...blockImages);
     orderedContent.push(...blockImages.map((image) => ({ type: "image" as const, image })));
   }
-  // Only a complete inline layout may lend its fact positions to mounted previews.
   if (inlineIndex !== inlineSlots.length) {
     for (const image of images) {
       delete image.factIndex;
@@ -219,8 +214,6 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     height,
     factIndex,
   } of readTranscriptMediaEntries(message)) {
-    // Inline content owns placement; its canonical fact can supply geometry
-    // before deduplication discards the mirrored attachment.
     if (width !== undefined && height !== undefined) {
       for (const image of images) {
         const matches = validLayout ? image.factIndex === factIndex : image.url === mediaPath;
@@ -229,8 +222,6 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
         }
       }
     }
-    // Without slot identity, a persisted fact mirrors the already-positioned media.
-    // Valid layouts still distinguish separate uploads of the same source.
     if (!validLayout && positionedSources.has(mediaPath)) {
       continue;
     }
@@ -297,7 +288,6 @@ export function omittedMediaReason(sizeBytes: number | undefined): string {
     : t("chat.attachments.omittedFromHistoryWithSize", { size: formatBytes(sizeBytes) });
 }
 
-// Reply previews and completed-run actions describe the media the bubble renders.
 export function extractMessageMediaText(
   message: unknown,
   content = normalizeMessage(message).content,

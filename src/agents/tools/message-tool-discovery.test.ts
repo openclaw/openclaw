@@ -620,8 +620,6 @@ describe("channel-owned message tool fields", () => {
   });
 
   it("gates plugin fields by the allowlisted actions", () => {
-    // Narrowing to channel-move keeps the layout params its handler reads and
-    // drops fragments for actions the allowlist removed.
     const layout = owned(
       "discord",
       ["send", "channel-move", "emoji-upload"],

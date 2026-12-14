@@ -84,7 +84,7 @@ function localSession() {
     key: sessionKey,
     sessionId: "menu-placement-1",
     kind: "direct",
-    label: "", // Exercise the display-name fallback without using the routing key.
+    label: "",
     displayName: label,
     updatedAt: Date.now(),
     status: "done",

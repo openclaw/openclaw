@@ -23,7 +23,6 @@ import {
 import { HISTORICAL_WEBHOOK_CHANNELS } from "./legacy-webhook-pins.js";
 import { inspectPluginMigrationAvailability } from "./plugin-migration-availability.js";
 
-/** Complete selected config repairs within the package owner's publication and compensation. */
 export async function preparePluginUpdateConfigMigration(params: {
   config: OpenClawConfig;
   snapshot: ConfigFileSnapshot;
@@ -72,8 +71,6 @@ export async function preparePluginUpdateConfigMigration(params: {
         }),
       );
       params.assertCurrent();
-      // A package with no Doctor contract or artifact has no config repair to inspect.
-      // A failed artifact load never reports, so it still refuses below.
       const inspected = new Map(
         metadata.plugins
           .filter(
@@ -137,8 +134,6 @@ export async function preparePluginUpdateConfigMigration(params: {
               })
             : undefined;
         params.assertCurrent();
-        // Install owns enablement after normalization. Inspect state obligations against
-        // that final policy; inactive owners retain their inputs without running state work.
         const resolvedPluginIds = await inspect(activationConfig, async (metadata) => {
           const contracts = await readPluginDoctorContracts({
             config: activationConfig,
@@ -195,7 +190,6 @@ export async function preparePluginUpdateConfigMigration(params: {
                 (entry.requiresStateMigration || !stateless.has(entry.pluginId))),
           );
           if (unresolved.length > 0) {
-            // Doctor needs the repaired package before it can finish its retained state work.
             activationWarning = `Plugin packages are saved; activation is deferred for ${unresolved.map((entry) => entry.pluginId).join(", ")}. Existing data and settings are kept. Run openclaw doctor --fix to complete their data migrations, then reload the plugins.`;
           }
           const unresolvedIds = new Set(unresolved.map((entry) => entry.pluginId));

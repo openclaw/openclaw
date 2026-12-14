@@ -1,4 +1,3 @@
-// Fixture Config tests cover fixture config script behavior.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";

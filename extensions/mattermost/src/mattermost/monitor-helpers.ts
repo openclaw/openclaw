@@ -1,8 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 
-// Server mentions allow surrounding sentence punctuation, while punctuation
-// followed by username characters belongs to another local or remote account.
 function buildMattermostBotMentionPattern(username: string): string {
   return `(?<![a-z0-9_])@${escapeRegExp(username)}(?![a-z0-9_]|[.:-]+[a-z0-9_])`;
 }
@@ -17,10 +15,6 @@ export function matchesMattermostBotMention(
   return new RegExp(buildMattermostBotMentionPattern(botUsername), "i").test(text);
 }
 
-/**
- * Strip bot mention from message text while preserving newlines and
- * block-level Markdown formatting (headings, lists, blockquotes).
- */
 export function normalizeMention(text: string, mention: string | undefined): string {
   if (!mention) {
     return text.trim();
@@ -30,8 +24,6 @@ export function normalizeMention(text: string, mention: string | undefined): str
   const leadingMentionRe = new RegExp(`^([\\t ]*)${pattern}[\\t ]*`, "i");
   const trailingMentionRe = new RegExp(`[\\t ]*${pattern}[\\t ]*$`, "i");
   const normalizedLines = text.split("\n").map((line) => {
-    // Lines without the mention keep their exact bytes: the whitespace collapse
-    // below would otherwise destroy code-block and table alignment repo-wide.
     if (!hasMentionRe.test(line)) {
       return { text: line, mentionOnlyBlank: false };
     }

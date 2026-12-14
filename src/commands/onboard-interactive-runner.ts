@@ -1,4 +1,3 @@
-// Shared lifecycle handling for interactive onboarding entrypoints.
 import path from "node:path";
 import { restoreTerminalState } from "../../packages/terminal-core/src/restore.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -22,7 +21,6 @@ export async function runInteractiveOnboarding(
     }
     throw error;
   } finally {
-    // Keep stdin paused so non-daemon runs can exit cleanly (e.g. Docker setup).
     restoreTerminalState("setup finish", { resumeStdinIfPaused: false });
     if (exitCode !== null) {
       runtime.exit(exitCode);
@@ -45,20 +43,13 @@ async function launchHatchTui({
     ]);
   const hasBootstrap =
     !sessionKey && fs.existsSync(path.join(workspace, DEFAULT_BOOTSTRAP_FILENAME));
-  // A configured rerun asks for local mode because its Gateway may be stopped. A running
-  // Gateway owns agent state and refuses `--local`, so the hatch connects to it instead.
   const useLocal = local && !(await readActiveGatewayLockIdentity());
   restoreTerminalState("guided hatch tui", { resumeStdinIfPaused: false });
   try {
-    // Fresh setup already started the Gateway; local mode would contend for its state lock.
-    // No timeoutMs: the run-level TUI timeout overrides the configured agent
-    // timeout for every turn in the session, not just the hatch message.
     await launchTuiCli({
       ...(useLocal ? { local: true } : {}),
       deliver: false,
       session: sessionKey ?? (agentId ? `agent:${agentId}:main` : undefined),
-      // Seed the first-run hatch only when the workspace bootstrap exists;
-      // re-runs against an established agent open a plain chat instead.
       ...(hasBootstrap ? { message: t("wizard.finalize.bootstrapHatchMessage") } : {}),
     });
   } finally {
@@ -100,8 +91,6 @@ export async function runGuidedOnboardingHandoff(
     });
     return;
   }
-  // Interactive surfaces start only after the wizard lifecycle restores stdin
-  // so the TUI (or recovery chat) receives a clean TTY.
   if (handoff.next === "hatch") {
     await launchHatchTui(handoff);
     return;
@@ -109,8 +98,6 @@ export async function runGuidedOnboardingHandoff(
   if (handoff.next === "browser") {
     return;
   }
-  // Chat handoff: legacy remote-gateway flow, or local recovery after a
-  // failed setup apply — the conversational chat can finish interactively.
   if (deps.runSystemAgentChat) {
     await deps.runSystemAgentChat(handoff.workspace, runtime, true, handoff.agentName);
   } else {

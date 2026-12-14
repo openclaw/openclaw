@@ -89,8 +89,6 @@ async function runSetupWizardOnce(
     : {};
   let setupConfigMergeBase = structuredClone(baseConfig);
   baseConfig = await requireRiskAcknowledgement({ opts, prompter, config: baseConfig });
-  // Ordinary onboard reruns must preserve existing agents.entries / bindings. Only
-  // explicit reset or import flows are allowed to shrink the config.
   const commitSetupConfigFile = async (
     config: OpenClawConfig,
     optsLocal: WizardConfigWriteOptions = {},
@@ -186,9 +184,6 @@ async function runSetupWizardOnce(
         hint: t("wizard.setup.flowKeepModelHint"),
       }
     : undefined;
-  // Import flags are import intent. Non-interactive setup already routes them
-  // to the migration import; showing the mode prompt here would let the answer
-  // silently drop the requested import.
   const importIntent = Boolean(
     opts.importFrom?.trim() || opts.importSource?.trim() || opts.importSecrets,
   );
@@ -424,7 +419,6 @@ async function runSetupWizardOnce(
   }
   const remoteProbe = remoteUrl
     ? await onboardHelpers.probeGatewayReachable({
-        // Keep saved transport trust attached to its configured endpoint.
         url: !remoteUrlChanged && storedRemoteUrl ? storedRemoteUrl : remoteUrl,
         config: baseConfig,
         originScopedDeviceAuth: true,
@@ -589,7 +583,6 @@ async function runSetupWizardOnce(
     config: gateway.nextConfig,
     workspace: workspaceDir,
     preserveCandidateRoster: usedImportFlow && hasAuthoredRoster,
-    // Pending setup choices must remain changes relative to the saved snapshot.
     baseConfig: setupConfigMergeBase,
     ...(stagedModelAuth?.authProfiles.length
       ? { expectedConfigHash: currentSetupSnapshot.hash ?? null }
@@ -598,7 +591,6 @@ async function runSetupWizardOnce(
   });
   if (onboardingAgent.configHash) {
     const createdAuthority = await readSetupConfigAuthority();
-    // Plugin validation can materialize different defaults from the same authored revision.
     if (createdAuthority.snapshot.hash !== onboardingAgent.configHash) {
       throw new ConfigMutationConflictError(
         "config changed after first-agent creation; rerun setup",
@@ -628,7 +620,6 @@ async function runSetupWizardOnce(
   const liveModelVerified = modelAuth.verified;
 
   if (!modelAuth.persisted) {
-    // Persist gateway/roster decisions only after the interactive verification boundary.
     const committed = await commitSetupConfigFile(nextConfig, {
       allowConfigSizeDrop: false,
     });

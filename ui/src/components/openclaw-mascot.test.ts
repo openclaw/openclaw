@@ -38,7 +38,6 @@ function canvasRenderer() {
     setTransform: vi.fn(),
     clearRect: vi.fn(),
   };
-  // The stubbed renderer leaves only these context operations in the host.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
     context as CanvasRenderingContext2D,
   );

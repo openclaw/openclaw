@@ -74,13 +74,10 @@ export type OfficialExternalChannelSecretContract = {
 };
 
 type OfficialExternalCatalogChannel = PluginPackageChannel & {
-  /** Older hosted catalogs used a flat env list before configuredState became canonical. */
   envVars?: readonly string[];
 };
 
-/** Manifest-like metadata stored in official external catalog entries. */
 export type OfficialExternalPluginCatalogManifest = {
-  /** An installable plugin can still belong to the default core distribution. */
   build?: Pick<OpenClawPackageBuild, "bundledDist">;
   legacyPluginIds?: readonly string[];
   legacyNpmPackageNames?: readonly string[];
@@ -92,7 +89,6 @@ export type OfficialExternalPluginCatalogManifest = {
   };
   catalog?: PluginManifestCatalog;
   channel?: OfficialExternalCatalogChannel;
-  /** Host fallback for external channels that do not yet publish a secret-contract artifact. */
   channelSecrets?: {
     fields?: readonly {
       field?: string;
@@ -100,17 +96,12 @@ export type OfficialExternalPluginCatalogManifest = {
       activationEnv?: string;
     }[];
   };
-  /** Host validation overlays for compatibility-sensitive external channel cutovers. */
   channelHostConfig?: {
     docsSource?: "external" | "official";
     compatibilityMigration?: string;
     schemaAllOf?: readonly Record<string, unknown>[];
   };
   providers?: readonly OfficialExternalProviderCatalogProvider[];
-  /**
-   * Mirrors the plugin manifest's providerEndpoints so endpoint classification
-   * keeps working when the plugin is not installed (dist excludes it).
-   */
   providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   webSearchProviders?: readonly OfficialExternalWebSearchProvider[];
   install?: PluginPackageInstall & { sourceRef?: string };
@@ -119,7 +110,6 @@ export type OfficialExternalPluginCatalogManifest = {
   channelConfigs?: Record<string, PluginManifestChannelConfig>;
 };
 
-/** Raw official external catalog entry loaded from generated catalog JSON. */
 export type OfficialExternalPluginCatalogEntry = {
   id?: string;
   title?: string;
@@ -195,7 +185,6 @@ export type OfficialExternalPluginCatalogProfileConfig = {
   sources?: Record<string, OfficialExternalPluginCatalogSourceProfile>;
 };
 
-/** Feed-shaped wrapper used by the bundled external plugin catalog fallback. */
 export type OfficialExternalPluginCatalogFeed = {
   schemaVersion: 1 | 2;
   id: string;

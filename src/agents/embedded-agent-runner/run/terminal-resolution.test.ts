@@ -1034,7 +1034,6 @@ describe("terminal resolution", () => {
           stopReason,
           content: [{ type: "thinking", thinking: "Partial reasoning.", thinkingSignature }],
         });
-        // Both replay owners omit a token-limited reasoning-only turn from the next request.
         const replay = stopReason === "stop" ? [user, assistant] : [user];
         expect(normalizeAssistantReplayContent([user, assistant])).toEqual(replay);
         expect(transformTransportMessages([user, assistant], model)).toEqual(replay);

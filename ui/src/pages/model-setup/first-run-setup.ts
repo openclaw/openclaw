@@ -58,7 +58,6 @@ export function captureModelSetupConnection(
     connected: snapshot.phase === "connected",
     firstRun,
     connectionRevision: context.gateway.connectionRevision,
-    // Hello owns authentication; retain its scope only while disconnected.
     recoveryScope:
       snapshot.phase === "connected"
         ? (snapshot.hello?.auth?.recoveryScope ?? null)
@@ -88,8 +87,6 @@ export function reconcileModelSetupConnection(
   previous: ConnectionSnapshot | null,
   connection: ConnectionSnapshot,
 ): { kind: "unchanged" | "pending" | "changed"; connection: ConnectionSnapshot } {
-  // An unloaded roster with unchanged intent is not a different wizard owner.
-  // Keep the admitted owner blocked until selection is validated again.
   if (
     previous &&
     connection.selectionPending &&
@@ -166,12 +163,10 @@ export class FirstRunSetup {
 
   subscribe(notify: () => void): () => void {
     return subscribeFirstRunActivationCleared((receipt) => {
-      // A new page can restore this receipt before the old session confirms cancellation.
       const activation = this.pending;
       if (activation?.receipt && JSON.stringify(activation.receipt) === receipt) {
         this.pending = null;
         if (activation.outcome === "pending") {
-          // Another page settled this wizard; retire its local work, not the Gateway session.
           this.host.closeWizard();
         }
         if (activation.outcome === "verified") {
@@ -243,8 +238,6 @@ export class FirstRunSetup {
       this.host.setRefreshWarning(
         t("modelSetup.recovery.wait", { time: formatDateTimeMs(this.pending.deadlineMs) }),
       );
-      // A read-only refresh can reveal a committed model without retiring the
-      // unresolved activation receipt or permitting another provider mutation.
       return true;
     }
     if (this.host.routeData()?.firstRun) {
@@ -255,7 +248,6 @@ export class FirstRunSetup {
       clearFirstRunActivationReceipt();
       this.host.setRefreshWarning(null);
       this.reset();
-      // Retrying an unresolved attempt does not make a later model pre-existing.
       this.started = Boolean(retryingConfigured);
     }
     return true;
@@ -280,8 +272,6 @@ export class FirstRunSetup {
   }
 
   dispose(): void {
-    // Process/window disposal is exactly the lifecycle the transient receipt
-    // protects; only an explicit route exit, retry, or terminal outcome clears it.
     this.reset();
     this.readyConnection = null;
     this.pending = null;
@@ -318,14 +308,12 @@ export class FirstRunSetup {
       return;
     }
     const stored = readFirstRunActivationReceipt(context);
-    // A Models sign-in record belongs to its login dialog, not to first-run activation.
     const receipt = stored?.kind === "provider-login" ? null : stored;
     if (this.pending?.receipt && receipt?.owner !== this.pending.receipt.owner) {
       this.pending = null;
     }
     const restored = receipt ?? this.pending;
     if (restored) {
-      // Reconnection creates a new owner without reviving old response handles.
       this.pending = {
         owner: this.owner(routeData.firstRun),
         modelRef: restored.modelRef,
@@ -336,9 +324,6 @@ export class FirstRunSetup {
         outcome: "pending",
       };
     }
-    // Detection is not consent. Only an existing, owner-bound activation receipt
-    // may resume verification after reconnect; a fresh visit never tests or
-    // activates even a configured or recommended model.
     this.started = true;
     if (!this.pending) {
       return;
@@ -392,15 +377,12 @@ export class FirstRunSetup {
     if (!activation) {
       return;
     }
-    // Generic errors can follow committed settings; only proven rejection or
-    // non-admission permits replacement setup.
     if (
       result.status === "cancelled" ||
       result.status === "not-admitted" ||
       (result.status === "error" &&
         result.activationRejection?.disposition === "rejected-before-promotion")
     ) {
-      // Retiring the receipt must not discard an active, definitive failure.
       if (this.ownsActivation(activation)) {
         activation.outcome = "rejected";
       }
@@ -418,8 +400,6 @@ export class FirstRunSetup {
     ) {
       return;
     }
-    // Capture the verified target before config refresh can replace the hello
-    // and retire the Lit task that otherwise owns this response.
     activation.modelRef = modelActivation.modelRef;
     activation.modelTarget = modelActivation.modelTarget;
     activation.outcome = "verified";
@@ -454,7 +434,6 @@ export class FirstRunSetup {
     return this.pending !== null;
   }
 
-  /** An activation from an earlier visit is recovered from discovery before new setup starts. */
   get awaitsRecovery(): boolean {
     if (this.pending !== null) {
       return true;
@@ -483,8 +462,6 @@ export class FirstRunSetup {
     if (!pending || !modelRef || this.host.actionsDisabled()) {
       return;
     }
-    // The operator explicitly selects this exact model; do not turn a failed
-    // or late verification into permission to adopt whichever model appears next.
     const owner = this.owner(pending.owner.firstRun);
     const outcome = await this.verify();
     if (!this.owns(owner) || this.pending !== pending || !outcome || "error" in outcome) {
@@ -501,8 +478,6 @@ export class FirstRunSetup {
     }
   }
 
-  // Equivalent router data can be republished mid-activation. The mounted
-  // lifecycle and mode/connection changes, not that object, own this generation.
   private owner(firstRun: boolean): FirstRunOwner {
     return {
       ...captureModelSetupConnection(this.host.context(), firstRun),
@@ -520,8 +495,6 @@ export class FirstRunSetup {
     if (activation.outcome === "rejected") {
       return this.pending === null;
     }
-    // Validation may synchronously notify subscribers and retire pending. Check
-    // the captured operation, never reread a nullable or replacement receipt.
     return (
       this.pending === activation &&
       (!activation.receipt ||

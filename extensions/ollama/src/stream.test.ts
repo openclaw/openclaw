@@ -588,7 +588,6 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
-  // Real HTTP idle-deadline integration: fake timers cannot advance native socket delivery.
   it.each([true, false])(
     "enforces the real native idle deadline with progress=%s",
     async (progress) => {

@@ -60,7 +60,6 @@ default: process.exit(64);
     GOG_FIXTURE_ROOT: root,
     OPENCLAW_UPDATE_IN_PROGRESS: undefined,
   };
-  // Homebrew resolves the trusted process PATH, independently of Doctor's env overrides.
   vi.stubEnv("PATH", bin);
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
   const context = createDoctorHealthFlowContext({

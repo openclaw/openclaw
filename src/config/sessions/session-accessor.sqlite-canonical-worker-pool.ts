@@ -50,7 +50,6 @@ export function captureCanonicalValidationWorkerPool(): CanonicalWorkerPool | un
   return canonicalWorkerPool.getStore();
 }
 
-/** Reuse execution only; each physical database task closes its handles and leases. */
 export async function withSqliteCanonicalValidationWorkerPool<T>(
   env: NodeJS.ProcessEnv,
   run: () => Promise<T>,
@@ -75,10 +74,8 @@ export async function withSqliteCanonicalValidationWorkerPool<T>(
         },
       },
       maxWorkers: AGENT_DATABASE_PREFLIGHT_CONCURRENCY,
-      // The startup scope joins native workers after its database tasks close.
       idleTimeoutMs: 0,
       validateResult: (result: SqliteCanonicalValidationTaskResult) => {
-        // Failed mutation/close replies retire the native slot before rejecting its task.
         if (result.status !== "closed") {
           throw decodeNativeWorkerFailure(result.error);
         }
@@ -87,7 +84,6 @@ export async function withSqliteCanonicalValidationWorkerPool<T>(
     closed: false,
     close: async () => {
       execution.closed = true;
-      // Database owners retain admission through graceful close; this pool owns idle execution.
       await tasksDrained.promise;
       return (closing ??= execution.pool.close(execution.failure).then(
         () => {
@@ -154,7 +150,6 @@ export async function startCanonicalValidationTask(
     .catch((error: unknown) => {
       execution.closed = true;
       execution.failure ??= toStringifiedError(error);
-      // Native cleanup belongs to pool.close(), not a second per-task retry protocol.
       throw execution.failure;
     })
     .finally(() => {
@@ -174,7 +169,6 @@ export async function startCanonicalValidationTask(
       initialOperationId: started.operationId,
       completion,
       terminate: async () => {
-        // This controller belongs to one task, never to its reused native slot.
         if (active) {
           controller.abort(new Error("Canonical validation task was terminated"));
         }

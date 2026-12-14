@@ -182,16 +182,12 @@ export function createModelProviderLogin(options: {
     if (!options.canStart() || mutationActive || selection().missing?.model !== modelRef) {
       return;
     }
-    // Keep the unavailable pin until the existing activation owner verifies and
-    // commits the explicit replacement; clearing it could select another account.
     currentPicker = null;
     signIn.mode = "activate";
     message = undefined;
     refreshWarning = null;
     const kind = `saved-auth:${encodeURIComponent(profileId)}` as const;
     await run(() => {
-      // Config writes may settle while activation waits for the mutation owner.
-      // Do not restore a selection that changed after the operator clicked Use.
       if (selection().modelRef !== previousModel) {
         throw new Error(t("modelProviders.login.selectionChanged"));
       }
@@ -212,7 +208,6 @@ export function createModelProviderLogin(options: {
     });
   }
 
-  /** Opens the picker, optionally selecting a provider's methods. */
   async function open(
     providers?: string[],
     { pluginId, select }: { pluginId?: string; select?: string } = {},
@@ -225,8 +220,6 @@ export function createModelProviderLogin(options: {
     if (!client || !scope.agentId) {
       return;
     }
-    // A sign-in only chooses a model for an agent without a configured primary,
-    // never replacing the operator's choice.
     const allowSetup = !pluginId && !selection().modelRef;
     const currentGeneration = ++generation;
     const request = {
@@ -234,7 +227,6 @@ export function createModelProviderLogin(options: {
       result: Promise.withResolvers<ModelAuthStatusResult | null>(),
     };
     inventoryRequest = request;
-    // Cancellation can retire a rejected receipt before Solid observes it.
     void request.result.promise.catch(() => {});
     const isCurrent = () => {
       const current = options.getScope();
@@ -271,7 +263,6 @@ export function createModelProviderLogin(options: {
           (providers || pluginId) && available.length === 1 ? available[0]?.id : undefined;
         const provider = available.find((group) => group.id === (select ?? only));
         setProvider(provider?.id ?? "");
-        // An awaited inventory mounts the modal before its inputs exist.
         if (!scope.authStatus) {
           focusPicker = provider ? "method" : "search";
         }
@@ -301,12 +292,10 @@ export function createModelProviderLogin(options: {
   }
 
   function reset(): void {
-    // Release presentation before publishing replacement scope or dialog state.
     presentation.reset();
     generation += 1;
     chat.reset();
     inventoryRequest?.controller.abort();
-    // An ignored transport abort must not keep the retired read unresolved.
     inventoryRequest?.result.resolve(null);
     inventoryRequest = undefined;
     currentPicker = null;
@@ -322,8 +311,6 @@ export function createModelProviderLogin(options: {
     completionModel = undefined;
     verifiedModelRef = undefined;
     completionCatalog.clear();
-    // Cleanup addresses the original connection and wizard only. Late replies
-    // cannot publish credentials or errors into another agent's view.
     wizard.reset();
     signIn.forget();
     notify();
@@ -331,7 +318,6 @@ export function createModelProviderLogin(options: {
 
   function focusPickerTarget() {
     if (focusPicker && currentPicker) {
-      // The method group contains only current choice buttons; quick-key-only groups use the fallback.
       const target =
         focusPicker === "search" ? searchInput : (methodChoices?.firstElementChild ?? apiKeyChoice);
       if (target instanceof HTMLElement) {
@@ -341,7 +327,6 @@ export function createModelProviderLogin(options: {
     }
   }
   onSettled(() => {
-    // A suspended or recorded sign-in continues once config admits it again.
     const stopConfig = options.getScope().context.runtimeConfig.subscribe(signIn.synchronize);
     return () => {
       stopConfig();
@@ -399,7 +384,6 @@ export function createModelProviderLogin(options: {
       disabled: !authStatus || !picker.isCurrent(),
       canStart: options.canStart(),
       showDiscover: !picker.providers && !picker.pluginId && Boolean(options.onDiscover),
-      // Back returns to the dialog's own catalog, so it shows only when the dialog opened there.
       showBack: !picker.providers,
       discoverDisabled: !picker.isCurrent(),
       description: recovery
@@ -415,7 +399,6 @@ export function createModelProviderLogin(options: {
       },
       onProvider: (providerId: string) => {
         const selected = groups.find((group) => group.id === providerId);
-        // In the picker only a lone key skips ahead; a sign-in method keeps its method step.
         if (
           !canSelect() ||
           !selected ||
@@ -462,14 +445,12 @@ export function createModelProviderLogin(options: {
     };
   }
 
-  /** Starts one sign-in method; the picker, if any, closes as the wizard takes over. */
   function startChoice(selected: LoginChoice, allowSetup: boolean): void {
     currentPicker = null;
     refreshWarning = null;
     signIn.choose(selected, allowSetup);
   }
 
-  /** Starts a provider's only way in; false when it has a method step. */
   function enter(
     group: LoginProvider,
     authStatus = options.getScope().authStatus,
@@ -592,8 +573,6 @@ export function createModelProviderLogin(options: {
     const checkpoint = Promise.withResolvers<void>();
     presentationReady = checkpoint.resolve;
     const operation = settleRun();
-    // The runner owns continued work once its starting/step state is visible.
-    // Release the presentation hold while it awaits the next wizard response.
     void presentation.run(
       "wizard",
       operation,
@@ -694,7 +673,6 @@ export function createModelProviderLogin(options: {
       });
       return {
         ...current,
-        // Config admission can precede the runner's committed presentation.
         admissionPending: mutationActive && current.state.phase === "idle",
       };
     },

@@ -21,7 +21,6 @@ export function formatHostDesktopStatus(status?: HostDesktopStatus): string {
   return `${status.state} · 127.0.0.1:${status.port}${status.security ? ` · security ${status.security}` : ""}`;
 }
 
-/** Combines Gateway-owned degradation with distinct command-local human diagnostics. */
 export function buildStatusSecretDiagnostics(
   owners: NonNullable<StatusSummary["degradedSecretOwners"]>,
   diagnostics: string[],
@@ -44,7 +43,6 @@ export function buildStatusSecretDiagnostics(
   });
   return [
     ...ownerDiagnostics.values(),
-    // Local diagnostics carry fix text; 400 fits the ~290-unit token conflict hint.
     ...new Set(localDiagnostics.map((diagnostic) => redact(diagnostic, 400))),
   ];
 }
@@ -59,7 +57,6 @@ export function countActiveStatusAgents(params: {
   activeThresholdMs?: number;
 }) {
   const activeThresholdMs = params.activeThresholdMs ?? 10 * 60_000;
-  // "Active" means a recent session update, not merely a configured agent.
   return params.agentStatus.agents.filter(
     (agent) => agent.lastActiveAgeMs != null && agent.lastActiveAgeMs <= activeThresholdMs,
   ).length;

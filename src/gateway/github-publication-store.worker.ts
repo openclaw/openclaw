@@ -59,7 +59,6 @@ export function readGitHubPublicationRequest(
   );
 }
 
-/** Retained publisher/target receipts identify reused PRs whose body keeps an older marker. */
 export function readKnownGitHubPublicationPullRequestUrlsInDatabase(
   db: EngineConnection,
   row: GitHubPublicationReceiptTarget,
@@ -245,7 +244,6 @@ export function claimGitHubPublicationExecutionInDatabase(
   return claimed;
 }
 
-/** Insert/replay shared intent inside the caller's admission transaction. */
 export function insertGitHubPublicationRequest(
   db: EngineConnection,
   input: SharedGitHubPublicationInsert & { assertCurrent: () => void },
@@ -280,7 +278,6 @@ export function insertGitHubPublicationRequest(
         draft: request.draft ? 1 : 0,
         branch: worktree.branch,
         source_head_commit: snapshot?.sourceHeadCommit ?? null,
-        source_index_tree: snapshot?.sourceIndexTree ?? null,
         workspace_tree: snapshot?.workspaceTree ?? null,
         created_at_ms: input.now,
         status: "requested",
@@ -355,10 +352,7 @@ function writeGitHubPublicationExecutionInDatabase(
     .where("status", "=", "publishing")
     .where("gateway_instance_id", "=", instanceId);
   if (transition === "bind-workspace") {
-    update = update
-      .where("source_head_commit", "is", null)
-      .where("source_index_tree", "is", null)
-      .where("workspace_tree", "is", null);
+    update = update.where("source_head_commit", "is", null).where("workspace_tree", "is", null);
   }
   const updated = executeSqliteQueryTakeFirstSync(db, update.returningAll());
   if (!updated) {
@@ -393,7 +387,6 @@ function createSharedExecutionTransitions(
         input.row,
         {
           source_head_commit: input.sourceHeadCommit,
-          source_index_tree: input.sourceIndexTree,
           workspace_tree: input.workspaceTree,
         },
         "bind-workspace",

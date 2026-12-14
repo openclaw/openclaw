@@ -21,7 +21,6 @@ export const agentDeletionJournalPublication =
       typeof value.cleanupCompleted === "boolean",
   });
 
-/** Observe the owning journal's commits; a read reply cannot overwrite a newer receipt. */
 export function observeAgentDeletionJournal(agentId: string, context: OpenClawStateWorkerContext) {
   const id = normalizeAgentId(agentId);
   let observed = false;
@@ -65,7 +64,6 @@ export function observeAgentDeletionJournal(agentId: string, context: OpenClawSt
   };
 }
 
-/** Journal writes share their existing lease admission and committed receipt delivery. */
 export function withAgentDeletionJournalPublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,

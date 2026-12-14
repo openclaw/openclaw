@@ -26,7 +26,6 @@ export type ArtifactDownloadResolver = (
 ) => Promise<{ url: string; expiresAt?: string; blob?: Blob } | null>;
 
 export type ImageRenderOptions = {
-  /** Navigation membership for an opened tile; sibling message ids keep their media scope. */
   galleryImages?: (image: ImageBlock) => {
     index: number;
     items: readonly { image: ImageBlock; messageId: string | undefined }[];
@@ -45,14 +44,11 @@ export type ImageRenderOptions = {
   connectionEpoch?: number;
   resourceBasePath?: string;
   authToken?: string | null;
-  /** Synchronous cancellation custody, independent of any rendering callback. */
   mediaOwner?: object;
   mediaReadAllowed?: boolean;
-  /** A local resource observer; never a pane or page redraw callback. */
   onMediaChange?: () => void;
   onRequestOpenImage?: () => number;
   onOpenImage?: (item: ImageLightboxItem, requestVersion?: number) => void;
-  /** Filename query only; the Files owner selects and authorizes any eventual file. */
   onFindWorkspaceFile?: (target: WorkspaceFileSearchTarget) => void;
   resolveArtifactDownload?: ArtifactDownloadResolver;
 };
@@ -64,7 +60,6 @@ export function assistantMediaPolicyKey(
   if (!session && configEpoch === 0) {
     return undefined;
   }
-  // These facts invalidate previews; the Gateway still owns the permission decision.
   return JSON.stringify([
     configEpoch,
     session?.permissionMode,
@@ -170,7 +165,6 @@ function detachChatMediaResourceSubscriber(
   const resourceKey = chatMediaResourceKey(resource.kind, resource.cacheKey);
   if (chatMediaResources.get(resourceKey) === resource) {
     chatMediaResources.delete(resourceKey);
-    // Offscreen virtual rows retain only settled, reusable resources.
     if (
       resource.retainUntil !== undefined &&
       resource.retainUntil > Date.now() &&
@@ -241,7 +235,6 @@ export function observeChatMediaResource<Value>(
     const subscriptions = observation.resources;
     const subscriptionKey = chatMediaResourceKey(kind, subscriberScope);
     const previous = subscriptions.get(subscriptionKey);
-    // Protect the target from idle eviction before releasing the previous resource.
     resource.subscribers.add(subscriber);
     if (previous && previous !== resource) {
       detachChatMediaResourceSubscriber(previous, subscriber);
@@ -249,8 +242,6 @@ export function observeChatMediaResource<Value>(
     subscriptions.set(subscriptionKey, resource);
   }
   if (cacheScope !== undefined && newObservation) {
-    // Policy changes can replace the directive. Let active readers finish, but
-    // prevent superseded snapshots from becoming reusable when they later detach.
     for (const [key, sibling] of chatMediaResources) {
       if (sibling !== resource && sibling.kind === kind && sibling.cacheScope === cacheScope) {
         sibling.discardWhenIdle = true;
@@ -280,8 +271,6 @@ export function notifyChatMediaResourceSubscribers(resource: ChatMediaResource<u
   if (!isChatMediaResourceCurrent(resource)) {
     return;
   }
-  // A pane can change its subscription while another pane is being notified.
-  // Snapshot the current generation so a replacement never receives stale work.
   for (const subscriber of Array.from(resource.subscribers)) {
     if (resource.subscribers.has(subscriber)) {
       subscriber();
@@ -389,8 +378,6 @@ function trimManagedImageBlobUrlCache() {
     managedImageBlobUrls.delete(cacheKey);
     const resourceKey = chatMediaResourceKey("managed-image", cacheKey);
     const resource = chatMediaResources.get(resourceKey);
-    // Subscriber-free successful resources share their blob's LRU lifetime.
-    // The promise finalizer may still be queued, but a matching value is settled.
     if (resource?.value === cached.url && resource.subscribers.size === 0) {
       chatMediaResources.delete(resourceKey);
     }
@@ -423,8 +410,6 @@ export function cacheManagedImageBlob(cacheKey: string, blob: Blob): string {
     retainCount: 0,
   });
 
-  // Blob URLs retain browser-managed image data. Keep recent previews reusable,
-  // but protect an image while its lightbox still uses that object URL.
   trimManagedImageBlobUrlCache();
   return blobUrl;
 }

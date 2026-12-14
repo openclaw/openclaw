@@ -172,7 +172,6 @@ it.skipIf(process.platform === "win32")(
         OPENCLAW_WORKSPACE_DIR: undefined,
       },
       async () => {
-        // Doctor's dotenv phase can establish the original custom selectors.
         mocks.collectDoctorFindings.mockImplementation(async () => {
           process.env.OPENCLAW_CONFIG_PATH = configPath;
           process.env.OPENCLAW_WORKSPACE_DIR = defaultWorkspaceDir;
