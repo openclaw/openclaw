@@ -462,7 +462,7 @@ async function buildGatewayInstallEnvironment(params: {
     },
   ): void {
     for (const [rawKey, rawValue] of Object.entries(entries)) {
-      if (isProcessLocalServiceEnv(entries, rawKey, platform)) {
+      if (isProcessLocalServiceEnv(entries, rawKey, params.platform)) {
         continue;
       }
       if (typeof rawValue !== "string" || !rawValue.trim()) {
