@@ -448,7 +448,6 @@ it.each([false, true])(
       });
       if (savedThenRemoved) {
         expect(initialCheckpoint).toBeDefined();
-        // Simulate losing admitted artifact files without an owner cleanup receipt.
         await fs.rm(
           preparedRepositoryArtifactPath(
             identity.environmentId,
@@ -528,7 +527,6 @@ it.each(["reserve", "snapshot"] as const)(
   async (kind) => {
     const f = await fixture(true, true);
     await fs.writeFile(path.join(f.remote, "setup.txt"), "already prepared\n");
-    // Installed-package layout and ignored setup output, absent from the pristine receipt.
     const dependency = path.join(
       f.remote,
       "node_modules",
@@ -692,7 +690,6 @@ it.each(["reserve", "snapshot"] as const)(
       preparedManifestRef: completed.manifestRef,
     };
     try {
-      // A cancelled binding can create the branch before switching HEAD.
       await requireWorkspaceResultGit(f.remote, ["branch", f.repository.branch, f.baseCommit]);
       const manifestReads = vi.spyOn(workspaceResults, "readStagedWorkerWorkspaceResult");
       f.syncWorkspace.mockImplementationOnce(async (request) => {
@@ -701,7 +698,6 @@ it.each(["reserve", "snapshot"] as const)(
         return synced;
       });
       const initial = await f.start({ preparedRepository });
-      // The preparation owner has already admitted this exact immutable pair.
       expect(manifestReads).not.toHaveBeenCalled();
       manifestReads.mockRestore();
       expect(initial.manifestRef).toBe(completed.manifestRef);
@@ -724,8 +720,6 @@ it.each(["reserve", "snapshot"] as const)(
         },
       );
       if (snapshot) {
-        // A restored pair has no process receipt. Interleave its first read with
-        // the original pair, then prove that only the restored pair is admitted.
         const restoredSnapshot = { ...snapshot, snapshotId: "restored-artifact-pair" };
         const restoredIdentity = {
           ...preparedRepository,

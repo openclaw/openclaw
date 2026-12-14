@@ -73,8 +73,6 @@ vi.mock("./agents-config-mutations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents-config-mutations.js")>()),
   deleteAgentConfigEntry: deleteAgent,
 }));
-// Chat Add starts the plugin inventory read without awaiting it. A real read would open
-// the shared state database after this file ends and race the next file in the worker.
 vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
   listManagedPlugins: listPlugins,
@@ -253,7 +251,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   const chat = { mode: "chat", source, agentId };
   await callAdd("apply");
   await callAdd("apply", () => enabled, { applyParams: chat });
-  // The reviewed request keeps its installer hand-off: opening at agent-ready, install events.
   const [reviewed, created] = applyAdd.mock.calls.map(([input]) => input);
   expect(reviewed).toMatchObject({
     planIntegrity: params.planIntegrity,
@@ -263,7 +260,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   });
   expect(Object.keys(reviewed)).not.toContain("mode");
   expect(Object.keys(reviewed)).not.toContain("onAgentCreated");
-  // Chat-based creation opens once, after creation, and publishes no installer events.
   expect(created).toMatchObject({ ...chat, onAgentCreated: expect.any(Function) });
   for (const reviewedOnly of ["planIntegrity", "onAgentReady", "onSetupEvent"]) {
     expect(Object.keys(created)).not.toContain(reviewedOnly);

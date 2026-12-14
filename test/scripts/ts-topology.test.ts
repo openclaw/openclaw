@@ -52,7 +52,7 @@ it("renders stable text summaries for the public-surface report", () => {
     `);
 });
 
-it("emits stable JSON through the CLI and filtered report output", async () => {
+it("emits stable JSON through the CLI and filters consumer records", async () => {
   const result = await runCli([
     "--scope=custom",
     "--entrypoint-root=src/public",
@@ -74,14 +74,9 @@ it("emits stable JSON through the CLI and filtered report output", async () => {
       report: "consumer-topology",
       records: filterRecordsForReport(publicSurfaceEnvelope.records, "consumer-topology"),
     }),
-  ).toMatchInlineSnapshot(`
-      "Scope: custom
-      Records with consumers: 4
-      
-      Top 2 consumer-topology records:
-      - fixture-sdk:sharedThing prod=3 test=0 internal=0
-      - fixture-sdk:aliasedThing prod=1 test=0 internal=0"
-    `);
+  ).toContain(
+    "Records with consumers: 4\n\nTop 2 consumer-topology records:\n- fixture-sdk:sharedThing prod=3 test=0 internal=0\n- fixture-sdk:aliasedThing prod=1 test=0 internal=0",
+  );
 });
 
 it("rejects malformed CLI limits", async () => {

@@ -1,7 +1,3 @@
-// Regression for the shipped small-worker graph (requires an already-built dist).
-// node scripts/check-worker-module-budget.mjs --package-root <build-root>
-// --source-compaction inventories the prepared/render source closures in fresh isolates.
-// Source imports include loader overhead and are not a replacement for native cold-task timing.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -14,7 +10,6 @@ import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parsePackageRootArg } from "./lib/package-root-args.mts";
 
-// Keep headroom for small dependency updates, but reject shared Gateway chunks.
 const budgets = {
   "agents/identity-file.worker.js": 220,
   "extensions/codex/catalog-page.worker.js": 100,
@@ -24,7 +19,6 @@ const compactionSourceBudgets = {
   "config/sessions/session-compaction-prepared.worker.ts": 2750,
 };
 
-// These host/backend owners are not part of a borrowed read-only compaction task.
 const forbiddenCompactionImports = new Set([
   "src/config/sessions/session-accessor.sqlite-active-projection.ts",
   "src/config/sessions/session-transcript-reconcile.ts",
@@ -48,7 +42,6 @@ export async function checkWorkerModuleBudget(packageRoot, options = {}) {
     const source = options.sourceCompaction === true;
     for (const [entry, budget] of Object.entries(source ? compactionSourceBudgets : budgets)) {
       const filename = path.join(packageRoot, source ? "src" : "dist", entry);
-      // Published root packages omit separately installed plugins.
       if (entry.startsWith("extensions/") && !fs.existsSync(filename)) {
         continue;
       }

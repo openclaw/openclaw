@@ -113,8 +113,6 @@ describe("scheduled command timeouts", () => {
       ]);
       job.delivery = { mode: "webhook", to: "https://example.com/automation" };
       const activeJobMarker = markCronJobActive(job.id);
-      // Only the clock is synthetic: startup, both output pipes, timeout and process joins are real.
-      // A loaded host must not spend the output-retention case's budget before the child emits.
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const run = executeJobCoreWithTimeout(state, job, { runId: job.id, activeJobMarker });
       try {
@@ -145,11 +143,9 @@ describe("scheduled command timeouts", () => {
         } else {
           await vi.advanceTimersByTimeAsync(1_000);
         }
-        // Advance cleanup at real-time rate: jumping to its guard can outrun native exit I/O.
         vi.setTimerTickMode("interval");
         const result = await withinTest(run, signal);
         if (interruption === "operator cancellation") {
-          // Cancellation returns early; its published settlement still owns command cleanup.
           await result.executionSettlement;
         }
         expect(sendCronWebhook).not.toHaveBeenCalled();
@@ -323,7 +319,6 @@ describe("cron agent setup watchdog", () => {
         );
       } else {
         expect(triggerTimeout).not.toHaveBeenCalled();
-        // A wall-clock correction must not change the paused execution budget.
         vi.setSystemTime(Date.now() + 60 * 60_000);
         watchdog.noteLaneWait();
         watchdog.noteLaneAdmitted();

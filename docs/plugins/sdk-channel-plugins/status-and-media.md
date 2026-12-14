@@ -167,6 +167,16 @@ at once: reject any edit still waiting for platform admission before network I/O
 Never serialize the capability, expose it in action arguments, or reuse the old
 turn's callbacks.
 
+A queued follow-up's final is routed without the reply dispatcher, so it never
+reaches `info.adoptProgressDraft`. To keep the card for a yielding request that
+ran as a queued follow-up, pass the optional reply option
+`adoptQueuedFollowupProgressDraft(payload, adopt)`. Core calls it before routing a
+queued final that carries a progress continuation, once the route is the origin
+and no source policy suppresses the reply. Apply the same checks as for
+`info.adoptProgressDraft` and pass `adopt` your draft. Return `true` only when
+`adopt` accepted it; core then does not send the waiting reply. Return `false` to
+keep ordinary delivery.
+
 The receipt-based `info.adoptProgressContinuation(receipt)` from 2026.9.8 stays
 source-compatible but deprecated. The host no longer offers it, so adapters that
 check for it keep ordinary waiting-reply delivery.

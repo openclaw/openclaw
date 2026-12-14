@@ -166,7 +166,6 @@ describe("ordinary session event execution", () => {
       expect(failures).toEqual([]);
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
-      // The overflowed exec completion keeps its full output.
       expect(prompt).toContain(completion.prompt);
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
@@ -229,7 +228,6 @@ describe("ordinary session event execution", () => {
       });
       const { replyOperation } = createMockReplyOperation();
       if (steered) {
-        // A person's message already joined this operation and is owed an answer.
         markReplyOperationUserReplyAccepted(replyOperation, "result-required");
       }
       const prompts: string[] = [];
@@ -273,7 +271,6 @@ describe("ordinary session event execution", () => {
     let recordResult: ReturnType<typeof createAutomationResultRecorder> | undefined;
     let redeemed: unknown[] = [];
     state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
-      // Tools redeem under this peer's policy key only; the grant names its executing session.
       const lookup = { token: run.messageActionTurnCapability, agentId: "main", runId };
       redeemed = [policySessionKey, "agent:main:irc:default:direct:bob", "main"].map((sessionKey) =>
         resolveMessageActionTurnAuthorization({ ...lookup, sessionKey, sessionId: "session" }),
@@ -346,6 +343,35 @@ describe("ordinary session event execution", () => {
       expect(
         state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0].selection.fallbacksOverride,
       ).toEqual(expected);
+    },
+  );
+
+  it.each(["spawn", "assistant_output_started", "beforePrompt", "before_agent_reply"] as const)(
+    "keeps a scheduled notice pending on refusal before CLI launch (%s)",
+    async (phase) => {
+      const followupRun = createFollowupRun();
+      const event = createEventExecution();
+      event.onCliLaunch = vi.fn();
+      event.onStarted = vi.fn(() => {
+        throw new Error("notice ownership changed");
+      });
+      followupRun.run.internalEventExecution = event;
+      followupRun.run.scheduledAutomation = createScheduledAutomation();
+      useCliFallback(followupRun);
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (phase === "beforePrompt") {
+          await params.beforePrompt?.();
+        } else if (phase !== "spawn") {
+          params.onExecutionPhase?.({ phase });
+        }
+        throw new Error("CLI refused");
+      });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+      expect(event.onCliLaunch).not.toHaveBeenCalled();
+      const reader = phase === "beforePrompt" || phase === "before_agent_reply";
+      expect(event.onStarted).toHaveBeenCalledTimes(reader ? 1 : 0);
     },
   );
 

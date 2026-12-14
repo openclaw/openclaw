@@ -19,7 +19,6 @@ function assertIndexRow(row: Record<string, SQLOutputValue>): asserts row is {
   assert(typeof row.updated_at_ms === "number");
 }
 
-/** Independent native reads observe durable rows without consuming metadata caches. */
 export function readIndexRow(databasePath: string) {
   const { DatabaseSync } = requireNodeSqlite();
   const database = new DatabaseSync(databasePath, { readOnly: true });

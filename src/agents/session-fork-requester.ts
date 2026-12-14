@@ -16,18 +16,11 @@ const REQUESTER_FIELDS = [
   "senderIsOwner",
 ] as const;
 
-/**
- * Who asked for the finished turn: the sender, group and channel that tool policy resolves
- * against. The stored session does not record them, so a fork carries them to check the
- * requester's current policy again when it runs. The owner flag is the fork caller's admitted
- * authority, never the turn's: the transcript records attribution, not authority.
- */
 export type SessionForkRequester = Pick<
   EmbeddedForegroundPromptContext,
   (typeof REQUESTER_FIELDS)[number]
 >;
 
-/** Copies only the requester fields, never the turn's live capabilities. */
 function projectSessionForkRequester(context: SessionForkRequester): SessionForkRequester {
   const requester: SessionForkRequester = {};
   for (const field of REQUESTER_FIELDS) {
@@ -38,11 +31,6 @@ function projectSessionForkRequester(context: SessionForkRequester): SessionFork
   return requester;
 }
 
-/**
- * The requester a stored user turn recorded: host-written sender facts and the captured
- * requester origin. Undefined when the turn recorded neither, so callers fall back to the
- * session's stored conversation facts.
- */
 export function readSessionForkRequesterFromTurn(meta: unknown): SessionForkRequester | undefined {
   const record = asOptionalRecord(meta);
   const origin = asOptionalRecord(record?.requesterOrigin);

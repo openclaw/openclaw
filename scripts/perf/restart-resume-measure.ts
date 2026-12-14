@@ -1,32 +1,3 @@
-/**
- * Measure restart preparation through its exported owner, including real worker reads.
- * Seed with scripts/perf/session-read-transactions-fixture.mjs, then run:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/restart-resume-measure.ts \
- *   --root <synthetic-fixture> --baseline <saved-session-restart-resume.ts> \
- *   --output <new-report.json> [--control] [--allocation] [--seed]
- * Five counterbalanced pairs; use --control for A/A and separate allocation runs.
- * --seed adds eight interrupted turns and four shutdown markers to the offline fixture.
- * --resume measures selection and terminal settlement; model admission is counted only.
- * It reseeds four predecessor runs and eight older orphans before each measured call.
- * --markers instead marks the four eligible rows to measure graceful marker precedence.
- * Both arms expect four resumes; --baseline-resumes 12 measures the retired orphan policy.
- * The context provides only preparation's configuration; returned admission work is
- * never invoked unless --resume is selected. Neither mode measures Gateway readiness.
- * Process CPU includes workers; sampled allocation covers only the host isolate.
- * --mark measures shutdown marker persistence for 60 live run-registry owners.
- * --automation gives half of those owners to cron; only the 30 operator runs should be marked.
- * --heap-mib retains numeric arrays across collections to exercise a large old heap.
- * --shutdown-baseline pins server-run-shutdown.ts; --cancel-dependent holds subagent
- * settlement until received-work cancellation, under --shutdown-budget-ms (default 85000).
- * --workspace uses real event and reply admission plus workspace preparation, replacing only
- * model dispatch with immediate completion. Supply --handoff-baseline and optionally
- * --handoff-candidate; --workspace-ready measures already-ready sessions separately.
- * --cold-stale measures two restarts over 30 obsolete cold cycles; no resume is expected.
- * This is owner proof, not model cancellation or a complete Gateway shutdown.
- * --yield-read-baseline compares retired child completion sources (requires --resume --markers
- * --baseline-resumes 1). Four roots include message waits, a nested wait, a completed child,
- * and a child on another agent. Baseline parks three; candidate must resume all four.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -396,7 +367,6 @@ const seededRows = agent
     sessionKey: String(row.session_key),
     entry: JSON.parse(String(row.entry_json)),
   }));
-// Historical cold rows retain identities and navigation while their bodies live only in archives.
 if (values["cold-stale"]) {
   const { retainSessionColdNavigationInTransaction } =
     await import("../../src/config/sessions/session-cold-storage-navigation.js");
@@ -542,7 +512,6 @@ const seedResume = () => {
               index < 23 ? "done" : index < 26 ? "killed" : index === 26 ? "failed" : undefined,
             lastRunId: `announce:requester-settle:${entry.sessionId}`,
           });
-          // Only this obsolete field bypasses current writer policy in the offline fixture.
           database.db
             .prepare(`UPDATE session_nodes SET entry_json = json_set(entry_json,
             '$.mainRestartRecovery', json('{"cycleId":"stale"}')) WHERE session_key = ?`)
@@ -553,7 +522,6 @@ const seedResume = () => {
     );
     return;
   }
-  // Include the candidate's durable acknowledgement; fixture writes stay outside timing.
   writeConfigMachineState("gateway.restartRecovery", { main: [predecessor] });
   agent.runOpenClawAgentWriteTransaction(
     (owned) => {
@@ -684,7 +652,6 @@ const measureOwner = async (arm: number) => {
       ...input,
       context: {
         ...makeContext(),
-        // Supply both owner contracts when comparing a saved pre-ledger implementation.
         restartResumeWindow: predecessor,
         restartResumeWindows: { main: [predecessor] },
       },
@@ -724,7 +691,6 @@ const onTask = (value: unknown) => {
 };
 taskDiagnostics.subscribe(onTask);
 try {
-  // A short synthetic process deadline must not accidentally measure cold worker bootstrap.
   const markerWarmupStarted = performance.now();
   if (shutdownOwners.length) {
     await owners[0]!.persistRunningSessionsForRestart({ cfg, signal });
@@ -732,7 +698,6 @@ try {
   const markerWarmupMs = shutdownOwners.length
     ? performance.now() - markerWarmupStarted
     : undefined;
-  // Startup preparation and worker initialization are distinct from warmed discovery.
   if (values.resume) {
     seedResume();
   }

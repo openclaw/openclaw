@@ -148,7 +148,6 @@ export async function upsertApiKeyProfileAsync(
   return profileId;
 }
 
-/** Records a profile in config. Auth order is the user's setting: saving a credential never writes it. */
 export function applyAuthProfileConfig(
   cfg: OpenClawConfig,
   params: {
@@ -181,7 +180,6 @@ export function applyAuthProfileConfig(
   };
 }
 
-/** Returns true when config still names a removed auth profile. */
 export function configReferencesAuthProfile(cfg: OpenClawConfig, profileId: string): boolean {
   return (
     Boolean(cfg.auth?.profiles?.[profileId]) ||
@@ -190,11 +188,6 @@ export function configReferencesAuthProfile(cfg: OpenClawConfig, profileId: stri
   );
 }
 
-/**
- * Drops a profile from `auth.profiles`, every `auth.order` list, and provider-entry
- * `apiKey` references. An emptied provider order is deleted rather than left as
- * `[]`, because an authored empty order is a hard "select no profiles" instruction.
- */
 export function removeAuthProfileConfig(cfg: OpenClawConfig, profileId: string): OpenClawConfig {
   if (!configReferencesAuthProfile(cfg, profileId)) {
     return cfg;
@@ -208,9 +201,6 @@ export function removeAuthProfileConfig(cfg: OpenClawConfig, profileId: string):
   const order = Object.entries(cfg.auth?.order ?? {}).reduce<Record<string, string[]>>(
     (acc, [providerId, providerOrder]) => {
       const next = providerOrder.filter((id) => id !== profileId);
-      // Drop only an order this removal emptied. An order that was already
-      // empty is an authored "select no profiles" instruction for an unrelated
-      // provider and must survive untouched.
       if (next.length > 0 || next.length === providerOrder.length) {
         acc[providerId] = next;
       }
@@ -265,7 +255,6 @@ function resolveSiblingAgentDirs(primaryAgentDir: string): string[] {
     .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
     .map((entry) => path.join(agentsRoot, entry.name, "agent"));
 
-  // Publish the shared profile before siblings decide whether to inherit it.
   const sharedAgentDir = safeRealpathSync(resolveSharedMainAuthAgentDir());
   return uniqueStrings(
     [normalized, ...discovered].flatMap((dir) => {
@@ -318,9 +307,7 @@ export async function writeOAuthCredentials(
           credential,
           agentDir: targetAgentDir,
         });
-      } catch {
-        // Best-effort: sibling sync failure must not block primary setup.
-      }
+      } catch {}
     }
   }
   return profileId;

@@ -117,7 +117,6 @@ function retireReader(reader: RetainedReader): void {
 }
 
 function scheduleReaderRetirement(reader: RetainedReader): void {
-  // Unproven close delegates the same TTL to pool retirement after task custody is released.
   if (
     !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources ||
     retainedReaders.get(reader.identity.key) !== reader
@@ -151,12 +150,10 @@ function closeMatchingStateReaders(matches: (reader: RetainedReader) => boolean)
   throwSqliteLifecycleErrors(errors, "Retained shared-state reader cleanup failed.");
 }
 
-/** The host joins this receipt before allowing replacement or deletion of live state. */
 export function closeRetainedOpenClawStateReadConnections(identity?: string): void {
   closeMatchingStateReaders((reader) => identity === undefined || reader.identity.key === identity);
 }
 
-/** A retiring endpoint can release idle handles shared with other endpoints in this isolate. */
 export function closeIdleOpenClawStateReadConnections(): void {
   closeMatchingStateReaders((reader) => !reader.borrowed);
 }
@@ -191,7 +188,6 @@ function borrowStateReadConnection(
     reader = undefined;
   }
   if (reader?.borrowed) {
-    // A nested reader must not close its caller's retained connection.
     return openStateReadConnectionResult(pathname, pathname, identity.key);
   }
   if (!reader) {
@@ -214,12 +210,10 @@ function borrowStateReadConnection(
       retained.quarantineAdmission = quarantineStorePath
         ? retainSqliteDatabaseAdmissionForPath(quarantineStorePath)
         : undefined;
-    } catch {
-      // The quarantine guard tolerates an unavailable index; optional custody grants no access.
-    }
+    } catch {}
   }
   observeOpenClawDatabaseMaintenanceResource(retained);
-  retained.borrowed = true; // Borrowing and settlement cannot yield to the idle timer.
+  retained.borrowed = true;
   return {
     status: "available",
     value: {
@@ -291,7 +285,6 @@ export function withOpenClawStateReadOnlyLocation<T>(
   return result.value;
 }
 
-/** Return a failed read only after its native reader and admission have settled. */
 export function readOpenClawStateReadOnlyLocation<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   pathname: string,
@@ -323,7 +316,6 @@ export function readOpenClawStateReadOnlyLocation<T>(
     if (openStateSchemaReadAdmission && !isPostgresSqlConnection(opened.database.db)) {
       closeAdmission = openStateSchemaReadAdmission(opened.database.db);
     }
-    // Scope and path policy are authority, not ordinary schema SQL failure.
     const existingSchema = isExistingOpenClawStateSchema(pathname, opened.database.db);
     const context = openStateSchemaReadAdmission ? "doctor-maintenance" : "runtime";
     try {
@@ -378,7 +370,6 @@ export function readOpenClawStateReadOnlyLocation<T>(
       }
       result = { status: "unavailable", error };
     }
-    // A failed transaction rollback can preserve its original query error.
     assertTransactionUsable(opened.database.db);
   } catch (error) {
     errors.push(error);
@@ -389,8 +380,6 @@ export function readOpenClawStateReadOnlyLocation<T>(
     errors.push(error);
   }
   try {
-    // Conservative runtimes can retain native handles after logical close. The
-    // snapshot owner warns and keeps its cleanup custody until process exit.
     const allowDeferredSnapshotCleanup =
       typeof source !== "string" &&
       errors.length === 0 &&
@@ -443,7 +432,6 @@ export function openOpenClawStateReadOnlyLocation(
   return connection;
 }
 
-/** Own one native reader; callers retain their runtime or maintenance schema policy. */
 export function openOpenClawStateReadConnection(
   pathname: string,
   source: string | PreparedSqliteReadOnlyLocation,
@@ -467,7 +455,6 @@ function openStateReadConnectionResult(
   const snapshot = typeof source === "string" ? undefined : source;
   const location = typeof source === "string" ? source : source.location;
   const physicalLocation = resolveSqliteDatabaseFilePath(location);
-  // The first catalog read needs the busy handler; installing a later PRAGMA is too late.
   const options = { readOnly: true, timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS };
   let releaseToken: (() => void) | undefined;
   const cleanupFailedOpen = (error: unknown) => {
@@ -569,7 +556,6 @@ function openStateReadConnectionResult(
                   release();
                   snapshotReaders--;
                 }
-                // The synchronous reader closes first; its last async child removes the bytes.
                 if (closed && snapshotReaders === 0 && !(await snapshot.cleanupAsync())) {
                   throw new SnapshotCleanupIncompleteError(
                     "Shared-state snapshot cleanup is incomplete.",
@@ -585,7 +571,6 @@ function openStateReadConnectionResult(
         return false;
       }
       closing = true;
-      // A failed close remains owned for retry, including private snapshot handles.
       const errors = openClawStateDatabaseCache.closeOpenClawStateDatabaseHandle(database);
       if (errors.length === 1 && errors[0] instanceof SnapshotCleanupIncompleteError) {
         return false;
@@ -627,14 +612,11 @@ export function readOnlyStateDatabase(
       checkpoint: () => false,
       stop: async () => {},
       reclaimFreePages: createSqliteWalReclamationResult,
-      // Cleanup can fail transiently after the database closes. Keep the
-      // close contract retryable until one call finishes both responsibilities.
       close,
     },
   };
 }
 
-/** Open existing shared state without creating, migrating, chmodding, or configuring it. */
 export async function openExistingOpenClawStateDatabaseReadOnly(
   options: OpenClawStateDatabaseOptions & {
     requireCanonicalSchema?: boolean;
@@ -673,9 +655,7 @@ export async function openExistingOpenClawStateDatabaseReadOnly(
   } catch (error) {
     try {
       connection.close();
-    } catch {
-      // Preserve the verification failure that explains why the database was refused.
-    }
+    } catch {}
     throw error;
   }
   return readOnlyStateDatabase(connection.database, connection.close);

@@ -113,6 +113,8 @@ describe("sessions view", () => {
       getButton("#sessions-filter-popover button.danger"),
       "delete archived",
     );
+    await vi.waitFor(() => expect(initial.onShowMore).toHaveBeenCalledWith(true));
+    initial.onShowMore.mockClear();
     renderView(result, { statusFilter: "archived", ...current });
     expect(getButton(".sessions-load-more button")).toBe(loadMore);
     loadMore.click();
@@ -187,6 +189,7 @@ describe("sessions view", () => {
         label: "Family",
         kind: "group",
         channel: "whatsapp",
+        participants: [{ identity: { type: "profile", id: "profile-ada" } }],
         unread: true,
         updatedAt: now - 1,
       }),
@@ -197,6 +200,12 @@ describe("sessions view", () => {
         updatedAt: now - 3,
       }),
       createRow("agent:main:idle", { label: "Idle", updatedAt: now - 2 * 60 * 60_000 }),
+      createRow("agent:main:waiting", {
+        label: "Waiting run",
+        status: "queued",
+        hasActiveRun: true,
+        updatedAt: now - 4,
+      }),
     ]);
     const row = (title: string) =>
       expectDefined(
@@ -218,6 +227,45 @@ describe("sessions view", () => {
     );
     expect(text(".session-row__time", row("Idle"))).toBe("2h");
     expect(queryAll(".session-row__state > *", row("Idle"))).toHaveLength(1);
+    expect(query(".session-row__spinner", row("Waiting run"))?.getAttribute("aria-label")).toBe(
+      "Running",
+    );
+    expect(row("Waiting run").textContent).not.toContain("Queued");
+  });
+
+  it("shows unread activity only for the viewer's own or participating sessions", async () => {
+    const profile = (id: string) => ({ type: "profile" as const, id });
+    const actor = (id: string) => ({ type: "human" as const, id, identity: profile(id) });
+    const row = (key: string, facts: Partial<SessionRow>) =>
+      createRow(key, { unread: true, updatedAt: Date.now() - 3_600_000, ...facts });
+    const result = buildMultiResult([
+      row("created", { createdActor: actor("ada"), owner: { actor: actor("sam") } }),
+      row("assigned", { owner: { actor: actor("ada") } }),
+      row("joined", {
+        participants: [{ identity: profile("sam") }],
+        expandedParticipants: [{ identity: profile("sam") }, { identity: profile("ada") }],
+      }),
+      row("unrelated", {
+        createdActor: actor("sam"),
+        participants: [{ identity: { type: "agent", id: "ada" } }],
+      }),
+      row("read", { createdActor: actor("ada"), unread: false }),
+    ]);
+    for (const [viewerProfileId, unreadKeys] of [
+      ["ada", ["created", "assigned", "joined"]],
+      ["sam", ["created", "joined", "unrelated"]],
+      [null, []],
+    ] as const) {
+      await renderSettled(result, { viewerProfileId });
+      const rows = [...queryAll<HTMLElement>(".session-row")];
+      expect(rows).toHaveLength(5);
+      for (const element of rows) {
+        const personalUnread = unreadKeys.some((key) => key === element.dataset.sessionKey);
+        expect(element.classList.contains("session-row--unread")).toBe(personalUnread);
+        expect(query('[aria-label="Unread"]', element) !== null).toBe(personalUnread);
+        expect(text(".session-row__time", element)).toBe(personalUnread ? undefined : "1h");
+      }
+    }
   });
 
   it("leads with the identified person, otherwise the agent", async () => {
@@ -455,6 +503,34 @@ describe("sessions view", () => {
     expect(titles()).toEqual(["first", "second", "ordinary"]);
   });
 
+  it("keeps subagents off partial pages and follows their parent across updates", async () => {
+    const parent = createRow("agent:main:dashboard:plan", { label: "Plan", spawnedBy: "main" });
+    const child = createRow("agent:main:subagent:one", { label: "Scan", spawnedBy: parent.key });
+    const rows = [
+      child,
+      createRow("subagent:unknown"),
+      createRow("subagent:a", { spawnedBy: "subagent:b" }),
+      createRow("subagent:b", { spawnedBy: "subagent:a" }),
+      createRow("agent:main:worker", { spawnedBy: child.key }),
+    ];
+    const onShowMore = vi.fn();
+    await renderSettled(
+      { ...buildMultiResult(rows), hasMore: true, nextOffset: rows.length },
+      { onShowMore },
+    );
+    expect(titles()).toEqual([]);
+    expect(query(".sessions-empty")).toBeNull();
+    await vi.waitFor(() => expect(onShowMore).toHaveBeenCalledWith(true));
+    await renderSettled([...rows, parent], { visibleRows: 1 });
+    expect(titles()).toEqual(["Plan"]);
+    expect(text(".session-subagents-toggle")).toBe("2 subagents");
+    expect(query(".sessions-load-more")).toBeNull();
+    await renderSettled(rows, { searchQuery: "Scan", includeGlobal: true, groupBy: "agent" });
+    expect(titles()).toEqual([]);
+    expect(query(".sessions-empty button")).not.toBeNull();
+    expect(query(".session-list__group")).toBeNull();
+  });
+
   it("folds loaded subagents under their parent, collapsed by default", async () => {
     const parent = createRow("agent:main:main", { label: "Inventory", updatedAt: 30 });
     await renderSettled([
@@ -479,7 +555,7 @@ describe("sessions view", () => {
         updatedAt: 5,
       }),
     ]);
-    expect(titles()).toEqual(["Inventory", "Orphan"]);
+    expect(titles()).toEqual(["Inventory"]);
     const toggle = expectDefined(getButton(".session-subagents-toggle"), "subagent toggle");
     expect(toggle.textContent?.trim()).toBe("2 subagents");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -494,6 +570,39 @@ describe("sessions view", () => {
     expect(queryAll(".session-subagent .session-row__error")).toHaveLength(1);
   });
 
+  it.each([25, 100, 500])(
+    "updates one of %i siblings without recopying earlier children",
+    async (count) => {
+      const parent = createRow("agent:main:parent");
+      const children = Array.from({ length: count }, (_, index) =>
+        createRow("agent:main:subagent:" + index, {
+          spawnedBy: parent.key,
+          label: "Child " + index,
+        }),
+      );
+      await renderSettled([parent, ...children]);
+      const toggle = expectDefined(getButton(".session-subagents-toggle"), "subagent toggle");
+      for (const index of [count - 1, count - 2]) {
+        children[index] = { ...children[index]!, label: "Updated " + index };
+        const rows = [parent, ...children];
+        using writes = vi.spyOn(Map.prototype, "set");
+        renderView(rows);
+        const childBuckets = writes.mock.calls.filter(
+          ([key, bucket]) =>
+            key === parent.key && Array.isArray(bucket) && bucket[0] === children[0],
+        );
+        expect(childBuckets.length).toBeLessThanOrEqual(1);
+        expect(getButton(".session-subagents-toggle")).toBe(toggle);
+      }
+      toggle.click();
+      flush();
+      expectTexts(
+        ".session-subagent .session-row__title",
+        children.map((row) => row.label!),
+      );
+    },
+  );
+
   it("selects in place and acts on the selection", async () => {
     document.body.append(container);
     const props = {
@@ -504,8 +613,14 @@ describe("sessions view", () => {
       onArchiveSelected: vi.fn(async () => "completed" as const),
     };
     const rows = [
-      createRow("agent:main:one", { label: "One", updatedAt: 2 }),
-      createRow("agent:main:two", { label: "Two", updatedAt: 1 }),
+      createRow("agent:main:one", { label: "One", updatedAt: 2, parentSessionKey: "fork-source" }),
+      createRow("agent:main:two", {
+        label: "Two",
+        updatedAt: 1,
+        category: "Project",
+        spawnedBy: "main",
+      }),
+      createRow("agent:main:subagent:missing", { spawnedBy: "other" }),
     ];
     await renderSettled(rows, props);
     expect(queryAll(".session-row input[type=checkbox]")).toHaveLength(0);

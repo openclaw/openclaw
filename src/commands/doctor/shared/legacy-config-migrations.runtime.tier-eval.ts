@@ -141,8 +141,6 @@ function migrateSignalEndpoint(
     const port = typeof effectivePort === "number" ? effectivePort : 8080;
     entry.httpUrl = `http://${host}:${port}`;
     if (entry.autoStart === undefined) {
-      // Legacy host/port described the locally owned daemon bind, unlike an
-      // explicit httpUrl that points at an external service.
       entry.autoStart = true;
     }
     changes.push(`Moved ${path}.httpHost/httpPort → ${path}.httpUrl.`);
@@ -336,8 +334,6 @@ export function migrateTierEvalTranche(raw: Record<string, unknown>, changes: st
   migrateExecMode(raw, "root", changes);
   visitAgentConfigScopes(raw, (scope, path) => {
     stripCompactionInstructionConfig(scope, path, changes);
-    // Agent entries inherit exec policy directly from root tools.exec. The
-    // agents.defaults schema has no tools.exec policy surface.
     if (path !== "agents.defaults") {
       migrateExecMode(scope, path, changes, inheritedExecPolicy);
     }

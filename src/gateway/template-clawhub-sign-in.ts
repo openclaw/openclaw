@@ -57,7 +57,6 @@ const defaultDependencies = {
   save: savePersonalTemplateClawHubToken,
 };
 
-/** Each Gateway owns one bounded exchange per person and registry. Only the public URL/receipt leaves it. */
 export function createTemplateClawHubSignIn(dependencies = defaultDependencies) {
   const attempts = new Map<string, Attempt>();
   const key = (target: Target) => JSON.stringify([target.profileId, target.baseUrl]);
@@ -137,8 +136,6 @@ export function createTemplateClawHubSignIn(dependencies = defaultDependencies) 
       if (attempt.result) {
         return attempt.result;
       }
-      // Join an active exchange after start has settled; concurrent polls can
-      // arrive during that await. Only the first continuation starts the exchange.
       const device = await attempt.start;
       target.assertCurrent();
       const now = dependencies.now();

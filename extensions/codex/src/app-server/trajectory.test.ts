@@ -23,8 +23,6 @@ describe("Codex trajectory recorder", () => {
   });
 
   it("stores context and terminal facts in SQLite for the canonical session-key target", async () => {
-    // Regression: the host stopped emitting legacy `sqlite:` session-file
-    // markers, so any marker re-derivation here drops every Codex capture.
     const tempDir = sessionDirs.make();
     const target = {
       agentId: "main",

@@ -1,5 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/control-ui-startup-retry-measure.mts [owner-module]
-// Thirty connections, four startup reads, 13 seconds unavailable; no handler/DB work.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { mock } from "node:test";
@@ -33,7 +31,6 @@ async function wave() {
           if (!ready) {
             refused++;
           }
-          // Include the Gateway response's wire encoding and client decoding.
           const response = JSON.stringify(
             ready
               ? { type: "res", id: frame.id, ok: true, payload: { ready: true } }
@@ -57,7 +54,6 @@ async function wave() {
         results.push(requests.request(sender, method, { agentId: "synthetic" }));
       }
     }
-    // Visit every possible retry boundary; ticking once would skip elapsed work.
     while (now < 13_000) {
       now += 500;
       mock.timers.tick(500);

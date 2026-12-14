@@ -39,7 +39,6 @@ export async function runPluginUpdateWithClawHubLease<T>(params: {
       },
     );
   } catch (error) {
-    // Normalize only after the lease settles, so cleanup retains the initiating failure.
     return {
       kind: "exception",
       message: `Failed to ${params.dryRun ? "check" : "update"} ${params.pluginId}: ${formatErrorMessage(error)}`,

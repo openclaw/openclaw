@@ -1,4 +1,3 @@
-/** Real Gateway readiness coverage for configured plugin payload quarantine. */
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
@@ -171,7 +170,6 @@ module.exports = { id: '${id}', register() {} };`,
       await server?.close();
     } finally {
       server = undefined;
-      // Published registries own their instances independently of their discovery cache.
       await disposeFixtures(registries, disposePluginRegistryInstances);
       await disposeFixtures(caches, retirePluginCache);
       setActiveDegradedPlugins([]);
@@ -261,7 +259,6 @@ module.exports = { id: '${id}', register() {} };`,
       throw new Error(installed.error);
     }
     const installPath = installed.targetDir;
-    // Fault injection affects only an optional payload. Its repair source and user state survive.
     const dataPath = path.join(root, "plugin-user-data.txt");
     await fsPromises.writeFile(dataPath, "newer state must survive\n");
     const config: OpenClawConfig = {
@@ -293,8 +290,6 @@ module.exports = { id: '${id}', register() {} };`,
     expect(listActiveDegradedPlugins()).toMatchObject([
       { pluginId, state: "configured-unavailable" },
     ]);
-    // Missing entries can be excluded during discovery. The boot quarantine still
-    // reports the unavailable configured owner, and no runtime may activate it.
     expect(
       degradedRegistry.plugins.some((plugin) => plugin.id === pluginId && plugin.activated),
     ).toBe(false);
@@ -312,7 +307,6 @@ module.exports = { id: '${id}', register() {} };`,
       expectedPluginId: pluginId,
     });
     expect(repaired.ok).toBe(true);
-    // Repair does not stop the viable core. The existing reload/startup owner clears quarantine.
     await expectHealthy("healthz");
     const repairedRegistry = await loadGeneration();
     expect(listActiveDegradedPlugins()).toEqual([]);

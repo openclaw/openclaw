@@ -1,4 +1,3 @@
-/** Synthetic authenticated WebSocket -> session reaction worker workload. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";

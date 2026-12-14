@@ -58,7 +58,6 @@ it.each([
 
 it("rejects a redacted stored token without replacing it", async () => {
   await writeSecretStoreEntry({ ...storedEntry, value: "already-paired-token" });
-  // Model an older writer's persisted corruption, bypassing the new write guard.
   openOpenClawStateDatabase({
     path: resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
   })

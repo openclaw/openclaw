@@ -1,5 +1,3 @@
-// Subagent run timeout tests keep semantic deadlines separate from the maximum
-// delay that Node timers can safely schedule.
 import { describe, expect, it } from "vitest";
 import {
   resolveSubagentRunDeadlineMs,

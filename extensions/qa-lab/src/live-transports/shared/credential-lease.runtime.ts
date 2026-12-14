@@ -277,8 +277,6 @@ async function postConvexBroker(
     signal: AbortSignal.timeout(timeoutMs),
   });
 
-  // Keep ordinary broker responses small, while allowing chunk payloads to use
-  // the larger declared payload ceiling.
   const text = await readProviderTextResponse(response, "Convex credential broker", {
     maxBytes:
       endpoint === "payloadChunk" ? config.payloadMaxBytes : CONVEX_BROKER_RESPONSE_MAX_BYTES,

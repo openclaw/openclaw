@@ -258,7 +258,6 @@ describe("worker environment runtime refresh", () => {
         owner: { kind: "worker", ...owner },
       });
       await placements.handoffWorkspaceResultRecovery(claim);
-      // Synthetic accepted rows isolate the native writer; the public Move test proves acceptance.
       if (scenario !== "mirror") {
         executeSqliteQuerySync(
           database.db,

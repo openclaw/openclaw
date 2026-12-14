@@ -131,7 +131,6 @@ test("names a remote session without blocking placement drain", async ({ signal 
     expect(titleMocks.generate).toHaveBeenCalledOnce();
     expect(readEntry(storePath, key)?.displayName).toBeUndefined();
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-    // Cloud dispatch uses this drain before provisioning; optional naming cannot hold it.
     expect(
       await interruptSessionControllerEffects({
         scope: storePath,
@@ -344,7 +343,6 @@ test.each(["generator error", "delayed title"])(
         );
         expect(loadSessionEntry(target)?.worktree?.branch).toBe(branch);
       } else {
-        // The failed retry saves no title; clients show the first message instead.
         await vi.waitFor(() => expect(titleMocks.generate).toHaveBeenCalledTimes(2));
         await vi.waitFor(() => expect(loadSessionEntry(target)?.displayName).toBeUndefined());
       }
@@ -383,13 +381,36 @@ test("creates a two-word worktree name before an initial turn can generate its t
     expect(entry?.worktree?.branch).toBe(branch);
   } finally {
     try {
-      // Creation replies before optional naming releases its independent root.
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0), {
         timeout: 30_000,
       });
     } finally {
       await cleanupWorktree(context, storePath, key);
     }
+  }
+});
+
+test("a long session label names a short worktree branch", async () => {
+  const { storePath } = await workspaceFixture("openclaw-session-worktree-long-label-");
+  const context = { dedupe: new Map() };
+  let key: string | undefined;
+  try {
+    const created = await request<{ key: string }>(
+      "sessions.create",
+      {
+        agentId: "main",
+        worktree: true,
+        label: "Repair the Telegram final delivery custody lane for issue 182487",
+      },
+      { ...controlUiClient, context },
+    );
+    key = created.key;
+    await settleWorkspaceRuns(context, storePath, key);
+    expect((await managedWorktrees.findLiveByOwner("session", key))?.branch).toMatch(
+      /^openclaw\/repair-the-telegram-final-delivery-[0-9a-f]{6}$/,
+    );
+  } finally {
+    await cleanupWorktree(context, storePath, key);
   }
 });
 

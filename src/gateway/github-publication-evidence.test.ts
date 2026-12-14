@@ -1,4 +1,3 @@
-// Install publication I/O fixtures before the registered action owner.
 // oxfmt-ignore
 import { createPublicationActionFixture as fixture } from "./github-publication-actions.test-support.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -44,7 +43,6 @@ vi.mock("node:dns/promises", async (importOriginal) => {
   };
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
-// Mocked fetch normally skips DNS. Retain real guarded preflight with the isolated lookup.
 vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/net/fetch-guard.js")>();
   const { lookup } = await import("node:dns/promises");

@@ -79,6 +79,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
   "agents.entries.*.nativeRuntimeConsent":
     "Harness IDs allowed to use their native permissions for this agent. New chats use Full access with sandbox off. Remove an ID to revoke remembered consent immediately; explicit per-chat consent is unchanged. Required sandbox and workspace boundaries still apply.",
+  "agents.defaults.cliLiveSessionMinFreeMiB":
+    "Minimum available host memory in MiB before starting a new CLI live session (default: 1024). Set to 0 to disable the memory check. Lower values increase the risk of running out of memory.",
   "agents.defaults.model.primary": "Primary model (provider/model).",
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",
@@ -104,6 +106,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.decisionModel":
     "Per-agent decision model. Unset inherits agents.defaults.decisionModel; an empty string disables decision calls for this agent.",
   "agents.entries.*.models": "Per-agent model catalog overrides keyed by full provider/model IDs.",
+  "agents.entries.*.modelProfile":
+    'Per-agent model behavior profile. Omit to inherit agents.defaults.modelProfile; "auto" selects automatically even when the default names a profile. Missing or incompatible profiles fail selection.',
   "agents.entries.*.modelPolicy":
     "Per-agent model override policy. An explicit allow list replaces the default policy for this agent.",
   "agents.entries.*.modelPolicy.allow":
@@ -153,7 +157,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.compaction.enabled":
     "Enable automatic compaction before a request that would not fit (default: true). Set false to stop threshold-driven compaction while keeping overflow recovery and manual /compact.",
   "agents.defaults.compaction.idle":
-    "Off by default: compacts a large idle session that returns after its prompt cache expired, using a summary made while the cache was still warm. Applies to sessions of at least 150,000 prompt tokens after two keep-warm prewarms; a session that returns while the cache is warm keeps its full history. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Idle compaction skips the pre-compaction memory flush.",
+    "On by default: compacts a large idle session that returns after its prompt cache expired, using a summary made while the cache was still warm. Applies to sessions of at least 150,000 prompt tokens after two keep-warm prewarms; the pre-compaction memory flush runs right after the summary, and a session that returns while the cache is warm keeps its full history. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Set false to turn it off.",
   "agents.defaults.compaction.keepRecentTokens":
     "Minimum token budget preserved from the most recent conversation window during compaction. Use higher values to protect immediate context continuity and lower values to keep more long-tail history.",
   "agents.defaults.compaction.postIndexSync":
@@ -161,7 +165,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.compaction.timeoutSeconds":
     "Seconds a built-in compaction model request may go without progress (default: 180). Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming is not cut off; the complete compaction stops after 10 windows. Plugin-owned compaction receives one window unless the engine explicitly declares onProgress in info.acceptedHostParams and reports progress; the same 10-window ceiling applies.",
   "agents.defaults.compaction.maxActiveTranscriptBytes":
-    'History seed bound for runtimes that start a fresh thread from OpenClaw history, such as Codex app-server (bytes or strings like "20mb"). The host summarizes once only when unsummarized history would otherwise be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable.',
+    'History seed bound for runtimes that start a fresh thread from OpenClaw history, such as Codex app-server, and for the history a direct API model receives after a model switch or fallback (bytes or strings like "20mb"). The host summarizes once only when unsummarized history would otherwise be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable.',
   "agents.defaults.compaction.notifyUser":
     "When enabled, sends brief context-maintenance notices to the user: when compaction starts and completes (for example, '🧹 Compacting context...' and '🧹 Compaction complete'), and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state (for example, '⚠️ Memory maintenance temporarily failed; continuing your reply.'). Disabled by default to keep context maintenance silent and non-intrusive.",
   "agents.defaults.compaction.memoryFlush":

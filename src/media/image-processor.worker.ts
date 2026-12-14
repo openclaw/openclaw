@@ -4,7 +4,6 @@ import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
 import { createLocalImageProcessor } from "./image-processor-config.js";
 import type { ImageProcessorReply, ImageProcessorRequest } from "./image-processor.types.js";
 
-// Native codecs stay in the caller, whose subprocess lifetime survives worker cancellation.
 const defaultProcessor = createLocalImageProcessor("internal");
 
 serveWorkerTasks<ImageProcessorReply>(

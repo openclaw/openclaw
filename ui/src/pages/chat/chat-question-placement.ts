@@ -12,7 +12,6 @@ export function indexQuestionPrompts(prompts: readonly QuestionPrompt[] | undefi
     : emptyIndex;
 }
 
-/** Resolved summaries retain their original run; pending questions stay in the composer. */
 export function projectResolvedQuestionPrompts(
   prompts: readonly QuestionPrompt[] | undefined,
   resolveBounds: (runId: string) => TurnInsertionBounds | undefined,

@@ -55,11 +55,6 @@ type MonitorTransportParams = {
   eventDispatcher: Lark.EventDispatcher;
   invokeWebhookEvent?: FeishuWebhookInvoker;
   setSocketTerminator?: (terminate: (() => void) | undefined) => void;
-  /**
-   * Optional status sink for Feishu health tracking. Lifecycle callbacks
-   * publish connected state; validated inbound webhook requests publish
-   * transport activity.
-   */
   statusSink?: FeishuStatusSink;
 };
 
@@ -67,11 +62,6 @@ const FEISHU_WEBHOOK_ACCEPTED_HEADER = "x-openclaw-delivery-accepted";
 const FEISHU_WEBHOOK_ACCEPTED_VALUE = "durable";
 const FEISHU_PRE_AUTH_MAX_IN_FLIGHT = 64;
 const FEISHU_WEBHOOK_CLOSE_TIMEOUT_MS = 5_000;
-// Feishu signs each delivery at send time, so a captured signed callback stays
-// validly signed forever. Reject deliveries whose signed timestamp is too far
-// from the local clock: generous enough for provider retries and host clock
-// skew, far shorter than the 24h persistent dedup TTL that otherwise guards
-// synthetic card-action replay.
 const FEISHU_WEBHOOK_TIMESTAMP_MAX_SKEW_MS = 60 * 60_000;
 const FEISHU_WS_RECONNECT_INITIAL_DELAY_MS = 1_000;
 const FEISHU_WS_RECONNECT_MAX_DELAY_MS = 30_000;
@@ -91,8 +81,6 @@ function buildFeishuWebhookEnvelope(
   req: http.IncomingMessage,
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
-  // Lark's adapter exposes trusted request headers through this prototype.
-  // Preserve that SDK envelope while preventing payload keys from shadowing it.
   const envelope = Object.create({ headers: req.headers }) as Record<string, unknown>;
   for (const [key, value] of Object.entries(payload)) {
     if (!BLOCKED_FEISHU_WEBHOOK_PAYLOAD_KEYS.has(key)) {
@@ -107,7 +95,6 @@ function isFeishuWebhookTimestampFresh(timestamp: string): boolean {
   if (!Number.isFinite(parsed)) {
     return false;
   }
-  // Feishu signs with second-level timestamps; tolerate millisecond values too.
   const timestampMs = parsed < 1e12 ? parsed * 1000 : parsed;
   return Math.abs(Date.now() - timestampMs) <= FEISHU_WEBHOOK_TIMESTAMP_MAX_SKEW_MS;
 }
@@ -287,8 +274,6 @@ export async function monitorWebSocket({
         break;
       }
 
-      // WS cycle ended via terminal error (not abort) — publish disconnected
-      // so the health monitor can flag the channel before the next reconnect.
       const disconnectedAt = Date.now();
       statusSink?.(
         channelBlockedPatch(formatFeishuWsErrorForLog(cycleEnd.value), {
@@ -308,8 +293,6 @@ export async function monitorWebSocket({
       }
 
       const failedAt = Date.now();
-      // The SDK classifier is the only terminal contract here. App-secret/auth refinement is
-      // deferred until Feishu exposes a structured authentication failure at this boundary.
       const terminal = err instanceof Error && isFeishuWsTerminalError(err);
       statusSink?.({
         connected: false,
@@ -376,8 +359,6 @@ async function handleFeishuWebhook(
     error(`${label}: ${message}: ${String(err)}`);
   };
 
-  // Transport-owned rejections close without finish. Anomaly counts describe
-  // selected error outcomes, not successful delivery to the client.
   res.once("close", () => {
     recordWebhookStatus(
       selectedTarget ? selectedTarget.runtime : runtime,
@@ -387,10 +368,6 @@ async function handleFeishuWebhook(
     );
   });
   res.once("finish", () => {
-    // Refresh lastEventAt / lastTransportActivityAt on every successful 2xx
-    // response so the gateway health monitor sees inbound activity. Non-2xx
-    // (e.g. 401 invalid signature, 400 invalid JSON, 429 rate-limited) is
-    // intentionally NOT counted as transport activity.
     if (res.statusCode >= 200 && res.statusCode < 300) {
       const inboundAt = Date.now();
       selectedTarget?.statusSink?.({
@@ -419,8 +396,6 @@ async function handleFeishuWebhook(
     return;
   }
 
-  // Feishu signature validation needs the complete raw body; bound incomplete
-  // pre-auth reads per route so held uploads cannot consume all webhook capacity.
   if (!preAuthInFlightLimiter.tryAcquire(preAuthInFlightKey)) {
     void sendHttpRequestRejection(
       req,
@@ -492,8 +467,6 @@ async function handleFeishuWebhook(
         }),
       );
     } finally {
-      // This slot owns only untrusted body and signature work; authenticated
-      // parsing and dispatch must not reject new reads when downstream stalls.
       preAuthInFlightLimiter.release(preAuthInFlightKey);
     }
 
@@ -521,8 +494,6 @@ async function handleFeishuWebhook(
         };
     if (!res.headersSent) {
       if (invocation.kind === "durable") {
-        // The ingress owner records this fact at admission; challenges and
-        // non-durable event types ack without claiming durable acceptance.
         res.setHeader(FEISHU_WEBHOOK_ACCEPTED_HEADER, FEISHU_WEBHOOK_ACCEPTED_VALUE);
       }
       sendJson(res, 200, invocation.value);
@@ -592,7 +563,6 @@ export async function monitorWebhook(params: MonitorTransportParams): Promise<vo
         }
       }
     }
-    // Registered successors retain identity; startup overlapping this drain is best effort.
     if (
       ![...webhookTargets.values()].some((targets) =>
         targets.some(
@@ -635,7 +605,6 @@ export async function monitorWebhook(params: MonitorTransportParams): Promise<vo
         ? `feishu[${accountId}]: ${pathConflict} The legacy listener keeps the old path working; move the path and callback before removing the legacyWebhook pin.`
         : `feishu[${accountId}]: webhook registered on Gateway port ${params.gatewayPort ?? 18789} at ${rawPath}; point the Feishu callback URL or reverse-proxy upstream to this Gateway route. ${legacyListener ? `The legacy listener on ${legacyListener.host}:${legacyListener.port} forwards here; remove the legacyWebhook pin after verifying delivery through the Gateway, or use legacyWebhook:false to override an inherited endpoint.` : "No legacy listener is configured."}`,
     );
-    // Stopping targets retain only signature recognition until their responses finish.
     await waitUntilAbort(abortSignal);
   } finally {
     await cleanup();

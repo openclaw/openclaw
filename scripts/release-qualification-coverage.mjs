@@ -33,8 +33,6 @@ function names(value, label, allowEmpty = false) {
   return result;
 }
 
-// This is data validation, never candidate-code evaluation. P reads this document
-// from immutable Q, seals the selected coverage, then verifies the same literals.
 export function validateQualificationCoverage(value) {
   object(
     value,
@@ -129,10 +127,6 @@ export function resolveQualificationCoverage(policy, inputs) {
       "Candidate-owned qualification requires a full profile and all or build-only groups",
     );
   }
-  // Build-only retains the full frozen inventory, but selects none of its validation
-  // children. It can prepare sealed artifacts, never establish validated coverage.
-  // Policy v1 means complete fresh and backward-upgrade coverage, not merely
-  // successful aggregate gates whose selected matrix may have been narrowed.
   if (inputs.mode !== "both") {
     throw new Error("Candidate-owned qualification requires mode=both");
   }
@@ -142,7 +136,6 @@ export function resolveQualificationCoverage(policy, inputs) {
   ) {
     throw new Error("Candidate-owned stable/full qualification cannot skip Package Telegram E2E");
   }
-  // Candidate-owned qualification has no implicit diagnostic-filter exception.
   for (const key of [
     "live_suite_filter",
     "cross_os_suite_filter",

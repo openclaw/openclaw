@@ -11,7 +11,6 @@ export function bindChannelDeliveryOwner<T extends object>(delivery: T): T {
     : wrapCurrentPluginInstance(delivery);
 }
 
-/** Reply runs exit the caller's plugin instance; channel callbacks re-enter it, data stays. */
 export function bindChannelReplyOptionsOwner<T extends object>(replyOptions: T | undefined) {
   const owner = pluginInstanceInvocation.getStore()?.instance;
   if (!owner || !replyOptions) {

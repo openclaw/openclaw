@@ -1,4 +1,3 @@
-// Debug proxy state migration imports the shipped capture sidecar into shared SQLite state.
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";

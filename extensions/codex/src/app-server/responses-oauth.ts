@@ -11,8 +11,6 @@ import { decodeOpenAICodexJwtPayload } from "openclaw/plugin-sdk/provider-auth";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
 import type { CodexAppServerHomeScope } from "./config-contracts.js";
 
-// A distinct native provider selects HTTP and local summarization. OpenClaw's
-// public provider remains `openai`; this id belongs only to its private process.
 export const CODEX_RESPONSES_OAUTH_PROVIDER = "openclaw_token_sharing";
 
 export function isCodexResponsesOAuthRun(params: {
@@ -24,7 +22,6 @@ export function isCodexResponsesOAuthRun(params: {
   );
 }
 
-/** Validate grants actually handed to native; a user home keeps its own native account. */
 export function resolveCodexInferenceCredential(params: {
   authProfileId?: string;
   authProfileStore: AuthProfileStore;
@@ -57,7 +54,6 @@ export function isCodexResponsesOAuth(prepared: CodexAppServerPreparedAuth | und
   return prepared?.kind === "profile" && prepared.snapshot?.inferenceAuth === "host-oauth";
 }
 
-/** The OAuth owner verified this ID token. Decoding here compares identity, never proves it. */
 function fingerprintCodexResponsesOAuth(credential: AuthProfileCredential | undefined) {
   if (!isCodexResponsesOAuthCredential(credential) || credential?.type !== "oauth") {
     throw new Error("ChatGPT subscription sharing is unavailable; sign in with OpenClaw again.");
@@ -83,8 +79,6 @@ export async function resolveCodexResponsesOAuthProfileFingerprint(params: {
 }): Promise<string> {
   const credential = params.store.profiles[params.profileId];
   if (credential?.type === "oauth" && isPendingOAuthRefreshFence(credential)) {
-    // A cold client can observe an in-progress durable refresh. Its selected
-    // profile owner must settle before we can bind the verified subject.
     const resolved = await resolveApiKeyForProfile({
       cfg: params.config,
       store: params.store,
@@ -105,7 +99,6 @@ export async function resolveCodexResponsesOAuthProfileFingerprint(params: {
   return fingerprintCodexResponsesOAuth(credential);
 }
 
-/** Keep OAuth refresh and persisted grant ownership in OpenClaw, outside native Codex auth. */
 export async function createCodexResponsesOAuth(params: {
   profileId: string;
   store: AuthProfileStore;
@@ -127,8 +120,6 @@ export async function createCodexResponsesOAuth(params: {
     credential: AuthProfileCredential | undefined,
     reference: AuthProfileCredential | undefined,
   ) => {
-    // The durable refresh owner removes the ID token while it holds the claim.
-    // Only its exact previously validated token generation may join that refresh.
     if (
       credential?.type === "oauth" &&
       reference?.type === "oauth" &&

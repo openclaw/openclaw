@@ -1,30 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pMap from "p-map";
 
-/** Controls whether the worker pool keeps scheduling after a task failure. */
 type ConcurrencyErrorMode = "continue" | "stop";
 
-/** Ordered task results plus aggregate error state for callers that keep partial success. */
 export type RunTasksWithConcurrencyResult<T> = {
-  /** Results are written at their original task indexes; failed or unscheduled indexes stay empty. */
   results: T[];
-  /** First task error observed by the worker pool, if any. */
   firstError: unknown;
-  /** True when at least one task rejected. */
   hasError: boolean;
 };
 
-/** Runs async tasks with bounded concurrency while preserving result indexes. */
 export async function runTasksWithConcurrency<T>(params: {
-  /** Task factories are started lazily so the helper can enforce `limit`. */
   tasks: Array<() => Promise<T>>;
-  /** Maximum number of tasks allowed to run at the same time; clamped to at least one. */
   limit: number;
-  /** `stop` prevents new work after the first failure; in-flight workers still settle. */
   errorMode?: ConcurrencyErrorMode;
-  /** Reject immediately on a task failure instead of returning aggregate error state. */
   throwOnError?: boolean;
-  /** Called once per failed task with the original task index. */
   onTaskError?: (error: unknown, index: number) => void;
 }): Promise<RunTasksWithConcurrencyResult<T>> {
   const { tasks, limit, onTaskError, throwOnError = false } = params;
@@ -39,8 +28,6 @@ export async function runTasksWithConcurrency<T>(params: {
   const results: T[] = Array.from({ length: tasks.length });
   let firstError: unknown = undefined;
   let hasError = false;
-  // Admit tasks lazily instead of allocating a queued promise for every input.
-  // Caller rejection is separate from mapper completion so continue mode still drains.
   return new Promise((resolve, reject) => {
     const runOne = async (task: () => Promise<T>, index: number) => {
       if (errorMode === "stop" && hasError) {
@@ -65,8 +52,6 @@ export async function runTasksWithConcurrency<T>(params: {
         }
       }
     };
-    // Capture the caller context, but run each task in a fresh continuation so
-    // enterWith cannot mutate the shared bound resource on Node 22.
     const mapper = AsyncLocalStorage.bind((task: () => Promise<T>, index: number) =>
       Promise.resolve().then(() => runOne(task, index)),
     );

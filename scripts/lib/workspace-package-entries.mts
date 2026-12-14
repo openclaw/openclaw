@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Canonical source entries for workspace packages with dist ESM exports. */
 export function buildPackageDistEntriesFromExports(packageDir: string): Record<string, string> {
   const packageJsonPath = path.join("packages", packageDir, "package.json");
   const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {

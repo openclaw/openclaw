@@ -42,14 +42,14 @@ function usageText(input: string, output: string, total: string, context?: strin
   ].join("\n");
 }
 
-function mockRequests(responses: Record<string, () => unknown>) {
+function mockRequests(responses: Record<string, (params?: unknown) => unknown>) {
   const handlers = new Map(Object.entries(responses));
-  return vi.fn(async (method: string) => {
+  return vi.fn(async (method: string, params?: unknown) => {
     const respond = handlers.get(method);
     if (!respond) {
       throw new Error(`unexpected method: ${method}`);
     }
-    return respond();
+    return respond(params);
   });
 }
 
@@ -141,7 +141,7 @@ function expectPatch(
 
 function mockSession(
   overrides: Partial<GatewaySessionRow>,
-  responses: Record<string, () => unknown> = {},
+  responses: Record<string, (params?: unknown) => unknown> = {},
 ) {
   return mockRequests({
     "sessions.describe": () => ({ session: row("agent:main:main", overrides) }),
@@ -339,6 +339,24 @@ describe("executeSlashCommand directives", () => {
     });
   });
 
+  it("reports a compaction the agent does not confirm as sent, not skipped", async () => {
+    const request = mockRequests({
+      "sessions.compact": () => ({
+        ok: true,
+        compacted: false,
+        reason: "Antigravity does not confirm compaction",
+        result: { details: { pending: true } },
+      }),
+    });
+    const result = await runCommand(request, "compact", "", "main");
+    expect(result).toEqual({
+      content: resultText("compaction.sentWithReason", {
+        reason: "Antigravity does not confirm compaction",
+      }),
+      action: "refresh",
+    });
+  });
+
   it("surfaces terminal compaction failures instead of reporting a skip", async () => {
     const request = mockRequests({
       "sessions.compact": () => ({
@@ -393,57 +411,56 @@ describe("executeSlashCommand directives", () => {
     );
   });
 
-  const defaultSessionUsage = {
-    input: 600,
-    output: 128,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 728,
-    totalCost: 0.0041,
-    inputCost: 0.0024,
-    outputCost: 0.0017,
-    cacheReadCost: 0,
-    cacheWriteCost: 0,
-    missingCostEntries: 0,
-    cacheUnmeasuredInput: 0,
-  };
-
-  function usageCostRequest(lifetime: Record<string, unknown>, window: Record<string, unknown>) {
-    return vi.fn(async (method: string, params?: unknown) => {
-      if (method === "sessions.describe") {
-        return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
-      }
-      if (method === "sessions.usage") {
-        const range = (params as { range?: unknown } | undefined)?.range;
-        return range === "all" ? lifetime : window;
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-  }
-
-  function usageCostWindow(overrides: Record<string, unknown> = {}) {
-    const todayKey = new Date().toLocaleDateString("en-CA");
-    return {
-      updatedAt: 1,
-      startDate: "",
-      endDate: "",
-      sessions: [],
-      totals: { totalCost: 0.05, missingCostEntries: 0 },
-      aggregates: { costDaily: [{ date: todayKey, totalCost: 0.0041, missingCostEntries: 0 }] },
-      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
-      ...overrides,
+  it("reports the prompt cache countdown in /usage", async () => {
+    const base = {
+      model: "gpt-4.1-mini",
+      inputTokens: 1200,
+      outputTokens: 300,
+      totalTokens: 1250,
+      contextTokens: 4000,
     };
+    const warm = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 4 * 60_000 + 30_500 }),
+      "usage",
+    );
+    expect(warm.content?.split("\n").at(-1)).toMatch(/^Prompt cache: warm for \*\*4:3[01]\*\*$/);
+    const long = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 12 * 3_600_000 - 500 }),
+      "usage",
+    );
+    expect(long.content?.split("\n").at(-1)).toBe("Prompt cache: warm for **12:00:00**");
+    const expired = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() - 1 }),
+      "usage",
+    );
+    expect(expired.content?.split("\n").at(-1)).toBe(resultText("usage.promptCacheExpired"));
+  });
+
+  function usageCostRequest(
+    overrides: { staleSince?: number; totalCost?: number; missingCostEntries?: number } = {},
+    cacheStatus: "fresh" | "stale" = "fresh",
+  ) {
+    const usage = { totalTokens: 728, totalCost: 0.0041, missingCostEntries: 0, ...overrides };
+    const date = new Date().toLocaleDateString("en-CA");
+    return mockSession(
+      {},
+      {
+        "sessions.usage": (params) => {
+          if ((params as { range: string }).range === "all") {
+            return { sessions: [{ key: "agent:main:main", usage }] };
+          }
+          return {
+            totals: { totalCost: 0.05, missingCostEntries: 0 },
+            aggregates: { costDaily: [{ date, totalCost: 0.0041, missingCostEntries: 0 }] },
+            cacheStatus: { status: cacheStatus },
+          };
+        },
+      },
+    );
   }
 
   it("reports /usage cost with session, today, and last-30-day totals", async () => {
-    const request = usageCostRequest(
-      {
-        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
-        totals: { totalCost: 0.0041, missingCostEntries: 0 },
-        aggregates: {},
-      },
-      usageCostWindow(),
-    );
+    const request = usageCostRequest();
     const result = await runCommand(request, "usage", "cost");
     expect(result.content).toBe(
       [
@@ -462,20 +479,11 @@ describe("executeSlashCommand directives", () => {
       "all",
       "30d",
     ]);
-    // The aggregates-only window read must use the overview projection: detail reports
-    // reject ranges over 20,000 session instances regardless of the row limit.
     expect((usageCalls[1]?.[1] as { projection?: string })?.projection).toBe("overview");
   });
 
   it("marks a stale session lifetime total instead of presenting it as final", async () => {
-    const request = usageCostRequest(
-      {
-        sessions: [{ key: "agent:main:main", usage: { ...defaultSessionUsage, staleSince: 123 } }],
-        totals: { totalCost: 0.0041, missingCostEntries: 0 },
-        aggregates: {},
-      },
-      usageCostWindow(),
-    );
+    const request = usageCostRequest({ staleSince: 123 });
     const result = await runCommand(request, "usage", "cost");
     expect(result.content).toContain(
       resultText("usage.costSession", {
@@ -489,19 +497,7 @@ describe("executeSlashCommand directives", () => {
   });
 
   it("marks unpriced usage instead of showing a $0 session total", async () => {
-    const request = usageCostRequest(
-      {
-        sessions: [
-          {
-            key: "agent:main:main",
-            usage: { ...defaultSessionUsage, totalCost: 0, missingCostEntries: 3 },
-          },
-        ],
-        totals: { totalCost: 0.0041, missingCostEntries: 0 },
-        aggregates: {},
-      },
-      usageCostWindow(),
-    );
+    const request = usageCostRequest({ totalCost: 0, missingCostEntries: 3 });
     const result = await runCommand(request, "usage", "cost");
     expect(result.content).toContain(
       resultText("usage.costSession", {
@@ -514,16 +510,7 @@ describe("executeSlashCommand directives", () => {
   });
 
   it("notes incomplete usage aggregates when the cost cache is stale", async () => {
-    const request = usageCostRequest(
-      {
-        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
-        totals: { totalCost: 0.0041, missingCostEntries: 0 },
-        aggregates: {},
-      },
-      usageCostWindow({
-        cacheStatus: { status: "stale", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
-      }),
-    );
+    const request = usageCostRequest({}, "stale");
     const result = await runCommand(request, "usage", "cost");
     expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
       true,

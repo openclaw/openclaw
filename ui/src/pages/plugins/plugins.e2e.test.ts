@@ -287,7 +287,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await catalog.getByRole("searchbox", { name: "Search plugins" }).fill("matrix");
     await gateway.resolveDeferred("plugins.catalog.browse", { items: [matrixDiscoveryPlugin] });
     const cards = catalog.locator(".plugin-catalog-grid--results .plugin-catalog-card");
-    // The older category response must not replace loading for the newer search intent.
     const loading = role(catalog, "status", "Loading plugins…");
     await loading.waitFor();
     expect(await cards.count()).toBe(0);
@@ -332,6 +331,35 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     }
     expect.soft(duringDebounce).toEqual(categories);
     expect.soft(await labels()).toEqual(categories);
+  });
+
+  it("keeps the discovery section in the URL without rereading installed plugins", async () => {
+    const { page, gateway } = await setup();
+    const search = () => new URL(page.url()).search;
+    await page.goto(`${server.baseUrl}plugins?category=channels`);
+    const catalog = page.getByRole("region", { name: "Explore plugins" });
+    const pressed = (name: string) => role(catalog, "button", name).getAttribute("aria-pressed");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    await role(catalog, "link", "Matrix").waitFor();
+    expect((await gateway.getRequests("plugins.catalog.browse")).map((r) => r.params)).toEqual([
+      { intent: "all", category: "channels", pageSize: 100 },
+    ]);
+
+    await role(catalog, "link", "Matrix").click();
+    await page.getByRole("heading", { level: 1, name: "Matrix", exact: true }).waitFor();
+    await page.locator(".plugins-settings-breadcrumb__parent").click();
+    await expect.poll(search).toBe("?category=channels");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    const inventoryAfterDetail = (await gateway.getRequests("plugins.list")).length;
+
+    await role(catalog, "button", "All").click();
+    await expect.poll(search).toBe("");
+    await expect.poll(() => pressed("All")).toBe("true");
+    await page.goBack();
+    await expect.poll(search).toBe("?category=channels");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    await role(catalog, "link", "Matrix").waitFor();
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(inventoryAfterDetail);
   });
 
   it("renders unified discovery with an unfocused search, category sections, and settings navigation", async () => {
@@ -420,6 +448,15 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
 
       await page.getByRole("button", { name: "Plugin settings", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/plugins");
+      await catalog.waitFor({ state: "detached" });
+      const browseCount = (await gateway.getRequests("plugins.catalog.browse")).length;
+      const inventoryCount = (await gateway.getRequests("plugins.list")).length;
+      await page.goBack();
+      await availableCard.waitFor();
+      expect(
+        (await gateway.getRequests("plugins.catalog.browse")).slice(browseCount),
+      ).toMatchObject([{ params: { intent: "all", pageSize: 100 } }]);
+      expect(await gateway.getRequests("plugins.list")).toHaveLength(inventoryCount + 1);
     } finally {
       await context.close();
     }
@@ -671,7 +708,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
             summary: `Explore ${name} in OpenClaw.`,
             categories: [category],
             official: false,
-            // A pinned entry with the fewest downloads must remain first after the merge.
             downloads: pinned ? 1 : (installed ? 20_000 : 10_000) - index,
             ...(pinned ? { categoryRanks: { [category]: 0 } } : {}),
           },
@@ -710,7 +746,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       {
         [method]: {
           items: [
-            // The mixed overview also contains Zulip, below the category preview cutoff.
             channelItems[5]!,
             ...channelItems.slice(0, 2),
             ...entries("channels", "Telegram Discord Teams WeChat WhatsApp Nostr".split(" "), true),
@@ -785,7 +820,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       channels: ["Matrix", "Mattermost", "Zulip", "Signal", "IRC", "Slack", "LINE", "Nextcloud"],
       models,
     };
-    // No user action: the overview stays readable while its continuation requests are held.
     for (const [category, remainder] of [
       ["channels", channelItems.slice(2)],
       ["models", modelItems.slice(initialModels)],
@@ -846,7 +880,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       category: "documents-files",
       pageSize: 100,
     });
-    // Seeing the request does not mean its response has replaced the overview yet.
     await expect.poll(() => sections.count()).toBe(0);
     await role(explore, "link", "Matrix").waitFor();
     const search = explore.getByRole("searchbox", { name: "Search plugins" });

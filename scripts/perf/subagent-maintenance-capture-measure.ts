@@ -1,4 +1,3 @@
-// Run only on an approved benchmark host with --expose-gc --trace-gc-nvp.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import {
@@ -77,7 +76,6 @@ const stateDir = values["state-dir"]
   ? path.resolve(values["state-dir"])
   : mkdtempSync(path.join(os.tmpdir(), "subagent-capture-"));
 const profilePath = path.join(stateDir, "allocation.heapprofile");
-// Identify the main isolate before any source import can start a worker.
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
@@ -253,7 +251,6 @@ try {
       assert.ok(claim);
       claims.set(entry.runId, claim);
     }
-    // Persist the same canonical rows used by resident reads before worker snapshots load.
     fixture.saveSubagentRegistryToSqlite(rows);
     for (const entry of rows.values()) {
       subagentRuns.set(
@@ -272,11 +269,9 @@ try {
   assert.deepEqual(prepared.capture().providerKeys, expected);
 
   if (!teamShape) {
-    // Current live rows override durable facts in both directions; live-only rows also count.
     subagentRuns.set(runId(0), run(0, false));
     subagentRuns.set(runId(60), run(60, true));
     subagentRuns.set(runId(runCount), run(runCount, true));
-    // Real worker commit receipts must update this already-prepared preservation owner.
     const changed = [1, 2, 61];
     await persistence.mutateSubagentRuns(
       changed.map(runId),
@@ -337,7 +332,6 @@ try {
   const read = async (ordinal: number): Promise<ReadOutput> => {
     const controllerSessionKey = parents[ordinal % parents.length]!;
     const actualNow = Date.now;
-    // Only logical read time is fixed; pacing, mutation and performance clocks stay real.
     Date.now = () => logicalNow!;
     try {
       return flow === "prompt"
@@ -358,7 +352,6 @@ try {
     sha256: hash(
       "sha256",
       JSON.stringify(output, (key, value: unknown) => {
-        // Mutations intentionally change this counter without changing read semantics.
         if (key === "attemptCount") {
           return undefined;
         }
@@ -407,7 +400,6 @@ try {
     }
   }
 
-  // Count registry row writes separately; instrumentation is absent during profiling.
   const ids = new Set([...rows.keys(), runId(runCount)]);
   // oxlint-disable-next-line typescript/unbound-method -- The probe forwards the original receiver.
   const originalSet = Map.prototype.set;

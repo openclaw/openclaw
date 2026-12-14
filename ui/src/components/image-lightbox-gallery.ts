@@ -1,7 +1,6 @@
 import { createSignal, onCleanup } from "solid-js";
 import type { ImageLightboxGallery, ImageLightboxItem } from "./image-lightbox.types.ts";
 
-// Cached items hold their decoded image; browsers may drop an unreferenced one and refetch it.
 const decodedImages = new WeakMap<ImageLightboxItem, HTMLImageElement>();
 
 async function decodeImage(item: ImageLightboxItem | null): Promise<ImageLightboxItem | null> {
@@ -35,7 +34,6 @@ function initialSelection(current?: ImageLightboxItem, gallery?: ImageLightboxGa
   };
 }
 
-/** The modal owns selected media and image resource leases until eviction or close. */
 export function createImageLightboxGallery() {
   let selection = initialSelection();
   const [state, setState] = createSignal(selection);
@@ -43,7 +41,6 @@ export function createImageLightboxGallery() {
   let disconnectVideo: (() => void) | undefined;
   let gallery: ImageLightboxGallery | undefined;
   let images = new Map<number, Promise<ImageLightboxItem | null>>();
-  // Admission and resource callbacks read this same receipt before Solid commits its display.
   const publish = (patch: Partial<typeof selection>) => {
     selection = { ...selection, ...patch };
     setState(selection);
@@ -53,7 +50,6 @@ export function createImageLightboxGallery() {
     dispose();
     gallery = nextGallery;
     selection = initialSelection(initial, gallery);
-    // The opener retains and releases the initial image independently of the modal.
     const preview = { ...initial, release: undefined };
     if (initial.loadDisplayImage) {
       void prepare(selection.index, initial.loadDisplayImage, preview);
@@ -201,7 +197,6 @@ export function createImageLightboxGallery() {
         void image.then((item) => item?.release?.());
       }
     }
-    // Only selected media starts network/decode work; visited neighbors stay warm.
   }
 
   onCleanup(dispose);
@@ -219,7 +214,6 @@ export function createImageLightboxGallery() {
   };
 }
 
-/** Native control internals retarget to video; leave their bottom strip and fullscreen alone. */
 export function canSwipeLightboxVideo(video: HTMLVideoElement | undefined, event: PointerEvent) {
   const root = video?.getRootNode();
   if (
@@ -236,7 +230,6 @@ export function canSwipeLightboxVideo(video: HTMLVideoElement | undefined, event
   return event.clientY < bounds.bottom - Math.min(80, bounds.height / 2);
 }
 
-/** Native controls can send dialog cancellation instead of a DOM Escape key. */
 export function exitLightboxVideoFullscreen(video: HTMLVideoElement | undefined, event: Event) {
   if (!video?.matches(":fullscreen")) {
     return false;

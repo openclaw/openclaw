@@ -1007,7 +1007,6 @@ describe("qa-lab server", () => {
       },
     });
 
-    // Missing evidence must fail before success headers are written, without resetting the connection.
     const missing = await request(
       "/api/evidence",
       { path: ".artifacts/qa-e2e/server/does-not-exist.json" },
@@ -1312,7 +1311,6 @@ describe("qa-lab server", () => {
 
     await lab.stop();
     if (process.platform !== "win32") {
-      // stop joins the catalog command's close, after its SIGTERM handler writes this marker.
       expect(await readFile(stoppedPath, "utf8")).toBe("terminated");
     }
   });
