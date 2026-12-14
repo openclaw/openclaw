@@ -109,7 +109,7 @@ private actor VoiceWakeCommandBarrier {
         #expect(manager.statusText == "Voice Wake isn’t supported on Simulator")
     }
 
-    @Test @MainActor func `command deduplication belongs to one recognition generation`() async throws {
+    @Test @MainActor func `a sent command is not sent again within one recognition generation`() async throws {
         let manager = VoiceWakeManager._test_withoutRestartDelays()
         defer { manager.stop() }
         manager.triggerWords = ["openclaw"]
@@ -228,6 +228,28 @@ private actor VoiceWakeCommandBarrier {
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(deliveries == ["turn on the lights", "play music", "what time is it"])
+    }
+
+    @Test @MainActor func `a late timed result settles the utterance the pause check left`() async throws {
+        for pauseSends in [true, false] {
+            let manager = VoiceWakeManager._test_withoutRestartDelays()
+            defer { manager.stop() }
+            manager.triggerWords = ["claude"]
+            manager.isEnabled = true
+            manager.isListening = true
+            var deliveries: [String] = []
+            manager.configure { deliveries.append($0) }
+            let speech = SpokenPartials(manager)
+
+            speech.say(pauseSends ? "Claude / what time is it" : "Claude what time is it")
+            try await Task.sleep(for: .milliseconds(50))
+            speech.revise(["Claude", "what", "time", "is", "it"], gap: 0.5)
+            speech.say("/ / Claude / play music")
+            try await Task.sleep(for: .milliseconds(50))
+
+            #expect(deliveries == ["what time is it"])
+            #expect(manager.statusText == "Listening")
+        }
     }
 
     @Test @MainActor func `failed Voice Wake delivery replaces the triggered status`() async throws {
