@@ -72,6 +72,9 @@ export async function prepareStagingWriter(
   child.once("error", () => reportReady(false));
   child.once("exit", (code, signal) => {
     reportReady(false);
+    if (code !== writerOwnerStatus.closed && code !== writerOwnerStatus.groupFailed) {
+      interrupt(graceMs);
+    }
     reportExit({ code: code === writerOwnerStatus.closed ? 2 : code, signal });
   });
   const closed = new Promise<number | null>((resolve) => {

@@ -822,7 +822,7 @@ type WrapperCleanupProof =
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped"; outcome?: "interrupted" | "late" | "signalExit" }
+  | { kind: "escaped"; outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -908,6 +908,7 @@ async function runWrapperCleanupProof(
   const interruptedWriter = outcome === "interrupted";
   const lateWriter = outcome === "late";
   const signalExit = outcome === "signalExit";
+  const ownerExit = outcome === "ownerExit";
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const drainInterrupt = proof.kind === "drainInterrupt";
   const cooperative = drainInterrupt || (proof.kind === "signal" && proof.cooperative);
@@ -998,7 +999,13 @@ if (entry === ${JSON.stringify(implementationPath)}) {
       phase("starting Crabbox run");
       fs.writeFileSync(${JSON.stringify(runSpawnedPath)}, "spawned");
     }
-    return spawn(command, args, options);
+    const child = spawn(command, args, options);
+    if (${ownerExit} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
+      child.on("message", (message) => {
+        if (message !== "ready") child.kill("SIGKILL");
+      });
+    }
+    return child;
   };
   const spawnSync = childProcess.spawnSync;
   childProcess.spawnSync = (command, args, options) => {
@@ -1083,7 +1090,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT: drainInterrupt ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: cooperative ? ".crabbox/captures/shutdown.txt" : "",
         OPENCLAW_FAKE_CRABBOX_RUN_STATUS: proof.kind === "removal" ? String(proof.exitCode) : "0",
-        ...(proof.kind === "escaped" && !lateWriter && !signalExit
+        ...(proof.kind === "escaped" && (!outcome || interruptedWriter)
           ? { VITEST: "true", OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS: "100" }
           : {}),
         OPENCLAW_FAKE_CRABBOX_ARTIFACTS: JSON.stringify({
@@ -1481,7 +1488,7 @@ child.once("exit", (code, signal) => {
           }
         } else if (proof.kind === "escaped" && !lateWriter) {
           expect(output).toContain("child cleanup failed");
-          if (signalExit) {
+          if (signalExit || ownerExit) {
             expect(output).toContain("Timed out after 5000 ms");
             const stage = path.dirname(path.dirname(identity!.cwd));
             expect(output).toContain(
@@ -7014,6 +7021,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
           { kind: "escaped" as const, outcome: "late" as const },
           { kind: "drainInterrupt" as const },
           { kind: "escaped" as const, outcome: "signalExit" as const },
+          { kind: "escaped" as const, outcome: "ownerExit" as const },
           { kind: "escaped" as const, outcome: "interrupted" as const },
         ]
       : []),
