@@ -256,40 +256,50 @@ async function fixture(
 }
 
 describe("independent release child reuse", () => {
-  it("reads stable Q additions only when the parent explicitly forwards publication purpose", () => {
-    const root = tempDirs.make("reuse-purpose-");
-    const workflows = join(root, ".github", "workflows");
-    const policy = join(root, "scripts", "lib");
-    mkdirSync(workflows, { recursive: true });
-    mkdirSync(policy, { recursive: true });
-    const workflow = "openclaw-release-checks.yml";
-    writeFileSync(
-      join(workflows, workflow),
-      [
-        "on:",
-        "  workflow_dispatch:",
-        "    inputs:",
-        "      release_profile:",
-        "        type: string",
-        "        default: stable",
-        "      rerun_group:",
-        "        type: string",
-        "        default: all",
-        "      validation_purpose:",
-        "        type: string",
-        "        default: publish",
-        "",
-      ].join("\n"),
-    );
-    writeFileSync(
-      join(policy, "release-qualification-coverage.json"),
-      JSON.stringify({
-        stableFullRequiredJobs: { pluginPrereleaseIndependent: ["Unsupported role"] },
-      }),
-    );
-    const gh = join(root, "gh");
-    writeFileSync(gh, "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-    for (const purpose of [undefined, "main-qualification", "publish"]) {
+  it.each([
+    ["stable", "all", undefined, false],
+    ["stable", "all", "main-qualification", false],
+    ["stable", "all", "publish", true],
+    ["beta", "all", undefined, true],
+    ["beta", "qa-parity", "main-qualification", true],
+    ["beta", "qa-live", undefined, false],
+  ])(
+    "reads exact Q additions for %s/%s/%s only when selected",
+    (profile, group, purpose, selected) => {
+      const root = tempDirs.make("reuse-purpose-");
+      const workflows = join(root, ".github", "workflows");
+      const policy = join(root, "scripts", "lib");
+      mkdirSync(workflows, { recursive: true });
+      mkdirSync(policy, { recursive: true });
+      const workflow = "openclaw-release-checks.yml";
+      writeFileSync(
+        join(workflows, workflow),
+        [
+          "on:",
+          "  workflow_dispatch:",
+          "    inputs:",
+          "      release_profile:",
+          "        type: string",
+          "        default: " + profile,
+          "      rerun_group:",
+          "        type: string",
+          "        default: " + group,
+          "      validation_purpose:",
+          "        type: string",
+          "        default: publish",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(policy, "release-qualification-coverage.json"),
+        JSON.stringify({
+          [profile === "beta" ? "betaRequiredJobs" : "stableFullRequiredJobs"]: {
+            pluginPrereleaseIndependent: ["Unsupported role"],
+          },
+        }),
+      );
+      const gh = join(root, "gh");
+      writeFileSync(gh, "#!/bin/sh\nexit 2\n", { mode: 0o755 });
       const result = spawnSync(
         testNodeExecPath,
         [
@@ -316,11 +326,9 @@ describe("independent release child reuse", () => {
         },
       );
       expect(result.status).toBe(1);
-      expect(result.stderr.includes("must belong to releaseChecksIndependent")).toBe(
-        purpose === "publish",
-      );
-    }
-  });
+      expect(result.stderr.includes("must belong to releaseChecksIndependent")).toBe(selected);
+    },
+  );
 
   it("needs an exact successful job only when Q requires beta receipt coverage", async () => {
     const data = await fixture("releaseChecksIndependent", {
@@ -371,6 +379,56 @@ describe("independent release child reuse", () => {
     await expect(
       discoverReusableReleaseChild({ ...data.request, inputs: { target_ref: TARGET } }, data.deps),
     ).rejects.toThrow(/target_sha/);
+  });
+
+  it("does not reuse a green beta child predating the exact-Q Google plan gate", async () => {
+    const gate = "Verify mock Google AI Ultra OAuth QA";
+    const data = await fixture("releaseChecksIndependent", {
+      ref: TARGET,
+      release_profile: "beta",
+      rerun_group: "all",
+      phase: "independent",
+    });
+    const newerQ = "c".repeat(40);
+    const github = data.deps.github;
+    data.deps.github = async (endpoint) =>
+      endpoint === "compare/" + TOOLING + "..." + newerQ + "?per_page=1"
+        ? { status: "ahead", merge_base_commit: { sha: TOOLING }, files: [] }
+        : github(endpoint);
+    const sealJobs = async () => {
+      data.receipt.jobs.sort(compareReleaseJobsByName);
+      data.receipt.compositeJobsSha256 = jsonDigest({
+        effectiveRunAttempt: data.receipt.effectiveRunAttempt,
+        plannedRunAttempt: data.receipt.plannedRunAttempt,
+        jobs: data.receipt.jobs,
+      });
+      await data.seal();
+    };
+    data.jobs[0]!.name = "Verify release checks";
+    data.receipt.jobs.find((job) => job.name === "node tests")!.name = "Verify release checks";
+    await sealJobs();
+    const legacy = { ...data.request, workflowSha: newerQ, policyTargetVersion: "2099.1.1" };
+    const required = { ...legacy, requiredJobs: [gate] };
+    const selection = await discoverReusableReleaseChild(legacy, data.deps);
+    expect(selection).toMatchObject({ workflowSha: TOOLING, runId: "101" });
+    expect(await discoverReusableReleaseChild(required, data.deps)).toBeNull();
+    await expect(validateReusableReleaseChild(selection, required, data.deps)).rejects.toThrow(
+      /required job|does not pass recovery release policy/u,
+    );
+
+    const rawJob = data.jobs[1]!;
+    const sealedJob = data.receipt.jobs.find((job) => job.name === "resolve target")!;
+    rawJob.name = sealedJob.name = gate;
+    rawJob.conclusion = sealedJob.conclusion = "skipped";
+    await sealJobs();
+    expect(await discoverReusableReleaseChild(required, data.deps)).toBeNull();
+
+    rawJob.conclusion = sealedJob.conclusion = "success";
+    await sealJobs();
+    expect(await discoverReusableReleaseChild(required, data.deps)).toMatchObject({
+      workflowSha: TOOLING,
+      runId: "101",
+    });
   });
 
   it("reuses authenticated child evidence across changes to the child workflow and test harness", async () => {

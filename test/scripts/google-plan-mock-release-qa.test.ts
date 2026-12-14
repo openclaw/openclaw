@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { createReleaseCheckSelection } from "../../scripts/plan-release-workflow-matrix.mjs";
+import {
+  resolveQualificationCoverage,
+  validateQualificationJobs,
+} from "../../scripts/release-qualification-coverage.mjs";
 import { validateGooglePlanMockQa } from "../../scripts/validate-google-plan-mock-qa.mjs";
 import {
   startGooglePlanObserver,
@@ -133,6 +138,49 @@ describe("Google plan mock release QA", () => {
     expect(() =>
       validateGooglePlanMockQa(summary, { ...proof, unexpectedRequests: 1 }, "success", sha),
     ).toThrow(/incomplete/u);
+  });
+});
+
+describe("exact-Q beta Google plan qualification policy", () => {
+  const gate = "Verify mock Google AI Ultra OAuth QA";
+  const policy = JSON.parse(
+    readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"),
+  );
+  const { betaRequiredJobs: _newRequirements, ...historicalQ } = policy;
+  const resolve = (source: unknown, release_profile: string) =>
+    resolveQualificationCoverage(source, {
+      release_profile,
+      mode: "both",
+      rerun_group: "all",
+      trusted_workflow_json: "{}",
+    });
+  const requiredJobs = (source: unknown, profile: string) =>
+    resolve(source, profile).children.find((child) => child.key === "releaseChecksIndependent")!
+      .requiredJobs;
+
+  it("requires the workflow job in new beta evidence but never retrofits historical Q", () => {
+    const verifier = { name: "Verify release checks", status: "completed", conclusion: "success" };
+    const jobs = requiredJobs(policy, "beta");
+    expect(jobs).toEqual([verifier.name, gate]);
+    expect(requiredJobs(historicalQ, "beta")).toEqual([verifier.name]);
+    expect(() =>
+      validateQualificationJobs([verifier], requiredJobs(historicalQ, "beta")),
+    ).not.toThrow();
+    expect(() => validateQualificationJobs([verifier], jobs)).toThrow(gate);
+    expect(() =>
+      validateQualificationJobs(
+        [verifier, { ...verifier, name: gate, conclusion: "skipped" }],
+        jobs,
+      ),
+    ).toThrow(gate);
+    expect(() =>
+      validateQualificationJobs([verifier, { ...verifier, name: gate }], jobs),
+    ).not.toThrow();
+  });
+
+  it.each(["stable", "full"])("does not add the mock requirement to %s Q", (profile) => {
+    expect(requiredJobs(policy, profile)).toEqual(requiredJobs(historicalQ, profile));
+    expect(requiredJobs(policy, profile)).not.toContain(gate);
   });
 });
 

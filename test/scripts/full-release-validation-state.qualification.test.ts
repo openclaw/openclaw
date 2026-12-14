@@ -20,9 +20,11 @@ import { runCollector } from "./full-release-validation-state.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("candidate-owned frozen qualification coverage", () => {
-  const basePolicy = JSON.parse(
-    readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"),
-  );
+  const {
+    betaRequiredJobs: _beta,
+    stableFullRequiredJobs: _stable,
+    ...basePolicy
+  } = JSON.parse(readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"));
   const syntheticJob = "Synthetic profile-specific job";
   const additional = {
     ...basePolicy,
@@ -50,7 +52,7 @@ describe("candidate-owned frozen qualification coverage", () => {
     );
   });
 
-  it("uses only the opted-in beta inventory and leaves the shipped policy unchanged", () => {
+  it("applies only opted-in beta jobs and leaves historical Q unchanged", () => {
     const betaOnly = "Synthetic beta job";
     const bothMaps = { ...additional, betaRequiredJobs: { releaseChecksIndependent: [betaOnly] } };
     expect(releaseJobs(additional, "beta")).toEqual(releaseJobs(basePolicy, "beta"));
