@@ -9,6 +9,7 @@ import {
   LEGACY_WORKSPACE_ATTESTATION_DIRNAME,
   prepareLegacyWorkspaceStateReset,
   removeLegacyWorkspaceStateForReset,
+  WORKSPACE_DOCTOR_CLAIM_SUFFIX,
 } from "../agents/workspace-legacy-state.js";
 import {
   deleteWorkspaceState,
@@ -429,6 +430,8 @@ async function preservedRemovalEntries(
     }),
   );
   const preserved = new Set(entries.filter((entry) => isPathInside(stateDir, entry)));
+  // Default workspaces outlive config and roster cleanup. The reserved legacy
+  // directory is not a workspace when it contains only attestation markers.
   if (preserveDefaultWorkspaces) {
     const children = await fs.readdir(stateDir, { withFileTypes: true }).catch((error: unknown) => {
       if (isMissingPathError(error)) {
@@ -447,7 +450,12 @@ async function preservedRemovalEntries(
       const dir = path.join(stateDir, child.name);
       if (
         child.name === LEGACY_WORKSPACE_ATTESTATION_DIRNAME &&
-        (await fs.readdir(dir)).every((name) => /^[a-f0-9]{64}\.attested$/.test(name))
+        (await fs.readdir(dir)).every((name) => {
+          const markerName = name.endsWith(WORKSPACE_DOCTOR_CLAIM_SUFFIX)
+            ? name.slice(0, -WORKSPACE_DOCTOR_CLAIM_SUFFIX.length)
+            : name;
+          return /^[a-f0-9]{64}\.attested$/.test(markerName);
+        })
       ) {
         continue;
       }
@@ -463,8 +471,7 @@ export async function removeStateAndLinkedPaths(
   opts?: StateRemovalOptions,
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
-  const preserveDefaultWorkspaces =
-    opts?.preserveDefaultWorkspaces === true && !(await pathExists(cleanup.configPath));
+  const preserveDefaultWorkspaces = opts?.preserveDefaultWorkspaces === true;
   const requestedPreservePaths = opts?.dryRun
     ? (opts.preservePaths ?? []).map((target) => path.resolve(target))
     : await existingPaths(opts?.preservePaths ?? []);

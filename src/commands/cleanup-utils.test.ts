@@ -502,27 +502,119 @@ describe("cleanup path removals", () => {
     },
   );
 
-  it("keeps per-agent workspaces when retrying state removal after the config is gone", async () => {
-    const { stateDir, configPath, remove } = await cleanupFixture();
-    const workspace = path.join(stateDir, "workspace-support");
-    const notes = path.join(workspace, "MEMORY.md");
-    await fs.mkdir(workspace);
-    await fs.writeFile(notes, "Support notes");
-    await remove({}, { preservePaths: [workspace], preserveDefaultWorkspaces: true });
-    await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  it.each([
+    ["ordinary", [".attested"]],
+    ["claim", [".attested.doctor-importing"]],
+    ["mixed", [".attested", ".attested.doctor-importing"]],
+  ] as const)(
+    "keeps per-agent workspaces on retry and removes %s legacy markers",
+    async (_, suffixes) => {
+      const { stateDir, configPath, remove } = await cleanupFixture();
+      const workspace = path.join(stateDir, "workspace-support");
+      const notes = path.join(workspace, "MEMORY.md");
+      await fs.mkdir(workspace);
+      await fs.writeFile(notes, "Support notes");
+      await remove({}, { preservePaths: [workspace], preserveDefaultWorkspaces: true });
+      await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    const cache = path.join(stateDir, "workspace-attestations");
-    await fs.mkdir(cache);
-    await fs.writeFile(path.join(cache, `${"a".repeat(64)}.attested`), "stale");
-    await remove(
-      {},
-      { preservePaths: [path.join(stateDir, "workspace")], preserveDefaultWorkspaces: true },
-    );
-    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Support notes");
-    await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
+      const cache = path.join(stateDir, "workspace-attestations");
+      await fs.mkdir(cache);
+      for (const suffix of suffixes) {
+        await fs.writeFile(path.join(cache, `${"a".repeat(64)}${suffix}`), "stale");
+      }
+      await remove(
+        {},
+        {
+          dryRun: true,
+          preservePaths: [path.join(stateDir, "workspace")],
+          preserveDefaultWorkspaces: true,
+        },
+      );
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Support notes");
+      await expect(fs.readdir(cache)).resolves.toHaveLength(suffixes.length);
+      await remove(
+        {},
+        { preservePaths: [path.join(stateDir, "workspace")], preserveDefaultWorkspaces: true },
+      );
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Support notes");
+      await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
+
+      await remove();
+      await expect(fs.stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("preserves existing default workspaces omitted from a valid config", async () => {
+    const config = JSON.stringify({ agents: { ownership: "explicit", entries: { main: {} } } });
+    const { stateDir, configPath, remove } = await cleanupFixture(false, config);
+    const mainWorkspace = path.join(stateDir, "workspace-main");
+    const supportWorkspace = path.join(stateDir, "workspace-support");
+    const notes = path.join(supportWorkspace, "MEMORY.md");
+    await fs.mkdir(mainWorkspace);
+    await fs.mkdir(supportWorkspace);
+    await fs.writeFile(notes, "Unlisted support notes");
+    const options = { preservePaths: [mainWorkspace], preserveDefaultWorkspaces: true };
+
+    await remove({}, { ...options, dryRun: true });
+    await expect(fs.readFile(configPath, "utf8")).resolves.toBe(config);
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Unlisted support notes");
+    await remove({}, options);
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Unlisted support notes");
+    await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
 
     await remove();
     await expect(fs.stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves default workspaces when the external config is a dangling symlink",
+    async () => {
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture(true);
+      await fs.unlink(configPath);
+      await fs.symlink(path.join(tmpRoot, "missing-config.json"), configPath);
+      const supportWorkspace = path.join(stateDir, "workspace-support");
+      const notes = path.join(supportWorkspace, "MEMORY.md");
+      await fs.mkdir(supportWorkspace);
+      await fs.writeFile(notes, "Support notes behind dangling config");
+      const options = {
+        preservePaths: [path.join(stateDir, "workspace-main")],
+        preserveDefaultWorkspaces: true,
+      };
+
+      await remove({}, { ...options, dryRun: true });
+      await expect(fs.lstat(configPath).then((entry) => entry.isSymbolicLink())).resolves.toBe(
+        true,
+      );
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe(
+        "Support notes behind dangling config",
+      );
+      await remove({}, options);
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe(
+        "Support notes behind dangling config",
+      );
+      await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("preserves real workspace content alongside legacy markers", async () => {
+    const { stateDir, remove } = await cleanupFixture();
+    const workspace = path.join(stateDir, "workspace-attestations");
+    const files = [
+      "MEMORY.md",
+      `${"a".repeat(64)}.attested`,
+      `${"a".repeat(64)}.attested.doctor-importing`,
+    ];
+    await fs.mkdir(workspace);
+    for (const name of files) {
+      await fs.writeFile(path.join(workspace, name), `Retained ${name}`);
+    }
+
+    await remove({}, { preserveDefaultWorkspaces: true });
+    for (const name of files) {
+      await expect(fs.readFile(path.join(workspace, name), "utf8")).resolves.toBe(
+        `Retained ${name}`,
+      );
+    }
   });
 
   it("preserves nested workspace paths during state-only removal", async () => {
