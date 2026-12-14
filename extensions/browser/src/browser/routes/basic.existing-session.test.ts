@@ -10,7 +10,8 @@ import { createRouteFixture } from "./request.test-support.js";
 
 const graphics = vi.hoisted(() => ({ endpoint: vi.fn(), read: vi.fn() }));
 
-vi.mock("../chrome-mcp.js", () => ({
+vi.mock("../chrome-mcp.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../chrome-mcp.js")>()),
   getChromeMcpPid: vi.fn(() => 4321),
   probeChromeMcpSnapshot: vi.fn(async () => undefined),
 }));
