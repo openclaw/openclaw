@@ -186,9 +186,9 @@ export function createGatewayNarrationDelivery(params: {
       if (
         event === "agent" &&
         isPlainEventPayload(payload) &&
-        payload.stream === "lifecycle" &&
         isPlainEventPayload(payload.data) &&
-        payload.data.phase === "waiting-approval" &&
+        ((payload.stream === "lifecycle" && payload.data.phase === "waiting-approval") ||
+          (payload.stream === "approval" && payload.data.phase === "requested")) &&
         Object.hasOwn(payload.data, "command")
       ) {
         const { command: _command, ...data } = payload.data;
