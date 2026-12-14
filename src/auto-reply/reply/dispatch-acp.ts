@@ -33,6 +33,7 @@ import {
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
+import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
@@ -50,6 +51,7 @@ import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-c
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type {
   ReplyDispatchRun,
   ReplyDispatchAssistantTranscript,
@@ -624,6 +626,7 @@ export async function tryDispatchAcpReplyCore(
       },
       isActive: isTurnActive,
     });
+    const chatBinding = readConversationBindingRouteFacts(params.ctx);
     const toolLoopback = createAcpTurnToolLoopback({
       admittedRunContext: turnAdmission,
       runId: requestId,
@@ -636,6 +639,13 @@ export async function tryDispatchAcpReplyCore(
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
       toolsAllow: params.toolsAllow,
       inputProvenance: params.ctx.InputProvenance,
+      sameChatOperatorAuthority:
+        !resolveCommandTurnTargetSessionKey(params.ctx) &&
+        chatBinding?.kind === "agent" &&
+        (chatBinding.targetSessionKey === sessionKey ||
+          chatBinding.targetSessionKey === canonicalSessionKey)
+          ? params.chatOperatorAuthority
+          : undefined,
       requester: {
         channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
         accountId: effectiveDispatchAccountId,

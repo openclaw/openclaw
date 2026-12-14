@@ -577,6 +577,12 @@ What this does:
 With both settings on, the agent gets both servers, each with its own
 selection. With neither, ACPX starts no OpenClaw tool server.
 
+Owner-only tools such as `automations` run only for an owner. A message from a
+chat bound to the ACP session, or a plain `/acp steer` from that chat, counts as
+the owner when the chat's verified owner authority is the turn's own operator
+authority. `/acp steer --session` aimed at another session never carries chat
+owner status, so owner-only calls there are refused.
+
 ### Runtime operation timeout configuration
 
 The `acpx` plugin gives embedded runtime startup and control operations 120

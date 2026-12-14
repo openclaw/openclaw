@@ -40,6 +40,7 @@ import {
 } from "../../../sessions/session-controller.stop.js";
 import { stopSubagentsForRequester } from "../abort-operation.js";
 import { formatAbortReplyText, resolveAbortReplyOutcome } from "../abort.js";
+import { resolveChatOperatorAuthority } from "../acp-same-chat-authority.js";
 import { prepareChannelRunAdmission } from "../channel-run-admission.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandlerResult, HandleCommandsParams } from "../commands-types.js";
@@ -401,6 +402,10 @@ export async function handleAcpSteerAction(
             agentId,
             sessionKey,
             inputProvenance: ctx.InputProvenance,
+            sameChatOperatorAuthority:
+              parsed.value.sessionToken === undefined
+                ? resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority)
+                : undefined,
             requester: {
               channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
               accountId: normalizeOptionalString(ctx.AccountId),
