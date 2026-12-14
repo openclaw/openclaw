@@ -18,6 +18,7 @@ import {
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-search.js";
 import { registerTurnObject } from "../../infra/turn-object-census.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
@@ -94,6 +95,23 @@ export type HarnessToolLoopbackOptions = Readonly<{
   excludedTools?: readonly string[];
 }>;
 
+/** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
+export type HarnessToolLoopbackSelection = "plugin" | "openclaw";
+
+function isSelectedTool(
+  tool: Parameters<typeof getPluginToolMeta>[0],
+  selection: HarnessToolLoopbackSelection | undefined,
+) {
+  if (selection === undefined) {
+    return true;
+  }
+  if (selection === "openclaw") {
+    return isAutomationsToolName(tool.name);
+  }
+  const meta = getPluginToolMeta(tool);
+  return meta !== undefined && meta.mcp === undefined;
+}
+
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
@@ -104,8 +122,9 @@ export type HarnessToolLoopback = Readonly<{
 }>;
 
 export async function openHarnessToolLoopback(params: {
-  attempt: AgentHarnessHostAttempt;
+  attempt: AgentHarnessHostAttempt & Partial<Pick<RunCliAgentParams, "sessionEntry" | "storePath">>;
   config: OpenClawConfig | undefined;
+  selection?: HarnessToolLoopbackSelection;
   assertActive: () => void;
   signal: AbortSignal | undefined;
   questionAnswerAuthority?: ReturnType<typeof resolveAgentQuestionAnswerAuthority>;
@@ -232,16 +251,20 @@ export async function openHarnessToolLoopback(params: {
   let cleanup: (() => Promise<void>) | undefined;
   const releaseAll = () => releases.splice(0).forEach((release) => release());
   try {
-    await using loopbackBundleMcp = await prepareCliLoopbackBundleMcp({
-      run,
-      storeAdmission,
-      config,
-      workspaceDir,
-      agentId,
-      agentDir,
-      resolveCapabilityProfile,
-      runtimeToolsAllow: runtimeToolsAllowPolicy,
-    });
+    // A classic selection never serves bundled MCP tools, so it starts none of their servers.
+    await using loopbackBundleMcp =
+      params.selection === undefined
+        ? await prepareCliLoopbackBundleMcp({
+            run,
+            storeAdmission,
+            config,
+            workspaceDir,
+            agentId,
+            agentDir,
+            resolveCapabilityProfile,
+            runtimeToolsAllow: runtimeToolsAllowPolicy,
+          })
+        : undefined;
     assertActive();
     const projection = await prepareCliMcpToolProjection(run, {
       agentId,
@@ -264,14 +287,27 @@ export async function openHarnessToolLoopback(params: {
     assertActive();
     const tools = projection.tools.filter(
       (tool) =>
+        isSelectedTool(tool, params.selection) &&
         !isAgentToolRunPolicyDenied(tool) &&
         (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name)),
     );
+    if (params.selection !== undefined) {
+      if (tools.length === 0) {
+        releaseAll();
+        return undefined;
+      }
+      // This server presents and serves only its own selection, not the run's stable catalog.
+      const selected = new Set(tools.map((tool) => tool.name));
+      context.excludedToolNames = [
+        ...(context.excludedToolNames ?? []),
+        ...projection.tools.flatMap((tool) => (selected.has(tool.name) ? [] : [tool.name])),
+      ];
+    }
     registerTurnObject("prepared_tools", tools);
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,
       tools,
-      promptBuildRestrictsTools: false,
+      promptBuildRestrictsTools: params.selection !== undefined,
       hostOwnedTools: hostOwnedTools ?? [],
       nativeAuthorityAllowed: false,
       projectNativeToolAuthority: undefined,

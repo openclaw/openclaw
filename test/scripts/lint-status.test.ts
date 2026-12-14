@@ -33,7 +33,6 @@ async function prepareScripts() {
   const sourceEntries = [...entries, "run-oxlint.mts", "generate-kysely-types.mts", "tsx.mjs"].map(
     (entry) => `scripts/${entry}`,
   );
-  // Keep the native wrappers, but let the shared compiler own their static dependency graph.
   for (const file of collectRuntimeImportClosure(process.cwd(), sourceEntries)) {
     writeAt(root, file, fs.readFileSync(path.resolve(file)));
   }
@@ -69,7 +68,6 @@ async function prepareScripts() {
   await prepareCopiedSourceModules(
     root,
     compiled.map((name) => `scripts/${name}.mts`),
-    // This linked CommonJS dependency stays external, as it does in the real wrappers.
     { externalModules: { json5: new URL(import.meta.resolve("json5")) } },
   );
   for (const name of compiled) {
@@ -271,14 +269,11 @@ async function runLintFixture(
           if (forwarded) {
             const ready = createDeferred();
             const line = JSON.stringify({ step: phase, shard: "extensions" }) + "\n";
-            // Wait-mode tools emit their one stdout row only after installing
-            // signal handlers. The managed command joins this same output pipe.
             child.stdout?.on("data", () => {
               if (readOutput().stdout.includes(line)) {
                 ready.resolve();
               }
             });
-            // The lifetime schedules this after command is initialized and joins it during cleanup.
             readiness = fixture.run(async () => {
               const file = path.join(root, phase === "oxlint" ? "extensions.pid" : `${phase}.pid`);
               await withinTest(
@@ -320,7 +315,6 @@ async function runLintFixture(
   expect(fs.existsSync(path.join(root, ".artifacts/dist-artifacts.lock/owner.json")), details).toBe(
     mode === "unjoined",
   );
-  // Every stdout line remains machine-readable, including parallel sibling output.
   expect(
     result.stdout
       .trim()

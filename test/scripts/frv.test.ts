@@ -98,7 +98,6 @@ function preflightMethods(
   };
 }
 
-// Advisory children fail only ordinary lanes; blocking children fail a required proof.
 function blockingChildJobName(childKey: string | undefined) {
   return childKey === "npmTelegram" || childKey === "productPerformance"
     ? "test"
@@ -3580,7 +3579,6 @@ describe("FRV watch", () => {
       const parentJobs = client.getParentJobs;
       client.getParentJobs = async () => [];
       await expect(poll()).resolves.toMatchObject({ complete: false });
-      // A newer parent attempt needs its own jobs in the snapshot.
       const getRun = client.getRun;
       client.getRun = async (runId: string) =>
         runId === "77" ? rootRun(2, "failure") : getRun(runId);
