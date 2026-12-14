@@ -147,5 +147,17 @@ it("reports bounded page progress and retains the native checkpoint outcome", ()
   expect(result.freePagesBefore! - result.remainingFreePages!).toBeGreaterThan(0);
   expect(result.freePagesBefore! - result.remainingFreePages!).toBeLessThanOrEqual(5);
   admitted = false;
-  expect(() => maintenance.reclaimFreePages()).toThrow("reclamation owner is unavailable");
+  const freePages = () => Number(database.prepare("PRAGMA freelist_count").get()?.freelist_count);
+  const before = freePages();
+  expect(() => maintenance.reclaimFreePages()).toThrow(
+    "The SQLite WAL maintenance wrapper did not run page reclamation; retry when the wrapper allows maintenance.",
+  );
+  expect(freePages()).toBe(before);
+  admitted = true;
+  expect(maintenance.reclaimFreePages({ maxPages: 5 })).toMatchObject({
+    checkpointCompleted: true,
+    vacuumPasses: 1,
+  });
+  expect(before - freePages()).toBeGreaterThan(0);
+  expect(before - freePages()).toBeLessThanOrEqual(5);
 });
