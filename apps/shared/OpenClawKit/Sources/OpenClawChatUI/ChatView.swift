@@ -1162,8 +1162,8 @@ extension OpenClawChatView {
                             .Failure(message: viewModel?.errorText ?? String(localized: "Couldn’t send your message."))
                     }
                 }) : nil)
-            .environment(\.openClawOpenToolSheet) {
-                self.selectedWork = .calls($0, source: msg.id, runID: msg.workRunID)
+            .environment(\.openClawOpenToolSheet) { [source = msg.id, runID = msg.workRunID] items in
+                self.selectedWork = .calls(items, source: source, runID: runID)
             }
             #endif
             #if os(iOS)
