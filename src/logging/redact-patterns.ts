@@ -485,6 +485,16 @@ export const DEFAULT_REDACT_PATTERNS: readonly RedactPattern[] = [
 
 // Browser callers share the canonical patterns without constructing backend-only projections.
 export function createBackendRedactPatterns() {
+  // Select the contiguous contextual rules only in the backend; the browser
+  // consumes the flat default table without constructing this second policy.
+  const alwaysOnText = [
+    ...DEFAULT_REDACT_FIELD_PATTERNS.slice(
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STRUCTURED_JSON_SECRET_REDACT_PATTERN),
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STANDALONE_ASSIGNMENT_REDACT_PATTERN) + 1,
+    ),
+    TELEGRAM_BOT_TOKEN_REDACT_PATTERN,
+    TELEGRAM_TOKEN_REDACT_PATTERN,
+  ];
   const bodySecretKeys = new Set([
     "access_token",
     "auth_token",
@@ -612,6 +622,7 @@ export function createBackendRedactPatterns() {
   ]);
 
   return {
+    alwaysOnText,
     bodySecretKeys,
     credentialHeaderField,
     formAware,
