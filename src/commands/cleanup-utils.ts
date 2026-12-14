@@ -603,7 +603,7 @@ export async function removeWorkspaceDirs(
   }
   const lock = await acquireStateCleanupOwnership(opts.retainedState);
   try {
-    return await lock.run(() => removeWorkspaceEntries(workspaceDirs, runtime, opts));
+    return await lock.run(() => removeWorkspaceEntries(workspaceDirs, runtime, opts, lock));
   } finally {
     await lock.release();
   }
@@ -613,10 +613,15 @@ async function removeWorkspaceEntries(
   workspaceDirs: readonly string[],
   runtime: RuntimeEnv,
   opts?: WorkspaceRemovalOptions,
+  lock?: GatewayLockHandle,
 ): Promise<string[]> {
   const plan =
     opts?.retainedState && !opts.preserveWorkspace
-      ? await prepareWorkspaceRemoval(workspaceDirs, opts.retainedState)
+      ? await prepareWorkspaceRemoval(
+          workspaceDirs,
+          opts.retainedState,
+          lock ? await resolveStateCleanupLockPaths(lock) : [],
+        )
       : undefined;
   if (plan?.workspaces.some(({ entry }) => isUnsafeRemovalTarget(entry))) {
     throw new Error(
@@ -634,16 +639,23 @@ async function removeWorkspaceEntries(
       return undefined;
     }
   };
-  const prepareMetadata = async (workspace: string, removalEntry: string) => {
+  const prepareMetadata = async (
+    workspace: string,
+    removalEntry: string,
+    scope: "workspace" | "alias" = "workspace",
+  ) => {
     const legacyLabel = `${workspace} (retired workspace state)`;
     const stateLabel = `${workspace} (workspace state)`;
     return {
       removalEntry,
       legacyLabel,
       stateLabel,
-      legacyPlan: await attempt(legacyLabel, () => prepareLegacyWorkspaceStateReset(workspace)),
+      legacyPlan:
+        scope === "workspace"
+          ? await attempt(legacyLabel, () => prepareLegacyWorkspaceStateReset(workspace))
+          : undefined,
       statePlan: opts?.removeStateRows
-        ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace))
+        ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace, scope))
         : undefined,
     };
   };
@@ -652,7 +664,9 @@ async function removeWorkspaceEntries(
     : undefined;
   if (plan && plannedMetadata) {
     for (const workspace of plan.metadata) {
-      plannedMetadata.push(await prepareMetadata(workspace.requested, workspace.removalEntry));
+      plannedMetadata.push(
+        await prepareMetadata(workspace.requested, workspace.removalEntry, workspace.scope),
+      );
     }
     await plan.assertMetadataCurrent();
     await plan.assertCurrent();
@@ -661,7 +675,6 @@ async function removeWorkspaceEntries(
   for (const [index, workspace] of workspaces.entries()) {
     const prepared = plan?.workspaces[index];
     const entry = prepared?.entry ?? workspace;
-    await plan?.assertCurrent(prepared);
     const metadata = plannedMetadata?.filter((candidate) => candidate.removalEntry === entry) ?? [
       await prepareMetadata(workspace, entry),
     ];

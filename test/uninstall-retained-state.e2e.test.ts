@@ -58,12 +58,17 @@ async function createFixture() {
   return { state, run };
 }
 
-it.for(["nested-state", "include", "traversal-link"] as const)(
+it.for(["nested-state", "state-lock", "include", "traversal-link"] as const)(
   "built workspace uninstall preserves retained configuration and sessions (%s)",
   async (layout, context) => {
     const { state, run } = await createFixture();
     const configDir = path.dirname(state.configPath);
-    const workspace = layout === "nested-state" ? state.root : path.join(configDir, "workspace");
+    const workspace =
+      layout === "nested-state"
+        ? state.root
+        : layout === "state-lock"
+          ? state.statePath("tmp")
+          : path.join(configDir, "workspace");
     const safeWorkspace = state.path("safe-workspace");
     await fs.mkdir(workspace, { recursive: true });
     await fs.mkdir(safeWorkspace);
@@ -122,26 +127,35 @@ it.for(["nested-state", "include", "traversal-link"] as const)(
   },
 );
 
-it.skipIf(process.platform === "win32").for(["nested", "alias"] as const)(
+it.skipIf(process.platform === "win32").for(["nested", "alias", "nested-alias"] as const)(
   "built workspace uninstall settles only removed setup identities (%s)",
   async (layout) => {
     const { state, run } = await createFixture();
     const parent = state.path("workspace");
     const child = path.join(parent, "child");
-    const alias = state.path("workspace-link");
+    const container = state.path("container");
+    const alias =
+      layout === "nested-alias"
+        ? path.join(container, "workspace-link")
+        : state.path("workspace-link");
     await fs.mkdir(child, { recursive: true });
-    await mergeWorkspaceSetupState(parent, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
-    await mergeWorkspaceSetupState(child, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
-    if (layout === "alias") {
+    if (layout !== "nested") {
+      await fs.mkdir(path.dirname(alias), { recursive: true });
       await fs.symlink(parent, alias, "dir");
     }
+    await mergeWorkspaceSetupState(layout !== "nested" ? alias : parent, {
+      setupCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    await mergeWorkspaceSetupState(child, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
     await state.writeConfig({
       agents: {
         ownership: "explicit",
         entries:
           layout === "nested"
             ? { main: { workspace: parent }, other: { workspace: child } }
-            : { main: { workspace: alias } },
+            : layout === "nested-alias"
+              ? { main: { workspace: container }, other: { workspace: alias } }
+              : { main: { workspace: alias } },
       },
     });
     for (const dryRun of [true, false]) {
@@ -149,15 +163,24 @@ it.skipIf(process.platform === "win32").for(["nested", "alias"] as const)(
       expect(result.status, result.stderr).toBe(0);
       for (const workspace of [parent, child]) {
         expect((await readWorkspaceStateSnapshot(workspace, { readOnly: true })).setupExists).toBe(
-          dryRun || layout === "alias",
+          dryRun || layout !== "nested",
         );
       }
     }
-    await expect(fs.lstat(layout === "alias" ? alias : parent)).rejects.toMatchObject({
+    await expect(
+      fs.lstat(layout === "nested" ? parent : layout === "alias" ? alias : container),
+    ).rejects.toMatchObject({
       code: "ENOENT",
     });
-    if (layout === "alias") {
+    if (layout !== "nested") {
       await expect(fs.stat(child)).resolves.toBeDefined();
+      await fs.mkdir(alias, { recursive: true });
+      await expect(
+        mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
+      ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
+      expect(
+        (await readWorkspaceStateSnapshot(parent, { readOnly: true })).setup.setupCompletedAt,
+      ).toBe("2026-01-01T00:00:00.000Z");
     }
   },
 );

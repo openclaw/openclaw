@@ -23,6 +23,8 @@ import {
 } from "./workspace-state-guard.js";
 import {
   createWorkspaceStateAliases,
+  createWorkspaceStateIdentity,
+  normalizeWorkspaceIdentityPath,
   resolveCanonicalWorkspacePathAsync,
 } from "./workspace-state-identity.js";
 import {
@@ -278,10 +280,20 @@ export async function clearExpiredWorkspaceStateForVanishedWorkspace(
 
 export async function prepareWorkspaceStateDeletion(
   workspaceDir: string,
+  scope: "workspace" | "alias" = "workspace",
 ): Promise<WorkspaceStateDeletionPlan> {
+  if (scope === "alias") {
+    return {
+      scope,
+      lexicalAlias: createWorkspaceStateIdentity(
+        normalizeWorkspaceIdentityPath(path.resolve(resolveUserPath(workspaceDir))),
+      ),
+    };
+  }
   const canonicalRoot = await resolveCanonicalWorkspacePathAsync(workspaceDir);
   const aliases = createWorkspaceStateAliases(workspaceDir, canonicalRoot);
   return {
+    scope,
     lexicalAlias: aliases[0]!,
     currentCanonicalIdentity: aliases.at(-1)!,
     pathEntryExisted: await fs.lstat(path.resolve(resolveUserPath(workspaceDir))).then(

@@ -7,6 +7,7 @@ import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/ses
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMissingPathError } from "../infra/errors.js";
+import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
@@ -47,6 +48,10 @@ async function capturePath(target: string) {
 }
 
 type WorkspacePath = Awaited<ReturnType<typeof capturePath>>;
+type WorkspaceMetadata = WorkspacePath & { removalEntry: string } & (
+    | { scope: "workspace"; target: string }
+    | { scope: "alias" }
+  );
 
 async function assertPathCurrent(previous: WorkspacePath, retained = false): Promise<void> {
   const current = await capturePath(retained ? previous.requested : previous.entry);
@@ -70,13 +75,14 @@ async function assertPathCurrent(previous: WorkspacePath, retained = false): Pro
   }
 }
 
-async function retainedPaths(state: RetainedWorkspaceState) {
+async function retainedPaths(state: RetainedWorkspaceState, activeLockPaths: readonly string[]) {
   const env = {
     ...process.env,
     OPENCLAW_STATE_DIR: state.stateDir,
     OPENCLAW_CONFIG_PATH: state.configPath,
   };
   const cfg = state.cfg;
+  const locks = resolveGatewayLockPaths(env);
   const agentDirs = listAgentIds(cfg).map((id) => resolveEffectiveAgentDir(cfg, id, { env }));
   const registered = await inspectOpenClawRegisteredAgentDatabases({
     env,
@@ -96,6 +102,9 @@ async function retainedPaths(state: RetainedWorkspaceState) {
     { target: state.stateDir, subtree: false },
     { target: state.configPath, subtree: false },
     ...(state.includedPaths ?? []).map((target) => ({ target, subtree: false })),
+    ...[locks.configLockPath, locks.stateLockPath, locks.ownerLockPath, ...activeLockPaths].map(
+      (target) => ({ target, subtree: false }),
+    ),
     ...[
       state.oauthDir,
       path.dirname(resolveOpenClawStateSqlitePath(env)),
@@ -115,11 +124,12 @@ async function retainedPaths(state: RetainedWorkspaceState) {
 export async function prepareWorkspaceRemoval(
   workspaceDirs: readonly string[],
   retainedState: RetainedWorkspaceState,
+  activeLockPaths: readonly string[] = [],
 ) {
   const protectedEntries = new Set<string>();
   const protectedSubtrees = new Set<string>();
   const retainedIdentities = new Map<string, WorkspacePath>();
-  const pending = await retainedPaths(retainedState);
+  const pending = await retainedPaths(retainedState, activeLockPaths);
   const visited = new Set<string>();
   for (const { target, subtree } of pending) {
     const key = `${subtree}:${target}`;
@@ -196,24 +206,40 @@ export async function prepareWorkspaceRemoval(
   );
   // A selected link keeps target metadata only when the complete batch keeps
   // that target. Preserve every configured spelling for legacy marker hashes.
-  const metadata = selected.flatMap((workspace) => {
+  const metadata = selected.flatMap<WorkspaceMetadata>((workspace) => {
     const target = workspace.target;
-    if (!target) {
+    const removal =
+      target &&
+      removals.find(
+        (candidate) =>
+          !candidate.stat?.isSymbolicLink() &&
+          (candidate.entry === target ||
+            (candidate.stat?.isDirectory() && isPathInside(candidate.entry, target))),
+      );
+    if (removal && target) {
+      return [{ ...workspace, target, scope: "workspace", removalEntry: removal.entry }];
+    }
+    if (!workspace.stat?.isSymbolicLink()) {
       return [];
     }
-    const removal = removals.find(
+    const aliasRemoval = removals.find(
       (candidate) =>
-        !candidate.stat?.isSymbolicLink() &&
-        (candidate.entry === target ||
-          (candidate.stat?.isDirectory() && isPathInside(candidate.entry, target))),
+        candidate.entry === workspace.entry ||
+        (candidate.stat?.isDirectory() && isPathInside(candidate.entry, workspace.entry)),
     );
-    return removal ? [{ ...workspace, target, removalEntry: removal.entry }] : [];
+    if (!aliasRemoval) {
+      throw new Error("Selected workspace alias has no filesystem removal owner.");
+    }
+    return [{ ...workspace, scope: "alias", removalEntry: aliasRemoval.entry }];
   });
   return {
     workspaces: removals,
     metadata,
     async assertMetadataCurrent() {
       for (const workspace of metadata) {
+        if (workspace.scope === "alias") {
+          continue;
+        }
         const target = await resolvePath(workspace.requested);
         if (!isPathInside(target, workspace.target) || !isPathInside(workspace.target, target)) {
           throw new Error(
@@ -223,7 +249,7 @@ export async function prepareWorkspaceRemoval(
       }
     },
     async assertCurrent(workspace?: WorkspacePath) {
-      const selected = workspace
+      const affected = workspace
         ? workspaces.filter(
             (candidate) =>
               candidate.entry === workspace.entry ||
@@ -233,7 +259,7 @@ export async function prepareWorkspaceRemoval(
       for (const identity of retainedIdentities.values()) {
         await assertPathCurrent(identity, true);
       }
-      for (const identity of selected) {
+      for (const identity of affected) {
         await assertPathCurrent(identity);
       }
     },

@@ -676,8 +676,11 @@ describe("cleanup path removals", () => {
       await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
       expect(await fs.readFile(marker, "utf8")).toContain("openclaw-workspace-attestation");
-      expect(workspaceStateMocks.prepareWorkspaceStateDeletion).not.toHaveBeenCalled();
-      expect(workspaceStateMocks.deleteWorkspaceState).not.toHaveBeenCalled();
+      expect(workspaceStateMocks.prepareWorkspaceStateDeletion).toHaveBeenCalledWith(
+        workspace,
+        "alias",
+      );
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledOnce();
     },
   );
 
@@ -718,7 +721,7 @@ describe("cleanup path removals", () => {
         await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
       }
       expect(await fs.readFile(fixture.configPath, "utf8")).toBe("{}");
-      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledTimes(1);
+      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledTimes(2);
     },
   );
 

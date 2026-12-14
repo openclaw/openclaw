@@ -243,6 +243,41 @@ it("registers and retires aliases in the captured caller-selected state database
   expect((await read(dir, { path: selectedPath })).setupExists).toBe(false);
 });
 
+it.each(["directory", "link"] as const)(
+  "detaches a removed alias without deleting its target before %s reuse",
+  async (replacementKind) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const alias = testState.path("workspace-link");
+    const replacement = testState.path("replacement-workspace");
+    fs.symlinkSync(dir, alias, process.platform === "win32" ? "junction" : "dir");
+    await mergeWorkspaceSetupState(alias, { bootstrapSeededAt: seededAt }, 1_000);
+    await replaceWorkspaceAttestation({
+      workspaceDir: alias,
+      attestedAtMs: 1_000,
+      nowMs: 1_000,
+      generatedHashes: new Map([["AGENTS.md", "a".repeat(64)]]),
+    });
+    const before = await read(alias);
+    const deletion = await prepareWorkspaceStateDeletion(alias, "alias");
+    fs.unlinkSync(alias);
+    await deleteWorkspaceState(deletion);
+    await deleteWorkspaceState(deletion);
+    expect(await read(dir, { readOnly: true })).toEqual(before);
+    expect(
+      sql("SELECT alias_key FROM workspace_path_aliases WHERE alias_path = ?").get(alias),
+    ).toBeUndefined();
+
+    fs.mkdirSync(replacementKind === "directory" ? alias : replacement);
+    if (replacementKind === "link") {
+      fs.symlinkSync(replacement, alias, process.platform === "win32" ? "junction" : "dir");
+    }
+    await expect(
+      mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-07-16T02:00:00.000Z" }, 2_000),
+    ).resolves.toMatchObject({ setupCompletedAt: "2026-07-16T02:00:00.000Z" });
+    expect(await read(dir, { readOnly: true })).toEqual(before);
+  },
+);
+
 it("cleans current state and only the stale association for a repointed alias", async () => {
   const alias = testState.path("workspace-link");
   const replacement = testState.path("replacement-workspace");
