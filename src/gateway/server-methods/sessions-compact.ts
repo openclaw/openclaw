@@ -24,6 +24,7 @@ import {
   runSessionMutation,
   SessionMutationPreemptTimeoutError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
@@ -116,6 +117,16 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
           ErrorCodes.INVALID_REQUEST,
           `Session ${key} not found. Run openclaw sessions list --json to choose a valid key.`,
         );
+        return;
+      }
+      if (
+        maxLines === undefined &&
+        resolveSessionDispatchKind(compactPrimaryKey, entry) === "acp"
+      ) {
+        respondNotCompacted({
+          reason:
+            "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
+        });
         return;
       }
       const transcriptScope = {

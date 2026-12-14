@@ -104,3 +104,34 @@ test.each([55, undefined])(
     }
   },
 );
+
+test("sessions.compact leaves an ACP session uncompacted instead of reporting success", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const scope = {
+    agentId: "main",
+    sessionId: "sess-acp-compact",
+    sessionKey: "agent:main:acp:28be091c",
+    storePath,
+  };
+  await upsertSessionEntryCore(scope, sessionStoreEntry(scope.sessionId, initial));
+  await seedLinearSessionTranscript({ ...scope, contents: ["Harness turn", "Harness reply"] });
+  embeddedRunMock.compactEmbeddedAgentSession.mockResolvedValueOnce({ ok: true, compacted: true });
+
+  const { ws } = await openClient();
+  try {
+    const response = await rpcReq(ws, "sessions.compact", { key: scope.sessionKey });
+    expect(response, JSON.stringify(response)).toMatchObject({
+      ok: true,
+      payload: {
+        ok: true,
+        compacted: false,
+        reason:
+          "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
+      },
+    });
+    expect(embeddedRunMock.compactEmbeddedAgentSession).not.toHaveBeenCalled();
+    expect(loadSessionEntry({ ...scope, readConsistency: "latest" })).toMatchObject(initial);
+  } finally {
+    ws.close();
+  }
+});

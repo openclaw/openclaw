@@ -61,14 +61,25 @@ describe("handleCompactCommand", () => {
 
   it.each([
     ["an ACP session key", "agent:main:acp:28be091c", undefined],
-    ["a stored ACP binding", "agent:main:discord:thread:1", { backend: "acpx" }],
+    [
+      "a stored ACP binding",
+      "agent:main:discord:thread:1",
+      {
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "acp:thread-1",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+    ],
   ] as const)(
     "refuses to compact %s instead of reporting success (#207039)",
     async (_, key, acp) => {
       vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: true });
       const params = compactParams({
         sessionKey: key,
-        sessionEntry: { sessionId: "session-1", updatedAt: Date.now(), acp } as never,
+        sessionEntry: { sessionId: "session-1", updatedAt: Date.now(), acp },
       });
       const result = await handleCompactCommand(params, true);
       expect(result).toEqual({
