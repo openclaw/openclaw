@@ -2,6 +2,12 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type SystemdBusQuery = (args: string[], signatures: string[]) => Promise<unknown[] | null>;
 
+export function parseSystemdManagerVersion(value: unknown): number | undefined {
+  const major =
+    typeof value === "string" ? /^([1-9]\d{2})(?=$|[. +~-])/.exec(value)?.[1] : undefined;
+  return major ? Number(major) : undefined;
+}
+
 export function isSystemdManagerUid(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 0xffffffff;
 }

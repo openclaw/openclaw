@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { execFileUtf8 } from "./exec-file.js";
-import type { SystemdBusQuery } from "./systemd-bus-query.js";
+import { parseSystemdManagerVersion, type SystemdBusQuery } from "./systemd-bus-query.js";
 
 export async function readSystemdAccountHome(user: string): Promise<string | undefined> {
   try {
@@ -28,8 +28,38 @@ export async function canResolveSystemdStateFromHost(
   query: SystemdBusQuery,
   destination: string,
   unitPath: string,
+  scope: "user" | "system",
 ): Promise<boolean> {
   try {
+    const manager = await query(
+      [
+        "get-property",
+        destination,
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "Version",
+        ...(scope === "system" ? ["Environment"] : []),
+      ],
+      scope === "system" ? ["s", "as"] : ["s"],
+    );
+    const version = parseSystemdManagerVersion(manager?.[0]);
+    if (!version || manager?.length !== (scope === "system" ? 2 : 1)) {
+      return false;
+    }
+    const mounts: Array<[string, string]> = [
+      ["BindPaths", "a(ssbt)"],
+      ["BindReadOnlyPaths", "a(ssbt)"],
+      ["TemporaryFileSystem", "a(ss)"],
+    ];
+    if (version >= 247) {
+      mounts.push(["MountImages", "a(ssba(ss))"]);
+    }
+    if (version >= 248) {
+      mounts.push(["ExtensionImages", "a(sba(ss))"]);
+    }
+    if (version >= 251) {
+      mounts.push(["ExtensionDirectories", "as"]);
+    }
     const isolation = await query(
       [
         "get-property",
@@ -39,56 +69,29 @@ export async function canResolveSystemdStateFromHost(
         "PAMName",
         "RootDirectory",
         "RootImage",
-        "BindPaths",
-        "BindReadOnlyPaths",
-        "TemporaryFileSystem",
-        "MountImages",
-        "ExtensionImages",
-        "ExtensionDirectories",
+        ...mounts.map(([name]) => name),
         "PrivateTmp",
         "ProtectHome",
         "PassEnvironment",
       ],
-      [
-        "s",
-        "s",
-        "s",
-        "a(ssbt)",
-        "a(ssbt)",
-        "a(ss)",
-        "a(ssba(ss))",
-        "a(sba(ss))",
-        "as",
-        "b",
-        "s",
-        "as",
-      ],
+      ["s", "s", "s", ...mounts.map(([, signature]) => signature), "b", "s", "as"],
     );
-    const managerEnvironment = (
-      await query(
-        [
-          "get-property",
-          destination,
-          "/org/freedesktop/systemd1",
-          "org.freedesktop.systemd1.Manager",
-          "Environment",
-        ],
-        ["as"],
-      )
-    )?.[0];
+    const managerEnvironment = manager?.[1];
     const selectsState = (value: string) =>
       /^(?:HOME|USERPROFILE|OPENCLAW_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH))(?:=|$)/u.test(value);
-    const passEnvironment = isolation?.[11];
+    const mountEnd = 3 + mounts.length;
+    const passEnvironment = isolation?.[mountEnd + 2];
     return (
-      isolation?.length === 12 &&
+      isolation?.length === mountEnd + 3 &&
       isolation.slice(0, 3).every((value) => value === "") &&
-      isolation.slice(3, 9).every((value) => Array.isArray(value) && value.length === 0) &&
-      isolation[9] === false &&
-      (isolation[10] === "no" || isolation[10] === "read-only") &&
+      isolation.slice(3, mountEnd).every((value) => Array.isArray(value) && value.length === 0) &&
+      isolation[mountEnd] === false &&
+      (isolation[mountEnd + 1] === "no" || isolation[mountEnd + 1] === "read-only") &&
       isStringArray(passEnvironment) &&
-      !passEnvironment.some(selectsState) &&
-      isStringArray(managerEnvironment) &&
-      !managerEnvironment.some(selectsState)
+      (scope === "user" ||
+        (!passEnvironment.some(selectsState) &&
+          isStringArray(managerEnvironment) &&
+          !managerEnvironment.some(selectsState)))
     );
   } catch {
     return false;

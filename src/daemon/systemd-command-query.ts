@@ -74,9 +74,7 @@ export async function createSystemdCommandQuery(
       env,
       scope,
       deadline: deadlineAt,
-      calls:
-        (managerUid !== undefined ? 6 : unboundCalls) +
-        (scope === "system" && opts?.inspectStateIdentity ? 2 : 0),
+      calls: (managerUid !== undefined ? 6 : unboundCalls) + (opts?.inspectStateIdentity ? 2 : 0),
       boundCalls: managerUid !== undefined,
       noAutoStart: Boolean(opts?.requireLoaded),
       unitName,

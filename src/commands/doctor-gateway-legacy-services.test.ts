@@ -225,7 +225,7 @@ it("skips host-service discovery in containers without an OpenClaw service", asy
   expect(mocks.isSystemdUnitActive).not.toHaveBeenCalled();
 });
 
-it.each(["recognized", "backup", "unsupported", "external", "unverified"])(
+it.each(["recognized", "backup", "both", "unsupported", "external", "unverified"])(
   "handles %s legacy Linux services without unrelated cleanup",
   async (kind) => {
     mockProcessPlatform("linux");
@@ -241,6 +241,9 @@ it.each(["recognized", "backup", "unsupported", "external", "unverified"])(
         unitPath,
         ...(kind === "backup" ? { backupPath: `${unitPath}.bak` } : {}),
       },
+      ...(kind === "both"
+        ? [{ kind: "backup", name: "clawdbot-gateway", unitPath, backupPath: `${unitPath}.bak` }]
+        : []),
     ]);
     if (kind === "unverified") {
       mocks.uninstallLegacySystemdUnits.mockResolvedValue([]);
@@ -251,7 +254,7 @@ it.each(["recognized", "backup", "unsupported", "external", "unverified"])(
       () => scan(false, runtime),
     );
     expectNoteContaining(label, "Other gateway-like services detected");
-    if (kind === "recognized" || kind === "backup") {
+    if (kind === "recognized" || kind === "backup" || kind === "both") {
       expect(mocks.uninstallLegacySystemdUnits).toHaveBeenCalledExactlyOnceWith({
         env: process.env,
         stdout: process.stdout,
@@ -261,6 +264,9 @@ it.each(["recognized", "backup", "unsupported", "external", "unverified"])(
         "Legacy gateway removed",
       );
       expectNoNoteContaining(label, "Legacy gateway cleanup skipped");
+      if (kind === "both") {
+        expectNoteContaining(`${label}.bak -> ${unitPath}.bak`, "Legacy gateway removed");
+      }
     } else {
       if (kind !== "unverified") {
         expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();

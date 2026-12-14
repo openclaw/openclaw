@@ -101,7 +101,16 @@ beforeEach(async () => {
       return reply("o", ["/org/freedesktop/systemd1/unit/openclaw_2dgateway_2eservice"]);
     }
     if (args.includes("get-property") && args.includes("org.freedesktop.systemd1.Manager")) {
-      return reply("as", managerEnvironment);
+      return nativeExit(
+        args
+          .slice(args.indexOf("org.freedesktop.systemd1.Manager") + 1)
+          .map((name) =>
+            JSON.stringify(
+              name === "Version" ? property("s", "252.39") : property("as", managerEnvironment),
+            ),
+          )
+          .join("\n"),
+      );
     }
     if (isolationUnavailable && args.includes("RootDirectory")) {
       throw new Error("State namespace inspection denied");

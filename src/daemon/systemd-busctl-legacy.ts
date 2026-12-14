@@ -1,6 +1,19 @@
 const MAX_BYTES = 1024 * 1024;
 const MAX_VALUES = 16_384;
-const SIGNATURES = new Set(["s", "o", "u", "b", "as", "a(sb)", "a(sus)", "a(sasbttttuii)"]);
+const SIGNATURES = new Set([
+  "s",
+  "o",
+  "u",
+  "b",
+  "as",
+  "a(sb)",
+  "a(ss)",
+  "a(ssbt)",
+  "a(ssba(ss))",
+  "a(sba(ss))",
+  "a(sus)",
+  "a(sasbttttuii)",
+]);
 const ESCAPES: Record<string, number> = {
   a: 7,
   b: 8,
@@ -121,6 +134,18 @@ export function decodeLegacyBusctlOutput(
       }
       if (type === "(sb)") {
         return [read("s"), read("b")];
+      }
+      if (type === "(ss)") {
+        return [read("s"), read("s")];
+      }
+      if (type === "(ssbt)") {
+        return [read("s"), read("s"), read("b"), read("t")];
+      }
+      if (type === "(ssba(ss))") {
+        return [read("s"), read("s"), read("b"), read("a(ss)")];
+      }
+      if (type === "(sba(ss))") {
+        return [read("s"), read("b"), read("a(ss)")];
       }
       if (type === "(sus)") {
         return [read("s"), read("u"), read("s")];

@@ -17,9 +17,38 @@ export function createSystemdExecFixture(
     useLegacyStopScopeResponse?: boolean;
     useLegacyShutdownResponse?: boolean;
     useLegacyManagerVersionResponse?: boolean;
+    useStateIdentityResponse?: boolean;
   },
 ): typeof import("./exec-file.js").execFileUtf8 {
   return async (command, args, options) => {
+    if (command === "busctl" && !version.useStateIdentityResponse && args.includes("PAMName")) {
+      const signatures: Record<string, string> = {
+        BindPaths: "a(ssbt)",
+        BindReadOnlyPaths: "a(ssbt)",
+        TemporaryFileSystem: "a(ss)",
+        MountImages: "a(ssba(ss))",
+        ExtensionImages: "a(sba(ss))",
+        ExtensionDirectories: "as",
+        PassEnvironment: "as",
+      };
+      return nativeExit(
+        args
+          .slice(args.indexOf("PAMName"))
+          .map((name) =>
+            JSON.stringify({
+              type: signatures[name] ?? (name === "PrivateTmp" ? "b" : "s"),
+              data: signatures[name]
+                ? []
+                : name === "PrivateTmp"
+                  ? false
+                  : name === "ProtectHome"
+                    ? "no"
+                    : "",
+            }),
+          )
+          .join("\n"),
+      );
+    }
     if (
       command === "busctl" &&
       !version.useLegacyShutdownResponse &&

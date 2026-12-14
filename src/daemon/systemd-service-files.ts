@@ -384,9 +384,14 @@ async function readSystemdManagerCommand(
         snapshot.environment = { ...snapshot.environment, HOME: home };
       }
     }
-    if (systemScope && opts?.inspectStateIdentity && !snapshot.stateIdentityUnverified) {
+    if (opts?.inspectStateIdentity && !snapshot.stateIdentityUnverified) {
       snapshot.stateIdentityUnverified =
-        !(await canResolveSystemdStateFromHost(query, destination, unitPath)) || undefined;
+        !(await canResolveSystemdStateFromHost(
+          query,
+          destination,
+          unitPath,
+          systemScope ? "system" : "user",
+        )) || undefined;
     }
     effectiveExecutable = execution[0];
     return {

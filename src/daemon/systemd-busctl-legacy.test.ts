@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
 
 describe("decodeLegacyBusctlOutput", () => {
+  it.each<[string, string, unknown]>([
+    ["a(ssbt) 0", "a(ssbt)", []],
+    ['a(ssbt) 1 "/source" "/target" false 0', "a(ssbt)", [["/source", "/target", false, 0]]],
+    ['a(ss) 1 "/home" "mode=0700"', "a(ss)", [["/home", "mode=0700"]]],
+    [
+      'a(ssba(ss)) 1 "/image" "/mount" true 1 "root" "ro"',
+      "a(ssba(ss))",
+      [["/image", "/mount", true, [["root", "ro"]]]],
+    ],
+    ['a(sba(ss)) 1 "/extension" false 0', "a(sba(ss))", [["/extension", false, []]]],
+  ])("decodes isolation property %s", (stdout, signature, value) => {
+    expect(decodeLegacyBusctlOutput(stdout, [signature], false)).toEqual([value]);
+  });
   it.each<[string, [string, number, string][]]>([
     ["a(sus) 0", []],
     [
@@ -37,6 +50,9 @@ describe("decodeLegacyBusctlOutput", () => {
     ['as 0 "extra"', ["as"]],
     ['a(sb) 1 "/x"', ["a(sb)"]],
     ['a(sb) 1 "/x" 0', ["a(sb)"]],
+    ['a(ssbt) 1 "/x" "/y" false -1', ["a(ssbt)"]],
+    ['a(ssba(ss)) 1 "/x" "/y" false 1 "root"', ["a(ssba(ss))"]],
+    ['a(sba(ss)) 1 "/x" false 0 "extra"', ["a(sba(ss))"]],
     ['a(sus) 0 "extra"', ["a(sus)"]],
     ['a(sus) 1 "/x" -1 "node"', ["a(sus)"]],
     ['a(sus) 1 "/x" 4294967296 "node"', ["a(sus)"]],

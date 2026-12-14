@@ -48,20 +48,19 @@ export async function cleanupLegacyLinuxUserServices(
       env: process.env,
       stdout: process.stdout,
     });
-    const removedByLabel: Map<string, (typeof removedUnits)[number]> = new Map(
-      removedUnits.map((unit) => [`${unit.name}.service`, unit] as const),
-    );
-    for (const svc of services) {
-      const removedUnit = removedByLabel.get(svc.label);
-      if (!removedUnit) {
-        failed.push(`${svc.label} (legacy Gateway ownership could not be verified)`);
+    for (const label of new Set(services.map((svc) => svc.label))) {
+      const artifacts = removedUnits.filter((unit) => `${unit.name}.service` === label);
+      if (artifacts.length === 0) {
+        failed.push(`${label} (legacy Gateway ownership could not be verified)`);
         continue;
       }
-      removed.push(
-        removedUnit.kind === "backup"
-          ? `${svc.label}.bak -> ${removedUnit.backupPath}`
-          : `${svc.label} -> ${removedUnit.unitPath}`,
-      );
+      for (const artifact of artifacts) {
+        removed.push(
+          artifact.kind === "backup"
+            ? `${label}.bak -> ${artifact.backupPath}`
+            : `${label} -> ${artifact.unitPath}`,
+        );
+      }
     }
   } catch (err) {
     runtime.error(`Legacy Linux gateway cleanup failed: ${String(err)}`);

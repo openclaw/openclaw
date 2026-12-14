@@ -29,7 +29,11 @@ import type {
   GatewayServiceRestartResult,
   SystemdServiceReadTarget,
 } from "./service-types.js";
-import { readSystemdUnitObjectPath, systemdUnitCallArgs } from "./systemd-bus-query.js";
+import {
+  parseSystemdManagerVersion,
+  readSystemdUnitObjectPath,
+  systemdUnitCallArgs,
+} from "./systemd-bus-query.js";
 import { createSystemdCommandQuery } from "./systemd-command-query.js";
 import { isSystemdUserUnitMutationPath } from "./systemd-definition-mutation.js";
 import {
@@ -519,10 +523,7 @@ async function assertLegacySystemdMutationScope(
       ],
       ["s"],
     );
-    const major =
-      version?.length === 1 && typeof version[0] === "string"
-        ? /^([1-9]\d{2})(?=$|[. +~-])/.exec(version[0])?.[1]
-        : undefined;
+    const major = version?.length === 1 ? parseSystemdManagerVersion(version[0]) : undefined;
     if (!major) {
       throw unavailable();
     }
@@ -531,7 +532,14 @@ async function assertLegacySystemdMutationScope(
       "RequisiteOf",
       "BoundBy",
       "ConsistsOf",
-      ...(Number(major) >= 249 ? ["PropagatesStopTo"] : []),
+      ...(major >= 249 ? ["PropagatesStopTo"] : []),
+    ];
+    const forwardNames = [
+      "Requires",
+      "Requisite",
+      "Wants",
+      "BindsTo",
+      ...(major >= 251 ? ["Upholds"] : []),
     ];
     const scope = await query(
       [
@@ -542,8 +550,9 @@ async function assertLegacySystemdMutationScope(
         ...relationshipNames,
         "SuccessAction",
         "FailureAction",
+        ...forwardNames,
       ],
-      [...relationshipNames.map(() => "as"), "s", "s"],
+      [...relationshipNames.map(() => "as"), "s", "s", ...forwardNames.map(() => "as")],
     );
     const shutdown = await query(
       [
@@ -558,15 +567,60 @@ async function assertLegacySystemdMutationScope(
     );
     await binding?.verify();
     if (
-      scope?.length !== relationshipNames.length + 2 ||
+      scope?.length !== relationshipNames.length + 2 + forwardNames.length ||
       scope
         .slice(0, relationshipNames.length)
         .some((names) => !isStringArray(names) || names.length !== 0) ||
-      scope.slice(relationshipNames.length).some((action) => action !== "none") ||
+      scope
+        .slice(relationshipNames.length, relationshipNames.length + 2)
+        .some((action) => action !== "none") ||
       shutdown?.length !== 2 ||
       shutdown.some((commands) => !Array.isArray(commands) || commands.length !== 0)
     ) {
       throw unavailable();
+    }
+    const dependencies = new Set<string>();
+    for (const names of scope.slice(relationshipNames.length + 2)) {
+      if (!isStringArray(names) || names.some((name) => !name)) {
+        throw unavailable();
+      }
+      for (const name of names) {
+        dependencies.add(name);
+      }
+    }
+    if (dependencies.size > 0) {
+      const dependencyReader = await createSystemdCommandQuery(
+        env,
+        unitName,
+        { timeoutMs: 5000 },
+        unavailable,
+        dependencies.size * 2,
+      );
+      try {
+        for (const name of dependencies) {
+          const loadedDependency = await dependencyReader.query(
+            systemdUnitCallArgs(dependencyReader.destination, name, "GetUnit"),
+            ["o"],
+          );
+          const dependencyPath = readSystemdUnitObjectPath(loadedDependency?.[0], unavailable);
+          const unneeded = await dependencyReader.query(
+            [
+              "get-property",
+              dependencyReader.destination,
+              dependencyPath,
+              "org.freedesktop.systemd1.Unit",
+              "StopWhenUnneeded",
+            ],
+            ["b"],
+          );
+          if (unneeded?.length !== 1 || unneeded[0] !== false) {
+            throw unavailable();
+          }
+        }
+        await dependencyReader.binding?.verify();
+      } finally {
+        await dependencyReader.close();
+      }
     }
   } finally {
     await close();
@@ -613,6 +667,7 @@ export async function uninstallLegacySystemdUnits({
           { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
           {
             requireEffective: true,
+            inspectStateIdentity: true,
             systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
           },
         )
@@ -674,6 +729,7 @@ export async function uninstallLegacySystemdUnits({
       await fs.unlink(unit.unitPath);
       removedAny = true;
       stdout.write(`${formatLine("Removed legacy systemd service", unit.unitPath)}\n`);
+      removedUnits.push({ kind: "unit", name: unit.name, unitPath: unit.unitPath });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw error;
@@ -681,9 +737,12 @@ export async function uninstallLegacySystemdUnits({
       stdout.write(`Legacy systemd unit not found at ${unit.unitPath}\n`);
     }
     if (ownedBackup) {
-      await fs.unlink(backupPath).catch(ignoreMissingPath);
+      const removed = await fs.unlink(backupPath).then(() => true, ignoreMissingPath);
+      if (removed) {
+        stdout.write(`${formatLine("Removed legacy systemd service backup", backupPath)}\n`);
+        removedUnits.push({ kind: "backup", name: unit.name, unitPath: unit.unitPath, backupPath });
+      }
     }
-    removedUnits.push({ kind: "unit", name: unit.name, unitPath: unit.unitPath });
   }
   if (removedAny) {
     await reloadSystemdUserManager(env);

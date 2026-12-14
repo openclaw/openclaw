@@ -35,6 +35,7 @@ const versionFixture = vi.hoisted(() => ({
   useLegacyStopScopeResponse: false,
   useLegacyShutdownResponse: false,
   useLegacyManagerVersionResponse: false,
+  useStateIdentityResponse: false,
 }));
 const existsSync = vi.hoisted(() => vi.fn<typeof import("node:fs").existsSync>(() => false));
 const systemOwnership = vi.hoisted(() =>
@@ -452,6 +453,7 @@ beforeEach(() => {
   versionFixture.useLegacyStopScopeResponse = false;
   versionFixture.useLegacyShutdownResponse = false;
   versionFixture.useLegacyManagerVersionResponse = false;
+  versionFixture.useStateIdentityResponse = false;
   existsSync.mockReset();
   existsSync.mockReturnValue(false);
   systemOwnership.mockReset().mockResolvedValue();
@@ -2079,6 +2081,185 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.each(["plain", "bind-mounted", "unknown-version"])(
+    "inspects the host state identity of an inactive user unit: %s",
+    async (kind) => {
+      const env = { HOME: tempDirs.make("openclaw-legacy-namespace-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyCleanupUnit();
+      await writeUnit(unitPath, definition);
+      await writeUnit(`${unitPath}.bak`, definition);
+      mockManager({ fragmentPath: unitPath, programArguments: legacyGatewayArguments });
+      versionFixture.useStateIdentityResponse = true;
+      versionFixture.useLegacyManagerVersionResponse = kind === "unknown-version";
+      versionFixture.useLegacyStateResponse = true;
+      const query = expectDefined(execFileMock.getMockImplementation(), "manager fixture");
+      execFileMock.mockImplementation(async (command, args, options) => {
+        if (
+          args.includes("Version") &&
+          kind === "unknown-version" &&
+          args.includes("--json=short")
+        ) {
+          return nativeExit(JSON.stringify({ type: "s", data: "unknown" }));
+        }
+        if (args.includes("PAMName")) {
+          return nativeExit(
+            [
+              ["s", ""],
+              ["s", ""],
+              ["s", ""],
+              [
+                "a(ssbt)",
+                kind === "bind-mounted"
+                  ? [["/separate/state", `${env.HOME}/.openclaw`, false, 0]]
+                  : [],
+              ],
+              ["a(ssbt)", []],
+              ["a(ss)", []],
+              ["a(ssba(ss))", []],
+              ["a(sba(ss))", []],
+              ["as", []],
+              ["b", false],
+              ["s", "no"],
+              ["as", []],
+            ]
+              .map(([type, data]) => JSON.stringify({ type, data }))
+              .join("\n"),
+          );
+        }
+        if (args.includes("--property=LoadState,ActiveState,MainPID,Job")) {
+          return nativeExit("LoadState=loaded\nActiveState=inactive\nMainPID=0\nJob=\n");
+        }
+        if (args.includes("GetUnitProcesses")) {
+          return nativeExit(JSON.stringify({ type: "a(sus)", data: [[]] }));
+        }
+        return command === "systemctl" ? nativeExit() : query(command, args, options);
+      });
+      const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+      if (kind === "plain") {
+        await expect(removal).resolves.toEqual([
+          { kind: "unit", name: "clawdbot-gateway", unitPath },
+          { kind: "backup", name: "clawdbot-gateway", unitPath, backupPath: `${unitPath}.bak` },
+        ]);
+      } else {
+        await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
+      }
+      await expectFiles({
+        [unitPath]: kind === "plain" ? null : definition,
+        [`${unitPath}.bak`]: kind === "plain" ? null : definition,
+      });
+      expect(
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
+      ).toBe(kind === "plain");
+    },
+  );
+
+  it.each([
+    "Requires",
+    "Requisite",
+    "Wants",
+    "BindsTo",
+    "Upholds",
+    "network-online.target",
+    "unreadable",
+  ])("checks forward dependencies for unneeded-stop effects: %s", async (kind) => {
+    const env = { HOME: tempDirs.make("openclaw-unneeded-stop-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const definition = legacyCleanupUnit();
+    await writeUnit(unitPath, definition);
+    await writeUnit(`${unitPath}.bak`, definition);
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+      programArguments: legacyGatewayArguments,
+      sourcePath: unitPath,
+    });
+    versionFixture.useLegacyStopScopeResponse = true;
+    const safe = kind === "network-online.target";
+    const dependency = safe ? kind : "foreign.service";
+    execFileMock.mockImplementation(async (_command, args) => {
+      if (args.includes("RequiredBy")) {
+        return nativeExit(
+          args
+            .slice(args.indexOf("org.freedesktop.systemd1.Unit") + 1)
+            .map((name) =>
+              JSON.stringify({
+                type: name.endsWith("Action") ? "s" : "as",
+                data: name.endsWith("Action")
+                  ? "none"
+                  : name === (safe || kind === "unreadable" ? "Wants" : kind)
+                    ? [dependency]
+                    : [],
+              }),
+            )
+            .join("\n"),
+        );
+      }
+      if (args.includes("GetUnit") && args.at(-1) === dependency) {
+        return nativeExit(
+          JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/foreign_2eservice"] }),
+        );
+      }
+      if (args.includes("StopWhenUnneeded")) {
+        return kind === "unreadable"
+          ? failure("Unneeded-stop inspection unavailable")
+          : nativeExit(JSON.stringify({ type: "b", data: !safe }));
+      }
+      return nativeExit();
+    });
+    const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+    if (safe) {
+      await expect(removal).resolves.toHaveLength(2);
+    } else {
+      await expect(removal).rejects.toThrow(
+        kind === "unreadable"
+          ? "Unneeded-stop inspection unavailable"
+          : "retry uninstall before deleting Gateway data",
+      );
+    }
+    await expectFiles({
+      [unitPath]: safe ? null : definition,
+      [`${unitPath}.bak`]: safe ? null : definition,
+    });
+    expect(
+      execFileMock.mock.calls.some(([, args]) => args.includes("disable") || args.includes("stop")),
+    ).toBe(safe);
+  });
+
+  it.each(["unit", "backup", "both"])(
+    "reports only artifacts actually unlinked when %s disappeared",
+    async (missing) => {
+      const env = { HOME: tempDirs.make("openclaw-unlinked-artifacts-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const backupPath = `${unitPath}.bak`;
+      const definition = legacyCleanupUnit();
+      await writeUnit(unitPath, definition);
+      await writeUnit(backupPath, definition);
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments: legacyGatewayArguments,
+        sourcePath: unitPath,
+      });
+      const unlink = fs.unlink.bind(fs);
+      execFileMock.mockImplementation(async (_command, args) => {
+        if (args.includes("stop")) {
+          if (missing !== "backup") await unlink(unitPath);
+          if (missing !== "unit") await unlink(backupPath);
+        }
+        return nativeExit();
+      });
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).resolves.toEqual(
+        missing === "both"
+          ? []
+          : missing === "unit"
+            ? [{ kind: "backup", name: "clawdbot-gateway", unitPath, backupPath }]
+            : [{ kind: "unit", name: "clawdbot-gateway", unitPath }],
+      );
+      await expectFiles({ [unitPath]: null, [backupPath]: null });
+    },
+  );
+
   it.skipIf(process.platform === "win32").each([
     ["private", false],
     ["private", true],
@@ -2124,9 +2305,8 @@ describe("uninstallLegacySystemdUnits", () => {
       const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
       if (kind === "private") {
         await expect(removal).resolves.toEqual([
-          backupOnly
-            ? { kind: "backup", name: "clawdbot-gateway", unitPath, backupPath: `${unitPath}.bak` }
-            : { kind: "unit", name: "clawdbot-gateway", unitPath },
+          ...(!backupOnly ? [{ kind: "unit", name: "clawdbot-gateway", unitPath }] : []),
+          { kind: "backup", name: "clawdbot-gateway", unitPath, backupPath: `${unitPath}.bak` },
         ]);
       } else {
         await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
@@ -2266,7 +2446,7 @@ describe("uninstallLegacySystemdUnits", () => {
       const owned = kind === "direct" || kind === "managed-child";
       const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
       if (owned) {
-        await expect(removal).resolves.toHaveLength(1);
+        await expect(removal).resolves.toHaveLength(2);
         expect(lock).toHaveBeenCalled();
       } else {
         await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
@@ -2576,7 +2756,7 @@ describe("uninstallLegacySystemdUnits", () => {
             return nativeExit('s "247.3-7+deb11u6"');
           }
           if (args.includes("RequiredBy")) {
-            return nativeExit('as 0\nas 0\nas 0\nas 0\ns "none"\ns "none"');
+            return nativeExit('as 0\nas 0\nas 0\nas 0\ns "none"\ns "none"\nas 0\nas 0\nas 0\nas 0');
           }
           if (args.includes("ExecStopPost")) {
             return nativeExit("a(sasbttttuii) 0\na(sasbttttuii) 0");
@@ -2625,7 +2805,7 @@ describe("uninstallLegacySystemdUnits", () => {
       const removable = kind === "json" || kind === "legacy-text";
       const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
       if (removable) {
-        await expect(removal).resolves.toHaveLength(1);
+        await expect(removal).resolves.toHaveLength(2);
       } else {
         await expect(removal).rejects.toThrow(
           kind === "unreadable"
@@ -3102,7 +3282,7 @@ describe("uninstallLegacySystemdUnits", () => {
 
     const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
     if (owned) {
-      await expect(removal).resolves.toHaveLength(1);
+      await expect(removal).resolves.toHaveLength(2);
     } else {
       await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
     }

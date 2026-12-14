@@ -130,6 +130,67 @@ it("does not infer ownership from expanded specifiers or normalized working dire
 });
 
 describe("systemd command query legacy compatibility", () => {
+  it.each([false, true])("inspects user state isolation on systemd247 (bind=%s)", async (bound) => {
+    const unit = path.join(queryEnv.HOME, ".config/systemd/user", unitName);
+    await fs.mkdir(path.dirname(unit), { recursive: true });
+    await fs.writeFile(unit, "[Service]\nExecStart=/usr/bin/openclaw gateway run\n");
+    busctl.mockImplementation(async (_env, args: string[]) => {
+      if (args.includes("--json=short")) return unsupported;
+      if (args.includes("Version")) return success('s "247.3-7+deb11u6"');
+      if (args.includes("LoadUnit"))
+        return success('o "/org/freedesktop/systemd1/unit/openclaw_2dgateway_2eservice"');
+      if (args.includes("PAMName")) {
+        expect(args.slice(args.indexOf("PAMName"))).toEqual([
+          "PAMName",
+          "RootDirectory",
+          "RootImage",
+          "BindPaths",
+          "BindReadOnlyPaths",
+          "TemporaryFileSystem",
+          "MountImages",
+          "PrivateTmp",
+          "ProtectHome",
+          "PassEnvironment",
+        ]);
+        return success(
+          [
+            's ""',
+            's ""',
+            's ""',
+            bound ? 'a(ssbt) 1 "/other" "/home" false 0' : "a(ssbt) 0",
+            "a(ssbt) 0",
+            "a(ss) 0",
+            "a(ssba(ss)) 0",
+            "b false",
+            's "no"',
+            "as 0",
+          ].join("\n"),
+        );
+      }
+      if (args.includes("org.freedesktop.systemd1.Unit"))
+        return success(
+          `s ${JSON.stringify(unit)}\nas 0\nb false\ns "loaded"\ns "enabled"\ns "inactive"\nb true\nb false`,
+        );
+      return success(
+        [
+          'a(sasbttttuii) 1 "/usr/bin/openclaw" 3 "/usr/bin/openclaw" "gateway" "run" false 0 0 0 0 0 0 0',
+          `s ${JSON.stringify(queryEnv.HOME)}`,
+          "as 0",
+          "a(sb) 0",
+          "as 0",
+        ].join("\n"),
+      );
+    });
+    const command = await readSystemdServiceExecStart(queryEnv, {
+      requireEffective: true,
+      inspectStateIdentity: true,
+    });
+    expect(command?.programArguments).toEqual(["/usr/bin/openclaw", "gateway", "run"]);
+    expect(command?.stateIdentityUnverified).toBe(bound ? true : undefined);
+    expect(busctl.mock.calls.every((call) => call[2] > 0 && Number.isFinite(call[2]))).toBe(true);
+    expect(busctl).toHaveBeenCalledTimes(6);
+  });
+
   it.each(
     [
       { name: "empty", text: "", wire: '""' },
