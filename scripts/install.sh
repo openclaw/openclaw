@@ -4027,8 +4027,10 @@ function runtime() {
   const entry = layout?.entrypoint;
   if (!root && method === "git" && state !== "running" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
     const prefix = require("node:path").dirname(entry);
-    const slot = prefix + "/openclaw";
-    root = fs.realpathSync(fs.existsSync(slot) ? slot : prefix + "/lib/node_modules/openclaw");
+    const fromCheckout = require("node:module").createRequire(installRoot + "/package.json");
+    fromCheckout("tsx/cjs");
+    const paths = fromCheckout("./src/infra/git-release-paths.ts");
+    root = fs.realpathSync((paths.servingGitReleaseSlot ?? paths.gitReleaseSlot)(prefix));
   }
   if (method === "git" && state !== "running" && service?.command && !root) return "missing-root";
   if (root === installRoot) return state;
@@ -4100,7 +4102,7 @@ prepare_stopped_git_gateway() {
             }
             const build = root => read(path.join(root, "dist/build-info.json"));
             const slot = path.join(prefix, "openclaw");
-            const servingSlot = () => fs.existsSync(slot) ? slot : path.join(prefix, "lib/node_modules/openclaw");
+            const servingSlot = () => (paths.servingGitReleaseSlot ?? paths.gitReleaseSlot)(prefix);
             const selected = () => build(servingSlot())?.commit;
             function checkSelection() {
                 if (fs.realpathSync(servingSlot()) !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
@@ -4163,6 +4165,7 @@ prepare_stopped_git_gateway() {
                 return placement?.unserved?.selected === false && placement.unserved.root === fs.realpathSync(target);
             }
             await import("tsx/esm");
+            const paths = await import("./src/infra/git-release-paths.ts");
             const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
             const { resolveRuntimeScriptPosition } = await import("./src/daemon/runtime-binary.ts");
             const { mergeGatewayServiceEnv } = await import("./src/daemon/service-env-merge.ts");

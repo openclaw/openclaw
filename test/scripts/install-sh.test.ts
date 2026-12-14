@@ -3736,10 +3736,12 @@ export function writeGitReleaseLauncher(prefix) {
 }
 WRITER
       (cd "$project"; node --import tsx/esm --input-type=module -e 'import(process.argv[1]).then(m => m.writeGitReleaseLauncher(process.argv[2]))' "$release/src/infra/git-release-launcher.ts" "$prefix")
+      mkdir "$prefix/openclaw"
       prepare_stopped_git_gateway node "$PWD/linked" || echo "refused nested selected"
       printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
       printf '{"commit":"%s","buildId":"selected-build"}' "$(git -C "$release" rev-parse HEAD)" > "$release/dist/build-info.json"
       prepare_stopped_git_gateway node "$PWD/linked" || echo "refused nested pending"
+      rmdir "$prefix/openclaw"
       ln -s "$release" "$prefix/openclaw"
       prepare_stopped_git_gateway node "$PWD/linked" || echo "misread nested target"
       rm -r "$release/src/infra"
