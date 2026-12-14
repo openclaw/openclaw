@@ -91,6 +91,60 @@ describe("local package archives", () => {
     );
   });
 
+  it("stages a comma-named archive under an npm-safe name", async () => {
+    const archive = await writeArchive("openclaw,preview.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+
+    const target = await resolveTarget({
+      kind: "package",
+      channel: "stable",
+      tag: archive,
+      staging,
+    });
+
+    expect(packNpmSpecToArchive).not.toHaveBeenCalled();
+    expect(target).toMatchObject({
+      kind: "package",
+      spec: archive,
+      version: "2027.1.2",
+      archivePath: path.join(staging, "openclaw.tgz"),
+    });
+    expect(await fs.readdir(staging)).toEqual(["openclaw.tgz"]);
+    expect(await fs.readFile(path.join(staging, "openclaw.tgz"))).toEqual(
+      await fs.readFile(archive),
+    );
+  });
+
+  it("times out a local archive read that overruns the update budget", async () => {
+    const archive = await writeArchive("openclaw.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const copyFile = vi.spyOn(fs, "copyFile").mockImplementation(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
+    });
+
+    await expect(
+      resolveTarget({
+        kind: "package",
+        channel: "stable",
+        tag: archive,
+        staging,
+        timeoutMs: 50,
+      }),
+    ).rejects.toThrow("exceeded the update timeout");
+    copyFile.mockRestore();
+    expect(packNpmSpecToArchive).not.toHaveBeenCalled();
+  });
+
   it("takes the version from the staged copy and leaves the original in place", async () => {
     const archive = await writeArchive("openclaw.tgz", "package", {
       name: "openclaw",

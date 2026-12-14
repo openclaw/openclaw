@@ -35,6 +35,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 
 export type UpdateTarget = {
@@ -158,10 +159,16 @@ export async function gitTargetSupportsReleaseUpdates(
 
 const PACKAGE_MANIFEST_ENTRY = "package/package.json";
 const PACKAGE_MANIFEST_MAX_BYTES = 1024 * 1024;
+const LOCAL_ARCHIVE_TIMEOUT_MESSAGE =
+  "Reading the local update archive exceeded the update timeout; try again or raise the update timeout.";
+// npm pack always writes comma-free names such as `openclaw-2027.1.2.tgz`; the
+// staged copy must stay installable under the same lifecycle allowlist rules.
+const STAGED_ARCHIVE_NAME = "openclaw.tgz";
 
 async function readLocalPackageArchive(
   spec: string,
   stagingDir: string | undefined,
+  deadlineMs: number,
 ): Promise<{ archivePath: string; manifestBytes: Buffer } | null> {
   const source = spec.startsWith("file:") ? spec.slice(5) : spec;
   if (!path.isAbsolute(source) || !/\.(?:tgz|tar\.gz)$/iu.test(source)) {
@@ -171,20 +178,26 @@ async function readLocalPackageArchive(
   if (!stat?.isFile()) {
     return null;
   }
-  const archivePath = stagingDir ? path.join(stagingDir, path.basename(source)) : source;
+  const archivePath = stagingDir ? path.join(stagingDir, STAGED_ARCHIVE_NAME) : source;
   try {
-    if (stagingDir) {
-      await fs.copyFile(source, archivePath, fs.constants.COPYFILE_FICLONE);
-    }
-    return {
-      archivePath,
-      manifestBytes: await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
+    const manifestBytes = await awaitWithinDeadline(async () => {
+      if (stagingDir) {
+        await fs.copyFile(source, archivePath, fs.constants.COPYFILE_FICLONE);
+      }
+      return await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
         maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
-      }),
-    };
+      });
+    }, deadlineMs);
+    if (manifestBytes === ABSOLUTE_DEADLINE_EXPIRED) {
+      throw new Error(LOCAL_ARCHIVE_TIMEOUT_MESSAGE);
+    }
+    return { archivePath, manifestBytes };
   } catch {
     if (stagingDir) {
       await fs.rm(archivePath, { force: true });
+    }
+    if (Date.now() >= deadlineMs) {
+      throw new Error(LOCAL_ARCHIVE_TIMEOUT_MESSAGE);
     }
     return null;
   }
@@ -213,19 +226,25 @@ export async function resolveTarget(params: {
       } else if (spec.startsWith(".") || path.isAbsolute(spec)) {
         spec = path.resolve(spec);
       }
+      const deadline = Date.now() + timeoutMs;
       const readTarget = async (cwd: string): Promise<UpdateTarget> => {
-        const local = await readLocalPackageArchive(spec, params.staging ? cwd : undefined);
+        const local = await readLocalPackageArchive(
+          spec,
+          params.staging ? cwd : undefined,
+          deadline,
+        );
         let archivePath: string;
         let manifestBytes: Buffer;
         if (local) {
           archivePath = local.archivePath;
           manifestBytes = local.manifestBytes;
         } else {
+          const remainingMs = Math.max(1, deadline - Date.now());
           const packed = await packNpmSpecToArchive({
             spec,
             cwd,
-            timeoutMs,
-            workTimeoutMs: timeoutMs,
+            timeoutMs: remainingMs,
+            workTimeoutMs: remainingMs,
           });
           if (!packed.ok) {
             throw new Error(packed.error);
