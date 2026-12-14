@@ -179,7 +179,8 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
         throw error;
       }
       assertAdmission();
-      if (attempt === 1) {
+      // Discarding a stale selection does not use up the fresh admission's own retry.
+      if (attempt === (selectedPluginGeneration ? 2 : 1)) {
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },
