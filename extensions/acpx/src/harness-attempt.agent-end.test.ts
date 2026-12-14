@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { AcpRuntimeEvent, AcpRuntimeTurnResult } from "acpx/runtime";
 import type { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import { estimateTokens, IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
@@ -191,6 +193,7 @@ function makeRuntime() {
   return Object.assign(
     {
       advertisesHttpMcp: vi.fn(async () => false),
+      advertisesAntigravity: vi.fn(async () => false),
       getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
       setModel: vi.fn(async () => {}),
       close: vi.fn(async () => {}),
@@ -2299,11 +2302,13 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     );
     const onPartialReply = vi.fn();
     const input = makeInput({ onPartialReply });
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
 
     const result = await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
       runAcpHarnessAttempt({
         input: prepared as AgentHarnessAttemptParamsV2,
-        runtime: makeRuntime(),
+        runtime,
         agent: "antigravity",
         harnessId: "acp-antigravity",
         label: "Antigravity",
@@ -2328,6 +2333,114 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(result.assistantTexts).toEqual([]);
     expect(result.replayMetadata).toMatchObject({ replaySafe: true });
+  });
+});
+
+describe("runAcpHarnessAttempt Antigravity backend errors", () => {
+  async function runBackendErrorTurn(flags: string[]) {
+    let outcome:
+      | {
+          result: Awaited<ReturnType<typeof runAttempt>>;
+          history: string[];
+          shown: string[];
+        }
+      | undefined;
+    await withProcessRuntime("acpx-agy-backend-error", async ({ runtime, directory }) => {
+      streamMock.consume.mockImplementation(actualStream.consumeAcpTurnStream);
+      const onPartialReply = vi.fn();
+      const onAgentEvent = vi.fn();
+      const result = await runAttempt(
+        makeInput({ modelId: "initial", timeoutMs: 20_000, onPartialReply, onAgentEvent }),
+        runtime,
+        [process.execPath, ownerAgentScript, directory, "--model-controls", ...flags],
+      );
+      const [session] = (await fs.readdir(directory)).filter((name) => name.endsWith(".json"));
+      outcome = {
+        result,
+        history: JSON.parse(await fs.readFile(path.join(directory, session!), "utf8")).history,
+        shown: [
+          ...onPartialReply.mock.calls.map(([reply]) => reply.text),
+          ...onAgentEvent.mock.calls
+            .filter(([event]) => event.stream === "assistant")
+            .map(([event]) => event.data.text),
+        ],
+      };
+    });
+    return outcome!;
+  }
+
+  it("continues the same chat once and keeps the error out of the reply", async () => {
+    const { result, history, shown } = await runBackendErrorTurn([
+      "--antigravity",
+      "--backend-error=1:NOT_FOUND:404",
+    ]);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(history.at(-1)).toBe("continue");
+    expect(history).toHaveLength(2);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.some((text) => text.includes("⚠"))).toBe(false);
+    const [reply] = result.assistantTexts;
+    expect(reply).toMatch(/^Checking\.\n\n\{/);
+    expect(reply).not.toContain("⚠");
+    expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(transcriptMock.appendStrict.mock.calls)).not.toContain("⚠");
+  }, 25_000);
+
+  it.each([
+    ["2:NOT_FOUND:404", 404, "NOT_FOUND", 2],
+    ["1:PERMISSION_DENIED:403", 403, "PERMISSION_DENIED", 1],
+  ])(
+    "fails with a classified provider error (%s)",
+    async (spec, status, code, prompts) => {
+      const { result, history, shown } = await runBackendErrorTurn([
+        "--antigravity",
+        `--backend-error=${spec}`,
+      ]);
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        source: "prompt",
+        error: {
+          status,
+          code,
+          message: `Fixture ACP backend error: ${code} (code ${status}): Requested entity was not found.`,
+        },
+      });
+      expect(history).toHaveLength(prompts);
+      expect(shown.some((text) => text.includes("⚠"))).toBe(false);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+    25_000,
+  );
+
+  it("leaves warning text alone for agents that are not Antigravity", async () => {
+    const { result, history } = await runBackendErrorTurn(["--backend-error=1:NOT_FOUND:404"]);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(history).toHaveLength(1);
+    expect(result.assistantTexts[0]).toContain(
+      "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+    );
+  }, 25_000);
+
+  it("stops during the retry backoff without sending the continue prompt", async () => {
+    const abort = new AbortController();
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        params.onPromptStarted?.();
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+        });
+        setTimeout(() => abort.abort(), 10);
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput({ abortSignal: abort.signal }), runtime);
+    expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 });
 
