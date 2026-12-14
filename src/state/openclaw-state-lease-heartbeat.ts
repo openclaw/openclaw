@@ -16,10 +16,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../infra/runtime-worker-url.js";
 import { trackSqliteDatabaseAdmissionWorker } from "../infra/sqlite-database-admission.js";
-import {
-  formatSqliteErrorCodeSuffix,
-  isSqliteLockError,
-} from "../infra/sqlite-error-diagnostics.js";
+import { formatSqliteErrorCodeSuffix } from "../infra/sqlite-error-diagnostics.js";
 import { retainSqliteWriteAdmissionService } from "../infra/sqlite-transaction.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { createSqliteDatabaseAdmissionRelay } from "../infra/sqlite-worker-operation-admission.js";
@@ -31,6 +28,7 @@ import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import {
   createOpenClawStateLeaseLostError,
   formatLeaseRenewalError,
+  isRetryableLeaseRenewalError,
   OpenClawStateLeaseError,
 } from "./openclaw-state-lease-error.js";
 import {
@@ -119,7 +117,7 @@ export function startOpenClawStateLeaseTimer(params: {
           }
         }
         params.onRenewError(error);
-        if (!stopped && isSqliteLockError(error)) {
+        if (!stopped && isRetryableLeaseRenewalError(error)) {
           // Waiting for the next normal tick can leave no retry before durable expiry.
           retry = setTimeout(renew, LEASE_CONTENTION_RETRY_MS);
           retry.unref?.();
@@ -220,7 +218,7 @@ export function startOpenClawStateLeaseHeartbeat(
     onLost: (error: Error) => void;
     /** Actor renewals publish their committed expiry before replying to the parent. */
     expiryObservation?: BigInt64Array<SharedArrayBuffer>;
-    renewDuringStartup?: () => number | Promise<number>;
+    renewDuringStartup?: () => number | Promise<number | "retry">;
   },
 ) {
   const { startupContext } = params;
@@ -433,8 +431,14 @@ export function startOpenClawStateLeaseHeartbeat(
   );
   let startTimer = setTimeout(() => settleStartup("timeout"), startupTimeoutMs);
   const renewDuringStartup = params.renewDuringStartup;
-  const renewed = (expiresAt: number) => {
-    if (startupHandoff || Atomics.load(shared, state.status) !== state.starting) {
+  const startupRenewalEnded = () =>
+    startupHandoff || Atomics.load(shared, state.status) !== state.starting;
+  const renewed = (expiresAt: number | "retry") => {
+    if (startupRenewalEnded()) {
+      return;
+    }
+    if (expiresAt === "retry") {
+      startupRenewal = setTimeout(renewStartup, LEASE_CONTENTION_RETRY_MS);
       return;
     }
     if (!params.expiryObservation) {
@@ -444,7 +448,7 @@ export function startOpenClawStateLeaseHeartbeat(
   };
   const renewalFailed = (error: unknown) => {
     if (
-      (startupHandoff || Atomics.load(shared, state.status) !== state.starting) &&
+      startupRenewalEnded() &&
       !collectNestedErrorCandidates(error).some(
         (cause) => extractErrorCode(cause) === "outcome-unknown",
       )
@@ -459,11 +463,7 @@ export function startOpenClawStateLeaseHeartbeat(
   };
   const renewStartup = () => {
     startupRenewal = undefined;
-    if (
-      startupHandoff ||
-      Atomics.load(shared, state.status) !== state.starting ||
-      !renewDuringStartup
-    ) {
+    if (startupRenewalEnded() || !renewDuringStartup) {
       return;
     }
     try {

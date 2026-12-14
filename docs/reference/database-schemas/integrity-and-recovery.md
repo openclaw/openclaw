@@ -1328,7 +1328,10 @@ environment values or credentials.
 
 Lease renewal and release use nonblocking write admission. A contended attempt
 leaves retry and failure handling to the lease owner without logging a transaction
-lock-wait warning. Ordinary write waits and commit failures retain their diagnostics.
+lock-wait warning. During a shared-state SQLite worker renewal, each host admission
+check has a one-second deadline. A timeout rolls back the renewal and leaves the
+last committed expiry in force. Automatic renewals retry while the lease is live.
+Ordinary write waits and commit failures retain their diagnostics.
 
 Wait for the other OpenClaw process to finish its database work, then retry the
 command. `state-lifecycle` contention normally clears after startup, a write, or
