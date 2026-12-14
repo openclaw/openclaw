@@ -398,6 +398,7 @@ export async function updateGitRelease(params: GitReleaseParams, prepareOnly?: t
       release,
       retainCleanup,
       channel,
+      releaseRemote: fetched.releaseRemote,
       devTarget: opts.devTarget,
       beforeRuntimeVerified:
         !packageFallback && recovery.serviceRestartSafe && beforeSha === runningSha,

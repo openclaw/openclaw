@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn<(params: { message: string; initialValue: boolean }) => Promise<boolean>>(),
   outro: vi.fn<(message: string) => void>(),
   note: vi.fn(),
+  releaseOwner: vi.fn(async () => false),
 }));
 vi.mock("../cli/update-cli/update-command.js", () => ({ updateCommand: mocks.updateCommand }));
 vi.mock("../process/exec.js", async (importOriginal) => ({
@@ -21,6 +22,11 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
   runCommandWithTimeout: mocks.git,
 }));
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: mocks.note }));
+
+vi.mock("../update/store.js", async (original) => ({
+  ...(await original<typeof import("../update/store.js")>()),
+  hasReleaseUpdateOwner: mocks.releaseOwner,
+}));
 
 const tty = createCliTtyMock([process.stdin]);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -59,6 +65,7 @@ beforeEach(() => {
   tty.set(true);
   vi.spyOn(fs, "realpath").mockImplementation(async (candidate) => String(candidate));
   mocks.git.mockResolvedValue(gitResult());
+  mocks.releaseOwner.mockResolvedValue(false);
   mocks.confirm.mockResolvedValue(true);
   mocks.updateCommand.mockImplementation(async ({ onResult }) => {
     onResult?.(result("ok"));
@@ -82,6 +89,31 @@ it("reports a host-owned install before Git discovery", async () => {
     "Managed by OpenClaw.app. Update OpenClaw.app to update this Gateway.",
     "Update",
   );
+});
+
+it("continues Doctor without offering an unsafe resident source update", async () => {
+  mocks.releaseOwner.mockResolvedValue(true);
+  await expectSkipped();
+  expect(mocks.note).toHaveBeenCalledWith(expect.stringContaining("openclaw update"), "Update");
+  expect(mocks.note).toHaveBeenCalledWith(expect.stringContaining("Continuing Doctor"), "Update");
+});
+
+it.each([new SyntaxError("invalid trial"), Object.assign(new Error("denied"), { code: "EACCES" })])(
+  "continues Doctor when release ownership cannot be inspected (%s)",
+  async (error) => {
+    mocks.releaseOwner.mockRejectedValueOnce(error);
+    await expectSkipped();
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("ownership could not be verified"),
+      "Update",
+    );
+  },
+);
+
+it("preserves an error from the requested source update", async () => {
+  const error = new Error("source update failed");
+  mocks.updateCommand.mockRejectedValueOnce(error);
+  await expect(offer()).rejects.toBe(error);
 });
 
 it.each(["external", "nonInteractive", "non-TTY", "declined"] as const)(

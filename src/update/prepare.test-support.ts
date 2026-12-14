@@ -31,7 +31,11 @@ export async function executable(name: string, source: string, runtime = process
 }
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-prepare-"));
+  const account = os.userInfo();
+  // Real root children enforce launcher ancestry; /tmp is deliberately world-writable.
+  root = await fs.mkdtemp(
+    path.join(account.uid === 0 ? account.homedir : os.tmpdir(), "openclaw-prepare-"),
+  );
   bin = path.join(root, "bin");
   await fs.mkdir(bin);
   node = path.join(bin, "node");

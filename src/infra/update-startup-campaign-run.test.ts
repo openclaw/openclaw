@@ -48,6 +48,7 @@ function runAdmittedUpdate(runId: string, params: Partial<Parameters<AutoUpdateR
   return runAutoUpdateCommand(
     {
       runId,
+      admittedInstallKind: "package",
       channel: "beta",
       mode: "npm",
       root: "/opt/openclaw",
@@ -82,6 +83,7 @@ function runBetaCampaign(
     Partial<Parameters<typeof runCampaignUpdate>[0]>,
 ) {
   return runCampaignUpdate({
+    admittedInstallKind: "package",
     channel: "beta",
     mode: "npm",
     version: "2.0.0-beta.1",
@@ -119,8 +121,19 @@ describe("automatic release campaigns", () => {
   });
 
   it.each([
-    { mode: "npm", channel: "beta", packageTargetVersion: "2.0.0-beta.1" },
-    { mode: "git", channel: "dev", packageTargetVersion: undefined },
+    {
+      mode: "npm",
+      admittedInstallKind: "package",
+      channel: "beta",
+      packageTargetVersion: "2.0.0-beta.1",
+    },
+    { mode: "git", admittedInstallKind: "git", channel: "dev", packageTargetVersion: undefined },
+    {
+      mode: "git",
+      admittedInstallKind: "package",
+      channel: "dev",
+      packageTargetVersion: undefined,
+    },
   ] as const)("prepares the pinned $mode release and restarts into its trial", async (target) => {
     const devTarget =
       target.mode === "git"
@@ -139,6 +152,7 @@ describe("automatic release campaigns", () => {
       expect.objectContaining({
         runId,
         runningRoot: "/opt/openclaw",
+        admittedInstallKind: target.admittedInstallKind,
         channel: target.channel,
         tag: target.packageTargetVersion,
         ...(devTarget ? { sha: "pinned-sha" } : {}),
@@ -149,10 +163,19 @@ describe("automatic release campaigns", () => {
     expect(restart).toHaveBeenCalledExactlyOnceWith({ reason: "update.auto", updateRunId: runId });
   });
 
-  it.each([false, true])(
-    "restarts an already-current release only when plugin maintenance changed it (%s)",
-    async (pluginsChanged) => {
-      prepare.mockResolvedValueOnce({ status: "current", version: "1.0.0", pluginsChanged });
+  it.each([
+    { pluginsChanged: false, restartRequired: false },
+    { pluginsChanged: true, restartRequired: true },
+    { pluginsChanged: true, restartRequired: false },
+  ])(
+    "restarts an already-current release only when preparation permits it (%j)",
+    async ({ pluginsChanged, restartRequired }) => {
+      prepare.mockResolvedValueOnce({
+        status: "current",
+        version: "1.0.0",
+        pluginsChanged,
+        restartRequired,
+      });
       const { runId } = createUpdateRun({ trigger: "campaign" });
 
       await expect(runAdmittedUpdate(runId)).resolves.toMatchObject({
@@ -160,7 +183,7 @@ describe("automatic release campaigns", () => {
         result: { status: "skipped", reason: "already-current" },
       });
 
-      if (pluginsChanged) {
+      if (restartRequired) {
         expect(restart).toHaveBeenCalledExactlyOnceWith({
           reason: "update.auto",
           updateRunId: runId,

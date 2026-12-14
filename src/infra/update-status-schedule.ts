@@ -26,15 +26,31 @@ import {
 export function getGatewayUpdateSchedule(
   cfg: OpenClawConfig,
   channel: UpdateChannel,
-): UpdateScheduleState {
+): UpdateScheduleState;
+export function getGatewayUpdateSchedule(
+  cfg: OpenClawConfig,
+  channel: UpdateChannel | undefined,
+): UpdateScheduleState | undefined;
+export function getGatewayUpdateSchedule(
+  cfg: OpenClawConfig,
+  channel: UpdateChannel | undefined,
+): UpdateScheduleState | undefined {
   const schedule = getUpdateSchedule();
+  const lifecycle = currentUpdateCheckLifecycle();
+  const install = lifecycle.installStatus;
 
-  const campaign = currentUpdateCheckLifecycle().campaign?.getState();
+  const campaign = lifecycle.campaign?.getState();
+  if (!channel && !schedule && !install && !campaign) {
+    return undefined;
+  }
+  // Unknown is a read-only observation, never an inferred update channel.
   const facts =
     schedule &&
-    (schedule.channel === channel || (campaign && schedule.campaign?.id === campaign.id))
+    (!channel ||
+      schedule.channel === channel ||
+      (campaign && schedule.campaign?.id === campaign.id))
       ? withoutUpdateCampaign(schedule)
-      : { channel };
+      : { channel: channel ?? "unknown" };
   const result = {
     ...facts,
     autoEnabled:
@@ -43,9 +59,9 @@ export function getGatewayUpdateSchedule(
       !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE),
     ...(campaign ? { campaign } : {}),
   };
-  const install = currentUpdateCheckLifecycle().installStatus;
   return install &&
-    (install.status.error?.timeoutMs ||
+    (!channel ||
+      install.status.error?.timeoutMs ||
       install.status.installKind === "immutable" ||
       install.status.installKind === "host")
     ? withUpdateInstallStatus(result, install.status, true, install.installReceipt, install.root)
@@ -95,7 +111,8 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
       const identityUnavailable =
         status.error ||
         status.installKind === "unknown" ||
-        (status.installKind === "git" && (!status.git || status.git.error));
+        (status.installKind === "git" &&
+          (!status.git || (status.git.error && !status.git.identityKnown)));
       const refreshedChannel = identityUnavailable
         ? channel
         : resolveEffectiveUpdateChannel({

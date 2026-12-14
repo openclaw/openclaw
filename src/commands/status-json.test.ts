@@ -229,3 +229,14 @@ it("includes local recovery copy bytes in status --json without retiring them", 
     expect(fs.readFileSync(file, "utf8")).toBe("original");
   });
 });
+
+it("omits internal Git identity authority from status JSON", async () => {
+  const scan = createScanResult();
+  mocks.scanStatusJsonFast.mockResolvedValue({
+    ...scan,
+    update: { ...scan.update, git: { ...scan.update.git, identityKnown: true } },
+  });
+  const payload = JSON.parse(await runJson());
+  expect(payload.update.git).not.toHaveProperty("identityKnown");
+  expect(payload.update.git).toMatchObject({ tag: null, branch: null });
+});

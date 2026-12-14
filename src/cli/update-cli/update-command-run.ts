@@ -16,6 +16,7 @@ import {
   formatExternalSupervisorUpdateRequired,
   isGatewayExternallySupervised,
 } from "../../infra/gateway-supervision.js";
+import { executeGitCommand } from "../../infra/git-exec.js";
 import { readInstallOwner } from "../../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { settlePendingPackageActivation } from "../../infra/package-update-activation.js";
@@ -27,6 +28,10 @@ import {
 import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { normalizeUpdateFailureResult } from "../../infra/update-failure-result.js";
+import {
+  assertCompleteGitCommand,
+  readGitObjectIdLength,
+} from "../../infra/update-git-metadata.js";
 import {
   resolveUpdateInstallRoot,
   updateInstallRootsMatch,
@@ -86,6 +91,7 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
 import { readNodeOnlyPendingTrial } from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix, type Trial } from "../../update/store.js";
+import { assertGitUpdateOptions } from "../../update/target.js";
 import { VERSION } from "../../version.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
@@ -545,6 +551,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   const timeoutMs = parseUpdateTimeoutMs(opts.timeout);
   const shouldRestart = opts.restart !== false;
   const requestedChannel = parseUpdateChannel(opts.channel);
+  assertGitUpdateOptions({ sha: opts.sha, channel: requestedChannel });
   const devTarget = requestedChannel === "dev" ? readDevUpdateTarget() : undefined;
 
   const executingRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
@@ -560,6 +567,27 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   }
   if (opts.sha !== undefined && installKind !== "git") {
     throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
+  }
+  if (opts.sha !== undefined) {
+    const length = await readGitObjectIdLength(async (...args) => {
+      const result = await executeGitCommand(discoveredRoot, args, {
+        timeoutMs: timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+        operation: "update.inspect",
+        terminateOnOutputLimit: true,
+      });
+      assertCompleteGitCommand(result);
+      return result.code === 0 ? result.stdout.trim() : null;
+    });
+    if (length === null) {
+      throw new Error(
+        "Could not determine the Git object format. Check the checkout and retry --sha.",
+      );
+    }
+    if (length !== 40) {
+      throw new Error(
+        "This Git repository uses SHA-256. This build supports SHA-1 commit pins only; use a SHA-1 checkout or a package install.",
+      );
+    }
   }
   if (!postCoreUpdateResume && opts.dryRun !== true && isGatewayExternallySupervised()) {
     throw new Error(formatExternalSupervisorUpdateRequired());

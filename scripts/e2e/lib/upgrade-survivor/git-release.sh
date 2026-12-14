@@ -657,17 +657,124 @@ run_git_release_baseline() {
   fi
   phase git-find-candidate git_release_find_candidate
   if [ "${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}" = first-hop ]; then
-    local git_release_root="$git_release_driver_root" refusal=0
+    local git_release_root="$git_release_driver_root"
     git -C "$git_release_root" switch --no-track -c local-review
     git_release_cli config set update.channel stable
-    git_release_cli update --channel dev --sha "$CANDIDATE_SPEC" --no-restart --yes \
-      >"$ARTIFACT_ROOT/pinned-refusal.log" 2>&1 || refusal=$?
-    [ "$refusal" -eq 1 ]
-    grep -F -- 'tracks an upstream branch' "$ARTIFACT_ROOT/pinned-refusal.log"
-    [ "$(git_release_cli config get update.channel)" = stable ]
+    phase git-current-pin git_release_current_pin
+    phase git-noncommit-pin git_release_noncommit_pin
   else
     git_release_candidate_steps
   fi
+}
+
+git_release_current_pin() {
+  local result=0
+  # A cached exact commit needs no upstream; omitting --channel preserves Stable.
+  git_release_cli update --sha "$CANDIDATE_SPEC" --no-restart --yes --json \
+    >"$ARTIFACT_ROOT/pinned-current.json" 2>"$ARTIFACT_ROOT/pinned-current.err" || result=$?
+  printf '%s\n' "$result" >"$ARTIFACT_ROOT/pinned-current.exit"
+  if [ "$result" -ne 0 ]; then
+    openclaw_e2e_print_log "$ARTIFACT_ROOT/pinned-current.json" >&2
+    openclaw_e2e_print_log "$ARTIFACT_ROOT/pinned-current.err" >&2
+    return "$result"
+  fi
+  node - "$ARTIFACT_ROOT/pinned-current.json" "$git_prefix" "$CANDIDATE_SPEC" "$ARTIFACT_ROOT/pinned-current-trial.json" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const record = require(process.argv[2]);
+const [prefix, candidate, trialSnapshot] = process.argv.slice(3);
+assert.equal(record.target.kind, 'git');
+assert.equal(record.target.sha, candidate);
+if (record.status === 'running') {
+  assert.equal(record.phase, 'activating', JSON.stringify(record));
+  const bytes = fs.readFileSync(path.join(prefix, 'releases/.trial'));
+  const trial = JSON.parse(bytes);
+  assert.equal(trial.v, 2);
+  assert.equal(trial.phase, 'pending');
+  assert.equal(typeof record.runId, 'string');
+  assert(record.runId.length > 0);
+  assert.equal(trial.runId, record.runId);
+  const target = path.resolve(prefix, trial.target);
+  assert(target.startsWith(path.join(prefix, 'releases') + path.sep));
+  const build = JSON.parse(fs.readFileSync(path.join(target, 'dist/build-info.json'), 'utf8'));
+  assert.equal(execFileSync('git', ['-C', target, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), candidate);
+  assert.equal(build.commit, candidate);
+  assert.equal(typeof build.buildId, 'string');
+  assert(build.buildId.length > 0);
+  assert.equal(trial.buildId, build.buildId);
+  assert.equal(record.after.buildId, build.buildId);
+  assert.equal(trial.version, record.target.version);
+  fs.writeFileSync(trialSnapshot, bytes);
+} else {
+  assert(record.status === 'succeeded' || (record.status === 'skipped' && record.reason === 'already-current'), JSON.stringify(record));
+}
+console.log('current pin:', JSON.stringify({ status: record.status, reason: record.reason }));
+NODE
+  [ "$(git_release_cli config get update.channel)" = stable ]
+  node - "$git_release_root" "$CANDIDATE_SPEC" <<'NODE' >"$ARTIFACT_ROOT/git-candidate-identity.json"
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const [updater, candidate] = process.argv.slice(2);
+const selected = fs.realpathSync(updater);
+const sha = (root) => execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const build = JSON.parse(fs.readFileSync(path.join(selected, 'dist/build-info.json'), 'utf8'));
+const identity = { candidate, candidateDriverRoot: selected, driverSha: sha(updater), driverBuildCommit: build.commit, driverBuildVersion: build.version };
+assert.equal(identity.driverSha, candidate);
+assert.equal(identity.driverBuildCommit, candidate);
+console.log(JSON.stringify(identity));
+NODE
+  cat "$ARTIFACT_ROOT/git-candidate-identity.json"
+}
+
+git_release_noncommit_pin() {
+  local refusal=0 tree
+  tree="$(git -C "$git_release_root" rev-parse "$CANDIDATE_SPEC^{tree}")"
+  git_release_record_layout pinned-refusal-before
+  git_release_trial_snapshot "$ARTIFACT_ROOT/pinned-refusal-before-trial.json"
+  cp "$OPENCLAW_CONFIG_PATH" "$RUNTIME_ROOT/pinned-config-before.json"
+  # A real non-commit refusal must leave the saved channel and selected layout unchanged.
+  git_release_cli update --channel dev --sha "$tree" --no-restart --yes --json \
+    >"$ARTIFACT_ROOT/pinned-refusal.json" 2>"$ARTIFACT_ROOT/pinned-refusal.err" || refusal=$?
+  printf '%s\n' "$refusal" >"$ARTIFACT_ROOT/pinned-refusal.exit"
+  if [ "$refusal" -ne 1 ]; then
+    openclaw_e2e_print_log "$ARTIFACT_ROOT/pinned-refusal.json" >&2
+    openclaw_e2e_print_log "$ARTIFACT_ROOT/pinned-refusal.err" >&2
+    echo "Expected non-commit pin refusal, got exit $refusal" >&2
+    return 1
+  fi
+  node - "$ARTIFACT_ROOT/pinned-refusal.json" <<'NODE'
+const assert = require('node:assert/strict');
+const record = require(process.argv[2]);
+assert.equal(record.status, 'failed', JSON.stringify(record));
+assert.equal(record.reason, 'git-target-lookup-failed', JSON.stringify(record));
+assert.match(record.origin?.nextAction ?? '', /does not point to a commit/, JSON.stringify(record));
+console.log('non-commit pin:', JSON.stringify({ status: record.status, reason: record.reason, nextAction: record.origin.nextAction }));
+NODE
+  cmp "$RUNTIME_ROOT/pinned-config-before.json" "$OPENCLAW_CONFIG_PATH"
+  [ "$(git_release_cli config get update.channel)" = stable ]
+  git_release_record_layout pinned-refusal-after
+  git_release_trial_snapshot "$ARTIFACT_ROOT/pinned-refusal-after-trial.json"
+  cmp "$ARTIFACT_ROOT/pinned-refusal-before-trial.json" "$ARTIFACT_ROOT/pinned-refusal-after-trial.json"
+  diff -u "$ARTIFACT_ROOT/pinned-refusal-before-layout.txt" "$ARTIFACT_ROOT/pinned-refusal-after-layout.txt"
+  echo 'non-commit pin: saved Stable config, selected release and trial unchanged'
+}
+
+git_release_trial_snapshot() {
+  node - "$git_prefix/releases/.trial" "$1" <<'NODE'
+const fs = require('node:fs');
+let bytes;
+try {
+  bytes = fs.readFileSync(process.argv[2]);
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+  bytes = 'null\n';
+}
+fs.writeFileSync(process.argv[3], bytes);
+NODE
 }
 
 git_release_no_service_update() {

@@ -3,8 +3,10 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
+import { CommandProcessCleanupError, recordCommandProcessFailure } from "../process/exec-result.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ownImmutableFixture } from "./package-update-activation-fixtures.test-support.js";
+import * as updateCheck from "./update-check.js";
 import {
   prepareStartupUpdateInstall,
   resolveStartupInstallStatus,
@@ -121,3 +123,24 @@ it.each(["recover", "exhaust", "abort"] as const)(
     await settled;
   },
 );
+
+it.each([
+  new CommandProcessCleanupError(),
+  recordCommandProcessFailure(new Error("native Git signal"), {
+    code: null,
+    cleanup: "normal",
+    termination: "signal",
+    killIssuedByAbort: false,
+    outputLimitExceeded: false,
+  }),
+])("does not retry a control failure after a sibling probe timed out (%s)", async (failure) => {
+  mocks.root.mockResolvedValue("/checkout");
+  const check = vi.spyOn(updateCheck, "checkUpdateStatus").mockImplementation(async (options) => {
+    options.onGitProbeTimeout?.(1000);
+    throw failure;
+  });
+  await expect(resolveStartupInstallStatus(false, new AbortController().signal)).rejects.toBe(
+    failure,
+  );
+  expect(check).toHaveBeenCalledOnce();
+});

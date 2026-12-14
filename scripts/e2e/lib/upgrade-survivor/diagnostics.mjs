@@ -21,6 +21,24 @@ const migrationLabels = {
   manifest: "session migration manifest",
   failureReport: "session migration failure report",
 };
+const gitReleaseLogs = [
+  "git-route.txt",
+  "first-hop-fixture.json",
+  "candidate-driver.txt",
+  "git-candidate-identity.json",
+  "pinned-current-trial.json",
+  "baseline-hop-update.json",
+  "baseline-hop-update.err",
+  "baseline-hop-update.exit",
+  "baseline-hop-layout.txt",
+  "pinned-refusal-before-layout.txt",
+  "pinned-refusal-after-layout.txt",
+  "pinned-refusal-before-trial.json",
+  "pinned-refusal-after-trial.json",
+  ...["pinned-current", "pinned-refusal"].flatMap((name) =>
+    ["json", "err", "exit"].map((suffix) => `${name}.${suffix}`),
+  ),
+];
 const siblingRefusalLogs = [
   "sibling-refusal-update.json",
   "sibling-refusal-update.err",
@@ -95,6 +113,7 @@ const formerlyBundledDoctorLogs = [
 ].map((name) => `formerly-bundled-doctor-${name}`);
 
 const logNames = [
+  ...gitReleaseLogs,
   "baseline-install.log",
   "baseline-companion.json",
   "baseline-update.json",
@@ -2063,6 +2082,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         "update.json",
         "repair.json",
         "recovery-update.json",
+        ...(snapshot.scenario === "git-release" ? gitReleaseLogs : []),
         ...(snapshot.scenario === "custom-plugin-siblings" ? siblingRefusalLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? backupRollbackLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? formerlyBundledDoctorLogs : []),

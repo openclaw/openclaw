@@ -12,7 +12,7 @@ export function isOpenClawCorrectionSemver(version: SemVer): boolean {
   return version.prerelease.length === 1 && typeof version.prerelease[0] === "number";
 }
 
-function toOpenClawComparableVersion(version: SemVer): string {
+export function toOpenClawComparableVersion(version: SemVer): string {
   if (isOpenClawCorrectionSemver(version)) {
     return `${version.major}.${version.minor}.${version.patch}+${version.prerelease[0]}`;
   }

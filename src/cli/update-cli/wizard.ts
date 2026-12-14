@@ -8,8 +8,11 @@ import {
 } from "../../infra/update-channels.js";
 import { resolveUpdateInstallIdentity } from "../../infra/update-check.js";
 import { defaultRuntime } from "../../runtime.js";
+import {
+  readUpdateChannelContext,
+  reconcileUpdateChannelIdentity,
+} from "../../update/channel-context.js";
 import { pathExists } from "../../utils.js";
-import { VERSION } from "../../version.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
 import {
   isEmptyDir,
@@ -37,14 +40,19 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
   const timeoutMs = parseUpdateTimeoutMs(opts.timeout);
 
   const root = await resolveUpdateRoot();
-  const [updateStatus, configSnapshot] = await Promise.all([
-    resolveUpdateInstallIdentity({
-      root,
-      timeoutMs: timeoutMs ?? 3500,
-    }),
+  const [context, configSnapshot] = await Promise.all([
+    readUpdateChannelContext({ root, timeoutMs: timeoutMs ?? 3500 }),
     readUpdateConfigFileSnapshot({ observe: false }),
   ]);
 
+  const freshIdentity = await resolveUpdateInstallIdentity({
+    root: context.root,
+    timeoutMs: timeoutMs ?? 3500,
+  });
+  const { identity: updateStatus, error: identityError } = reconcileUpdateChannelIdentity(
+    context,
+    freshIdentity,
+  );
   if (updateStatus.installKind === "host") {
     reportHostOwnedUpdate(updateStatus.installOwner ?? null, {});
   }
@@ -60,20 +68,32 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
     : null;
   const channelInfo = resolveUpdateChannelDisplay({
     configChannel,
-    currentVersion: VERSION,
+    currentVersion: context.currentVersion,
     installKind: updateStatus.installKind,
+    installError: identityError,
     gitTag: updateStatus.git?.tag ?? null,
     gitBranch: updateStatus.git?.branch ?? null,
+    gitError: updateStatus.git?.error,
+    gitIdentityKnown: updateStatus.git?.identityKnown,
   });
+  if (!channelInfo.channel) {
+    defaultRuntime.log(
+      `Current update channel is ${channelInfo.label}. Choose a channel explicitly.`,
+    );
+  }
 
   const pickedChannel = await selectStyled({
     message: "Update channel",
     options: [
-      {
-        value: "keep",
-        label: `Keep current (${channelInfo.channel})`,
-        hint: channelInfo.label,
-      },
+      ...(channelInfo.channel
+        ? [
+            {
+              value: "keep",
+              label: `Keep current (${channelInfo.channel})`,
+              hint: channelInfo.label,
+            },
+          ]
+        : []),
       ...(
         [
           ["stable", "Stable", "Tagged releases (npm latest)"],
@@ -83,7 +103,7 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
         ] as const
       ).map(([value, label, hint]) => ({ value, label, hint })),
     ],
-    initialValue: "keep",
+    initialValue: channelInfo.channel ? "keep" : "stable",
   });
 
   if (typeof pickedChannel === "symbol") {

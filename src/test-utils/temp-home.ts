@@ -18,9 +18,12 @@ export type TempHomeEnv = {
   restore: () => Promise<void>;
 };
 
-export async function createTempHomeEnv(prefix: string): Promise<TempHomeEnv> {
+export async function createTempHomeEnv(
+  prefix: string,
+  tempRoot = os.tmpdir(),
+): Promise<TempHomeEnv> {
   const { cleanupSessionStateForTest } = await import("./session-state-cleanup.js");
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  const home = await fs.mkdtemp(path.join(tempRoot, prefix));
   const stateDir = path.join(home, ".openclaw");
   const snapshot = captureEnv([...HOME_ENV_KEYS]);
   try {
