@@ -1084,7 +1084,8 @@ export async function runAcpHarnessAttempt(params: {
     const currentTurn = `Current turn:\n${built.prompt}`;
     const inputImages = input.images ?? [];
     const windowTokens =
-      input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS;
+      (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -
+      (bootstrapAppended && systemPromptAppend ? estimateTextTokens(systemPromptAppend) : 0);
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
     const previousEntry = entries[previousIndex];
     const measured =

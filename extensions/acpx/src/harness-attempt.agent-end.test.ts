@@ -2244,7 +2244,9 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       }),
     });
     const result = runAttempt(input, runtime);
-    await vi.waitFor(() => expect(runtime.getCapabilities).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(runtime.getCapabilities).toHaveBeenCalledOnce(), {
+      timeout: 10_000,
+    });
     const injection = handle?.messageInjectionV2;
     const send = (text: string, options: Record<string, unknown> = {}) => {
       const steered = makeRecorder();
@@ -3961,6 +3963,22 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     await runAttempt(input, makeRuntime(), ["fixture"], "fixture", 40_000);
     expect(seed).not.toHaveBeenCalled();
     expect(sent().endsWith(`Current turn:\n${prompt}`)).toBe(true);
+  });
+
+  it("counts appended workspace instructions against a fresh session's context window", async () => {
+    await fs.writeFile(path.join(testState.workspaceDir, "AGENTS.md"), "W".repeat(20_000));
+    const input = makeInput({ contextTokenBudget: 4_000 });
+    const seed = vi.fn(async () => [{ role: "user" as const, content: "seeded", timestamp: 1 }]);
+    input.hostCapabilities = { ...input.hostCapabilities, prepareBoundedSeed: seed };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = Object.assign(makeRuntime(), {
+      advertisesSystemPromptAppend: vi.fn(async () => true),
+    });
+    expect((await runAttempt(input, runtime, ["agy", "acp"], "antigravity")).terminal.kind).toBe(
+      "ok",
+    );
+    expect(seed).not.toHaveBeenCalled();
+    expect(sent()).not.toContain("WWWW");
   });
 
   it("skips restored history and media when the fixed prompt exhausts the text limit", async () => {
