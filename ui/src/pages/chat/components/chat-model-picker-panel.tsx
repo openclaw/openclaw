@@ -1,8 +1,9 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { i18n } from "../../../i18n/index.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
 import { showToast } from "../../../lib/toast.ts";
@@ -78,21 +79,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   const owner = createChatModelFavoritesScope(() => panel.params.sessionKey);
   const favorites = createChatModelFavorites(owner);
   const search = useContext(ChatModelSearchContext);
-  const favoriteFailure = createMemo(() =>
-    (search?.open() ?? true) ? favorites.error() : undefined,
-  );
-  createEffect(favoriteFailure, (failure) => {
-    if (failure) {
-      const notice = new AbortController();
-      showToast({
-        message: t(`chat.modelFavorites.${failure.kind}`),
-        severity: failure.kind === "savedNotRefreshed" ? "warning" : "error",
-        signal: notice.signal,
-      });
-      return () => notice.abort();
-    }
-    return undefined;
-  });
   const [providerTransition, setProviderTransition] = createSignal(false);
   const modelOptions = createMemo(() => panel.params.modelOptions);
   const providerPresentation = (provider: string) =>
@@ -540,6 +526,20 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           : undefined
       }
     >
+      <Show when={(search?.open() ?? true) && favorites.error()} keyed>
+        {(failure) => {
+          onSettled(() => {
+            const notice = new AbortController();
+            showToast({
+              message: i18n.t(`chat.modelFavorites.${failure.kind}`),
+              severity: failure.kind === "savedNotRefreshed" ? "warning" : "error",
+              signal: notice.signal,
+            });
+            return () => notice.abort();
+          });
+          return null;
+        }}
+      </Show>
       <Show when={prefetchAccounts()} keyed>
         {(prefetch) => {
           onSettled(() => prefetch());
@@ -603,7 +603,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               </small>
             </div>
           ) : undefined}
-
           {!showBrowser() ? <CatalogStatus /> : undefined}
           {showBrowser() ? (
             <>
