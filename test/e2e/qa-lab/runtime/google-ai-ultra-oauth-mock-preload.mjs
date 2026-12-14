@@ -1,5 +1,3 @@
-import { appendFileSync } from "node:fs";
-
 export const GOOGLE_PLAN_QA_CLIENT = "qa-google-plan-client";
 export const GOOGLE_PLAN_QA_PROMPT = "Reply with the fixture greeting. [qa-google-plan-turn]";
 export const GOOGLE_PLAN_QA_REPLY = "GOOGLE-PLAN-OAUTH-MOCK-OK";
@@ -23,8 +21,8 @@ export function createGooglePlanFixtureFetch({ origin, refreshToken, record, fet
     async (input, init) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
-      const reject = () => {
-        record("unexpected");
+      const reject = async () => {
+        await record("unexpected");
         throw new Error("Google plan QA blocked a non-fixture network request");
       };
       if (request.method !== "POST" || request.headers.has("x-goog-api-key")) {
@@ -100,16 +98,25 @@ export function createGooglePlanFixtureFetch({ origin, refreshToken, record, fet
 const {
   OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_ORIGIN: origin,
   OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_REFRESH: refreshToken,
-  OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_RECEIPT: receipt,
 } = process.env;
-if (origin || refreshToken || receipt) {
-  if (!origin || !refreshToken || !receipt) {
+if (origin || refreshToken) {
+  if (!origin || !refreshToken) {
     throw new Error("Google plan QA preload is missing its fixture handoff");
   }
+  const fetchImpl = globalThis.fetch;
   globalThis.fetch = createGooglePlanFixtureFetch({
     origin,
     refreshToken,
-    record: (event) => appendFileSync(receipt, event + String.fromCharCode(10)),
-    fetchImpl: globalThis.fetch,
+    record: async (event) => {
+      if (event === "unexpected") {
+        // Forward only the rejection category; never send the rejected request.
+        await fetchImpl(new URL("/__qa_unexpected", origin), {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(2000),
+        });
+      }
+    },
+    fetchImpl,
   });
 }

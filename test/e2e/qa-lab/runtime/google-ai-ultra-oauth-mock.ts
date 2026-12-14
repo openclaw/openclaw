@@ -8,6 +8,7 @@ import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import type { AuthProfileCredential } from "../../../../src/agents/auth-profiles/types.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { messageText, sendChat, waitForRun } from "./gateway-recovery.test-support.js";
+import { startGooglePlanObserver } from "./google-ai-ultra-oauth-mock-observer.mjs";
 import {
   GOOGLE_PLAN_QA_CLIENT,
   GOOGLE_PLAN_QA_PROMPT,
@@ -34,12 +35,12 @@ type PlanFixture = {
   close(): Promise<void>;
 };
 
-async function startFixture(): Promise<PlanFixture> {
+async function startFixture(responseText: string): Promise<PlanFixture> {
   const start = Reflect.get(crabline, "startGooglePlanServer");
   if (typeof start !== "function") {
     throw new Error("The pinned Crabline package does not yet export startGooglePlanServer");
   }
-  return await start({ tokenAudience: "google", responseText: GOOGLE_PLAN_QA_REPLY });
+  return await start({ tokenAudience: "google", responseText });
 }
 
 async function seedFixtureGrant({
@@ -151,8 +152,10 @@ async function seedFixtureGrant({
   };
 }
 
-async function runProof(repoRoot: string, artifactBase: string) {
-  const fixture = await startFixture();
+async function runProof(repoRoot: string) {
+  const expectedReply = GOOGLE_PLAN_QA_REPLY + "-" + randomUUID();
+  const fixture = await startFixture(expectedReply);
+  let observer: Awaited<ReturnType<typeof startGooglePlanObserver>> | undefined;
   const owner = createQaGatewayChild();
   return await runQaGatewayFixture(
     async () => {
@@ -160,9 +163,35 @@ async function runProof(repoRoot: string, artifactBase: string) {
       if (credential.type !== "oauth") {
         throw new Error("Expected a synthetic plan OAuth grant");
       }
-      const receipt = path.join(artifactBase, "google-plan-wire-receipt.txt");
+      observer = await startGooglePlanObserver({
+        origin: fixture.manifest.baseUrl,
+        refreshToken: credential.refresh,
+      });
+      const preload = path.join(
+        repoRoot,
+        "test/e2e/qa-lab/runtime/google-ai-ultra-oauth-mock-preload.mjs",
+      );
+      const candidateRoot = process.env.OPENCLAW_QA_GOOGLE_PLAN_CANDIDATE_ROOT;
+      const networkContainer = process.env.OPENCLAW_QA_GOOGLE_PLAN_NETWORK_CONTAINER;
+      if (networkContainer && !candidateRoot)
+        throw new Error("Isolated Google QA requires a candidate checkout");
+      const command = candidateRoot
+        ? {
+            executablePath: networkContainer ? "/bin/bash" : process.execPath,
+            argsPrefix: networkContainer
+              ? [
+                  path.join(repoRoot, "scripts/run-google-plan-candidate.sh"),
+                  candidateRoot,
+                  preload,
+                  networkContainer,
+                ]
+              : [path.join(candidateRoot, "dist/index.js")],
+            tempParentDir: process.env.OPENCLAW_QA_GOOGLE_PLAN_STATE_PARENT,
+          }
+        : undefined;
       const gateway = await owner.start({
         repoRoot,
+        command,
         providerMode: "mock-openai",
         transportBaseUrl: fixture.manifest.baseUrl,
         enabledPluginIds: ["google"],
@@ -171,9 +200,7 @@ async function runProof(repoRoot: string, artifactBase: string) {
         controlUiEnabled: false,
         mockAuthAgentIds: [],
         fixtureAuthProfiles: { [PROFILE]: credential },
-        runtimePreloads: [
-          path.join(repoRoot, "test/e2e/qa-lab/runtime/google-ai-ultra-oauth-mock-preload.mjs"),
-        ],
+        runtimePreloads: networkContainer ? [] : [preload],
         runtimeEnvPatch: {
           GEMINI_API_KEY: undefined,
           GOOGLE_API_KEY: undefined,
@@ -181,9 +208,15 @@ async function runProof(repoRoot: string, artifactBase: string) {
           OPENCLAW_SKIP_CHANNELS: "1",
           OPENCLAW_SKIP_CRON: "1",
           OPENCLAW_SKIP_GMAIL_WATCHER: "1",
-          OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_ORIGIN: fixture.manifest.baseUrl,
+          ...(candidateRoot
+            ? {
+                OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(candidateRoot, "dist/extensions"),
+                OPENCLAW_DEV_SOURCE_ROOT: undefined,
+                OPENCLAW_QA_STAGED_RUNTIME_ROOT: undefined,
+              }
+            : {}),
+          OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_ORIGIN: observer.origin,
           OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_REFRESH: credential.refresh,
-          OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_RECEIPT: receipt,
         },
         mutateConfig: (cfg) => ({
           ...cfg,
@@ -208,9 +241,9 @@ async function runProof(repoRoot: string, artifactBase: string) {
         .object({ messages: z.array(z.object({ role: z.string(), content: z.unknown() })) })
         .parse(await gateway.call("chat.history", { sessionKey, limit: 10 }));
       const replyVerified = history.messages.some(
-        (message) => message.role === "assistant" && messageText(message) === GOOGLE_PLAN_QA_REPLY,
+        (message) => message.role === "assistant" && messageText(message) === expectedReply,
       );
-      const events = (await fs.readFile(receipt, "utf8")).trim().split(String.fromCharCode(10));
+      const events = observer.readEvents();
       const [challenge, refreshed, ...turns] = events;
       if (
         !replyVerified ||
@@ -231,10 +264,21 @@ async function runProof(repoRoot: string, artifactBase: string) {
         refreshRequests: 2,
         planTurns: turns.length,
         unexpectedRequests: 0,
+        executionBoundary: networkContainer
+          ? "isolated-frozen-gateway"
+          : candidateRoot
+            ? "local-frozen-gateway"
+            : "local-qa-gateway",
       };
     },
     () => stopQaGatewayFixture(owner),
-    () => fixture.close(),
+    async () => {
+      try {
+        await observer?.close();
+      } finally {
+        await fixture.close();
+      }
+    },
   );
 }
 
@@ -264,9 +308,9 @@ function describeFailure(error: unknown): string {
 
 const start = Date.now();
 try {
-  const proof = await runProof(repoRoot, artifactBase);
+  const proof = await runProof(repoRoot);
   const candidateSha = execFileSync("git", ["rev-parse", "HEAD"], {
-    cwd: repoRoot,
+    cwd: process.env.OPENCLAW_QA_GOOGLE_PLAN_CANDIDATE_ROOT ?? repoRoot,
     encoding: "utf8",
   }).trim();
   const proofFile = "google-plan-proof.json";

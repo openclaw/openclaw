@@ -936,6 +936,57 @@ function packageToolingCheckoutFixture() {
 }
 
 describe("frozen admission workflow barriers", () => {
+  it.each([
+    ["beta", false, false],
+    ["beta", true, true],
+    ["stable", false, true],
+  ])(
+    "admits %s qa-parity only when its selected Google runtime contract is present (%s)",
+    (profile, capable, admitted) => {
+      const files = capable
+        ? {
+            "extensions/google/openclaw.plugin.json": '{"choiceId":"google-ai-ultra"}',
+            "extensions/google/plan-oauth.ts": 'const scope = "generative-language.peruserquota";',
+            "extensions/google/generation-auth.ts": "export {};",
+            "pnpm-lock.yaml": "lockfileVersion: '9.0'",
+          }
+        : {};
+      const fixture = frozenWorkflowFixture(
+        RELEASE_CHECKS_WORKFLOW,
+        "resolve_target",
+        {
+          rerun_group: "qa-parity",
+          release_phase: "independent",
+        },
+        files,
+        {
+          ADMISSION_RELEASE_PROFILE: profile,
+          ADMISSION_REPO_LIVE_SUITE_FILTER: "",
+        },
+      );
+      const plan = fixture.selection();
+      if (profile === "beta") {
+        expect(plan.explicitConsumers).toContain("google-plan-mock-runtime");
+        expect(plan.sourcePaths).toContain("extensions/google/plan-oauth.ts");
+        expect(plan.sourcePaths).not.toContain(
+          "qa/scenarios/models/google-ai-ultra-oauth-mock.yaml",
+        );
+      } else {
+        expect(plan.explicitConsumers).not.toContain("google-plan-mock-runtime");
+      }
+      const run = fixture.admit();
+      if (admitted) {
+        expect(run.status, run.stderr).toBe(0);
+        expect(run.stdout).toContain("producer-ran");
+        if (capable) expect(fixture.readJson().status).toBe("ADMITTED");
+      } else {
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("Frozen target cannot run required beta Google plan mock QA");
+        expect(run.stdout).not.toContain("producer-ran");
+      }
+    },
+  );
+
   it("keeps selected source config and loose objects private to each fixture", () => {
     const first = liveAdmissionFixture({});
     const sibling = liveAdmissionFixture({});
@@ -9118,7 +9169,7 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(
       workflowStep(
         workflowJob(RELEASE_CHECKS_WORKFLOW, "qa_google_plan_mock_release_checks"),
-        "Build private QA runtime",
+        "Build trusted private QA harness",
       ).run,
     ).toBe("pnpm build qaRuntime");
     const parityReportJob = workflowJob(

@@ -13,9 +13,15 @@ function readOccurrenceId(summary) {
   return id;
 }
 
-export function validateGooglePlanMockQa(summary, proof, outcome, targetSha) {
+export function validateGooglePlanMockQa(
+  summary,
+  proof,
+  outcome,
+  targetSha,
+  { requireIsolation = false } = {},
+) {
   if (outcome !== "success" || !/^[a-f0-9]{40}$/u.test(targetSha)) {
-    throw new Error("Google plan QA candidate suite did not succeed for an exact revision");
+    throw new Error("Google plan QA suite did not succeed for an exact revision");
   }
   if (
     summary?.run?.status !== "completed" ||
@@ -32,6 +38,9 @@ export function validateGooglePlanMockQa(summary, proof, outcome, targetSha) {
     throw new Error("Google plan QA did not complete its one required scenario");
   }
   readOccurrenceId(summary);
+  if (requireIsolation && proof?.executionBoundary !== "isolated-frozen-gateway") {
+    throw new Error("Hosted Google plan QA requires the isolated frozen Gateway evidence producer");
+  }
   if (
     proof?.candidateSha !== targetSha ||
     proof.scenarioId !== scenarioId ||
@@ -46,9 +55,11 @@ export function validateGooglePlanMockQa(summary, proof, outcome, targetSha) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [summaryFile, outcome, targetSha] = process.argv.slice(2);
+  const [summaryFile, outcome, targetSha, mode] = process.argv.slice(2);
+  if (mode !== undefined && mode !== "--require-isolation")
+    throw new Error("Invalid Google plan QA receipt mode");
   if (outcome !== "success") {
-    throw new Error("Google plan QA candidate suite did not succeed");
+    throw new Error("Google plan QA suite did not succeed");
   }
   const root = realpathSync(path.dirname(summaryFile));
   const summaryBytes = readFileSync(summaryFile);
@@ -66,7 +77,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     throw new Error("Google plan QA proof path escaped the selected occurrence");
   }
   const proofBytes = readFileSync(proofFile);
-  validateGooglePlanMockQa(summary, JSON.parse(proofBytes), outcome, targetSha);
+  const proof = JSON.parse(proofBytes);
+  validateGooglePlanMockQa(summary, proof, outcome, targetSha, {
+    requireIsolation: mode === "--require-isolation",
+  });
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
   writeFileSync(
     path.join(root, "google-plan-validation-receipt.json"),
@@ -75,6 +89,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         scenarioId,
         evidenceOccurrenceId,
         targetSha,
+        executionBoundary: proof.executionBoundary,
         runId: process.env.GITHUB_RUN_ID,
         runAttempt: process.env.GITHUB_RUN_ATTEMPT,
         workflowSha: process.env.GITHUB_WORKFLOW_SHA,

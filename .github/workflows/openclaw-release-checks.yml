@@ -1963,48 +1963,85 @@ jobs:
     permissions:
       contents: read
     env:
-      OPENCLAW_BUILD_PRIVATE_QA: "1"
-      OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1"
+      GOOGLE_PLAN_SUT_IMAGE: docker.io/library/node:24.22.1-trixie@sha256:e8bc2eedd0e82fb45a4d9a68aff03d1fbe478fc5794a67d7dc06b72a2caaa2ec
     steps:
-      - name: Checkout frozen candidate
+      - name: Checkout trusted Google plan QA tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+      - name: Checkout frozen Gateway source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.resolve_target.outputs.revision }}
+          path: candidate
           fetch-depth: 1
-      - name: Setup Node environment
+      - name: Install trusted QA tooling
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
-      - name: Build private QA runtime
+      - name: Build trusted private QA harness
+        env:
+          OPENCLAW_BUILD_PRIVATE_QA: "1"
         run: pnpm build qaRuntime
-      - name: Run Google plan mock scenario
+      - name: Build frozen Gateway in an isolated container
+        env:
+          RELEASE_CHECK_TARGET_SHA: ${{ needs.resolve_target.outputs.revision }}
+        run: |
+          set -euo pipefail
+          candidate="$GITHUB_WORKSPACE/candidate"
+          [[ "$(git -C "$candidate" rev-parse HEAD)" == "$RELEASE_CHECK_TARGET_SHA" ]]
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" --workdir /candidate \
+            --mount "type=bind,source=$candidate,target=/candidate" \
+            --mount "type=bind,source=$candidate/.git,target=/candidate/.git,readonly" \
+            --env HOME=/tmp --env COREPACK_HOME=/tmp/corepack --env CI=true \
+            --env OPENCLAW_BUILD_PRIVATE_QA=1 --env NODE_OPTIONS=--max-old-space-size=8192 \
+            "$GOOGLE_PLAN_SUT_IMAGE" bash -euc '
+              npm install --prefix /tmp/qa-tools --no-audit --no-fund bun@1.4.4
+              export PATH="/tmp/qa-tools/node_modules/.bin:$PATH"
+              corepack enable --install-directory /tmp/qa-tools/node_modules/.bin
+              pnpm install --frozen-lockfile
+              pnpm build qaRuntime
+            '
+      - name: Run trusted Google plan scenario against isolated frozen Gateway
         id: google_plan_mock_suite
-        run: >-
-          pnpm openclaw qa suite --provider-mode mock-openai
-          --scenario google-ai-ultra-oauth-mock --concurrency 1
-          --output-dir .artifacts/qa-e2e/google-plan-mock
-      - name: Checkout trusted validator after candidate execution
-        if: always()
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.workflow_sha }}
-          path: trusted-google-plan-validator
-          fetch-depth: 1
-          sparse-checkout: scripts/validate-google-plan-mock-qa.mjs
-          sparse-checkout-cone-mode: false
-      - name: Validate Google plan mock receipt
+        run: |
+          set -euo pipefail
+          image="$GOOGLE_PLAN_SUT_IMAGE"
+          network_container="$(docker run --detach --rm --network none --cap-drop ALL \
+            --security-opt no-new-privileges --user "$(id -u):$(id -g)" "$image" sleep infinity)"
+          cleanup() {
+            docker ps -aq --filter "label=openclaw.google-plan-network=$network_container" | xargs -r docker rm -f
+            docker rm -f "$network_container"
+          }
+          trap cleanup EXIT
+          ns_pid="$(docker inspect --format '{{.State.Pid}}' "$network_container")"
+          [[ "$ns_pid" =~ ^[1-9][0-9]*$ ]]
+          state_parent="$(mktemp -d "$RUNNER_TEMP/google-plan-state.XXXXXX")"
+          sudo nsenter --net="/proc/$ns_pid/ns/net" -- \
+            setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
+            env -i PATH="$PATH" HOME="$HOME" CI=true \
+            OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_ENABLE_PRIVATE_QA_CLI=1 \
+            OPENCLAW_QA_GOOGLE_PLAN_CANDIDATE_ROOT="$GITHUB_WORKSPACE/candidate" \
+            OPENCLAW_QA_GOOGLE_PLAN_NETWORK_CONTAINER="$network_container" \
+            OPENCLAW_QA_GOOGLE_PLAN_STATE_PARENT="$state_parent" OPENCLAW_QA_GOOGLE_PLAN_IMAGE="$image" \
+            pnpm openclaw qa suite --provider-mode mock-openai \
+            --scenario google-ai-ultra-oauth-mock --concurrency 1 \
+            --output-dir .artifacts/qa-e2e/google-plan-mock
+      - name: Validate trusted Google plan mock receipt
         if: always()
         env:
-          CANDIDATE_SUITE_OUTCOME: ${{ steps.google_plan_mock_suite.outcome }}
+          TRUSTED_SUITE_OUTCOME: ${{ steps.google_plan_mock_suite.outcome }}
           RELEASE_CHECK_TARGET_SHA: ${{ needs.resolve_target.outputs.revision }}
         run: >-
-          node trusted-google-plan-validator/scripts/validate-google-plan-mock-qa.mjs
+          node scripts/validate-google-plan-mock-qa.mjs
           .artifacts/qa-e2e/google-plan-mock/qa-suite-summary.json
-          "$CANDIDATE_SUITE_OUTCOME" "$RELEASE_CHECK_TARGET_SHA"
+          "$TRUSTED_SUITE_OUTCOME" "$RELEASE_CHECK_TARGET_SHA" --require-isolation
       - name: Upload Google plan mock receipt and QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -57,6 +57,59 @@ describe("Google plan mock release QA", () => {
     expect(gate?.env?.QA_GOOGLE_PLAN_MOCK_RESULT).toContain(id);
   });
 
+  it("runs assertions and emits evidence from trusted tooling, not the frozen checkout", () => {
+    const workflow = readWorkflow(".github/workflows/openclaw-release-checks.yml");
+    const steps = workflow.jobs?.qa_google_plan_mock_release_checks?.steps ?? [];
+    const trusted = steps.find((step) => step.name === "Checkout trusted Google plan QA tooling");
+    const frozen = steps.find((step) => step.name === "Checkout frozen Gateway source");
+    expect(trusted?.with?.ref).toBe("${{ github.workflow_sha }}");
+    expect(frozen?.with).toMatchObject({
+      ref: "${{ needs.resolve_target.outputs.revision }}",
+      path: "candidate",
+    });
+    const build = steps.find(
+      (step) => step.name === "Build frozen Gateway in an isolated container",
+    );
+    expect(build?.run).toContain("docker run");
+    expect(build?.run).not.toContain("qa suite");
+    const run = steps.find((step) => step.id === "google_plan_mock_suite");
+    expect(run?.run).toContain("--network none");
+    expect(run?.run).toContain("sudo nsenter --net=");
+    expect(run?.run).toContain("pnpm openclaw qa suite");
+    expect(run?.run).toContain(
+      'OPENCLAW_QA_GOOGLE_PLAN_CANDIDATE_ROOT="$GITHUB_WORKSPACE/candidate"',
+    );
+    const validate = steps.find(
+      (step) => step.name === "Validate trusted Google plan mock receipt",
+    );
+    expect(validate?.run).toContain('"$TRUSTED_SUITE_OUTCOME" "$RELEASE_CHECK_TARGET_SHA"');
+  });
+
+  it("does not admit local or legacy candidate evidence as hosted evidence", () => {
+    const hosted = { requireIsolation: true };
+    expect(() => validateGooglePlanMockQa(summary, proof, "success", sha, hosted)).toThrow(
+      /isolated frozen Gateway/u,
+    );
+    expect(() =>
+      validateGooglePlanMockQa(
+        summary,
+        { ...proof, executionBoundary: "local-frozen-gateway" },
+        "success",
+        sha,
+        hosted,
+      ),
+    ).toThrow(/isolated frozen Gateway/u);
+    expect(() =>
+      validateGooglePlanMockQa(
+        summary,
+        { ...proof, executionBoundary: "isolated-frozen-gateway" },
+        "success",
+        sha,
+        hosted,
+      ),
+    ).not.toThrow();
+  });
+
   it("rejects a failed process, skipped scenario, or wrong candidate despite an otherwise valid receipt", () => {
     expect(() => validateGooglePlanMockQa(summary, proof, "success", sha)).not.toThrow();
     expect(() => validateGooglePlanMockQa(summary, proof, "failure", sha)).toThrow(

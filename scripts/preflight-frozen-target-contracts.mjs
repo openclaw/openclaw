@@ -85,6 +85,14 @@ const shellOwners = {
   ],
 };
 
+const googlePlanRuntimeContract = "google-plan-mock-runtime";
+const googlePlanRuntimeFiles = [
+  "extensions/google/openclaw.plugin.json",
+  "extensions/google/plan-oauth.ts",
+  "extensions/google/generation-auth.ts",
+  "pnpm-lock.yaml",
+  "package.json",
+];
 const targetFiles = {
   "npm-onboard-channel-agent": [
     ["scripts/e2e/lib/npm-onboard-channel-agent/assertions.mjs"],
@@ -368,6 +376,14 @@ async function planWorkflowAdmission(input) {
         repoLiveSuiteFilter: options.liveSuiteFilter,
         phase: input.workflow === "parent" ? "all" : options.phase,
       });
+      if (groups.qa_google_plan_mock_scheduled) {
+        selections.push({
+          docker: [],
+          consumers: [googlePlanRuntimeContract],
+          codexSuites: [],
+          preparationLanes: [],
+        });
+      }
       if (groups.live_e2e_scheduled) {
         add({
           includeLiveSuites: true,
@@ -474,6 +490,9 @@ async function planWorkflowAdmission(input) {
     }
   }
   const sourcePaths = new Set();
+  if (consumers.has(googlePlanRuntimeContract)) {
+    for (const path of googlePlanRuntimeFiles) sourcePaths.add(path);
+  }
   if (consumers.has("upgrade-survivor")) {
     sourcePaths.add("src/config/skill-library-tool-split-migration.ts");
     sourcePaths.add("src/commands/doctor/shared/legacy-config-migrations.runtime.tool-names.ts");
@@ -887,7 +906,11 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
   );
   const consumers = new Set(strings(selection.consumers ?? [], "consumers"));
   for (const consumer of consumers) {
-    if (!Object.hasOwn(shellOwners, consumer) && !Object.hasOwn(targetFiles, consumer)) {
+    if (
+      consumer !== googlePlanRuntimeContract &&
+      !Object.hasOwn(shellOwners, consumer) &&
+      !Object.hasOwn(targetFiles, consumer)
+    ) {
       throw new Error(`unknown selected contract: ${consumer}`);
     }
   }
@@ -1001,6 +1024,27 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
   const contracts = [];
   for (const consumer of [...consumers].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
     const contract = { consumer, status: "ADMITTED", modes: {}, files: [] };
+    if (consumer === googlePlanRuntimeContract) {
+      try {
+        for (const path of googlePlanRuntimeFiles) {
+          required(sources.selected, path);
+          contract.files.push({ source: "selected", path });
+        }
+        const oauth = sources.selected.readText("extensions/google/plan-oauth.ts");
+        const manifest = sources.selected.readText("extensions/google/openclaw.plugin.json");
+        if (
+          !oauth.includes("generative-language.peruserquota") ||
+          !manifest.includes("google-ai-ultra")
+        ) {
+          throw new Error("Google AI Ultra OAuth contract markers are absent");
+        }
+      } catch (cause) {
+        throw new Error(
+          "Frozen target cannot run required beta Google plan mock QA: select a revision with Google AI Ultra OAuth refresh and per-user-quota runtime support",
+          { cause },
+        );
+      }
+    }
     if (consumer === "upgrade-survivor") {
       sources.selected.readText("src/config/skill-library-tool-split-migration.ts");
       sources.selected.readText(
