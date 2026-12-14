@@ -659,7 +659,7 @@ extension OpenClawChatMessage {
     var hasWorkReplyContent: Bool {
         self
             .hasWorkMedia ||
-            (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasWorkReplyText(in: self))
+            (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasVisibleText(in: self))
     }
 
     var workPhase: String? {

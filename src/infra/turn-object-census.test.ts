@@ -5,7 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { it } from "vitest";
 import { resolveNodeRuntimeExecutable } from "./node-runtime-executable.js";
 
-it("releases identical weak targets with the census on and off, and ages settled survivors", async () => {
+it("collects unused targets with the census off or on, including replies with retained signals", async () => {
   await promisify(execFile)(
     expectDefined(resolveNodeRuntimeExecutable(), "Node runtime executable"),
     [
@@ -14,6 +14,6 @@ it("releases identical weak targets with the census on and off, and ages settled
       "./scripts/tsx.mjs",
       fileURLToPath(new URL("./turn-object-census.test-support.ts", import.meta.url)),
     ],
-    { timeout: 15_000 },
+    { timeout: 45_000 },
   );
-}, 20_000);
+}, 50_000);

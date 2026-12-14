@@ -220,9 +220,6 @@ function writeProbePlugin(bundledDir: string, id: string, tool: string, source?:
   );
 }
 
-// A reload either replaces the run's plugin (its old instance fails) or leaves it loaded (its
-// old registry handle only refuses callbacks). Both replace the run's generation, which counts as
-// retired only once its last turn ends.
 it.for(["disposes", "keeps", "keeps, with turns still running on,"] as const)(
   "keeps a run-bound grant's tools working after a plugin reload replaces its generation (%s the old instance)",
   (variant, { signal }) => expectGrantToolsAfterReload(variant, signal),
@@ -294,8 +291,6 @@ function expectGrantToolsAfterReload(
         const admission = mcp.prepareAdmission("generation-run", "mcp-generation-proof");
         admissions.push(admission);
         const admittedRunContext = await admission.admit("gateway", "gateway-generation-run");
-        // A CLI run mints its grant inside the generation it started on and builds tools
-        // under Cron management scope, so both happen in that generation's request scope.
         const grant = withPluginRuntimeGenerationScope(original, () =>
           mcp.captureGrant(
             {
@@ -319,12 +314,10 @@ function expectGrantToolsAfterReload(
             }),
           );
 
-        // One plugin reloads while the run continues; the run's generation retires.
         if (variant === "disposes") {
           loadGeneration();
           await original.reloaded.dispose();
         } else {
-          // A reload that replaces none of the run's plugins hands every one of them over.
           const next = loadGeneration({
             previousRegistry: original.pluginRegistry,
             replacePluginIds: [],
@@ -336,8 +329,6 @@ function expectGrantToolsAfterReload(
           expect(isPluginRegistryRetired(original.pluginRegistry)).toBe(variant === "keeps");
         }
 
-        // The unrelated plugin's tool and the reloaded plugin's tool both keep working,
-        // and later requests stay on the published generation.
         for (const name of ["steady_probe", "reloaded_probe", "steady_probe"]) {
           expect(await callTool(name)).toMatchObject({
             result: { content: [{ type: "text", text: `${name} ok` }], isError: false },

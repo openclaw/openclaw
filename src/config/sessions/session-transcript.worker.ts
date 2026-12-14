@@ -30,7 +30,6 @@ import type {
 
 type TranscriptReply = SessionTranscriptWorkerReply<keyof SessionTranscriptWorkerValues>;
 
-// Only fixed request kinds belong in diagnostics. Maintenance selectors can carry transcript data.
 const diagnosticMaintenanceOperations = new Set<SessionTranscriptMaintenanceRead["operation"]>([
   "code-mode-store",
   "custom-branch",
@@ -53,13 +52,10 @@ const memoryPressure = diagnosticsChannel("openclaw.memory.critical");
 
 export const startHostedWorker = serveOwnedWorkerTasks(
   async (input, channel, control): Promise<TranscriptReply | UsageCostWorkerReply> => {
-    // Pressure stays inside this isolate and drops decoded caches before the next snapshot.
-    // Bun's compatibility probe walks the heap instead of describing a V8 allocation limit.
     const heap = process.versions.bun ? undefined : getHeapStatistics();
     if (heap && heap.used_heap_size >= heap.heap_size_limit * 0.8) {
       memoryPressure.publish(undefined);
     }
-    // Install cleanup before this worker can acquire either a cached or explicit reader.
     releaseReadValidation ??= (await import("../../state/openclaw-agent-db-validation-cache.js"))
       .releaseOpenClawAgentDatabaseReadValidation;
     // SAFETY: The paired runtime constructs this request; the SQLite snapshot validates admission.
@@ -142,7 +138,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           : searchSessionTranscriptsReadOnlySync(request.params, options);
         let indexing = false;
         if (found) {
-          // Search hits describe their read snapshot; readiness comes from the projection owner.
           const status = await channel.request("transcript-index-status");
           try {
             if (typeof status.input !== "boolean") {
@@ -182,7 +177,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         };
       }
       if (request.kind === "prewarm") {
-        // Only explicit presentation preparation pays for the history graph.
         await Promise.all([
           import("../../gateway/session-history-worker-reader.js"),
           import("../../gateway/chat-history-page-kernel.js"),
@@ -677,8 +671,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
       );
     };
     try {
-      // Database-addressed reads share one custody and reply boundary; discovery and exports
-      // retain their existing owners. The scope opens no connection until a reader asks for it.
       return "database" in request
         ? await withHistoryDatabase(
             request.database,

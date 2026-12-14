@@ -41,11 +41,8 @@ import {
 } from "./storage-types.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import { digest, type SampleVault, type ScanCache } from "./vault.js";
-/** Storage state, identity fencing, Git checkpointing and external-change observation shared by every storage layer. */
 export class StorageBase {
   protected readonly real: RealVault;
-  // Content hash per authored file, valid while its stamp is unchanged, so Git
-  // observation re-reads only files that changed since the last scan.
   private readonly observedHashes = new Map<string, { stamp: string; hash: string }>();
   private readonly git: GitHistory;
   constructor(
@@ -146,7 +143,6 @@ export class StorageBase {
   protected sourceReceipt(db: DatabaseSync, scope: string, raw: string): Receipt {
     const receipt: Receipt = JSON.parse(raw);
     if (receipt.state === "published" && receipt.git?.state !== "committed") {
-      // The group owner acknowledges the shared Git job for every source.
       const owner = db
         .prepare(`SELECT m.receipt FROM claim_publications_v1 c
         JOIN mutations m ON m.scope=c.scope AND m.request=c.publication
@@ -295,8 +291,6 @@ export class StorageBase {
     this.store.withDatabase((db) => {
       this.identity(db, new PublicationFiles(this.config.root));
       const scope = scopeKey(access.scope);
-      // The storage worker serializes operations. Keep the outbox ordered, but
-      // load only one exact snapshot at a time and never hold a SQL lock for Git.
       const pending = db
         .prepare(
           "SELECT sequence FROM git_jobs WHERE scope=? AND state!='committed' ORDER BY sequence",
@@ -305,8 +299,6 @@ export class StorageBase {
       if (!pending.length) {
         return;
       }
-      // This synchronous drain cannot accept another publication. Derive the
-      // receipt lookup once, without loading the large retained plans.
       const requests = new Map(
         db
           .prepare("SELECT request FROM mutations WHERE scope=? AND state='published'")
@@ -333,8 +325,6 @@ export class StorageBase {
             this.hook,
             checkpointOriginalReader(db, scope, batch.token),
           );
-          // The checkpoint owns the exact blob now. Retain its hash in the outbox;
-          // pending jobs must be able to commit even if the vault file changes.
           const excerpt =
             typeof request === "string" &&
             batch.changes.find((c) => c.path === `${scope}/artifacts/${request}/excerpt.txt`);
@@ -352,7 +342,6 @@ export class StorageBase {
           };
         }
         access.assertCurrent();
-        // The checkpoint ref makes retries idempotent if this acknowledgement fails.
         runSqliteImmediateTransactionSync(
           db,
           () => {
@@ -442,8 +431,6 @@ export class StorageBase {
     access.assertCurrent();
     this.store.withDatabase((db) => {
       const before = this.identity(db, new PublicationFiles(this.config.root));
-      // A scan can see a publisher's displaced file before observation starts.
-      // Reject that stale scan before it records a false deletion.
       if (canonical(before) !== canonical(manifest)) {
         throw new Error("Knowledge vault identity changed during scan; retry the read.");
       }
@@ -453,7 +440,6 @@ export class StorageBase {
       if (this.config.writesEnabled) {
         const files = new PublicationFiles(this.config.root);
         const snapshot = files.snapshot(key, true, directories);
-        // Content hashes per file, re-read only when its stamp changed.
         const current = new Map<string, string>();
         const originals = new Map<string, string>();
         // SAFETY: the snapshot is the JSON [path, stamp] list this class serialized.
@@ -502,7 +488,6 @@ export class StorageBase {
               ([p, stamp]) => settledStamp(stamp) && evidence.stamps.get(p) === stamp,
             )
           ) {
-            // Hydration checked the descriptor bytes against their content-addressed names.
             for (const p of known.descriptors.keys()) {
               current.set(`${key}/${p}`, path.posix.basename(p, ".json"));
             }
@@ -524,9 +509,7 @@ export class StorageBase {
               if (checkpointOriginal(file, checked.size)) {
                 originals.set(relative, file.sha256);
               }
-            } catch {
-              /* Validation already reports unsafe/missing evidence. */
-            }
+            } catch {}
           }
         }
         const prior = new Map(
@@ -553,7 +536,6 @@ export class StorageBase {
             changes.push({ path: file, raw: null, fileHash });
           }
         }
-        // Artifacts are retained originals; absent references are not deletions.
         for (const p of prior.keys()) {
           if (!current.has(p) && !p.startsWith(`${key}/artifacts/`)) {
             changes.push({ path: p, raw: null });
@@ -563,14 +545,11 @@ export class StorageBase {
           throw new Error("Vault changed during Git observation.");
         }
       }
-      // Count IDs once: records with a duplicated ID are not observed.
       const idCounts = new Map<string, number>();
       for (const r of records) {
         idCounts.set(r.id, (idCounts.get(r.id) ?? 0) + 1);
       }
       const kysely = getNodeSqliteKysely<StorageTables>(db);
-      // Resolve bylines before reserving the writer. The serialized store lane owns
-      // history; the commit section still validates the observed revision below.
       const writers = new Map(
         executeSqliteQuerySync(
           db,
@@ -638,8 +617,6 @@ export class StorageBase {
           }
           observeWithdrawals(db, records, this.retrievalBinding(access));
           this.enqueueGit(db, key, changes, "external observation");
-          // Share metadata across reconciliation and deletion, retaining tombstone
-          // revisions only for IDs that reappeared in this scan.
           const observations = new Map(
             executeSqliteQuerySync(
               db,
@@ -666,7 +643,6 @@ export class StorageBase {
             }
             if (!prior || prior.hash !== r.hash || prior.path !== r.path) {
               this.recordObservations(db, key, [r], prior ? "external-edit" : "observed");
-              // This revision was just recorded as non-agent; its writer is already known.
               continue;
             }
             const writer = writers.get(r.id);

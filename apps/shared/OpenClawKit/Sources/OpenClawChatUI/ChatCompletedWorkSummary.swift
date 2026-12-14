@@ -117,7 +117,7 @@ enum ChatCompletedWorkSummary {
         init(_ item: ChatToolActivityItem) {
             let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
             let name = call.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            if ChatToolActivityItem.commandToolNames.contains(name) || item.commandPreview != nil {
+            if ChatToolActivityItem.commandToolNames.contains(name) || item.commandText != nil {
                 self = .commands
                 return
             }

@@ -5,7 +5,6 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import type { RuntimeConfigState } from "./config-state-model.ts";
 
-// Publication and read-recovery outcomes outrank nested pre-write conflict text.
 export function configMutationFailure(
   state: RuntimeConfigState,
   error: unknown,
@@ -36,8 +35,6 @@ export function configMutationFailure(
   if (message.includes("config changed since last load")) {
     return { status: "conflict" as const, message };
   }
-  // Only a correlated validation response proves this attempt never published.
-  // Receipt retirement also covers permission failures and restored writes.
   if (
     error instanceof GatewayRequestError &&
     isGatewayProtocolResponseError(error) &&

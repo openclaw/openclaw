@@ -36,7 +36,6 @@ test("retains package backups after unverified post-swap module failures", async
   );
   if (junitReport) {
     const report = await readFile(junitReport, "utf8");
-    // Read only the native reporter's aggregate attributes, not fixture stdout.
     const summary = report.match(/<testsuites\b[^>]*>/)?.[0];
     expect(summary).toMatch(/\btests="19"/);
     expect(summary).toMatch(/\bfailures="0"/);

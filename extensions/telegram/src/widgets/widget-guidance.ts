@@ -1,10 +1,7 @@
 import { TELEGRAM_WIDGET_DATA_MAX_BYTES } from "./widget-bot-api.js";
 
-/** The prompt-facing request prefix; widget code chooses the text after it. */
 export const TELEGRAM_WIDGET_REQUEST_PREFIX = "widget_request:";
 
-// Bounded rules for Telegram widget profile 1 (https://core.telegram.org/bots/widgets).
-// This text replaces the browser-host rules of show_widget in Telegram turns.
 export const TELEGRAM_WIDGET_AUTHORING_GUIDANCE = [
   "Telegram shows widget_code as a widget inside a chat message: a sandbox with no network, no CDN and no libraries.",
   "Limits: 32 KB of HTML and 4 KB after zlib compression; aim for 3 KB, with no comments or dead code.",

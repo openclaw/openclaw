@@ -54,6 +54,7 @@ function clearPendingHistoryAfterTurn(params?: ChannelTurnHistoryFinalizeOptions
     historyMap: params.historyMap,
     historyKey: params.historyKey,
     limit: params.limit,
+    capturedEntries: params.capturedEntries,
   });
 }
 
@@ -158,10 +159,6 @@ export async function runPreparedChannelTurnCore<
       await params.runDispatchLifecycle?.onDispatchSkipped("botLoopProtection");
       return botLoopDrop;
     }
-    // Native commands can execute in an isolated command session while updating the
-    // provider-routed target session. Keep that record target separate from dispatch.
-    // The caller retains pending history across turns; finalize every admitted terminal
-    // path before the next group turn can replay stale context.
     try {
       const recordSessionKey = resolveRecordSessionKey(params);
       const emitStage = (
@@ -235,9 +232,7 @@ export async function runPreparedChannelTurnCore<
         emitStage("record", "error", err);
         try {
           await params.onPreDispatchFailure?.(err);
-        } catch {
-          // Preserve the original session-recording error.
-        }
+        } catch {}
         throw err;
       }
 
@@ -257,8 +252,6 @@ export async function runPreparedChannelTurnCore<
             counts: EMPTY_CHANNEL_TURN_DISPATCH_COUNTS,
           }) as TDispatchResult;
         } else {
-          // The sink carries the dispatch's terminal outcome to the warning below
-          // without widening the plugin-visible dispatch result contract.
           ({ result: dispatchResult, processedOutcome } = await withDispatchProcessedOutcomeSink(
             () => params.runDispatch(),
           ));
@@ -274,14 +267,9 @@ export async function runPreparedChannelTurnCore<
           if (visibleResult?.deferredToActiveRun) {
             return;
           }
-          // The canonical visible signal includes observed delivery paths with zero queued counts.
           if (hasVisibleChannelTurnDispatch(visibleResult)) {
             return;
           }
-          // The processed outcome names the dispatch branch that produced the silence,
-          // so operators can tell a benign duplicate or busy skip from a lost message.
-          // It stays in this core-owned log line; the channel log event is a plugin
-          // contract and must not widen.
           const cause = processedOutcome
             ? `${processedOutcome.outcome}${processedOutcome.reason ? `:${processedOutcome.reason}` : ""}`
             : undefined;

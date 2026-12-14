@@ -37,8 +37,6 @@ export async function autoRemovalProtectionReason(
   }
   const recheckNested = record.gcRetry?.stage === "nested-repository";
   if (record.gcRetry && !recheckNested) {
-    // Do not walk or fingerprint a checkout whose last attempt exhausted its budget.
-    // The registry revision invalidates this receipt when its owner changes.
     const protection = worktreeCleanupProtection(record, context.now, policy.retryDeferred);
     if (protection) {
       return protection;
@@ -58,8 +56,6 @@ export async function autoRemovalProtectionReason(
         : previous.fingerprint;
     context.deferrals.set(record.id, { revision, fingerprint });
     if (record.gcProtection) {
-      // The registry already admitted this receipt at the current revision.
-      // A snapshot saved during removal can supersede this service's old observation.
       if (
         !policy.retryDeferred &&
         ((!recheckNested && (!previous || previous.revision !== revision)) ||

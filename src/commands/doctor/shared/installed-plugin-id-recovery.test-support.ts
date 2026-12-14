@@ -6,7 +6,6 @@ import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { seedInstalledPluginIndex } from "../../../plugins/test-helpers/installed-plugin-index.js";
 import type { OpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 
-/** An already published official replacement, without invoking any installer. */
 export async function seedRecoveryOwner(
   state: OpenClawTestState,
   config: OpenClawConfig,

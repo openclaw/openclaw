@@ -26,7 +26,6 @@ const { service, appendAudit } = vi.hoisted(() => ({
   appendAudit: vi.fn<typeof import("./audit.js").appendSystemAgentAuditEntry>(),
 }));
 
-// Keep load-state normalization and CLI failure handling real; only the OS adapter is replaced.
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
   resolveGatewayService: () => service,
@@ -69,7 +68,6 @@ describe("SystemAgent hosted gateway lifecycle", () => {
     vi.clearAllMocks();
     service.isLoaded.mockReset().mockResolvedValue(true);
     service.stop.mockReset().mockResolvedValue(undefined);
-    // Preserve the real service-identity guard within the wrapper's isolated HOME.
     mockSystemAccountHome();
     for (const key of [
       "OPENCLAW_HOME",

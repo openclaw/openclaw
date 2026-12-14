@@ -138,7 +138,6 @@ it.each([true, false])(
     const instance = qualified ? "profile-tab" : "raw-tab";
     const otherSession = qualified ? "raw-session" : "profile-session";
     const selfSession = qualified ? "profile-session" : "raw-session";
-    // An unchanged payload must still exclude the current self qualification.
     projectPresenceViewers(payload, other);
     for (const [explicitSelf, fallbackInstance] of [
       [self, undefined],

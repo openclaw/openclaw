@@ -315,7 +315,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
         if (!agent.transformContext) {
           throw new Error("expected installed history transform");
         }
-        // A later turn replays the persisted fact exactly as staging recorded it.
         const [replayed] = await agent.transformContext([
           describeMessage({
             path: params.imagePath,
@@ -366,7 +365,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
 
     const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
     const loaded = { images: [image], warnings: [] };
-    // Refused by the host allowlist itself, not by a missing file or a sandbox check.
     const refused = {
       images: [],
       warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],

@@ -283,7 +283,7 @@ export async function gitWrapper(root: string, origin: string, caPath?: string) 
     "#!/usr/bin/env node",
     'void import("node:child_process").then(({spawnSync})=>{',
     "const args=process.argv.slice(2);",
-    'const mapped=args.some(x=>["clone","fetch","ls-remote"].includes(x));',
+    'const mapped=args.some(x=>["clone","fetch","ls-remote","push"].includes(x));',
     'const r=spawnSync("/usr/bin/git",[...(mapped?["-c",' +
       JSON.stringify("url." + origin + ".insteadOf=" + SETUP_PROOF_REMOTE) +
       (caPath ? ',"-c",' + JSON.stringify("http.sslCAInfo=" + caPath) : "") +
@@ -296,7 +296,6 @@ export async function gitWrapper(root: string, origin: string, caPath?: string) 
   return file;
 }
 
-// The canonical read-only snapshot preserves the real Gateway record; no state injection.
 export async function preparationFacts(
   env: NodeJS.ProcessEnv,
   environmentId: string,

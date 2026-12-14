@@ -228,7 +228,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (work.isClosing && !acceptedParent) {
         return Promise.reject(new Error("Managed worktree run-end admission is closed"));
       }
-      // Accepted persistence owns this scope, independently of scheduler cancellation.
       return work.scope.track(run);
     },
   };
@@ -241,7 +240,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   return owner;
 }
 
-/** These generations describe owner mutations, never cached database rows. */
 export function captureWorktreeRegistryAuthority(
   context: OpenClawStateWorkerContext,
   changes: readonly WorktreeRegistryChange[],
@@ -265,7 +263,6 @@ export function captureWorktreeRegistryMutation(
   return lifetime(context).registryMutation(changes, options.settlement);
 }
 
-/** Failed exact-token cleanup retains the existing owner until its retry is acknowledged. */
 export function setWorktreeRunEndCleanupFailure(
   context: OpenClawStateWorkerContext,
   key: object,
@@ -314,7 +311,6 @@ export function captureWorktreeRunEndContext(env: NodeJS.ProcessEnv): OpenClawSt
   };
 }
 
-/** Per-request service instances notify the maintenance owner of the same state database. */
 export function onWorktreeWarmPoolNeeded(
   env: NodeJS.ProcessEnv,
   listener: (request: WorktreeWarmPoolRequest) => void,

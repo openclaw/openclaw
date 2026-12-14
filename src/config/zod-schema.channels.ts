@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-/** Optional heartbeat visibility controls shared by channel schemas. */
 export const ChannelHeartbeatVisibilitySchema = z
   .strictObject({
     showOk: z.boolean().optional(),

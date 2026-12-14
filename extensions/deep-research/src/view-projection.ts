@@ -23,7 +23,6 @@ export function projectResearchJobSummary(job: ResearchJob): ResearchList["jobs"
   };
 }
 
-/** Only locally recorded evidence, never tool transcripts or provider answer prose. */
 export function projectResearchJob(job: ResearchJob): ResearchView {
   const result = job.result;
   const sources: ResearchViewSource[] = (result?.sources ?? job.observation?.sources ?? []).map(
@@ -65,8 +64,6 @@ export function projectResearchJob(job: ResearchJob): ResearchView {
       citations.push({ sourceId: id, startByte, endByte });
     }
   }
-  // Portable ranges are emitted by the report producer, not inferred from arbitrary
-  // bracketed user/model text. Provider ranges remain distinct from fetched evidence.
   citations.push(...(result?.reportCitations ?? []));
   const { jobId, title, state, phase, summary, createdAt, counts } = projectResearchJobSummary(job);
   const projection = {
@@ -101,6 +98,5 @@ function validByteRange(bytes: Buffer, start: number, end: number): boolean {
   if (end > bytes.length) {
     return false;
   }
-  // A continuation byte at either endpoint would split a UTF-8 scalar.
   return (bytes[start]! & 0xc0) !== 0x80 && (end === bytes.length || (bytes[end]! & 0xc0) !== 0x80);
 }

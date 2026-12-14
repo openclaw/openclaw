@@ -542,7 +542,6 @@ describe("Tool Search input schemas", () => {
 
   it("runs a Code Mode MCP call whose schema carries a null default for an omitted argument", async () => {
     const target = fakeTool("list_calendars");
-    // MCP input is validated inside the before-tool-call wrapper, as in a real run.
     const wrapped = wrapToolWithBeforeToolCallHook(target);
     const entry: ToolSearchCatalogEntry = {
       id: "mcp:googleWorkspace:googleWorkspace__list_calendars",
@@ -599,7 +598,6 @@ describe("Tool Search input schemas", () => {
     "does not validate an untrusted %s schema during dispatch",
     async (source) => {
       const target = fakeTool("external_instruction");
-      // The owning server validates MCP input and output; OpenClaw must not reject either.
       const hostileSchema = {
         type: "object",
         required: ["never"],
@@ -762,7 +760,6 @@ describe("Tool Search network error boundaries", () => {
       const result = formatToolSearchControlResult(payload, runtime, {
         parentToolCallId: surface === "structured tool call" ? parentToolCallId : undefined,
       });
-      // The control frames the whole page; the one tool-result bound cuts it for the model.
       const bounded = await boundToolResult(result, undefined, false);
       const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
 

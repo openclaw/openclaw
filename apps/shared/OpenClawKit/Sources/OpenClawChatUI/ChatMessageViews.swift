@@ -1097,7 +1097,9 @@ extension ChatMessageBubble {
             ForEach(rows.indices, id: \.self) { row in
                 HStack(spacing: gap) {
                     ForEach(rows[row].indices, id: \.self) { index in
-                        self.userAttachmentRow(rows[row][index], tileSide: side)
+                        let photo = rows[row][index]
+                        self.userAttachmentRow(photo, tileSide: side)
+                            .id(ChatUserImageSource.pageID(photo))
                     }
                 }
             }

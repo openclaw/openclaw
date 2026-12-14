@@ -3,7 +3,6 @@ import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.
 import { measureGatewayCloseStep } from "./restart-trace.js";
 import type { GatewayCloseOptions } from "./server-public.js";
 
-/** Shutdown owns core persistence independently of the plugin that requested it. */
 export function createGatewayCloseEntrypoints(
   host: LegacyPluginSdkResourceHost,
   prepareClose: (options?: GatewayCloseOptions) => Promise<() => Promise<void>>,

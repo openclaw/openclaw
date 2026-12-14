@@ -601,7 +601,6 @@ it.each([
     const home = tempDirs.make("openclaw-incomplete-inventory-");
     isolateDirectoryReads(home);
     const unreadable = path.join(home, relative);
-    // A directory in place of a service file fails reads even as root.
     await fs.mkdir(unreadable, { recursive: true });
     const expected = {
       services: [],

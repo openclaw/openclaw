@@ -1,11 +1,9 @@
-// Every partition stays below its persisted-value limit, including maximally escaped text.
 import { describe, expect, it, vi } from "vitest";
 import { MAX_PLUGIN_STATE_VALUE_BYTES } from "../../plugin-state/plugin-state-store.kernel.js";
 import { serializePluginStoreJson } from "../../plugin-state/plugin-store-validation.js";
 import { clawStoreRows, readStoredClaw, writeStoredClaw, type StoredClaw } from "./claw-store.js";
 import { fullClaw, NOW, id } from "./claw-store.test-support.js";
 
-// The claw namespace's rows, held in memory in place of the plugin-state store.
 const storedRows = vi.hoisted(() => new Map<string, unknown>());
 // mock-isolation: these unit tests keep claw rows in memory instead of the shared state database.
 vi.mock("../../plugin-state/plugin-state-store.js", () => ({
@@ -20,7 +18,6 @@ vi.mock("../../plugin-state/plugin-state-store.js", () => ({
   }),
 }));
 
-// Serializes a row as the plugin-state store does, throwing past the value limit.
 function storedBytes(value: unknown): number {
   const fail = (message: string) => new Error(message);
   const errors = { invalid: fail, limit: fail };
@@ -41,8 +38,6 @@ describe("claw record size", () => {
       for (const row of Object.values(rows)) {
         expect(storedBytes(row)).toBeLessThan(MAX_PLUGIN_STATE_VALUE_BYTES);
       }
-      // The Gateway keeps its loaded authority. A full claw exceeds the generic namespace
-      // cache budget; the store's ordinary worker read still restores all chunks (persistence test).
       expect(
         Object.keys(rows).filter((key) => key === "members" || key.startsWith("members:")),
       ).toHaveLength(8);

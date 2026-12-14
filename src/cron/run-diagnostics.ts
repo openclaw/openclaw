@@ -1,4 +1,3 @@
-/** Builds bounded, redacted diagnostics for cron run logs and UI surfaces. */
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -40,7 +39,6 @@ export function toolsAllowRequestsWebSearch(toolsAllow?: string[]): boolean {
   );
 }
 
-/** Returns the operator-facing summary for persisted cron diagnostics. */
 export function summarizeCronRunDiagnostics(
   diagnostics: CronRunDiagnostics | undefined,
 ): string | undefined {
@@ -50,7 +48,6 @@ export function summarizeCronRunDiagnostics(
   return normalizeCronRunDiagnosticSummary(diagnostics.summary ?? diagnostics.entries[0]?.message);
 }
 
-/** Normalizes untrusted cron diagnostic payloads into bounded, redacted entries. */
 export function normalizeCronRunDiagnostics(
   value: unknown,
   opts?: { nowMs?: () => number },
@@ -61,7 +58,6 @@ export function normalizeCronRunDiagnostics(
   });
 }
 
-/** Merges cron diagnostics while choosing the highest-severity latest summary. */
 export function mergeCronRunDiagnostics(
   ...values: Array<CronRunDiagnostics | undefined>
 ): CronRunDiagnostics | undefined {
@@ -83,8 +79,6 @@ export function mergeCronRunDiagnostics(
       const severity =
         entryCandidate?.severity === "error" ? 2 : entryCandidate?.severity === "warn" ? 1 : 0;
       const order = entries.length + normalized.entries.length;
-      // Summary text is operator-facing; prefer severe diagnostics, then the
-      // newest diagnostic at the same severity so retries surface current cause.
       if (
         !summaryCandidate ||
         severity > summaryCandidate.severity ||
@@ -101,7 +95,6 @@ export function mergeCronRunDiagnostics(
   });
 }
 
-/** Converts an arbitrary thrown cron error into a redacted diagnostic entry. */
 export function createCronRunDiagnosticsFromError(
   source: CronRunDiagnosticSource,
   error: unknown,
@@ -131,7 +124,6 @@ export function createCronRunDiagnosticsFromError(
   );
 }
 
-/** Reports a cron preflight warning for an explicitly allowed web_search with no provider. */
 export function createCronRunDiagnosticsFromMissingWebSearchProvider(params: {
   toolsAllow?: string[];
   hasWebSearchProvider: boolean;
@@ -150,7 +142,6 @@ export function createCronRunDiagnosticsFromMissingWebSearchProvider(params: {
   );
 }
 
-/** Extracts failed exec details from tool metadata into cron diagnostics. */
 function createCronRunDiagnosticsFromExecDetails(
   details: unknown,
   opts?: {
@@ -183,7 +174,6 @@ function createCronRunDiagnosticsFromExecDetails(
   });
 }
 
-/** Extracts tool-call failure diagnostics from an agent reply payload. */
 function createCronRunDiagnosticsFromToolPayload(
   payload: unknown,
   opts?: { nowMs?: () => number; finalStatus?: "ok" | "error" | "skipped" },
@@ -214,7 +204,6 @@ function createCronRunDiagnosticsFromToolPayload(
   return mergeCronRunDiagnostics(detailsDiagnostics, textDiagnostics);
 }
 
-/** Extracts cron run diagnostics from agent result payloads and metadata. */
 export function createCronRunDiagnosticsFromAgentResult(
   result: unknown,
   opts?: { nowMs?: () => number; finalStatus?: "ok" | "error" | "skipped" },
@@ -260,8 +249,6 @@ export function createCronRunDiagnosticsFromAgentResult(
       ),
     )
   ) {
-    // The unresolved trace only carries the tool name. Never persist raw tool
-    // errors or arguments here; they may include commands or credentials.
     diagnostics.push(
       createCronRunDiagnosticsFromError("exec", `${toolName} tool failed`, {
         severity: opts?.finalStatus === "ok" ? "warn" : "error",

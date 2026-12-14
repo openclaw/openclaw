@@ -73,8 +73,6 @@ export function createPersistedPluginCommandParams(
         Body: body,
         CommandBody: body,
         RawBody: body,
-        // The fixture ingress was created with plain text; project this as the
-        // authenticated command turn, as real command dispatch does.
         CommandAuthorized: true,
         CommandTurn: undefined,
       },

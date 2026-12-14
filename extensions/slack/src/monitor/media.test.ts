@@ -416,7 +416,6 @@ describe("resolveSlackMedia", () => {
   });
 
   it("overrides video/* MIME to audio/* for slack_audio voice messages", async () => {
-    // MP4 sniffing must not undo the voice-message MIME override.
     saveRemoteMediaMock.mockResolvedValueOnce({
       ...createSavedMedia("/tmp/voice.mp4", "video/mp4"),
       fileName: "voice.mp4",

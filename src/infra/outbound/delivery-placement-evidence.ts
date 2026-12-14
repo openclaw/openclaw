@@ -38,7 +38,6 @@ function placementApi(channel: string): PlacementApi | undefined {
   });
 }
 
-/** Missing placement adds no contradiction; every reported physical send must match the owner. */
 export function resolveDeliveryPlacementEvidence(
   placement: DeliveryPlacementEvidence | undefined,
   context: PlacementContext,
@@ -105,7 +104,6 @@ export function deliveryPlacementMatchesContext(
   );
 }
 
-/** One logical payload retains every observation before adapter/user callbacks can mutate it. */
 export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
   const channels = new Set<string>();
   const targets = new Set<string>();

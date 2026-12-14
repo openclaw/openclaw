@@ -1,4 +1,3 @@
-// Register shared transport mocks before production publication owners load.
 // oxfmt-ignore
 import {
   installGitHubPublicationTestHarness,
@@ -238,7 +237,6 @@ it("retains a send participant across recovery without lending creator or admin 
     ).rejects.toThrow();
   }
   await setSessionMemberAccess(session, { identityId: f.guestProfile, access: "read" });
-  // A started attempt finishes; the downgrade applies to the next admission.
   expect(() => restored.requester.assertCurrent()).not.toThrow();
   await expect(
     admitGitHubPublicationRequester(session, {
@@ -354,7 +352,6 @@ it("binds inherited participant callers and task handoffs to their exact target"
   });
   onTestFinished(recovered.release);
   await upsertSessionEntryCore(session, { sessionRoot: "/replaced-participation-source" });
-  // A started attempt finishes; the replaced invitation source refuses the next admission.
   expect(() => recovered.requester.assertCurrent()).not.toThrow();
   await expect(
     admitGitHubPublicationRequester(child, { stored, getCommittedRuntimeConfig: getConfig }),

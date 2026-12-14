@@ -81,7 +81,6 @@ export async function reconcileUnchangedUpdate(params: {
   };
 }
 
-/** Preserve install identity and timestamps when only its selected spec changes. */
 export function reconcileRetainedSpec(
   config: OpenClawConfig,
   pluginId: string,

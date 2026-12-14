@@ -37,7 +37,6 @@ describe("registered Codex finalizer host silence contract", () => {
     fixture = await createCodexSettledFinalizerTestFixture(options);
     const { attempt, params } = fixture;
     if (options.timedOut) {
-      // Deadline ownership follows native projection; a timeout must block finalization.
       attempt.terminal = normalizeAgentRunAttemptTerminal({
         ...projectAgentRunAttemptTerminal(attempt.terminal),
         timedOut: true,
@@ -104,8 +103,6 @@ describe("registered Codex finalizer host silence contract", () => {
           requireNoExternalCapabilities: true,
         }),
       );
-      // Native tool-only failures have no completed assistant to prepare a
-      // payload from; terminal resolution owns their provider guidance.
       const terminalInput = makeTerminalInput({
         ...result.prepared,
         attempt: result.attempt,
@@ -194,7 +191,6 @@ describe("registered Codex finalizer host silence contract", () => {
         expect(isEmbeddedRunTerminalTimeout(result.terminalState.outcome)).toBe(true);
         expect(result.prepared.timedOutDuringPrompt).toBe(true);
         expect(result.prepared.payloadsWithToolMedia ?? []).toEqual([]);
-        // The run loop presents timeout errors after finalization preparation.
         const setTerminalLifecycleMeta = vi.fn();
         const timeout = resolveEmbeddedRunTerminalTimeout({
           terminalPrepared: result.prepared,

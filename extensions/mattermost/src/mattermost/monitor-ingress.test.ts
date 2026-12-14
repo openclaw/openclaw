@@ -24,7 +24,6 @@ function interceptAdmission(
 ) {
   const enqueue = queue.enqueue.bind(queue);
   queue.enqueue = (...args) => intercept(() => enqueue(...args));
-  // Idle ingress can append and claim atomically; storage gates must cover both entry points.
   const enqueueAndClaim = queue.enqueueAndClaim?.bind(queue);
   if (enqueueAndClaim) {
     queue.enqueueAndClaim = (...args) => intercept(() => enqueueAndClaim(...args));
@@ -179,7 +178,6 @@ it("dispatches same-channel steering while preserving a deferred follow-up claim
 
     await monitor.receive(postedEvent("03-steer"));
     await monitor.receive(postedEvent("04-other-channel", "posted", "channel-2"));
-    // The later independent lane is a drain barrier even if the deferred lane blocks steering.
     await otherChannel.promise;
     expect(dispatched).toEqual(["01-active", "02-follow-up", "03-steer", "04-other-channel"]);
     expect(await queue.listClaims()).toEqual(claims);
@@ -238,7 +236,6 @@ it("settles only the restarted account and recovers its durable row exactly once
     });
     await Promise.resolve();
 
-    // Stop must wait for B's append without taking A's live claim.
     expect(stopSettled).toBe(false);
     expect(await queueA.listClaims()).toEqual(claimsABefore);
     expect(dispatchA).toHaveBeenCalledTimes(1);
@@ -292,8 +289,6 @@ it("preserves same-channel arrival order across an append retry backoff", async 
     dispatched.push(post.id);
     await lifecycle.onAdopted();
   });
-  // A's first append fails into backoff; B arrives concurrently. The
-  // admission chain must hold B until A commits, or lane order inverts.
   const admitA = ingress.receive(postedEvent("post-A"));
   const admitB = ingress.receive(postedEvent("post-B"));
   await Promise.all([admitA, admitB]);

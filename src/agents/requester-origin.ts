@@ -3,11 +3,9 @@ import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeAccountId, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 
-/** Host-captured requester facts, independent of execution authority and agent grants. */
 export type RequesterOrigin = Readonly<{
   sessionKey: string;
   operatorProfileId?: string;
-  /** Causal human retained across a selected-user delegation; null means no human origin. */
   delegatedCreatorProfileId?: string | null;
   messageProvider?: string | null;
   accountId?: string | null;
@@ -42,7 +40,6 @@ type RequesterPrincipalFacts = {
   senderE164?: string | null;
 };
 
-/** Names the authenticated human, never a display label or execution session. */
 export function resolveRequesterPrincipalKey(params: RequesterPrincipalFacts): string | undefined {
   const origin = params.requesterOrigin;
   const profileId = origin
@@ -70,7 +67,6 @@ export function resolveRequesterPrincipalKey(params: RequesterPrincipalFacts): s
   ]);
 }
 
-/** Capture once at preparation; inherited facts never fall back to the receiver's route. */
 export function captureRequesterOrigin(
   params: RequesterOriginCaptureInput,
 ): RequesterOrigin | undefined {
@@ -99,7 +95,6 @@ export function captureRequesterOrigin(
     senderUsername: facts.senderUsername,
     senderE164: facts.senderE164,
   };
-  // JSON persistence drops undefined keys; replay must capture the same envelope.
   for (const [key, value] of Object.entries(origin)) {
     if (value === undefined) {
       Reflect.deleteProperty(origin, key);
@@ -108,14 +103,12 @@ export function captureRequesterOrigin(
   return Object.freeze(origin);
 }
 
-/** Attribution only: selecting another participant does not make that person the initiator. */
 export function requesterCreatorProfileId(origin: RequesterOrigin | undefined): string | undefined {
   return origin?.delegatedCreatorProfileId !== undefined
     ? (origin.delegatedCreatorProfileId ?? undefined)
     : origin?.operatorProfileId;
 }
 
-/** Compare authenticated requester identity; captured context and display facts are not identity. */
 export function hasSameRequesterOrigin(left: RequesterOrigin, right: RequesterOrigin): boolean {
   const principal = resolveRequesterPrincipalKey({ requesterOrigin: left });
   return (
@@ -124,7 +117,6 @@ export function hasSameRequesterOrigin(left: RequesterOrigin, right: RequesterOr
   );
 }
 
-/** Decode only protected host metadata; this validates shape, not authentication. */
 export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefined {
   if (!isRecord(value)) {
     return undefined;

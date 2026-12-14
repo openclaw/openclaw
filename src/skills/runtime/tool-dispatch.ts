@@ -48,11 +48,6 @@ type SkillDispatchMessageContext = {
   memberRoleIds?: string[];
 };
 
-/**
- * Policy-enforcement seam for skill `command-dispatch: tool` invocations.
- * Keep this aligned with normal tool surfaces across sender, group, sandbox,
- * and subagent policy layers.
- */
 export async function resolveSkillDispatchTools(params: {
   message: SkillDispatchMessageContext;
   cfg: OpenClawConfig;

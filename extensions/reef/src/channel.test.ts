@@ -207,7 +207,6 @@ describe("Reef gateway account ownership", () => {
     setReefRuntime(runtime);
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Reef relay request"));
     vi.spyOn(ReefTransportClient.prototype, "listFriends").mockResolvedValue({ friendships: [] });
-    // Startup reconciliation polls REST before the mocked inbox loop starts.
     vi.spyOn(ReefTransportClient.prototype, "pull").mockResolvedValue({ entries: [], cursor: 0 });
     vi.spyOn(ReefInboxConnection.prototype, "start").mockImplementation(function (
       this: ReefInboxConnection,
@@ -230,7 +229,6 @@ describe("Reef gateway account ownership", () => {
     }
     inboxConnections.splice(0);
     await Promise.allSettled(accounts.splice(0).map(({ task }) => task));
-    // Count only: failed assertions must not dump signed request headers.
     const relayRequests = vi.mocked(fetch).mock.calls.length;
     vi.unstubAllEnvs();
     activeReefSlot.clearRuntime();
@@ -480,7 +478,6 @@ describe("Reef gateway account ownership", () => {
       const account = startAccount();
       await account.ready;
       expect(relay.mock.calls.length).toBe(1);
-      // Teardown checks for any unaccounted relay requests without printing signed headers.
       relay.mockClear();
       expect(account.log?.error).toHaveBeenCalledExactlyOnceWith(
         `reef friend reconcile failed: ReefRelayUnavailableError: fetch failed${suffix}`,
@@ -573,7 +570,6 @@ describe("Reef channel lifecycle", () => {
         vi.useFakeTimers();
       }
       let reconciles = 0;
-      // Capture startup failures before periodic reconciliation can run.
       let atActivation: number[] = [];
       const lifecycle = run({
         reconcile: async () => {
@@ -591,7 +587,6 @@ describe("Reef channel lifecycle", () => {
       });
       await inbox.started;
       if (phase === "startup") {
-        // Retrying startup must not amplify relay rate limiting via account restarts.
         expect(atActivation).toEqual([1, 1]);
       } else {
         await vi.advanceTimersByTimeAsync(60_000);

@@ -87,14 +87,15 @@ scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery \
 - Fresh review + exact-head `github_pending`, live admin/review/security/CI evidence for selected head. Explicit `--replacement-head` may equal retained head; no synthetic commit needed, but selection mandatory. Old-head evidence cannot qualify another head/current attempt.
 - Successor CAS keeps intent, confirmed cancellation, capture history; never relabel rejected/unsubmitted. Unconfirmed cancellation, renewed auto/queue request, missing explicit head, changed artifacts block. Queue cancellation unsupported.
 - Failed operation lock: verify no owned child tools remain; exact emitted token/command only. Never hand-remove lock or competing retries. After throttling, inspect quota before native prepare/merge retry.
-- Unaccepted prior-CI admin REST squash, same prepared head: recover only complete known response `Base branch was modified. Review and try the merge again.` + HTTP 405 + matching `gh` diagnostic. Inspect request/outcome; current admin evidence + existing confirmations:
+- Fork prior-CI admin refused locally before dispatch: use the exact native refusal receipt, not its original intent. The same-head command below requalifies the original fork and branch with fresh authority. No receipt, a missing capture, or an unaccepted intent alone cannot establish non-dispatch. See [native merge recovery](../../../../docs/reference/scripts/merge-recovery.md).
+- Prior-CI admin REST squash for which the request was sent, same prepared head: recover only complete known response `Base branch was modified. Review and try the merge again.` + HTTP 405 + matching `gh` diagnostic. Inspect request/outcome; current admin evidence + existing confirmations:
 
 ```bash
 scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery \
   --admin-evidence <path> --confirmed-operator-admin
 ```
 
-- Records `recovery.providerRejection`; successor CAS retains qualified captures/prior intent; repeats current review/security/admin/evidence/head checks. Exact-head `github_pending` stays pending.
+- A qualified 405 records `recovery.providerRejection`; successor CAS retains qualified captures/prior intent; repeats current review/security/admin/evidence/head checks. Exact-head `github_pending` stays pending.
 - Admission-mutated/extra captures, symlinks, other 405, timeouts, 5xx, mixed/truncated output block. Accepted/queue/Crabbox/replacement-head recovery excluded. Further explicit recovery needs new OID + independently qualified response; no automatic retry. PR merged meanwhile → reconcile, no new merge.
 - Unaccepted uncertain prior-CI REST admin request: different current head fences exact `sha`. Fresh review + exact-head `github_pending` → ordinary current-head request:
 

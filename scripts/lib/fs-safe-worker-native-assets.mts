@@ -12,7 +12,6 @@ const assetsByIdentity = new Map<string, Promise<WorkerNativeAsset[]>>();
 const nativeLoad =
   "const loaded = runNativeInitialization(() => require(nativePackageForTarget(target)));";
 
-/** Use the dependency's existing exact pins; no package installation or host-native lookup. */
 async function resolveWorkerNativePins(rootDir: string, manifestPath: string, optional = false) {
   const lockPath = path.join(rootDir, "pnpm-lock.yaml");
   let manifestSource: string;
@@ -54,8 +53,6 @@ async function resolveWorkerNativePins(rootDir: string, manifestPath: string, op
       };
     });
   } catch (error) {
-    // Historical metadata may not describe this cache. Its actual build still owns
-    // qualification; skipping an optional seed must not accept mismatched bytes.
     if (optional) {
       return [];
     }
@@ -69,7 +66,6 @@ function verifyWorkerNativeArchive(bytes: Buffer, integrity: string, name: strin
   }
 }
 
-/** Admit only lock-pinned public package bytes, never the surrounding host artifact cache. */
 export async function copyWorkerNativeArchiveCache(
   rootDir: string,
   snapshot: string,
@@ -108,13 +104,11 @@ export async function copyWorkerNativeArchiveCache(
       return { pin, bytes };
     }),
   );
-  // Check every present archive even when another is absent. Never copy a partial set.
   const admitted = archives.filter((archive) => archive !== undefined);
   if (admitted.length !== pins.length) {
     return [];
   }
   const cache = path.join(snapshot, ".artifacts", "worker-native-assets");
-  // Source admission excludes .artifacts; never adopt preexisting snapshot state.
   await fs.mkdir(path.dirname(cache), { mode: 0o700 });
   await fs.mkdir(cache, { mode: 0o700 });
   for (const archive of admitted) {
@@ -215,7 +209,6 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
   return pending;
 }
 
-/** Keep the native loader inside the admitted archive; never resolve an installed host package. */
 export function transformWorkerDarwinNativeLoader(code: string, assets: WorkerNativeAsset[]) {
   if (code.split(nativeLoad).length !== 2) {
     throw new Error("fs-safe native loader changed; update the worker deploy transform");

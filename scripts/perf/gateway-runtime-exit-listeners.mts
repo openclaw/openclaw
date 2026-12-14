@@ -1,8 +1,3 @@
-// Real built Gateway and live tool turns; isolated synthetic state only.
-// After pnpm build: node --import ./scripts/tsx.mjs scripts/perf/gateway-runtime-exit-listeners.mts
-// <fresh-output-dir> 8 --worktrees --diffs --assert [--profile] [--codex] [--entry dist/entry.js]
-// Reuse synthetic teamBoot --team-scale --seed-only output with --fixture-root PATH;
-// --observe-ms 0 profiles only active work after a separate 120-second recurrence proof.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -417,7 +412,6 @@ try {
   save();
 }
 
-// Persist the complete workload (including shutdown) before evaluating the traces.
 const allEvents = evidence.traces!.flatMap((trace) => trace.events);
 if (diffs) {
   assert(

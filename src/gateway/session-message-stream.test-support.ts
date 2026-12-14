@@ -62,7 +62,6 @@ export async function expectSessionStreamFanout({
     expect((await rpcReq(ws, "sessions.subscribe")).ok).toBe(true);
   }
 
-  // A chat.send ACK belongs to its caller. The full opt-in does not deliver even its own chat.final.
   await prepareGatewayReplyRuntimeForTest();
   const ownRun = "fanout-list-only-send";
   const [send] = await Promise.all([
@@ -77,7 +76,6 @@ export async function expectSessionStreamFanout({
     ),
   ]);
   expect(send.ok, JSON.stringify(send)).toBe(true);
-  // An RPC response on the same socket follows any already-queued delivery; no timeout-based absence checks.
   expect((await list(scoped)).ok).toBe(true);
   expect(selected.runs.has(ownRun)).toBe(false);
 
@@ -125,7 +123,6 @@ export async function expectSessionStreamFanout({
       clearAgentRunContext(runId);
     }
   };
-  // Sidebar-only state is not a stream subscription, even when it lists the emitted session.
   await publish(a, "fanout-list-only", false);
   for (const ws of [scoped, streamScoped]) {
     await subscribeMessages(ws, a);

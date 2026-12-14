@@ -265,7 +265,6 @@ openclaw-chat-html-preview {
   padding: 0;
 }
 
-/* Desktop readers retain their own composition at narrow panel widths. */
 .sidebar-file-view--desktop {
   position: relative;
   container: desktop-file / inline-size;
@@ -795,9 +794,6 @@ button.sidebar-image-view__image {
   padding-right: 8px;
 }
 
-/* Skip rows carry 18px expander buttons; the shared baseline row alignment
-   derives the strip's baseline from an icon-only button and shears the text
-   upward, so center these rows instead (tool cards keep baseline rows). */
 .session-diff__file .chat-diff__row--skip {
   align-items: center;
 }
@@ -813,8 +809,6 @@ button.sidebar-image-view__image {
   gap: 3px;
 }
 
-/* Grid, not flex: Chromium's flex layout on <button> pins the label's line box
-   to the button's vertical center, painting the count text into the row above. */
 .session-diff__gap-controls button {
   display: inline-grid;
   place-items: center;
@@ -894,8 +888,6 @@ button.sidebar-image-view__image {
 }
 
 .session-diff-split {
-  /* Share content-sized columns across rows so the existing scrollport exposes
-     complete unwrapped lines without moving the divider from row to row. */
   display: grid;
   grid-template-columns: repeat(2, minmax(max-content, 1fr));
   overflow: auto;
@@ -980,7 +972,6 @@ button.sidebar-image-view__image {
 }
 
 .session-diff-menu--desktop > .oc-menu-trigger {
-  /* Preserve the renderer's 1px spatial anchor without native button chrome. */
   padding: 0;
   border: 0;
 }
@@ -1102,7 +1093,6 @@ openclaw-chat-files-panel,
   display: none;
 }
 
-/* Keep code folding separate from file disclosure and unchanged-source gaps. */
 .session-diff__code-toggle {
   position: absolute;
   left: 0;
@@ -1148,7 +1138,6 @@ openclaw-chat-files-panel,
   background: var(--bg-hover);
 }
 
-/* Reader chrome keeps the native document mount stable across rail/folder modes. */
 .sidebar-file-view__workspace-body,
 .sidebar-file-view__document {
   display: flex;
@@ -1165,7 +1154,6 @@ openclaw-chat-files-panel,
 .sidebar-file-view__workspace-body {
   container-type: inline-size;
 }
-/* The Files panel retains one catalog while individual document tabs change. */
 .chat-files-panel__content--reading {
   position: relative;
   container-type: inline-size;
@@ -1190,8 +1178,6 @@ openclaw-chat-files-panel,
   inset-block: 40px 0;
   inset-inline-start: calc(var(--file-tree-width) - 3px);
 }
-/* Every page reserves the catalog column by default, including lazy failures.
-   A framed reader owns its full-width rail; every other direct child is body. */
 .chat-files-panel__content--reading .chat-files-panel__reader {
   display: flex;
   flex: 1 1 0;
@@ -1267,7 +1253,6 @@ openclaw-chat-files-panel,
 .sidebar-panel-host--mobile-reader > .sidebar-panel > .sidebar-file-mobile__body {
   overflow: hidden;
 }
-/* Give intrinsic-ratio SVGs a definite containing width in the desktop reader. */
 .sidebar-panel-host--fill:not(.sidebar-panel-host--mobile-reader)
   .chat-tool-card__preview[data-kind="image"]
   .chat-tool-card__preview-image-button {
@@ -1288,8 +1273,6 @@ openclaw-chat-files-panel,
   overflow: auto;
 }
 
-/* Review owns its scrollports and content insets; the host must not inset its
-   rail or full-width file dividers. Native mobile keeps its separate presenter. */
 .sidebar-content:has(> openclaw-session-diff .session-diff--desktop) {
   display: flex;
   overflow: hidden;
@@ -1316,8 +1299,6 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   display: none;
 }
 
-/* Geometry and controls come from the shared desktop rail. Review alone
-   can wrap its intact scope/totals group onto a second line. */
 .session-diff--desktop .session-diff__summary {
   --session-rail-background: color-mix(in srgb, var(--bg) 94%, black);
   background: var(--session-rail-background);
@@ -1674,8 +1655,6 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   }
 }
 
-/* Review keeps the native diff renderer, with the approved semantic gutter.
-   Transcript diffs and mobile cards retain their own presentation. */
 .session-diff--desktop :is(.chat-diff, .session-diff-split) {
   background: transparent;
   line-height: 22px;
@@ -1715,7 +1694,6 @@ openclaw-session-diff:has(> .session-diff--desktop) {
 }
 
 @container review-reader (max-width: 400px) {
-  /* Keep the destination name: the narrow tree can only show a fragment. */
   .session-diff__tree-sidebar[data-open="true"] + .session-diff__files .session-diff__badge {
     display: none;
   }
@@ -1766,7 +1744,6 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   height: 14px;
 }
 
-/* Files publishes preview/pin through the native hosted-tab class. */
 .tabstrip-tab.is-preview .tabstrip-tab__label {
   font-style: italic;
 }

@@ -5,12 +5,6 @@ const RADIO_KEY_STEPS: Partial<Record<string, number>> = {
   ArrowLeft: -1,
 };
 
-/**
- * Arrow, Home and End movement for a `role="radiogroup"` of custom radios.
- * Returns the radio to focus and check, or undefined when the key is not a
- * group movement or the focused element is not one of `radios`. Callers pass
- * only the radios a user can reach (enabled, visible) and own the selection.
- */
 export function nextRadio<T extends HTMLElement>(
   event: KeyboardEvent,
   radios: readonly T[],
@@ -29,7 +23,6 @@ export function nextRadio<T extends HTMLElement>(
   if (step === undefined) {
     return undefined;
   }
-  // Left and right follow reading direction; up and down never flip.
   if (
     (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
     getComputedStyle(radios[current]!).direction === "rtl"

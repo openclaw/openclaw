@@ -143,7 +143,6 @@ it("keeps admitted lineage through policy changes and checks fresh work once", (
       for (const run of runs) {
         expect(getAdmittedRunDelegatedAuthority(run)).toBeDefined();
       }
-      // Revocation applies to the next start, not to this admitted lineage.
       grant.abort(new Error("grant revoked"));
       expect(captured.authority.signal?.aborted).not.toBe(true);
       expect(model.signal.aborted).toBe(false);

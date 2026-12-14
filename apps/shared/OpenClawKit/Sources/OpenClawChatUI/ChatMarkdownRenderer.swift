@@ -322,6 +322,9 @@ struct ChatMarkdownRenderer: View {
                 .tint(self.proseLinkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.proseLineSpacing)
+                #if os(iOS)
+                .fixedSize(horizontal: false, vertical: self.context == .assistant && self.typography == .response)
+                #endif
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
         case let .heading(level, prose):
             let font = self.typography.headingFont(level: level)
@@ -385,12 +388,18 @@ struct ChatMarkdownRenderer: View {
     func tableView(_ table: ChatMarkdownTable) -> ChatMarkdownTableView {
         #if os(iOS)
         // Only the transcript guarantees the reading column's width ceiling.
+        let initialWidth = self.readingPosition == nil ? 0 : self.column.columnWidth
         let alwaysScrolls = self.readingPosition != nil && ChatMarkdownTableView.overflowsReplyWidth(
             cardWidth: ChatColumnLayout.maxColumnWidth, columns: table.header.count)
         #else
+        let initialWidth: CGFloat = 0
         let alwaysScrolls = false
         #endif
-        return ChatMarkdownTableView(table: table, typography: self.typography, alwaysScrolls: alwaysScrolls)
+        return ChatMarkdownTableView(
+            table: table,
+            typography: self.typography,
+            alwaysScrolls: alwaysScrolls,
+            cardWidth: initialWidth)
     }
 
     func listView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
