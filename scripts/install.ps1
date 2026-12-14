@@ -2444,10 +2444,22 @@ function Refresh-GatewayServiceIfLoaded {
 }
 
 function Test-PreviousGitWrapper {
+    param([string]$Checkout)
     $wrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
     if (-not (Test-Path -LiteralPath $wrapper -PathType Leaf)) { return $false }
     # `openclaw update` points a Git install's wrapper at the release launcher (padded so a running cmd.exe exits cleanly).
-    return ([System.IO.File]::ReadAllText($wrapper) -match '^(@echo off\r?\nnode|@goto run\r?\n@rem x*\r?\n@exit /b %errorlevel%\r?\n:run\r?\n@node) ".+([\\/]dist[\\/]+entry\.js|[\\/]git-install[\\/]openclaw-launcher\.mjs)" %\*\r?\n?$')
+    if ([System.IO.File]::ReadAllText($wrapper) -notmatch '^(@echo off\r?\nnode|@goto run\r?\n@rem x*\r?\n@exit /b %errorlevel%\r?\n:run\r?\n@node) "(?<entry>[^"]+([\\/]dist[\\/]+entry\.js|[\\/]git-install[\\/]openclaw-launcher\.mjs))" %\*\r?\n?$') { return $false }
+    if (!$Checkout) { return $true }
+    $entry = $Matches.entry
+    if ($entry -ieq (Join-Path $Checkout "dist/entry.js")) { return $true }
+    if ((Split-Path -Leaf $entry) -ine "openclaw-launcher.mjs") { return $false }
+    foreach ($relative in @(".openclaw-launcher", ".git/openclaw-launcher")) {
+        $marker = Join-Path $Checkout $relative
+        if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { continue }
+        $launcher = [IO.File]::ReadAllText($marker).Trim()
+        if ($launcher -and (Test-Path -LiteralPath $launcher -PathType Leaf)) { return $entry -ieq $launcher }
+    }
+    return $false
 }
 
 function Remove-PreviousGitWrapper {
@@ -2634,8 +2646,7 @@ function Switch-OpenClawToGit {
                 $npmSelected = Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")
                 if ($shared -and -not $npmSelected) {
                     if (Test-Path -LiteralPath $GitDir -PathType Container) {
-                        $entry = Join-Path (Resolve-PhysicalDirectoryPath -Path $GitDir) "dist\entry.js"
-                        $retry = [IO.File]::ReadAllText($previousCommand) -ieq (Format-OpenClawGitWrapper -EntryPath $entry)
+                        $retry = Test-PreviousGitWrapper -Checkout (Resolve-PhysicalDirectoryPath -Path $GitDir)
                     }
                     if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
                         $bin = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath)

@@ -629,6 +629,12 @@ try {
             if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or $script:ForcedRefresh -or $output -notmatch 'npm root -g' -or $output -match 'installed successfully|Upgrade complete' -or !(Test-Path $npmEntry) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Retry ignored failed npm prefix lookup' }
             $script:PrefixFails = $false
             $script:InstallExitCode = 0
+            $launcher = Join-Path $env:USERPROFILE 'git-install/openclaw-launcher.mjs'
+            New-Item -ItemType File -Path $launcher -Force | Out-Null
+            $marker = Join-Path $GitDir '.git/openclaw-launcher'
+            [IO.File]::WriteAllText($marker, $launcher + [char]10)
+            $updated = @('@goto run', '@rem xxxxx', '@exit /b %errorlevel%', ':run', ('@node "' + $launcher + '" %*'), '') -join $crlf
+            [IO.File]::WriteAllText($gitWrapper, $updated)
             $env:Path = $script:NpmPrefix
             if (Get-OpenClawCommandPath) { throw 'Expected a terminal without Git on PATH' }
         }
@@ -686,6 +692,10 @@ try {
             foreach ($hash in $editedHashes) { $savedLaunchers[$hash] = $output }
         }
         if ($layout -eq 'separate') {
+            [IO.File]::WriteAllText($gitWrapper, $updated)
+            [IO.File]::WriteAllText($marker, $script:GitEntry)
+            if (Test-PreviousGitWrapper -Checkout $GitDir) { throw 'Matched an unrelated update launcher' }
+            [IO.File]::WriteAllText($marker, $launcher)
             $script:PrefixRecovers = $true
             $script:DoctorRan = $false
             $repair = Main 6>&1 | Out-String
