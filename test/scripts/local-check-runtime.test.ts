@@ -119,14 +119,22 @@ it("applies tsgo policy for a single CPU", () => {
 });
 
 it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
-  "uses the smaller parallel budget only for core tsrs checks",
+  "uses the smaller parallel budget only for production core and extension tsrs checks",
   () => {
     const host = { logicalCpuCount: 12, totalMemoryBytes: 32 * GIB, memoryCapacityBytes: 24 * GIB };
     const core = "tsconfig.core.json";
     const policy = (env: NodeJS.ProcessEnv, resources: CheckResources = host, project = core) =>
-      applyLocalTsgoPolicy(["-p", project], env, resources, project === core);
+      applyLocalTsgoPolicy(
+        ["-p", project],
+        env,
+        resources,
+        [core, "tsconfig.extensions.json"].includes(project),
+      );
 
     expect(policy({ CI: "1" }).args).not.toContain("--singleThreaded");
+    expect(policy({ CI: "1" }, host, "tsconfig.extensions.json").args).not.toContain(
+      "--singleThreaded",
+    );
     for (const result of [
       policy({}, { ...host, logicalCpuCount: 11 }),
       policy({}, { ...host, memoryCapacityBytes: 24 * GIB - 1 }),

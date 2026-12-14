@@ -54,11 +54,13 @@ export async function prepareTsgoCommand(
 
   const root = findRepoRoot(cwd) ?? cwd;
   const project = readFlagValue(args, "-p") ?? readFlagValue(args, "--project");
-  const coreProject =
+  const productionProject =
     !isMetadataOnlyCommand(args) &&
     project !== undefined &&
-    path.resolve(cwd, project) === path.join(root, "tsconfig.core.json");
-  const memoryCapacityBytes = coreProject
+    ["tsconfig.core.json", "tsconfig.extensions.json"].some(
+      (config) => path.resolve(cwd, project) === path.join(root, config),
+    );
+  const memoryCapacityBytes = productionProject
     ? (await import("./lib/process-memory.mts")).readProcessMemoryCapacity({}).capacityBytes
     : undefined;
   const hostResources = {
@@ -71,7 +73,7 @@ export async function prepareTsgoCommand(
     args,
     resolveLocalCheckEnv(baseEnv),
     hostResources,
-    coreProject,
+    productionProject,
   );
 
   const compilerPath = resolveRepoToolBinPath(
