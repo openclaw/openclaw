@@ -1,5 +1,3 @@
-import { once } from "node:events";
-import { createServer as createRealServer } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withEnvAsync } from "./env.js";
 
@@ -10,6 +8,7 @@ const host = vi.hoisted(() => ({
   windowsRange: "Start Port : 49152\r\nNumber of Ports : 16384\r\n",
   windowsReads: vi.fn((): string => host.windowsRange),
   rejectPort: vi.fn<(...args: [number]) => string | undefined>(() => undefined),
+  probes: new Map<number, { closed: boolean }>(),
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -35,6 +34,15 @@ vi.mock("node:net", async (importOriginal) => {
           queueMicrotask(() => server.emit("error", Object.assign(new Error(code), { code })));
           return server;
         }
+        if (typeof port === "number") {
+          server.once("listening", () => {
+            const probe = { closed: false };
+            host.probes.set(port, probe);
+            server.once("close", () => {
+              probe.closed = true;
+            });
+          });
+        }
         return listen(...listenArgs);
       });
       return server;
@@ -59,7 +67,6 @@ vi.mock("node:fs", async (importOriginal) => {
 const poolKey = Symbol.for("openclaw.testPortPool");
 let savedPool: PropertyDescriptor | undefined;
 
-const listeners: ReturnType<typeof createRealServer>[] = [];
 let ports: typeof import("./ports.js");
 const defaultOffsets = [0, 1, 2, 3, 4];
 const fallbackOffsets = [0, 1, 2, 4];
@@ -84,12 +91,6 @@ function expectBlock(port: number, offsets: number[], outside?: Bounds, inside?:
   }
 }
 
-async function bindPort(port: number) {
-  const server = createRealServer();
-  listeners.push(server);
-  await once(server.listen(port, "127.0.0.1"), "listening");
-}
-
 beforeEach(async () => {
   vi.resetModules();
   host.platform.mockReturnValue("linux");
@@ -102,15 +103,10 @@ beforeEach(async () => {
   ports = await import("./ports.js");
 });
 
-afterEach(async () => {
+afterEach(() => {
   Reflect.deleteProperty(globalThis, poolKey);
   if (savedPool) {
     Object.defineProperty(globalThis, poolKey, savedPool);
-  }
-  for (const server of listeners.splice(0)) {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
   }
 });
 
@@ -128,6 +124,7 @@ it.each([
     return denial >= 0 && port === first + denial ? "EACCES" : undefined;
   });
   for (let worker = 0; worker < (os === "darwin" ? 2 : 64); worker++) {
+    host.probes.clear();
     const port = await withEnvAsync({ VITEST_WORKER_ID: String(worker) }, () =>
       allocate(defaultOffsets, fallback),
     );
@@ -137,10 +134,10 @@ it.each([
       os === "linux" ? [20000, 65000] : os === "win32" ? [49152, 65535] : undefined,
       os === "darwin" ? [30000, 64999] : [1024, 65535],
     );
-    if (worker < 2) {
-      for (const offset of defaultOffsets) {
-        await bindPort(port + offset);
-      }
+    for (const offset of defaultOffsets) {
+      expect(host.probes.get(port + offset), `probe for port ${port + offset}`).toEqual({
+        closed: true,
+      });
     }
   }
 });
@@ -244,7 +241,6 @@ it.each([
 it("skips HTTP-blocked ports before Linux permission fallback", async () => {
   host.range = "1 1711";
   host.rejectPort.mockReturnValue("EPERM");
-  // Select the first safe shard so +7 first hits Fetch-blocked port 1719.
   await withEnvAsync({ VITEST_WORKER_ID: String(64 - (process.pid % 64)) }, async () => {
     const port = await allocate([0, 7], true);
     expect(port).toBe(1728);
