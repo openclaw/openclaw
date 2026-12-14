@@ -165,7 +165,7 @@ export function createTelegramDraftStream(params: {
     run: () => Promise<T>,
   ): Promise<T> =>
     runAuthorizedTelegramRequest(assertCurrent, () =>
-      streamState.final ? run() : runReplaceableTelegramRequest(run),
+      streamState.final ? run() : runReplaceableTelegramRequest(run, threadParams ?? {}),
     );
   const scheduleProviderMessageObservation = (message: Message | undefined) => {
     if (!message) {

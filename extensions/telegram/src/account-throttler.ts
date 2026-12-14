@@ -28,11 +28,27 @@ const floodLog = createSubsystemLogger("telegram/flood");
 const telegramThrottlerReleasedError = new Error(
   "Telegram throttler for this token has been released",
 );
-type TelegramRequestScope = { replaceable?: true; assertCurrent?: () => void };
+type TelegramPreviewScope = { lane: string | undefined; dispatched: boolean };
+type TelegramRequestScope = {
+  replaceable?: true;
+  preview?: TelegramPreviewScope;
+  assertCurrent?: () => void;
+};
+type GroupPreviewRequest = { lane: string; followUp: boolean };
 const requestScopes = new AsyncLocalStorage<TelegramRequestScope>();
 
-export function runReplaceableTelegramRequest<T>(run: () => Promise<T>): Promise<T> {
-  return requestScopes.run({ ...requestScopes.getStore(), replaceable: true }, run);
+export function runReplaceableTelegramRequest<T>(
+  run: () => Promise<T>,
+  thread?: Pick<TelegramApiPayload, "direct_messages_topic_id" | "message_thread_id">,
+): Promise<T> {
+  return requestScopes.run(
+    {
+      ...requestScopes.getStore(),
+      replaceable: true,
+      preview: { lane: thread ? resolveForumLaneKey(thread) : undefined, dispatched: false },
+    },
+    run,
+  );
 }
 
 export function runAuthorizedTelegramRequest<T>(
@@ -195,6 +211,7 @@ type TelegramApiPayload = {
 type QueuedApiRequest<T> = {
   run: () => Promise<T>;
   skip: ((waitMs: number, reason: string) => T) | undefined;
+  preview: GroupPreviewRequest | undefined;
   resolve: (value: T) => void;
   reject: (err: unknown) => void;
 };
@@ -330,14 +347,20 @@ class GroupRequestScheduler {
     }
   }
 
-  noteDispatched(): () => void {
+  noteDispatched(preview: GroupPreviewRequest | undefined): () => void {
+    if (preview) {
+      this.previewWaiters.delete(preview.lane);
+      this.lastPreviewAtMs = Date.now();
+    }
     return this.window.record();
   }
 
   enqueue<T>(
     laneKey: string,
     run: () => Promise<T>,
-    replaceable: { skip: (waitMs: number, reason: string) => T } | undefined,
+    replaceable:
+      | { preview: GroupPreviewRequest; skip: (waitMs: number, reason: string) => T }
+      | undefined,
   ): Promise<T> {
     if (this.retiredReason) {
       return Promise.reject(this.retiredReason);
@@ -354,6 +377,7 @@ class GroupRequestScheduler {
                 : await run()
           : run,
         skip: replaceable?.skip,
+        preview: replaceable?.preview,
         resolve: resolve as (value: unknown) => void,
         reject,
       };
@@ -414,25 +438,26 @@ class GroupRequestScheduler {
     }
   }
 
-  private previewWaitMs(laneKey: string, nowMs: number): number {
-    for (const [lane, attemptedAtMs] of this.previewWaiters) {
-      if (attemptedAtMs + 2 * TELEGRAM_GROUP_PREVIEW_INTERVAL_MS <= nowMs) {
-        this.previewWaiters.delete(lane);
+  private previewWaitMs({ lane, followUp }: GroupPreviewRequest, nowMs: number): number {
+    const budgetWaitMs = this.window.waitMs(nowMs, TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW);
+    if (followUp) {
+      return budgetWaitMs;
+    }
+    for (const [waiter, expiresAtMs] of this.previewWaiters) {
+      if (expiresAtMs <= nowMs) {
+        this.previewWaiters.delete(waiter);
       }
     }
     const [nextLane] = this.previewWaiters.keys();
     const waitMs = Math.max(
-      this.window.waitMs(nowMs, TELEGRAM_GROUP_PREVIEW_CALLS_PER_WINDOW),
+      budgetWaitMs,
       this.lastPreviewAtMs + TELEGRAM_GROUP_PREVIEW_INTERVAL_MS - nowMs,
-      nextLane === undefined || nextLane === laneKey ? 0 : TELEGRAM_GROUP_PREVIEW_INTERVAL_MS,
+      nextLane === undefined || nextLane === lane ? 0 : TELEGRAM_GROUP_PREVIEW_INTERVAL_MS,
     );
     if (waitMs > 0) {
-      this.previewWaiters.set(laneKey, nowMs);
-      return waitMs;
+      this.previewWaiters.set(lane, nowMs + waitMs + TELEGRAM_GROUP_PREVIEW_INTERVAL_MS);
     }
-    this.previewWaiters.delete(laneKey);
-    this.lastPreviewAtMs = nowMs;
-    return 0;
+    return waitMs;
   }
 
   private takeNext(
@@ -455,9 +480,10 @@ class GroupRequestScheduler {
         this.lanes.delete(laneKey);
         continue;
       }
-      const waitMs = request.skip
-        ? this.previewWaitMs(laneKey, nowMs)
-        : this.window.waitMs(nowMs, TELEGRAM_GROUP_CALLS_PER_WINDOW);
+      const waitMs =
+        request.preview === undefined
+          ? this.window.waitMs(nowMs, TELEGRAM_GROUP_CALLS_PER_WINDOW)
+          : this.previewWaitMs(request.preview, nowMs);
       if (waitMs <= 0 || request.skip) {
         queue.shift();
         return { request, waitMs };
@@ -565,8 +591,8 @@ function createTelegramAccountThrottler(
     return scheduler;
   };
 
-  const scheduleRequest: (replaceable: boolean) => ApiThrottlerTransformer =
-    (replaceable) => (prev, method, payload, signal) => {
+  const scheduleRequest: (preview: GroupPreviewRequest | undefined) => ApiThrottlerTransformer =
+    (preview) => (prev, method, payload, signal) => {
       const apiPayload = readPayload(payload);
       const groupChatKey = apiPayload ? resolveGroupChatKey(apiPayload) : undefined;
       if (!apiPayload || !groupChatKey) {
@@ -602,9 +628,10 @@ function createTelegramAccountThrottler(
       return scheduler.enqueue(
         laneKey,
         () => baseThrottler(prev, method, payload, signal),
-        replaceable
-          ? { skip: (waitMs, reason) => skippedFloodResponse(waitMs, reason, true) }
-          : undefined,
+        preview && {
+          preview,
+          skip: (waitMs, reason) => skippedFloodResponse(waitMs, reason, true),
+        },
       );
     };
 
@@ -619,9 +646,19 @@ function createTelegramAccountThrottler(
     const groupChatKey = apiPayload ? resolveGroupChatKey(apiPayload) : undefined;
     const budgetedScheduler =
       groupChatKey && method !== "sendChatAction" ? getScheduler(groupChatKey) : undefined;
+    const preview =
+      replaceable && apiPayload
+        ? {
+            lane: scope?.preview?.lane ?? resolveForumLaneKey(apiPayload),
+            followUp: scope?.preview?.dispatched === true,
+          }
+        : undefined;
     const network: TelegramApiCall = budgetedScheduler
       ? async (networkMethod, networkPayload, networkSignal) => {
-          const settle = budgetedScheduler.noteDispatched();
+          if (scope?.preview) {
+            scope.preview.dispatched = true;
+          }
+          const settle = budgetedScheduler.noteDispatched(preview);
           try {
             return await prev(networkMethod, networkPayload, networkSignal);
           } finally {
@@ -634,7 +671,7 @@ function createTelegramAccountThrottler(
       floodGate,
       replaceable,
       (queuedMethod, queuedPayload, queuedSignal) =>
-        scheduleRequest(replaceable)(admitted, queuedMethod, queuedPayload, queuedSignal),
+        scheduleRequest(preview)(admitted, queuedMethod, queuedPayload, queuedSignal),
     );
     const request =
       replaceable || !groupChatKey

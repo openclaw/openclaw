@@ -309,7 +309,7 @@ it("takes turns between topics for group previews at one every four seconds", as
     new Promise<void>((resolve) => {
       setTimeout(resolve, ms);
     });
-  const deadline = Date.now() + 18_000;
+  const deadline = Date.now() + 20_000;
   const busy = setInterval(() => void preview(1), 250);
   const quiet = (async () => {
     await sleep(1_000);
@@ -320,7 +320,7 @@ it("takes turns between topics for group previews at one every four seconds", as
     }
   })();
   finishClock(30_000, () => quiet);
-  await tick(18_500);
+  await tick(20_500);
   clearInterval(busy);
   expect(sent.map(({ text }) => text)).toEqual([
     "topic 1",
@@ -331,6 +331,124 @@ it("takes turns between topics for group previews at one every four seconds", as
   ]);
   const times = sent.map(({ at }) => at);
   expect(times.slice(1).every((at, i) => at - times[i]! >= 4_000)).toBe(true);
+});
+
+const sleepFor = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+function retryPreview(
+  send: () => Promise<unknown>,
+  thread: { message_thread_id: number } | undefined,
+  until: number,
+) {
+  return (async () => {
+    while (Date.now() < until) {
+      const outcome = await runReplaceableTelegramRequest(send, thread).catch(
+        (err: unknown) => err,
+      );
+      const retryAfter = outcome instanceof GrammyError ? outcome.parameters.retry_after : 4;
+      await sleepFor((retryAfter ?? 4) * 1_000);
+    }
+  })();
+}
+
+it("takes group preview turns by forum topic when preview edits carry no topic", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("preview-topic-turns", () => response(success));
+  const until = Date.now() + 24_000;
+  const loops = [
+    retryPreview(() => api.editMessageText(-100123, 1, "topic 7"), { message_thread_id: 7 }, until),
+    retryPreview(() => api.editMessageText(-100123, 2, "topic 7"), { message_thread_id: 7 }, until),
+    retryPreview(() => api.editMessageText(-100123, 3, "topic 9"), { message_thread_id: 9 }, until),
+  ];
+  finishClock(60_000, () => Promise.all(loops));
+  await tick(24_500);
+  const topics = sent.map(({ text }) => text);
+  expect(topics.length).toBeGreaterThanOrEqual(6);
+  expect(topics.slice(2).every((text, i) => text !== topics[i + 1])).toBe(true);
+});
+
+it("keeps a waiting topic first in line through a long preview wait", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("preview-long-wait", () => response(success));
+  const replies = Array.from({ length: 15 }, (_, i) =>
+    api.sendMessage(-100123, `reply ${i}`, { message_thread_id: 3 }),
+  );
+  await tick(16_000);
+  await Promise.all(replies);
+  const until = Date.now() + 70_000;
+  const quiet = retryPreview(
+    () => api.editMessageText(-100123, 2, "quiet topic"),
+    { message_thread_id: 9 },
+    until,
+  );
+  await tick(1_000);
+  const busy = setInterval(() => {
+    void runReplaceableTelegramRequest(() => api.editMessageText(-100123, 1, "busy topic"), {
+      message_thread_id: 7,
+    }).catch(() => undefined);
+  }, 250);
+  finishClock(120_000, () => quiet);
+  await tick(60_000);
+  clearInterval(busy);
+  const previews = sent.slice(15).map(({ text }) => text);
+  expect(previews[0]).toBe("quiet topic");
+});
+
+it("sends a preview's fallback call without waiting for the next preview turn", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("preview-fallback", (_call, count) =>
+    count === 1
+      ? response({ ok: false, error_code: 400, description: "Bad Request: can't parse entities" })
+      : undefined,
+  );
+  const preview = runReplaceableTelegramRequest(
+    async () => {
+      await api
+        .editMessageText(-100123, 1, "<b>preview", { parse_mode: "HTML" })
+        .catch(() => undefined);
+      return api.editMessageText(-100123, 1, "preview");
+    },
+    { message_thread_id: 7 },
+  );
+  finishClock(10_000, () => preview.catch(() => undefined));
+  await tick(1_100);
+  await expect(preview).resolves.toMatchObject({ text: "preview" });
+  const next = runReplaceableTelegramRequest(
+    () => api.editMessageText(-100123, 2, "next preview"),
+    { message_thread_id: 9 },
+  );
+  await expect(next).rejects.toMatchObject({ error_code: 429 });
+  expect(sent.map(({ text }) => text)).toEqual(["<b>preview", "preview"]);
+});
+
+it("spaces group previews from their actual network dispatch", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("preview-dispatch-spacing", () => response(success));
+  const final = api.sendMessage(-100123, "final answer", { message_thread_id: 3 });
+  await tick(10);
+  await final;
+  const first = runReplaceableTelegramRequest(() => api.editMessageText(-100123, 1, "topic 7"), {
+    message_thread_id: 7,
+  });
+  await tick(1_100);
+  await first;
+  await tick(2_900);
+  const early = runReplaceableTelegramRequest(() => api.editMessageText(-100123, 2, "topic 9"), {
+    message_thread_id: 9,
+  });
+  await expect(early).rejects.toMatchObject({ error_code: 429 });
+  await tick(1_100);
+  const later = runReplaceableTelegramRequest(() => api.editMessageText(-100123, 2, "topic 9"), {
+    message_thread_id: 9,
+  });
+  await tick(1_100);
+  await later;
+  const previews = sent.filter(({ method }) => method === "editMessageText");
+  expect(previews.map(({ text }) => text)).toEqual(["topic 7", "topic 9"]);
+  expect(previews[1]!.at - previews[0]!.at).toBeGreaterThanOrEqual(4_000);
 });
 
 it("rejects a group send waiting for the rolling budget when the token retires", async () => {
