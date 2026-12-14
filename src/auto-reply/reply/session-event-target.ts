@@ -22,6 +22,7 @@ import {
   prepareGatewayToolCallerAssertion,
 } from "../../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveCurrentConversationByDelivery } from "../../config/sessions/conversation-registry.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -47,6 +48,7 @@ import {
   getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import {
   normalizeAgentId,
   parseAgentSessionKey,
@@ -218,11 +220,44 @@ export async function captureSessionEventTargetForHost(
       }
     }
     toolsAllow = intersectSessionEventToolsAllow(toolsAllow, options.producerPolicy?.toolsAllow);
+    const deliveryContext = deliveryContextFromSession(entry);
+    const chatType = resolveEffectiveReplyRoute({
+      ctx: { InternalTurnSource: "event" },
+      entry,
+    }).chatType;
+    let nativeChannelId = sessionDeliveryOrigin(entry)?.nativeChannelId;
+    if (
+      entry &&
+      deliveryContext?.channel === "discord" &&
+      chatType === "direct" &&
+      nativeChannelId
+    ) {
+      const binding = deliveryContext.to
+        ? await resolveCurrentConversationByDelivery(
+            { agentId, env, storePath },
+            {
+              channel: deliveryContext.channel,
+              accountId: normalizeAccountId(deliveryContext.accountId),
+              target: deliveryContext.to,
+              threadId: deliveryContext.threadId?.toString(),
+            },
+          )
+        : undefined;
+      const conversation = binding?.ambiguous ? undefined : binding?.conversation;
+      if (
+        !conversation?.routeContextObserved ||
+        conversation.sessionKey !== sessionKey ||
+        conversation.sessionId !== entry.sessionId ||
+        conversation.nativeChannelId !== nativeChannelId
+      ) {
+        nativeChannelId = undefined;
+      }
+    }
     const destinationSettings = entry
       ? {
           permissionMode: entry.permissionMode,
           toolOverrides: entry.toolOverrides,
-          nativeChannelId: sessionDeliveryOrigin(entry)?.nativeChannelId,
+          nativeChannelId,
         }
       : undefined;
     const callerSettings = callerAgentMatches ? caller?.sessionEventSettings : undefined;
@@ -266,9 +301,8 @@ export async function captureSessionEventTargetForHost(
       sessionId: entry?.sessionId ?? "",
       lifecycleRevision: entry?.lifecycleRevision,
       generation,
-      deliveryContext: structuredClone(deliveryContextFromSession(entry)),
-      chatType: resolveEffectiveReplyRoute({ ctx: { InternalTurnSource: "event" }, entry })
-        .chatType,
+      deliveryContext: structuredClone(deliveryContext),
+      chatType,
       settings: producerSettings
         ? narrowSessionEventSettings(producerSettings, destinationSettings)
         : structuredClone(destinationSettings),

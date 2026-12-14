@@ -238,6 +238,47 @@ describe("session event target custody", () => {
     expect(ctx.OriginatingTo).toBe(deliveryContext.to);
   });
 
+  it("requires ingress evidence before using a rebound Discord DM's native ID", async ({
+    nativeState: { env },
+  }) => {
+    const sharedSessionKey = "agent:main:main";
+    const peerId = "222222222222222222";
+    const deliveryContext = { channel: "discord", accountId: "default", to: `user:${peerId}` };
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const writeOrigin = (nativeChannelId: string, observed: boolean) =>
+      writeSessionEntry(
+        database,
+        sharedSessionKey,
+        {
+          sessionId: "shared-dm-session",
+          chatType: "direct",
+          updatedAt: observed ? 2 : 1,
+          delivery: normalizeSessionDeliveryState({
+            context: deliveryContext,
+            origin: {
+              provider: "discord",
+              accountId: "default",
+              chatType: "direct",
+              from: `discord:${peerId}`,
+              to: deliveryContext.to,
+              nativeChannelId,
+            },
+          }),
+        },
+        observed ? { routeContext: { peerId } } : {},
+      );
+    writeOrigin("123456789012345678", false);
+    const unverified = await captureTarget("main", sharedSessionKey, { env });
+    expect(unverified.deliveryContext).toMatchObject(deliveryContext);
+    expect(unverified.settings?.nativeChannelId).toBeUndefined();
+
+    const verifiedId = "987654321098765432";
+    writeOrigin(verifiedId, true);
+    const verified = await captureTarget("main", sharedSessionKey, { env });
+    expect(verified.deliveryContext).toMatchObject(deliveryContext);
+    expect(verified.settings?.nativeChannelId).toBe(verifiedId);
+  });
+
   it.for([
     { channel: "discord", recipient: "111111111111111111", chatType: "direct" },
     { channel: "discord", recipient: "222222222222222222", chatType: "direct" },
@@ -291,27 +332,32 @@ describe("session event target custody", () => {
                 ? nativeChannelId
                 : undefined;
       const database = openOpenClawAgentDatabase({ agentId: "main", env });
-      writeSessionEntry(database, sharedKey, {
-        sessionId: "shared-dm-session",
-        updatedAt: 1,
-        delivery: normalizeSessionDeliveryState({
-          context: { channel, to: previousTo, accountId: "default" },
-          origin: {
-            provider: channel,
-            chatType: "direct",
-            from: `${channel}:${"previousPeer" in testCase ? testCase.previousPeer : firstPeer}`,
-            to: previousTo,
-            nativeDirectUserId:
-              "previousNativePeer" in testCase
-                ? testCase.previousNativePeer
-                : channel === "discord"
-                  ? firstPeer
-                  : undefined,
-            nativeChannelId: chatType === "direct" ? nativeChannelId : undefined,
-            accountId: "default",
-          },
-        }),
-      });
+      writeSessionEntry(
+        database,
+        sharedKey,
+        {
+          sessionId: "shared-dm-session",
+          updatedAt: 1,
+          delivery: normalizeSessionDeliveryState({
+            context: { channel, to: previousTo, accountId: "default" },
+            origin: {
+              provider: channel,
+              chatType: "direct",
+              from: `${channel}:${"previousPeer" in testCase ? testCase.previousPeer : firstPeer}`,
+              to: previousTo,
+              nativeDirectUserId:
+                "previousNativePeer" in testCase
+                  ? testCase.previousNativePeer
+                  : channel === "discord"
+                    ? firstPeer
+                    : undefined,
+              nativeChannelId: chatType === "direct" ? nativeChannelId : undefined,
+              accountId: "default",
+            },
+          }),
+        },
+        channel === "discord" ? { routeContext: { peerId: firstPeer } } : {},
+      );
       await bindOutboundSessionEntry({
         cfg: { session: { store: storePath, dmScope: "main" } },
         channel,
