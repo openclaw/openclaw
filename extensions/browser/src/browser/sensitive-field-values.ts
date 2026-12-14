@@ -33,6 +33,7 @@ export function describeSnapshotField(
   element: Element,
   sensitiveAutocomplete: RegExp,
 ): FieldDescriptor | null {
+  let field: FieldDescriptor | null = null;
   try {
     if (!(element instanceof Element)) {
       return null;
@@ -50,11 +51,14 @@ export function describeSnapshotField(
         type = "password";
       }
     }
-    const autocomplete = element.getAttribute("autocomplete");
-    const field = { tagName: element.tagName, type, autocomplete };
-    const password = element instanceof HTMLInputElement && type?.toLowerCase() === "password";
-    if (!password && !sensitiveAutocomplete.test(autocomplete ?? "")) {
-      return field;
+    if (element instanceof HTMLInputElement && type?.toLowerCase() === "password") {
+      field = { tagName: "INPUT", type: "password", autocomplete: null };
+    } else {
+      const autocomplete = Element.prototype.getAttribute.call(element, "autocomplete");
+      field = { tagName: element.tagName, type, autocomplete };
+      if (!sensitiveAutocomplete.test(autocomplete ?? "")) {
+        return field;
+      }
     }
     // Read only sensitive values. Input wrappers can shadow value and AX
     // may supply only bullets or fold a value into an accessible name.
@@ -66,9 +70,9 @@ export function describeSnapshotField(
     }
     return field;
   } catch {
-    // Chrome MCP maps this function over a document. A detached or broken
-    // control must not prevent observation of the following password inputs.
-    return null;
+    // Keep known sensitivity if the optional value read fails. In MCP,
+    // isolate the failure to this control so sibling inspection continues.
+    return field;
   }
 }
 

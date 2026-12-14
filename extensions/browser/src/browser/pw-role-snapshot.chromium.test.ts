@@ -512,7 +512,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
         '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN" onclick="document.title=1"></button>',
         async ({ page, target }) => {
           await page.locator("input").evaluate((element) => {
-            Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
+            Object.defineProperty(element, "getAttribute", { value: null });
+            Object.defineProperty(HTMLInputElement.prototype, "value", {
+              get() {
+                throw new Error("Value unavailable");
+              },
+            });
             Object.preventExtensions(element);
           });
           const opts = { ...target, cdpPolicy: {} };
@@ -525,10 +530,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           await clickViaPlaywright({ ...opts, ref: ref!, timeoutMs: 2500 });
           expect(await page.title()).toBe("1");
           await page.locator("input").evaluate((element) => {
-            Reflect.deleteProperty(element, "getAttribute");
             element.setAttribute("type", "text");
           });
-          expect(JSON.stringify(await snapshotRoleViaPlaywright(opts))).not.toContain("SECRET-PIN");
+          const revealed = await snapshotRoleViaPlaywright(opts);
+          const revealedAria = await snapshotAriaViaPlaywright(opts);
+          expect(JSON.stringify([revealed, revealedAria])).not.toContain("SECRET-PIN");
+          expect(revealed.snapshot).toContain('button "[redacted]"');
         },
       );
     }, 30_000);

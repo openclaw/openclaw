@@ -256,7 +256,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           });
         });
         await page.locator("#pin").evaluate((element) => {
-          Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
+          Object.defineProperty(element, "getAttribute", { value: null });
+          Object.defineProperty(HTMLInputElement.prototype, "value", {
+            get() {
+              throw new Error("Value unavailable");
+            },
+          });
           Object.preventExtensions(element);
         });
         const failed = await capture();
@@ -272,7 +277,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         await page.locator("input").evaluateAll((elements) => {
           for (const element of elements) {
             Reflect.deleteProperty(element, "nodeType");
-            Reflect.deleteProperty(element, "getAttribute");
             element.setAttribute("type", "text");
           }
         });
