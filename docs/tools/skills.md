@@ -588,8 +588,8 @@ metadata:
   If you return to the original chat after the workflow finishes, later replies
   and their costs stay in that chat. The copy counts the original chat's usage
   through the end of the workflow.
-  The option is not offered on the main chat or on chats connected to or started
-  from a channel, which keep delivering to the original chat. Skills that
+  The option is unavailable in Incognito, in the main chat and in chats connected
+  to or started from a channel. Results stay in the original chat. Skills that
   only change how the agent behaves or replies should not set it; a missing
   `kind` never qualifies. A Gateway restart before the turn ends drops the
   hand-back; the result stays in the original chat.

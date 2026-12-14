@@ -103,9 +103,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       agentsList: this.context.agents.state.agentsList,
       hello: gatewaySnapshot.hello,
     });
+    const incognito = selectedSession?.incognito || isIncognitoSessionKey(state.sessionKey);
     const workflowRun = state.workflowSkillRun;
     const onMoveToBackground =
       workflowRun &&
+      !incognito &&
       selectedSession &&
       !selectedSession.spawnedBy &&
       !selectedSession.channel &&
@@ -584,7 +586,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...this.transcriptSessionProps(selectedSession),
       contextUsage: this.cachedSessionState()?.contextUsage,
       toolOverrides: selectedSession?.toolOverrides,
-      incognito: Boolean(selectedSession?.incognito) || isIncognitoSessionKey(state.sessionKey),
+      incognito,
       capabilityMenu: catalogKey
         ? undefined
         : this.composerCapabilityMenu(state, selectedSession, currentAgentId),

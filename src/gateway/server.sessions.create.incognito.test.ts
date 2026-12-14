@@ -8,7 +8,9 @@ import { loadCombinedSessionStoreForGatewayCore } from "../config/sessions/combi
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { peekSystemEvents } from "../infra/system-events.js";
+import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import {
   openOpenClawAgentDatabase,
   resolveIncognitoOpenClawAgentSqlitePath,
@@ -196,6 +198,47 @@ test("incognito webchat rejects a vanished non-default-agent session before disp
     expect(durableRow(storePath, sessionKey, "work")).toBeUndefined();
   } finally {
     ws.close();
+    closeIncognitoSessions();
+  }
+});
+
+test("incognito chats allow ordinary forks but refuse workflow handoffs", async () => {
+  await createSessionStoreDir();
+  const runId = "incognito-task";
+  try {
+    const { createGatewaySession } = await import("./session-create-service.js");
+    const { key } = await createSession({ incognito: true });
+    registerAgentRunContext(runId, { sessionKey: key, projectSessionActive: true });
+    recordRunSkillUsage({
+      runId,
+      name: "stock",
+      source: "workspace",
+      activation: "read",
+      workflow: true,
+    });
+    const fork = {
+      cfg: getRuntimeConfig(),
+      agentId: "main",
+      parentSessionKey: key,
+      commandSource: "test",
+      requestingOperatorScopes: ["operator.admin"],
+      fork: true,
+      forkFrom: "last-completed" as const,
+    };
+    await expect(createGatewaySession(fork)).resolves.toMatchObject({
+      ok: true,
+      entry: { incognito: true },
+    });
+    await expect(createGatewaySession({ ...fork, movedRunId: runId })).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: "This chat can’t move a workflow to the background.",
+      },
+    });
+  } finally {
+    clearAgentRunContext(runId);
+    consumeRunSkillUsage(runId);
     closeIncognitoSessions();
   }
 });

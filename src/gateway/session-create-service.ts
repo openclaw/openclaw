@@ -476,6 +476,7 @@ async function createGatewaySessionInScope(
           currentParentEntry.sessionId,
         ) ||
           resolveProtectedSessionVisibilityError(params.cfg, canonicalParentSessionKey, "snooze") ||
+          incognito ||
           currentParentEntry.createdVia === "channel" ||
           currentParentEntry.delivery?.kind === "external" ||
           parseSessionDeliveryRoute(canonicalParentSessionKey) ||
