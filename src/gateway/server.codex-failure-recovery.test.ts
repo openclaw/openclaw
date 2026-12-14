@@ -49,7 +49,7 @@ const { GATEWAY_STARTUP_MUTATED_ENV_KEYS } = requireHost(
 const { getRpcSource } = requireHost(
   "../sessions/session-controller.rpc-sources.ts",
 ) as typeof import("../sessions/session-controller.rpc-sources.js");
-const { captureSessionControllerSourceSettlement } = requireHost(
+const { captureSessionControllerSourceSettlement, sessionControllerMailboxes } = requireHost(
   "../sessions/session-controller.mailbox.ts",
 ) as typeof import("../sessions/session-controller.mailbox.js");
 
@@ -818,6 +818,12 @@ module.exports = {
           expect(source.input.mailbox.entries).not.toContain(source.input);
           const successorStartedAt = performance.now();
           const successor = await start("Continue after the failed startup.", "after-shutdown");
+          const successorSource = getRpcSource(successor.runId);
+          assert(successorSource, "successor source must be observable");
+          const successorSettlement = captureSessionControllerSourceSettlement(
+            successorSource.input,
+          );
+          void successorSettlement.catch(() => {});
           expect(await wait(successor.runId)).toMatchObject({ status: "ok" });
           await vi.waitFor(() => expect(finalRuns.has(successor.runId)).toBe(true));
           const resumed = await ready(successor.runId);
@@ -840,6 +846,16 @@ module.exports = {
           expect(finalRuns.has(continued.runId)).toBe(false);
           expect(exitGate.child.exitCode !== null || exitGate.child.signalCode !== null).toBe(true);
           if (shutdown === "unconfirmed") {
+            await withinTest(successorSettlement, signal);
+            const successorMailbox = successorSource.input.mailbox;
+            expect(successorSource.input.phase).toBe("consumed");
+            expect(successorMailbox.entries).not.toContain(successorSource.input);
+            const currentMailboxes = () =>
+              [...sessionControllerMailboxes()].filter((mailbox) => mailbox.key === sessionKey);
+            expect(currentMailboxes()).toHaveLength(0);
+            const mailboxSequenceAfterRecovery = successorMailbox.nextSequence;
+            const mailboxEntriesAfterRecovery = [...successorMailbox.entries];
+            expect(successorMailbox.items).toHaveLength(0);
             const providerRequestsAfterRecovery = requests.length;
             const nativeProcessesAfterRecovery = nativeProcesses.size;
             for (let replay = 0; replay < 2; replay += 1) {
@@ -849,7 +865,10 @@ module.exports = {
               await assertHistoryAnswer(sessionKey, "HISTORY_ALPHA NEW_POLICY_BETA");
               expect(requests).toHaveLength(providerRequestsAfterRecovery);
               expect(nativeProcesses.size).toBe(nativeProcessesAfterRecovery);
-              expect(source.input.mailbox.entries).not.toContain(source.input);
+              expect(currentMailboxes()).toHaveLength(0);
+              expect(successorMailbox.nextSequence).toBe(mailboxSequenceAfterRecovery);
+              expect(successorMailbox.entries).toEqual(mailboxEntriesAfterRecovery);
+              expect(successorMailbox.items).toHaveLength(0);
             }
           }
           console.info(

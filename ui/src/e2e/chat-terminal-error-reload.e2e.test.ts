@@ -154,6 +154,7 @@ suite.define(() => {
           message:
             "Continue from where you stopped. Check which actions already completed before retrying anything.",
         });
+        expect(request.params).toMatchObject({ idempotencyKey: expect.stringMatching(/\S/) });
         expect(request.params).not.toMatchObject({ idempotencyKey: runId });
         expect(await draft.inputValue()).toBe("Keep this unsent draft");
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
