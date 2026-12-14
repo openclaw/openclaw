@@ -310,23 +310,29 @@ it("keeps identical undated events from separate daily notes", async () => {
   }
 });
 
-it("recognizes a hashless event in a different batch from the same note", async () => {
-  const text = "The water meter was inspected.";
-  const { f, file } = await openImport(text);
-  f.context.workspaceDir = undefined;
-  const save = (items: { kind: string; text: string }[]) =>
-    f.tool(progress, {
-      operation: "save",
-      file: { path: file.path },
-      result: { excerpt: text, items },
+it.each([true, false])(
+  "recognizes a hashless event in a different batch (readable: %s)",
+  async (readable) => {
+    const text = "The water meter was inspected.";
+    const excerpt = "the water meter was inspected";
+    const { f, file } = await openImport("At noon, the water meter was inspected and resealed.");
+    if (!readable) {
+      f.context.workspaceDir = undefined;
+    }
+    const save = (items: { kind: string; text: string }[]) =>
+      f.tool(progress, {
+        operation: "save",
+        file: { path: file.path },
+        result: { excerpt, items },
+      });
+    const event = { kind: "event", text };
+    expect(await save([event])).toMatchObject({ saved: 1 });
+    expect(await save([event, { kind: "fact", text: "There is a water meter." }])).toMatchObject({
+      saved: 1,
+      alreadyKnown: 1,
     });
-  const event = { kind: "event", text };
-  expect(await save([event])).toMatchObject({ saved: 1 });
-  expect(await save([event, { kind: "fact", text: "There is a water meter." }])).toMatchObject({
-    saved: 1,
-    alreadyKnown: 1,
-  });
-});
+  },
+);
 
 it("keeps dates from crossing between two verified entries", async () => {
   const text = "The museum opened.";

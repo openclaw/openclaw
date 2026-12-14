@@ -667,10 +667,8 @@ export class StorageIngestion extends StorageLifecycle {
                   ? {
                       root: path.join(this.config.root, scope),
                       lines: importEntries ?? [],
-                      hash:
-                        !verified || (verified.start && verified.end)
-                          ? digest(sourceExcerpt)
-                          : undefined,
+                      hash: digest(sourceExcerpt),
+                      clipped: verified !== undefined && (!verified.start || !verified.end),
                     }
                   : undefined,
               attribution: sourceLabel,

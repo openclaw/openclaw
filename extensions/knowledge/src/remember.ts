@@ -264,7 +264,7 @@ function resolveRememberSubject(
   return { subject: "missing" };
 }
 
-type ImportSource = { root: string; lines: readonly string[]; hash: string | undefined };
+type ImportSource = { root: string; lines: readonly string[]; hash: string; clipped: boolean };
 
 function sameImportPassage(
   source: ImportSource,
@@ -275,7 +275,7 @@ function sameImportPassage(
   if (!original) {
     return false;
   }
-  if (original.sha256 === source.hash) {
+  if (original.sha256 === source.hash && (!date || !source.clipped)) {
     return true;
   }
   if (!original.size || original.size > REMEMBER_EXCERPT_MAX_BYTES) {
