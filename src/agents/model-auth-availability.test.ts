@@ -92,6 +92,35 @@ function materialization(
 }
 
 describe("createModelAuthAvailabilityResolver", () => {
+  it.each([
+    {
+      requiredProfileId: "required",
+      pinnedProfileId: "pinned",
+      apiKey: "bound",
+      winner: "required",
+    },
+    { pinnedProfileId: "pinned", apiKey: "bound", winner: "pinned" },
+    { apiKey: "bound", winner: "bound" },
+    { apiKey: "implicit-key", winner: "stored" },
+  ])("selects $winner ahead of lower-priority credentials", ({ apiKey, winner, ...ref }) => {
+    const store = authStore(
+      {
+        required: keyProfile("required-key"),
+        pinned: keyProfile("pinned-key"),
+        bound: keyProfile("bound-key"),
+        stored: keyProfile("stored-key"),
+        configured: keyProfile("configured-key"),
+      },
+      { openai: ["stored"] },
+    );
+    expectAuth({
+      cfg: { ...providerConfig("openai", { apiKey }), auth: { order: { openai: ["configured"] } } },
+      store,
+      env: { OPENAI_API_KEY: "environment-key" },
+      ref,
+    }).toMatchObject(selection(true, "profile", platformRoute, { selectedProfileId: winner }));
+  });
+
   it.each<AuthCase>([
     [
       "uses prepared API-key auth with no profiles",

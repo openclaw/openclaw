@@ -5,7 +5,6 @@ import { setChatError } from "./chat-history-state.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { admitCreatedComposerQueue } from "./creation-composer-handoff.ts";
 
-/** Resume on Gateway publications, never by polling or replaying a settled batch. */
 export function connectCreatedComposerQueue(
   context: { gateway: { subscribe(listener: () => void): () => void } },
   host: ChatHost,
@@ -50,7 +49,6 @@ export function connectCreatedComposerQueue(
         }
       });
   };
-  // Recovery publications resume the owned queue; a render may coalesce that admission edge.
   const unsubscribe = context.gateway.subscribe(sync);
   sync();
   return () => {

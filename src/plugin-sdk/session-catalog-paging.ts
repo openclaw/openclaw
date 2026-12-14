@@ -9,7 +9,6 @@ import {
 import type { SessionCatalogTranscriptItem } from "../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 
-/** Keep a host's publication owned until its callback finishes, even after a fail-soft list. */
 export function publishSessionCatalogHost<T>(
   params: {
     onHost?: (host: T) => void;
@@ -19,7 +18,6 @@ export function publishSessionCatalogHost<T>(
 ): void {
   const { onHost, waitUntil } = params;
   const published = pendingHost.then((host) => onHost?.(host));
-  // Observe rejection before registration: a closed owner may reject this handoff synchronously.
   void published.catch(() => undefined);
   waitUntil?.(published);
 }
@@ -265,7 +263,6 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return `${truncateUtf8Prefix(text, maxBytes - 3)}…`;
 }
 
-/** Page chronological source items newest-first, bounding per-item and per-page byte budgets. */
 function boundSessionCatalogTranscriptPage(
   items: SessionCatalogTranscriptItem[],
   limit: number,
@@ -298,7 +295,6 @@ function boundSessionCatalogTranscriptPage(
   };
 }
 
-/** Canonical bounded parameter, base64url cursor, and UTF-8 transcript paging contract. */
 export const sessionCatalogPaging = {
   encodeScopedCursor,
   decodeScopedCursor,

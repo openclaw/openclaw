@@ -2,7 +2,6 @@ import { expect, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { readEmbeddedGatewayTokenForTest } from "./doctor-service-audit.test-helpers.js";
 
-// Native boundary mocks are shared; each test file registers its own reset/cleanup hooks.
 const fsMocks = vi.hoisted(() => ({ realpath: vi.fn() }));
 vi.mock("node:fs/promises", async () => {
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -40,7 +39,6 @@ const mocks = vi.hoisted(() => ({
   isSystemdUnitActive: vi
     .fn<typeof import("../daemon/systemd-exec.js").isSystemdUnitActive>()
     .mockResolvedValue({ ok: true, value: false }),
-  uninstallLegacySystemdUnits: vi.fn().mockResolvedValue([]),
   execLaunchctl: vi.fn(),
   findSystemdGatewayInstallation: vi.fn().mockResolvedValue({ kind: "none" }),
   isSystemUnitActiveAndEnabled: vi.fn().mockResolvedValue(false),
@@ -52,7 +50,8 @@ const mocks = vi.hoisted(() => ({
   }),
   note: vi.fn(),
 }));
-vi.mock("../config/paths.js", () => ({
+vi.mock("../config/paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/paths.js")>()),
   isDefaultInstallIdentity: mocks.isDefaultInstallIdentity,
   resolveGatewayPort: mocks.resolveGatewayPort,
   resolveIsNixMode: mocks.resolveIsNixMode,
@@ -84,9 +83,9 @@ vi.mock("../daemon/service.js", () => ({
     restart: mocks.restart,
   }),
 }));
-vi.mock("../daemon/systemd.js", () => ({
+vi.mock("../daemon/systemd.js", async (original) => ({
+  ...(await original<typeof import("../daemon/systemd.js")>()),
   isSystemdUnitActive: mocks.isSystemdUnitActive,
-  uninstallLegacySystemdUnits: mocks.uninstallLegacySystemdUnits,
   findSystemdGatewayInstallation: mocks.findSystemdGatewayInstallation,
   isSystemUnitActiveAndEnabled: mocks.isSystemUnitActiveAndEnabled,
   uninstallUserSystemdGatewayUnit: mocks.uninstallUserSystemdGatewayUnit,

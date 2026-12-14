@@ -11,7 +11,7 @@ import {
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
 import { splitBrowserPairCodeProfile } from "../shared/browser-pair.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
+import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
 import { parseCliContainerArgs } from "./container-target.js";
 import {
   isValidProfileName,
@@ -21,21 +21,16 @@ import {
 import { scanCliRootOptions } from "./root-option-scan.js";
 import { takeCliRootOptionValue } from "./root-option-value.js";
 
-/**
- * `containerTarget` is for callers that already stripped `--container` from argv;
- * otherwise the target comes from argv and OPENCLAW_CONTAINER.
- */
 export function parseCliProfileArgs(
   argv: string[],
   containerTarget?: string | null,
 ): { ok: true; profile: string | null; argv: string[] } | { ok: false; error: string } {
-  // Root profile flags are stripped before Commander sees argv, except command-local cases.
   let profile: string | null = null;
   let sawDev = false;
 
   const scanned = scanCliRootOptions(argv, ({ arg, args, index, out }) => {
     if (arg === "--dev") {
-      if (resolveCliArgvInvocation(out).primary === "gateway") {
+      if (getPrimaryCommand(out) === "gateway") {
         out.push(arg);
         return { kind: "handled" };
       }
@@ -50,7 +45,7 @@ export function parseCliProfileArgs(
     if (arg === "--profile" || arg.startsWith("--profile=")) {
       const next = args[index + 1];
       const { value, consumedNext } = takeCliRootOptionValue(arg, next);
-      const [primary, secondary] = resolveCliArgvInvocation(out).commandPath;
+      const [primary, secondary] = getCommandPathWithRootOptions(out, 2);
       if (primary === "qa" && secondary === "matrix") {
         out.push(arg);
         if (consumedNext && next !== undefined) {
@@ -84,13 +79,11 @@ export function parseCliProfileArgs(
     containerTarget ??
     (parsedContainer?.ok ? parsedContainer.container : null) ??
     normalizeOptionalString(process.env.OPENCLAW_CONTAINER);
-  // A container target forwards argv to the CLI inside it, which routes the code there.
   return container
     ? { ok: true, profile, argv: scanned.argv }
     : selectPairCodeProfile(scanned.argv, profile);
 }
 
-/** `openclaw pair work:ABCD-EFGH` selects the issuing Gateway's profile before paths are pinned. */
 function selectPairCodeProfile(
   argv: string[],
   profile: string | null,
@@ -101,7 +94,6 @@ function selectPairCodeProfile(
       booleanFlags: ["--yes", "--json", "--expect-final"],
       valueFlags: ["--url", "--port", "--token", "--password", "--timeout"],
       maxPositionals: 1,
-      // Commander's reading: required values consume the next token, and `--` keeps operands.
       mode: "command-path",
     }) ?? [];
   const codeProfile = pairCode ? splitBrowserPairCodeProfile(pairCode).profile : null;
@@ -173,8 +165,6 @@ export function applyCliProfileEnv(params: {
     }
   }
 
-  // A service's canonical profile paths are inherited defaults, not custom overrides.
-  // Switch them together so an explicit profile cannot mutate the service's profile.
   env.OPENCLAW_PROFILE = profile;
 
   const stateDir =

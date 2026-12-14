@@ -41,6 +41,10 @@ When `show` or `path` cannot find a session or its summary, the CLI prints the
 specific reason on stderr and exits with status `1`. JSON inspection of an
 existing session without a summary remains available.
 
+If the stored summary JSON is unreadable, `show` still prints the saved Markdown
+and `path --dir` exports the other available files. The directory export reports
+the skipped `summary.json` on stderr. Any existing copy is from an earlier export.
+
 ## Read transcripts in the Control UI
 
 In the [Control UI](/web/control-ui/settings#meetings-page), open the sidebar's pencil menu
@@ -71,7 +75,8 @@ the reader, downloads, and newly generated notes. New captures skip these rows;
 existing raw archive rows remain unchanged.
 The URL preserves the selected meeting and tab. Opening a meeting with saved
 speech automatically generates missing notes when you have write access. The
-reader shows generation progress and offers a retry if generation fails.
+reader shows generation progress. If generation fails, select **Retry** in
+the notification. After it closes, reopen the meeting to try again.
 
 **Download Markdown** includes the transcript and any stored summary.
 **Download JSONL** exports the reader's public utterance projection, excluding

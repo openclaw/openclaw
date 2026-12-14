@@ -1,17 +1,10 @@
 import path from "node:path";
 import { isPathInside } from "./path-guards.js";
 
-/**
- * Index immutable lexical roots for one inventory/materialization operation.
- * Ancestors select candidates, but the existing guard still decides containment.
- * Input order, not the nearest ancestor, owns overlapping-root precedence.
- */
 export function createRuntimePathLookup<T>(entries: Iterable<readonly [string, T]>) {
   const paths = process.platform === "win32" ? path.win32 : path.posix;
   const windows = process.platform === "win32";
   const keyFor = (value: string): string | undefined => {
-    // Relative roots depend on cwd (and Windows per-drive cwd). Namespace and
-    // colon-bearing Windows paths retain the guard's full relative-path rules.
     if (!paths.isAbsolute(value)) {
       return undefined;
     }

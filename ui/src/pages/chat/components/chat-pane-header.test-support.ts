@@ -115,10 +115,6 @@ export function chatPaneHeaderSessionRow(
   return { key: "agent:main:test", kind: "direct", updatedAt: 0, ...patch };
 }
 
-/**
- * Mounts a retained native header with complete props and test-scoped disposal.
- * `containers` lets callers keep their existing DOM cleanup.
- */
 export function mountChatPaneHeader(
   containers: HTMLElement[],
   patch: Partial<ChatPaneHeaderProps> = {},
@@ -184,8 +180,6 @@ export function mountChatPaneHeader(
 export function mockWorkspaceIconFetch() {
   const workspaceFetch = vi.fn<typeof fetch>();
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-    // Other header elements fetch assets asynchronously. They must not consume
-    // workspace retry responses or count as authenticated icon requests.
     if (typeof input === "string" && input.startsWith("/__openclaw__/workspace-icon/")) {
       return workspaceFetch(input, init);
     }

@@ -130,7 +130,6 @@ async function migrateAgentDatabase(params: {
     path: params.pathname,
     env: params.env,
     integrityCheck: params.integrityCheck,
-    // Register with the admitted handle; registering after close revokes its proof.
     register: true,
     onMigrationWarning: (warning: string) => schemaWarnings.push(warning),
   };
@@ -165,8 +164,6 @@ async function migrateAgentDatabase(params: {
         allowStartupIndexRepair: true,
       })
     ) {
-      // Unchanged stores keep their clean-close proof. Explicit Doctor owns
-      // content repairs; an update only prepares stores needing migration.
       registerOpenClawAgentDatabase(schemaOptions);
       return {
         deferred: true,
@@ -191,7 +188,6 @@ async function migrateAgentDatabase(params: {
         params.changes.push(`Saved pre-repair SQLite backup: ${backup}`);
       }
     };
-    // The prerequisite can add derived schema before media rows are scanned.
     if (userVersion <= PREVIOUS_MEDIA_SCHEMA_VERSION) {
       assertAgentDatabaseMaintenanceAuthority(params.maintenance);
       await prepareRewrite();
@@ -211,9 +207,7 @@ async function migrateAgentDatabase(params: {
         );
       }
       if (userVersion >= AGENT_MEDIA_SCHEMA_VERSION) {
-        // The canonical owner admits supported versions and converges additive schema.
         if (migratedFromVersion !== undefined) {
-          // Tolerated FTS damage has no clean receipt and must reach index repair.
           if (!readSqliteDatabaseIntegrityVerification(database)) {
             await runSchema(sqliteIntegrityCheckSteps(database, pathname, undefined, { check }));
           }
@@ -233,7 +227,6 @@ async function migrateAgentDatabase(params: {
       if (!(error instanceof Error) || !isTerminalSqliteIntegrityError(error)) {
         throw error;
       }
-      // Only proven integrity failure needs Doctor's preserving repair transaction.
       const assertCurrent = () => {
         assertAgentDatabaseMaintenanceAuthority(params.maintenance);
         assertOpenClawAgentDatabaseOwner(database, params);
@@ -282,8 +275,6 @@ async function migrateAgentDatabase(params: {
       );
     }
     if (initialVersion >= AGENT_MEDIA_SCHEMA_VERSION && userVersion > initialVersion) {
-      // Version migrations own only their declared tables. Historical content
-      // repair remains a separate same-version Doctor operation.
       return {
         deferred: true,
         rewrittenSessions: 0,
@@ -344,7 +335,6 @@ async function migrateAgentDatabase(params: {
           signal:
             resolveSqliteInspectionSignal(params.maintenance.signal) ?? params.maintenance.signal,
         }));
-      // The held maintenance lease excludes supported writers through receipt publication.
       assertAgentDatabaseMaintenanceAuthority(params.maintenance);
       if (needsRowRewrite) {
         await prepareRewrite();
@@ -388,8 +378,6 @@ async function migrateAgentDatabase(params: {
                 .where("meta_key", "=", "primary"),
             );
           }
-          // Current writers canonicalize media. Unsupported direct writes after
-          // completion do not reopen this historical pass.
           const now = Date.now();
           executeSqliteQuerySync(
             database,
@@ -464,12 +452,12 @@ async function migrateAgentDatabase(params: {
   }
 }
 
-/** Doctor-only migration from top-level Media* transcript fields to canonical facts. */
 export async function migrateLegacyMediaPersistence(
   params: {
     configuredAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
     preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
     integrityCheck?: "quick" | "full";
+    reuseCleanCloseIntegrity?: boolean;
     onPreparedRepairTargets?: (targets: readonly AgentDatabaseMigrationTarget[]) => void;
     onAdmittedTargets?: (targets: readonly AgentDatabaseMigrationTarget[]) => void;
     isSessionEntryStatePrepared?: (target: AgentDatabaseMigrationTarget) => boolean;
@@ -502,18 +490,16 @@ export async function migrateLegacyMediaPersistence(
       params.onPreparedRepairTargets?.([]);
       return advisory;
     }
-    // Read-only first: a database whose every condition is none is not opened for
-    // writing, leased or unsealed. Any other answer runs the pass below unchanged.
     const unchanged = await planUnchangedAgentDatabases({
       env,
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery,
       integrityCheck: params.integrityCheck,
+      reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
       isSessionEntryStatePrepared: params.prepareSessionEntryState
         ? (target) => params.isSessionEntryStatePrepared?.(target) === true
         : undefined,
     });
-    // The full pass of an unchanged current database finishes admitted and undeferred.
     const recordUnchanged = (entry: AgentDatabaseMigrationTarget) => {
       preparedRepairTargets.push(entry);
       admittedTargets.push(entry);
@@ -613,8 +599,6 @@ export async function migrateLegacyMediaPersistence(
           !params.prepareSessionEntryState || params.isSessionEntryStatePrepared?.(entry) === true,
         );
         if ("entryStatePreparationRequired" in result && params.prepareSessionEntryState) {
-          // The normal entry writer owns its own maintenance admission and backup.
-          // Let the media lease settle before that writer runs, then re-admit media once.
           const preparation = await params.prepareSessionEntryState(entry);
           changes.push(...preparation.changes);
           if (preparation.completed) {
@@ -657,7 +641,6 @@ export async function migrateLegacyMediaPersistence(
         if (result.finalVersion === OPENCLAW_AGENT_SCHEMA_VERSION) {
           admittedTargets.push(entry);
         }
-        // Only a version-only advance postpones the following Doctor repairs.
         if (!result.deferred || !schemaAdvanced) {
           preparedRepairTargets.push(entry);
         }
@@ -665,7 +648,6 @@ export async function migrateLegacyMediaPersistence(
         if (inspectionSignal?.aborted && error === inspectionSignal.reason) {
           throw error;
         }
-        // An unverified database may own archive files; never fall back to file-only repair.
         leaseLoss ??= createUpdateErrorFact("media-persistence", error, env).leaseLoss;
         refusedArchiveDirectories.add(
           resolveSqliteTranscriptArchiveDirectory({ agentId: entry.agentId, path: pathname }),

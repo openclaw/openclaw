@@ -56,7 +56,6 @@ export function independentWorkerReceipt(database: OpenClawAgentDatabase) {
   if (!receipt) {
     throw new Error("Expected physical validation receipt");
   }
-  // A native first opener can establish proof before the host has any receipt.
   return {
     ...receipt,
     receiptId: randomUUID(),

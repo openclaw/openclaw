@@ -14,7 +14,6 @@ import type {
 } from "./persistent-exec-store.types.js";
 import type { DockerPersistentExecExtinctionProof } from "./persistent-exec.types.js";
 
-/** One service retains the physical database and its own process custody token. */
 export function createSandboxPersistentExecStore(
   options: { assertCurrent?: () => void; env?: NodeJS.ProcessEnv } = {},
 ) {

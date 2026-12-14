@@ -1,4 +1,3 @@
-/** Tests plugin module loader cache keys and lifecycle reset behavior. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -163,7 +162,6 @@ async function bundleModuleLoader(root: string) {
     outfile: ownerPath,
     logLevel: "silent",
   });
-  // Bundling the loader relocates its adjacent runtime schema asset.
   fs.copyFileSync(
     path.resolve("src/state/openclaw-state-schema.sql"),
     path.join(root, "openclaw-state-schema.sql"),

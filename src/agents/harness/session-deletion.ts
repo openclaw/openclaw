@@ -17,7 +17,6 @@ export type PreparedAgentHarnessSessionDeletion = AgentHarnessSessionDeletionMut
   assertCurrent: () => void;
 };
 
-/** Reuse the registered harness owner; deletion is not a second plugin registration surface. */
 export function captureAgentHarnessSessionDeletions() {
   return captureAgentHarnessSessionMutations("withSessionDeletion");
 }
@@ -84,8 +83,6 @@ function captureAgentHarnessSessionMutations(
                     { pluginId: owner.registration.pluginId, family: "native-session-deletion" },
                   );
                 }
-                // The transaction now owns forward authority; rollback and terminal
-                // cleanup must settle even if that source is subsequently revoked.
                 preparing = false;
                 const mutations = prepared.get(target.sessionKey) ?? [];
                 mutations.push(

@@ -43,7 +43,6 @@ export async function seedMemoryForgetSession(
     update: () => entry,
     fallbackEntry: entry,
     replaceEntry: true,
-    // Retention workers must not race direct schema setup or reclaim fixture sessions.
     skipMaintenance: true,
   });
   if (hookSource) {

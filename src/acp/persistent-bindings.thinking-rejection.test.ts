@@ -1,4 +1,3 @@
-/** A configured Claude binding keeps working when its inherited thinking level is not an advertised effort value. */
 import { describe, expect, it } from "vitest";
 import {
   baseCfg,
@@ -14,7 +13,6 @@ import {
   type ConfiguredAcpBindingSpec,
 } from "./persistent-bindings.types.js";
 
-// Values claude-agent-acp advertises for its `effort` select option.
 const ADVERTISED_EFFORT = ["default", "low", "medium", "high", "xhigh", "max"];
 
 describe("configured ACP binding with an unadvertised inherited thinking level", () => {
@@ -55,7 +53,6 @@ describe("configured ACP binding with an unadvertised inherited thinking level",
         ],
       },
     });
-    // The adapter answers an unadvertised value with JSON-RPC -32603, as claude-agent-acp does.
     mocks.setConfigOption.mockImplementation(async ({ key, value }) => {
       if (key === "effort" && !ADVERTISED_EFFORT.includes(value)) {
         throw Object.assign(new Error("Internal error"), {

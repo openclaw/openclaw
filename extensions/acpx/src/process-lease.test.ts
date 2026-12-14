@@ -14,6 +14,7 @@ import {
   OPENCLAW_GATEWAY_INSTANCE_ID_ARG as GATEWAY_ARG,
   readAcpxProcessLeaseIdentity,
   withAcpxLeaseArgs,
+  withoutAcpxLeaseArgs,
   type AcpxProcessLease,
 } from "./process-lease.js";
 import { ACPX_PROCESS_LEASE_MAX_ENTRIES as MAX_LEASES } from "./state.js";
@@ -85,6 +86,8 @@ it("preserves portable lease wrapper args", () => {
       gatewayInstanceId: "gateway-test",
     }),
   ).toEqual(expected);
+  expect(withoutAcpxLeaseArgs(expected)).toEqual(argv);
+  expect(withoutAcpxLeaseArgs(argv)).toEqual(argv);
 });
 
 it.each([

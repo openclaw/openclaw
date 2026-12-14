@@ -8,7 +8,6 @@ import { resolveProtectedSessionVisibilityError } from "./server-methods/session
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
 
 export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
-  // Target and compare-and-swap fields in a guarded batch are not mutations.
   const fields = Object.entries(patch)
     .filter(
       ([key, value]) =>
@@ -28,7 +27,6 @@ export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
   return fields.length > 0 && fields.every((field) => field === "icon" || field === "color");
 }
 
-/** Same eligibility decision at tool scheduling and at the sidebar writer's commit. */
 export function resolveSessionSnoozeError(
   cfg: OpenClawConfig,
   storeKey: string,
@@ -42,9 +40,6 @@ export function resolveSessionSnoozeError(
   }
   if (entry.archivedAt !== undefined) {
     return invalid("cannot snooze an archived session; restore it first").error;
-  }
-  if (!isPinnableSessionEntry(storeKey, entry)) {
-    return invalid("cannot snooze a child session; snooze its parent session instead").error;
   }
   if (!(until > now)) {
     return invalid("snooze wake time must be in the future").error;
@@ -75,7 +70,6 @@ export function applySessionPatchLifecycleFlags(params: {
   }
   if ("archived" in patch) {
     if (patch.archived === true) {
-      // Archived sessions leave the active quick-access set in the same write.
       if (next.archivedAt === undefined) {
         next.archivedAt = now;
         next.archiveReason = "manual";
@@ -98,8 +92,6 @@ export function applySessionPatchLifecycleFlags(params: {
   const pinnable = isPinnableSessionEntry(storeKey, next);
   if (!pinnable) {
     delete next.pinnedAt;
-    delete next.snoozedUntil;
-    delete next.snoozedAt;
   }
   if ("snoozedUntil" in patch) {
     const snoozedUntil = patch.snoozedUntil;
@@ -126,7 +118,6 @@ export function applySessionPatchLifecycleFlags(params: {
         return invalid("cannot pin a child session; pin its parent session instead").error;
       }
       next.pinnedAt ??= now;
-      // Pinning promotes the session into the active quick-access set immediately.
       delete next.snoozedUntil;
       delete next.snoozedAt;
     } else {
@@ -136,8 +127,6 @@ export function applySessionPatchLifecycleFlags(params: {
 
   if ("unread" in patch) {
     if (patch.unread === true) {
-      // This timestamp is also the conditional-ack revision. Repeated writes in
-      // one clock tick must still represent distinct manual unread intent.
       next.markedUnreadAt = Math.max(now, (existingEntry?.markedUnreadAt ?? 0) + 1);
     } else {
       next.lastReadAt = now;

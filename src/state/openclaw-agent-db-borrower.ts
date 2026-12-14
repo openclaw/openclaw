@@ -25,8 +25,6 @@ import {
 } from "./openclaw-agent-db.paths.js";
 import { observeOpenClawDatabaseMaintenanceResource } from "./openclaw-state-maintenance-context.js";
 
-// The writable lifecycle alone publishes handles/failures and installs or disposes timers.
-// Readers share its pins and activity without importing opening, migration, or close machinery.
 type AgentDatabaseBorrowers = {
   databases: Map<string, OpenClawAgentDatabase>;
   borrowers: WeakMap<EngineConnection, Set<object>>;
@@ -60,12 +58,10 @@ export function retainAgentDatabase(db: EngineConnection): () => void {
   };
 }
 
-/** Return the matching live cache entry without materializing a database. */
 export function getOpenClawAgentDatabaseIfOpen(
   options: OpenClawAgentDatabaseOptions,
 ): OpenClawAgentDatabase | undefined {
   const agentId = normalizeAgentId(options.agentId);
-  // Early readers must open a read-only handle, never borrow the preparing writer.
   const refusal = readAgentDatabaseAdmissionRefusal(agentId, options);
   if (refusal) {
     if (readAgentDatabaseReadAdmissionRefusal(agentId, options)) {
@@ -95,7 +91,6 @@ export function getOpenClawAgentDatabaseIfOpen(
   return database;
 }
 
-/** Commit receipts invalidate every current handle of the captured physical database. */
 export function invalidateOpenClawAgentWritableProjections(
   databaseIdentity: string,
   invalidate: (database: EngineConnection) => void,

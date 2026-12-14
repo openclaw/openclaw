@@ -46,7 +46,6 @@ function storedHostedCatalog() {
   };
 }
 
-// A standalone process (CLI without a Gateway) has published no hosted catalog yet.
 async function readStandaloneRows(discovery: "runtime" | "static") {
   const fixture = await createCatalogFixture(makeTempDir, 0);
   const manifestPath = path.join(fixture.root, "plugin/openclaw.plugin.json");

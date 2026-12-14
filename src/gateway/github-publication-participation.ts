@@ -5,7 +5,6 @@ import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-con
 import { normalizeAgentId } from "../routing/session-key.js";
 import { isParticipantPublicationMethod } from "./session-method-policy.js";
 
-/** Only the current host-admitted turn supplies this alternative; wire data cannot create it. */
 export function readParticipantPublicationAuthority(method: string, params: unknown) {
   if (!method.startsWith("sessions.github.")) {
     return undefined;

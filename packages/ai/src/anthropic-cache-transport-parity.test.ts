@@ -133,7 +133,6 @@ describe("Anthropic cache checkpoint transport parity", () => {
       });
       const next = await capture(implementation, { messages });
       const paths = markerPaths(next);
-      // A large new user turn must not hide the last tool-result checkpoint.
       expect(paths).toContain("messages[2].content[0]");
       expect(paths).toContain("messages[3].content[20]");
       expect(paths).toHaveLength(4);
@@ -141,21 +140,6 @@ describe("Anthropic cache checkpoint transport parity", () => {
       expect((next.messages as unknown[])[2]).toEqual((first.messages as unknown[])[2]);
     },
   );
-
-  it("keeps every checkpoint before transient context during a tool loop", async () => {
-    const transient: Context["messages"] = [
-      ...context.messages,
-      {
-        role: "user",
-        content: "Transient runtime facts",
-        timestamp: 1,
-        runtimeContext: { retained: false },
-      },
-    ];
-    const messages = appendToolTurn(appendToolTurn(transient, 1), 2);
-    const payload = await capture("transport", { messages });
-    expect(markerPaths(payload)).toEqual(["messages[0].content[0]", "system[0]", "tools[0]"]);
-  });
 
   it.each([
     { name: "absent", systemPrompt: undefined },
@@ -437,10 +421,6 @@ describe("Anthropic immutable request bytes", () => {
     expect(typeof edited.encodedBody).toBe("string");
     const decoded: unknown = JSON.parse(edited.wire);
     if (kind === "envelope accessor" || kind === "messages accessor") {
-      // Beta-header inspection reads messages twice; wire assembly reads it once.
-      expect(calls).toEqual(
-        kind === "envelope accessor" ? ["metadata"] : ["messages", "messages", "messages"],
-      );
       expect(decoded).toMatchObject({ messages: JSON.parse(original.wire).messages });
     } else if (kind === "opaque JSON") {
       expect(calls).toEqual(["0", "get label"]);

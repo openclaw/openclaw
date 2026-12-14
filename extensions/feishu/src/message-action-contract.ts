@@ -2,7 +2,6 @@ import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-co
 
 const FEISHU_NATIVE_CHAT_TARGET_ALIASES = ["chatId", "chat_id", "channel_id"];
 
-// The shared cross-context guard needs every native destination consumed by resolveFeishuChatId.
 const messageMutationTargetAliases = {
   aliases: ["messageId", ...FEISHU_NATIVE_CHAT_TARGET_ALIASES],
   deliveryTargetAliases: FEISHU_NATIVE_CHAT_TARGET_ALIASES,

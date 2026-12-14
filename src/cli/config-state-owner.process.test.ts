@@ -57,7 +57,6 @@ describe("config CLI database effects", () => {
     const result = await run(env, [...args, ...flags], input);
     expect(result.code, result.stderr).toBe(code);
     if (code === 1) {
-      // Writes route to a Gateway listener; this owner holds custody without one.
       expect(result.stderr).toContain("The state owner has no Gateway listener");
       expect(result.stderr).toContain("No local mutation was attempted");
       expect(result.stderr).toContain("stop the Gateway");

@@ -33,7 +33,6 @@ const fixture = reuseBaselineFixture((root) => {
   expect(signature.status).not.toBe(0);
   expect(signature.stderr).toContain('Good "git" signature');
   expect(signature.stderr).toContain("No principal matched");
-  // Only the normal producer authenticates main and signs the source/baseline binding.
   f.pass("prepare-baseline-refresh", ["--expected-head", incoming, "--baseline", baseline]);
   const head = f.prepGit("rev-parse", "HEAD");
   const tree = f.prepGit("rev-parse", "HEAD^{tree}");
@@ -198,10 +197,8 @@ describePosix("authenticated baseline continuation admission", () => {
           ? { head: { ref: "topic", sha: f.meta.headRefOid, repo } }
           : { base: { ref: fault === "wrong-base" ? "release" : "main", sha: f.baseline, repo } };
       mkdirSync(join(f.repo, ".local"), { recursive: true });
-      // The real live-read adapter supplies drift, not a forged native receipt.
       writeFileSync(join(f.repo, ".local/live.json"), JSON.stringify(overrides));
     } else if (fault === "forged-signed-baseline") {
-      // A locally valid signature cannot authenticate a private side branch as main.
       const side = f.prepGit(
         "commit-tree",
         "--no-gpg-sign",
@@ -237,7 +234,6 @@ describePosix("authenticated baseline continuation admission", () => {
       );
       args = selectedHead(f, head);
     } else if (fault === "unadmitted-main") {
-      // Reuse the actual pre-refresh evidence, not a manufactured admission.
       const binding = JSON.parse(f.readLocal("prepare-baseline.json").toString());
       for (const name of ["prep-context.env", "correction-incoming-review.json"]) {
         f.writeLocal(name, readFileSync(join(f.worktree, binding.archive, name)));
@@ -344,7 +340,6 @@ if (process.argv[1]?.endsWith('/correction-continuation.mjs') && process.argv[2]
     expect(f.readLocal("review-transition.json")).toEqual(bytes);
     retained(f);
     writeFileSync(path, binding);
-    // Recovery must authenticate main again, not trust the journal's old claim.
     const currentMain = f.git(f.repo, "rev-parse", "refs/heads/main");
     f.git(f.repo, "update-ref", "refs/heads/main", f.meta.baseRefOid, currentMain);
     const staleMain = run(f);

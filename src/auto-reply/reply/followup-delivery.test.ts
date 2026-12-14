@@ -1,8 +1,8 @@
-// Tests follow-up reply delivery and route preservation.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import type * as ProviderRuntime from "../../plugins/provider-runtime.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
@@ -20,7 +20,7 @@ import {
 import { scheduleFollowupDrain } from "./queue/drain.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import type { FollowupRun } from "./queue/types.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { createMockReplyOperation } from "./test-helpers.js";
 
 const deliveryState = vi.hoisted(() => ({
@@ -95,6 +95,88 @@ describe("resolveFollowupDeliveryDecision", () => {
   const progressTarget = { ...sourceReplyTarget, sourceReplyFinal: false };
   const finalTarget = { ...sourceReplyTarget, sourceReplyFinal: true };
 
+  it.each(
+    ["telegram", "webchat"].flatMap((channel) =>
+      ["", "NO_REPLY", "Here is the answer."].flatMap((text) =>
+        [
+          { sourceTool: "session_goal_continue", suppressNextUserMessagePersistence: true },
+          { sourceTool: "exec", suppressNextUserMessagePersistence: false },
+          { sourceTool: "restart_sentinel", suppressNextUserMessagePersistence: false },
+          { sourceTool: "cron_execution", suppressNextUserMessagePersistence: false },
+        ].map((source) => Object.assign(source, { channel, text })),
+      ),
+    ),
+  )(
+    "delivers a steered person's answer or missing-answer card on $channel ($sourceTool, $text)",
+    async ({ channel, text, sourceTool, suppressNextUserMessagePersistence }) => {
+      const turn = createTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = channel;
+      turn.queued.run.inputProvenance = { kind: "internal_system", sourceTool };
+      turn.queued.run.suppressNextUserMessagePersistence = suppressNextUserMessagePersistence;
+      turn.queued.run.terminalReplyExpectation =
+        channel === "webchat" ? "result-required" : "optional";
+      markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+      const execution = createSettledExecution(text);
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting(execution.outcome.result.payloads),
+      );
+      expect(decision).toMatchObject({
+        kind: "deliver",
+        payloads: [text && text !== "NO_REPLY" ? { text } : missingReply],
+      });
+    },
+  );
+
+  it.each([
+    ["allow", "Queued answer", "second-message"],
+    ["deny", "Queued answer", undefined],
+    ["deny", "[[reply_to_current]] Queued answer", "second-message"],
+  ] as const)("threads a queued WhatsApp answer: %s, %s", async (policy, text, expected) => {
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
+    turn.queued.originatingReplyToMode = "batched";
+    turn.queued.messageId = "second-message";
+    turn.queued.messageIdChannel = "whatsapp";
+    turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
+    const execution = createSettledExecution(text);
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting(execution.outcome.result.payloads),
+    );
+    const replies =
+      decision.kind === "deliver" && decision.payloads.map((p) => [p.text, p.replyToId]);
+    expect(replies).toEqual([["Queued answer", expected]]);
+  });
+
+  it("spends the queued DM's first reply on commentary, not again on its failure fallback", async () => {
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "slack";
+    turn.queued.originatingChatType = "direct";
+    turn.queued.originatingReplyToMode = "first";
+    turn.queued.messageId = "1700000000.000002";
+    turn.queued.messageIdChannel = "slack";
+    const failure = { text: "Run failed", isError: true };
+    const execution = createSettledExecution();
+    execution.outcome = { ...execution.outcome, status: "failed", terminalFailurePayload: failure };
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting([{ text: "Working", isCommentary: true }], {
+        terminalFailurePayload: failure,
+      }),
+      { commentaryPayloadsEnabled: true },
+    );
+    expect(
+      decision.kind === "deliver" && decision.payloads.map((p) => [p.text, p.replyToId]),
+    ).toEqual([
+      ["Working", turn.queued.messageId],
+      ["Run failed", undefined],
+    ]);
+  });
+
   it.each([
     {
       state: undefined,
@@ -106,13 +188,6 @@ describe("resolveFollowupDeliveryDecision", () => {
     {
       state: "missing",
       routed: true,
-      outcome: "missing",
-      text: "Completed.",
-      sourceReplyFinal: undefined,
-    },
-    {
-      state: undefined,
-      routed: false,
       outcome: "missing",
       text: "Completed.",
       sourceReplyFinal: undefined,
@@ -263,7 +338,6 @@ describe("resolveFollowupDeliveryDecision", () => {
         { assistantTranscriptOwned: true, deliverDespiteSourceReplySuppression: true },
       );
       const earlier = setReplyPayloadMetadata({ text: "Earlier" }, { precedingInputAnswer: true });
-      // Message-tool-only mode keeps plain final text private, earlier answers included.
       const kept = sourceReplyDeliveryMode === "automatic" ? [{ text: "Earlier" }] : [];
       const decision = await decide(
         turn,
@@ -624,9 +698,84 @@ describe("resolveFollowupDeliveryDecision", () => {
       });
     },
   );
+
+  it("recovers a steered person's private final on a message-tool-only route", async () => {
+    const turn = createTurn();
+    turn.queued.run.sourceReplyDeliveryMode = "message_tool_only";
+    turn.queued.run.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: "session_goal_continue",
+    };
+    markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+    const execution = createSettledExecution("Here is the answer.");
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting(execution.outcome.result.payloads),
+    );
+    expect(decision).toMatchObject({
+      kind: "retry-source-delivery",
+      run: { strandedReplyRetry: true },
+    });
+  });
 });
 
 describe("deliverFollowupDecision", () => {
+  it("hands a queued WebChat media reply to its source owner with the committed message id", async () => {
+    const source = vi.fn(async () => {});
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "webchat";
+    turn.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source };
+    const reply = setReplyPayloadMetadata(
+      { text: "Here are both renders.", mediaUrls: ["/work/a.png", "/work/b.png"] },
+      { assistantTranscriptSource: { committedMessageId: "committed-1" } },
+    );
+    const execution = createSettledExecution();
+    const decision = await decide(turn, execution, createAccounting([reply]));
+    expect(decision.kind).toBe("deliver");
+    if (decision.kind !== "deliver") {
+      return;
+    }
+    expect(getReplyPayloadMetadata(decision.payloads[0] ?? {})?.assistantTranscriptSource).toEqual({
+      committedMessageId: "committed-1",
+    });
+    const delivered = await deliverDecision({ turn, decision, runId: turn.runId });
+    expect(source).not.toHaveBeenCalled();
+    const payloads = expectDefined(delivered.payloads, "queued payloads");
+    expect(payloads.map((payload) => payload.mediaUrls)).toEqual([["/work/a.png", "/work/b.png"]]);
+    expect(getReplyPayloadMetadata(payloads[0] ?? {})?.assistantTranscriptSource).toEqual({
+      committedMessageId: "committed-1",
+    });
+  });
+
+  it.each([true, false])(
+    "tags queued tool progress for its source owner without rewriting it (owns completion: %s)",
+    async (ownsCompletion) => {
+      const source = Object.assign(
+        vi.fn(async () => {}),
+        { ownsCompletion: () => ownsCompletion },
+      );
+      const turn = createTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = "webchat";
+      turn.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source };
+      const payloads = [{ text: "run_command (completed): ok" }];
+      await deliverDecision({
+        turn,
+        defaults: createDefaults(vi.fn()),
+        runId: "queued-run",
+        kind: "tool",
+        decision: { kind: "deliver", payloads },
+      });
+      expect(source).toHaveBeenCalledExactlyOnceWith({
+        kind: "queued-followup",
+        runId: "queued-run",
+        originatingChannel: "webchat",
+        payloads,
+        completion: { kind: "progress", toolResult: true },
+      });
+    },
+  );
+
   it("retains the event source delivery owner through progress and final settlement", async () => {
     const source = vi.fn(async () => {});
     const laterDispatcher = vi.fn(async () => {});
@@ -695,7 +844,7 @@ describe("deliverFollowupDecision", () => {
         });
         expect(result).toEqual({ kind: "completed", payloads: matching ? payloads : [] });
         expect(deliveryState.routeReply).toHaveBeenCalledTimes(matching ? 0 : 1);
-        expect(source).not.toHaveBeenCalled(); // The runner publishes the one terminal batch.
+        expect(source).not.toHaveBeenCalled();
       } finally {
         deliveryState.followupRoute = undefined;
       }

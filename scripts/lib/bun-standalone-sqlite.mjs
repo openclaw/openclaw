@@ -48,7 +48,6 @@ function probeSqlite(bunExecutable, library) {
   return probe;
 }
 
-/** Share the macOS app's pinned SQLite build; Linux uses Bun's qualified static library. */
 export function stageStandaloneSqlite({
   repoRoot,
   runtimeRoot,
