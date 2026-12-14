@@ -401,6 +401,7 @@ export function SidebarPanel(props: SidebarPanelProps) {
                     name={title()}
                     file={file()}
                     controls={props.fileView!}
+                    embedSandboxMode={props.embedSandboxMode ?? "scripts"}
                     previewText={
                       props.content?.kind === "attachment"
                         ? props.content.pluginPreviewText

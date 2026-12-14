@@ -171,6 +171,27 @@ it("reactivates plugin views when the first recovery account becomes ready", asy
   expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
 });
 
+it("snapshots valid file renderers and retires them with their owning activation", async () => {
+  const runtime = runtimeForRequest(async () => catalog([pluginDescriptor()]));
+  const renderer = { id: "workbook", version: 1 as const, extensions: [".xlsx"], script: "void 0" };
+  let unregister: (() => void) | undefined;
+  initializeWith((host) => {
+    expect(() => host.ui.registerFilePreviewRenderer?.({ ...renderer, extensions: ["*"] })).toThrow(
+      "Invalid file preview renderer",
+    );
+    unregister = host.ui.registerFilePreviewRenderer?.(renderer);
+  });
+  runtime.start();
+  await runtime.refresh();
+  const [entry] = runtime.registrations("filePreviews");
+  expect(entry?.key).toBe("review/workbook");
+  renderer.extensions.push(".pdf");
+  expect(entry?.value.extensions).toEqual([".xlsx"]);
+  unregister?.();
+  expect(entry?.signal.aborted).toBe(true);
+  expect(runtime.registrations("filePreviews")).toEqual([]);
+});
+
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
   const first = { pluginId: "review", id: "incident", version: 1, label: "Incident" };
   let inlineViews = [first, { ...first, version: 2 }];

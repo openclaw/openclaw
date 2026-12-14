@@ -84,6 +84,7 @@ async function fixture() {
     accessories: [],
     widgets: [],
     inlineViews: [],
+    filePreviews: [],
     replacements: [],
   };
   const plugins = Object.assign(context.plugins, {

@@ -22,7 +22,11 @@ const metadata: CanvasDocumentViewResult = {
 };
 const previewSandboxPath = "/__openclaw__/file-preview/connection/grant-1/report/preview.html";
 
-function mount(request = vi.fn().mockResolvedValue(metadata), html = source) {
+function mount(
+  request = vi.fn().mockResolvedValue(metadata),
+  html = source,
+  clientDocument = false,
+) {
   const listeners = new Set<() => void>();
   const context = {
     gateway: {
@@ -38,6 +42,7 @@ function mount(request = vi.fn().mockResolvedValue(metadata), html = source) {
   const wrapper = createApplicationContextProvider(context as unknown as ApplicationContext);
   const view = document.createElement("openclaw-chat-html-preview");
   view.html = html;
+  view.clientDocument = clientDocument;
   view.sourceIdentity = "file:example.html";
   wrapper.append(view);
   document.body.append(wrapper);
@@ -97,6 +102,19 @@ afterEach(() => {
 });
 
 describe("ordinary HTML preview transport", () => {
+  it("sends a client document only to the sandbox, not the Gateway", async () => {
+    const { view, request } = mount(undefined, source, true);
+    const frame = await frameFor(view);
+    const [event, origin] = await transferFrom(frame);
+    expect(request.mock.calls).toEqual([
+      ["canvas.document.preview", { html: "<p></p>" }, expect.anything()],
+    ]);
+    expect(event).toMatchObject({
+      method: "ui/notifications/sandbox-resource-ready",
+      params: { html: source },
+    });
+    expect(origin).toBe(new URL(frame.src).origin);
+  });
   it.each([
     {
       name: "ordinary, Unicode, percent-encoded and empty fragments",

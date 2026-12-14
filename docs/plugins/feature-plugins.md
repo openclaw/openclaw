@@ -662,6 +662,39 @@ it reads current status, acknowledges through a scope-checked plugin Gateway
 method on an explicit button click, and shares plugin state with a session panel
 opened using both `sessionKey` and `agentId`.
 
+## Render a file in Files
+
+A trusted native Control UI plugin can register a read-only renderer for an
+otherwise unsupported workspace file. Use the browser entry, not the Gateway
+runtime entry. A renderer is a packaged, self-contained browser script; the
+Files pane runs it in OpenClaw’s document sandbox, not in the Control UI page.
+
+```ts
+host.ui.registerFilePreviewRenderer?.({
+  id: "example",
+  version: 1,
+  extensions: [".example"],
+  script: `
+    const { filename, bytes } = globalThis.openclawFilePreview;
+    document.getElementById("file-preview").textContent =
+      filename + ": " + bytes.byteLength + " bytes";
+  `,
+});
+```
+
+Declare `panel` in `uiCapabilities` if your manifest declares UI capabilities.
+Open a matching workspace file in the desktop Files pane. It reads at most 8 MiB
+through the existing authorized file download. The isolated script receives an
+`openclawFilePreview` object with `filename`, optional `mimeType`, and `bytes`
+as a `Uint8Array`. It does not receive the plugin host, the download URL, or
+Gateway credentials. Use locally packaged script dependencies and render file
+values as data, not executable code.
+
+A matching renderer takes precedence over a plugin’s plain-text result.
+Built-in previews keep priority. Strict embed mode, unavailable renderers, and
+over-budget files keep the existing fallback. **Download** still retrieves the
+original file.
+
 ## Build and reload
 
 `package.json` names the browser **source**:

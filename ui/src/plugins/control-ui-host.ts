@@ -373,6 +373,30 @@ export function createControlUiPluginHost(
         }
         return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
       },
+      registerFilePreviewRenderer: (value) => {
+        if (
+          value.version !== 1 ||
+          !Array.isArray(value.extensions) ||
+          value.extensions.length === 0 ||
+          value.extensions.length > 32 ||
+          !Array.from(value.extensions).every(
+            (extension) =>
+              typeof extension === "string" &&
+              /^(?:\.[a-z0-9][a-z0-9_-]{0,31}){1,3}$/u.test(extension),
+          ) ||
+          typeof value.script !== "string" ||
+          value.script.length === 0 ||
+          value.script.length > 1024 * 1024
+        ) {
+          throw new Error("Invalid file preview renderer.");
+        }
+        return runtime.register(owner, "filePreviews", {
+          id: value.id,
+          version: value.version,
+          extensions: [...value.extensions],
+          script: value.script,
+        });
+      },
       registerReplacement: (value) => runtime.register(owner, "replacements", value),
       selectReplacement(surface, id) {
         current();

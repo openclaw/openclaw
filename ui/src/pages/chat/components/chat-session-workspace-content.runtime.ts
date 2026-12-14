@@ -156,6 +156,22 @@ function createSessionWorkspaceFileContent(
       path: filePath,
       absolutePath: workspaceBrowserFilePath(result.root, filePath),
       root: result.root,
+      ...(result.root && file.size !== undefined
+        ? {
+            pluginRenderer: {
+              size: file.size,
+              mimeType: file.mimeType,
+              identity: JSON.stringify([
+                gatewayUrl,
+                result.sessionKey,
+                result.source,
+                actionPath,
+                file.updatedAtMs,
+                file.size,
+              ]),
+            },
+          }
+        : {}),
       download,
     };
     if (file.mimeType === "application/pdf" || file.pluginPreviewText !== undefined) {

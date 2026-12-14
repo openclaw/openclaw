@@ -3,6 +3,7 @@ import type {
   ControlUiAction,
   ControlUiAccessory,
   ControlUiDisposer,
+  ControlUiFilePreviewRenderer,
   ControlUiHost,
   ControlUiNavigationItem,
   ControlUiPage,
@@ -34,6 +35,7 @@ export type ControlUiContributions = {
   accessories: ControlUiAccessory;
   widgets: ControlUiWidget;
   inlineViews: Parameters<ControlUiHost["ui"]["registerInlineView"]>[0];
+  filePreviews: ControlUiFilePreviewRenderer;
   replacements: ControlUiReplacement;
 };
 

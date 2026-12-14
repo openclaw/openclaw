@@ -63,6 +63,7 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
   accessories: "accessory",
   widgets: "widget",
   inlineViews: "inline",
+  filePreviews: "panel",
   replacements: "replacement",
 } as const satisfies Record<
   keyof ControlUiContributions,
@@ -415,6 +416,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        filePreviews: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
     };

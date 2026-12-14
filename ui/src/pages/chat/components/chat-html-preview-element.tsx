@@ -90,6 +90,7 @@ function prepareHtmlPreviewLinks(source: string, allowScripts: boolean): string 
 
 type HtmlPreviewProps = {
   desktop: boolean;
+  clientDocument: boolean;
   html: string;
   sourceIdentity: string;
   sessionFileSource?: SessionFileSource;
@@ -100,6 +101,7 @@ export type ChatHtmlPreviewElement = SolidBridgeElement<HtmlPreviewProps>;
 
 type PreviewBinding = {
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
+  clientDocument: boolean;
   generation: number;
   html: string;
   sourceIdentity: string;
@@ -136,6 +138,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         context.gateway.snapshot.client === candidate.client &&
         candidate.generation === getCanvasWidgetFrameConnectionGeneration() &&
         candidate.html === host.html &&
+        candidate.clientDocument === host.clientDocument &&
         candidate.sourceIdentity === host.sourceIdentity &&
         (candidate.cspMode === undefined || candidate.cspMode === host.embedSandboxMode) &&
         candidate.sessionFileSource?.sessionKey === host.sessionFileSource?.sessionKey &&
@@ -145,7 +148,9 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
       );
 
     const sourceFacts = createMemo(() =>
-      inspectHtmlPreviewSource(props.html, props.embedSandboxMode !== "strict"),
+      props.clientDocument
+        ? undefined
+        : inspectHtmlPreviewSource(props.html, props.embedSandboxMode !== "strict"),
     );
     const sourceInput = createMemo(
       () => {
@@ -162,8 +167,9 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           snapshot?.phase === "connected",
           getCanvasWidgetFrameConnectionGeneration(),
           retry(),
-          facts.hasAuthoredCsp ? props.embedSandboxMode : undefined,
-          facts.hasAuthoredCsp && facts.hasRelativeAssets,
+          facts?.hasAuthoredCsp ? props.embedSandboxMode : undefined,
+          facts?.hasAuthoredCsp && facts.hasRelativeAssets,
+          props.clientDocument,
         ] as const;
       },
       { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
@@ -227,6 +233,9 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
               }
             };
             ensureCurrent();
+            if (preview.binding.clientDocument) {
+              return preview.binding.html;
+            }
             if (preview.preparedCsp) {
               return preview.preparedCsp.status === "ready"
                 ? prepareHtmlPreviewLinks(preview.preparedCsp.html, allowScripts)
@@ -314,6 +323,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
       }
       const current: PreviewBinding = {
         client,
+        clientDocument: input[12],
         html: input[0],
         sourceIdentity: input[1],
         sessionFileSource: host.sessionFileSource && { ...host.sessionFileSource },
@@ -353,7 +363,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
             }
             const document = await client.request<CanvasDocumentViewResult>(
               "canvas.document.preview",
-              { html: current.html },
+              { html: current.clientDocument ? "<p></p>" : current.html },
               { timeoutMs: WIDGET_LOAD_TIMEOUT_MS },
             );
             if (!isCurrent(current)) {
@@ -423,6 +433,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
   {
     properties: {
       desktop: { default: false, type: Boolean },
+      clientDocument: { default: false, type: Boolean, attribute: false },
       html: { default: "", attribute: false },
       sourceIdentity: { default: "" },
       sessionFileSource: { default: undefined, attribute: false },

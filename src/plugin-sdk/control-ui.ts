@@ -335,6 +335,14 @@ export type ControlUiReplacement<S extends ControlUiSurface = ControlUiSurface> 
   };
 }[S];
 
+/** A bundled browser script evaluated in the isolated Files preview document. */
+export type ControlUiFilePreviewRenderer = {
+  id: string;
+  version: 1;
+  extensions: readonly string[];
+  script: string;
+};
+
 export type ControlUiHost = {
   readonly apiVersion: 1;
   readonly pluginId: string;
@@ -431,6 +439,7 @@ export type ControlUiHost = {
     registerAccessory: (accessory: ControlUiAccessory) => ControlUiDisposer;
     registerWidget: (widget: ControlUiWidget) => ControlUiDisposer;
     registerInlineView: (view: ControlUiInlineView) => ControlUiDisposer;
+    registerFilePreviewRenderer?: (renderer: ControlUiFilePreviewRenderer) => ControlUiDisposer;
     registerReplacement: (replacement: ControlUiReplacement) => ControlUiDisposer;
     /** Select an owned replacement, or restore the built-in view for this surface. */
     selectReplacement: (surface: ControlUiSurface, id: string | null) => void;

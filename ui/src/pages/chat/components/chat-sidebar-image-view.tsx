@@ -6,14 +6,18 @@ import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
+import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { sharedPluginsProjection } from "../../../lib/reactive/shared-application-projections.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { isAbsolutePath } from "../../new-session/path.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { copyImageToClipboard, convertImageBlobToPng } from "./chat-image-actions.tsx";
+import { PluginFileRenderer } from "./chat-plugin-file-renderer.tsx";
 import type {
   AttachmentSidebarRuntime,
   FilePreviewSource,
@@ -263,7 +267,55 @@ export function SidebarFileFallback(props: {
   file: FilePreviewSource;
   controls: FileViewControls;
   previewText?: string;
+  embedSandboxMode?: EmbedSandboxMode;
 }) {
+  const app = useOptionalApplication();
+  const plugins = app?.plugins ? sharedPluginsProjection(app.plugins) : undefined;
+  const renderer = createMemo(
+    () => {
+      if (
+        !props.file.pluginRenderer ||
+        props.controls.active === false ||
+        props.embedSandboxMode === "strict"
+      ) {
+        return undefined;
+      }
+      const name = props.name.toLowerCase();
+      if (name.endsWith(".pdf") || props.file.pluginRenderer.mimeType === "application/pdf") {
+        return undefined;
+      }
+      return plugins
+        ?.read()
+        .registrations("filePreviews")
+        .find((entry) => entry.value.extensions.some((extension) => name.endsWith(extension)));
+    },
+    { equals: (previous, next) => previous?.signal === next?.signal },
+  );
+  const fallback = () => (
+    <Show
+      when={props.previewText !== undefined}
+      fallback={
+        <PanelEmptyState
+          presentation="desktop"
+          icon={<Icon name="fileText" />}
+          heading={t("chat.attachments.previewUnavailable")}
+          description={t("chat.detailPanel.downloadToView")}
+          action={
+            <FileDownloadButton
+              scopeKey={props.file.artifactId ?? props.file.path}
+              download={props.file.download}
+              class="btn btn--sm"
+              showLabel
+            />
+          }
+        />
+      }
+    >
+      <pre class="sidebar-attachment-preview__text" data-plugin-file-preview="true">
+        {props.previewText}
+      </pre>
+    </Show>
+  );
   return (
     <section class="sidebar-file-view sidebar-file-view--desktop">
       <div class="sidebar-file-view__path-bar session-panel-rail" data-presentation="desktop">
@@ -288,28 +340,16 @@ export function SidebarFileFallback(props: {
         </div>
       </div>
       <div class="sidebar-file-view__workspace-body">
-        <Show
-          when={props.previewText !== undefined}
-          fallback={
-            <PanelEmptyState
-              presentation="desktop"
-              icon={<Icon name="fileText" />}
-              heading={t("chat.attachments.previewUnavailable")}
-              description={t("chat.detailPanel.downloadToView")}
-              action={
-                <FileDownloadButton
-                  scopeKey={props.file.artifactId ?? props.file.path}
-                  download={props.file.download}
-                  class="btn btn--sm"
-                  showLabel
-                />
-              }
+        <Show when={renderer()} keyed fallback={fallback()}>
+          {(entry) => (
+            <PluginFileRenderer
+              renderer={entry.value}
+              signal={entry.signal}
+              file={props.file}
+              title={props.name}
+              fallback={fallback}
             />
-          }
-        >
-          <pre class="sidebar-attachment-preview__text" data-plugin-file-preview="true">
-            {props.previewText}
-          </pre>
+          )}
         </Show>
       </div>
     </section>

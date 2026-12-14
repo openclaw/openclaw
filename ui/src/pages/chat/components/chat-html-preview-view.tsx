@@ -28,6 +28,8 @@ export function HtmlPreview(props: {
   title: string;
   embedSandboxMode: EmbedSandboxMode;
   sessionFileSource?: SessionFileSource;
+  /** A prepared client document: request only the sandbox shell, never send these bytes to Gateway. */
+  clientDocument?: boolean;
 }) {
   return (
     <ChatImportBoundary
@@ -41,6 +43,7 @@ export function HtmlPreview(props: {
         title={props.title}
         embedSandboxMode={props.embedSandboxMode}
         sessionFileSource={props.sessionFileSource}
+        clientDocument={props.clientDocument ?? false}
       />
     </ChatImportBoundary>
   );

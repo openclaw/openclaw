@@ -181,6 +181,7 @@ export type FilePreviewSource = {
   absolutePath?: string;
   root?: string;
   artifactId?: string;
+  pluginRenderer?: { size: number; mimeType?: string; identity: string };
   download: (signal: AbortSignal) => Promise<FileReaderDownload | null>;
 };
 

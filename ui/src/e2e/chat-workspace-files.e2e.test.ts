@@ -1,11 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { ARTIFACT_DOWNLOAD_PATH } from "../../../packages/gateway-protocol/src/artifact-download.js";
+import { buildSandboxHostProxyHtml } from "../../../src/agents/sandbox-host.js";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { createControlUiMockSameOriginGatewayScript } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockSameOriginGatewayScript,
+  defaultControlUiFeatureMethods,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { chatDelta } from "./chat-flow-fixtures.test-support.ts";
 import {
@@ -28,6 +33,103 @@ const previewArtifact = {
 };
 
 suite.define(() => {
+  it("opens an installed browser renderer in Files and downloads the original bytes", async () => {
+    const name = "workbook.fixture";
+    const bytes = Buffer.from([255, 0, 128]);
+    const entryUrl = "/__openclaw__/plugins/control-ui/ui-fixture/one/index.js";
+    const sandboxOrigin = "http://127.0.0.1:19997";
+    const sandboxUrl = "/mcp-app-sandbox?frames=none";
+    const downloadUrl = `${ARTIFACT_DOWNLOAD_PATH}file-renderer-fixture/${name}`;
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+      const gateway = await installMockGateway(page, {
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "plugins.controlUi.list",
+          "plugins.controlUi.report",
+        ],
+        methodResponses: {
+          "plugins.controlUi.list": {
+            revision: "one",
+            diagnostics: [],
+            plugins: [
+              {
+                pluginId: "ui-fixture",
+                name: "File fixture",
+                revision: "one",
+                entryUrl,
+                styles: [],
+              },
+            ],
+          },
+          "plugins.controlUi.report": { ok: true },
+          "artifacts.list": { artifacts: [] },
+          "sessions.files.list": {
+            sessionKey: "main",
+            root: "/workspace",
+            files: [],
+            browser: {
+              path: "",
+              entries: [{ kind: "file", name, path: name, size: bytes.length }],
+            },
+          },
+          "sessions.files.get": {
+            sessionKey: "main",
+            root: "/workspace",
+            file: {
+              name,
+              path: name,
+              size: bytes.length,
+              missing: false,
+              previewKind: "unsupported",
+            },
+          },
+          "sessions.files.download": { url: downloadUrl, filename: name },
+          "canvas.document.preview": { html: "<p></p>", sandboxUrl, sandboxOrigin },
+        },
+      });
+      await page.route(`**${entryUrl}`, (route) =>
+        route.fulfill({
+          contentType: "text/javascript",
+          body: `export default { id: "ui-fixture", activate(host) {
+          host.ui.registerFilePreviewRenderer({ id: "workbook", version: 1, extensions: [".fixture"],
+            script: "const file = globalThis.openclawFilePreview; document.getElementById('file-preview').textContent = file.filename + ': ' + Array.from(file.bytes).join(',');"
+          });
+        } };`,
+        }),
+      );
+      await page.route(`${sandboxOrigin}${sandboxUrl}`, (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: buildSandboxHostProxyHtml({ blockDescendantFrames: true }),
+        }),
+      );
+      await page.route(`**${downloadUrl}`, (route) =>
+        route.fulfill({
+          contentType: "application/octet-stream",
+          headers: { "content-disposition": 'attachment; filename="workbook.fixture"' },
+          body: bytes,
+        }),
+      );
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await gateway.waitForRequest("plugins.controlUi.report");
+      await openChatSidePanelType(page, "Files");
+      await page.locator(".workspace-desktop").getByRole("button", { name, exact: true }).click();
+      const renderer = page.frameLocator(".chat-html-preview__frame").frameLocator("iframe");
+      await renderer.getByText(`${name}: 255,0,128`, { exact: true }).waitFor();
+      expect((await gateway.waitForRequest("canvas.document.preview")).params).toEqual({
+        html: "<p></p>",
+      });
+      const download = page.waitForEvent("download");
+      await page
+        .getByRole("button", { name: /download/i })
+        .first()
+        .click();
+      expect(await fs.readFile((await (await download).path())!)).toEqual(bytes);
+    });
+  });
+
   it("renders passive plugin output in Files and keeps original download available", async () => {
     const name = "example.fixture";
     const pluginText = "<img src=x onerror=alert(1)> Fixture text";
