@@ -53,9 +53,9 @@ function dateRole(
     const subject = prefix.slice(0, label.index);
     const direct =
       !subject ||
-      /^[\p{L}\p{N}_-]+ (?:is |are )?$/iu.test(subject) ||
-      (/^(?:the|our|your|my|this|these) [\p{L}\p{N}_ -]+ (?:is|are) $/iu.test(subject) &&
-        !/\b(?:and|but|that|which|who|whose|while|then|whereas|to)\b/iu.test(subject));
+      /^[\p{L}\p{N}_-]+ $/u.test(subject) ||
+      (/\b(?:is|are) $/iu.test(subject) &&
+        !/[;:]|\b(?:that|which|who|whose|while|then|whereas)\b/iu.test(subject));
     return !suffix && direct ? "due_at" : undefined;
   }
   if (
@@ -93,6 +93,7 @@ function statedDates(text: string, kind: RememberItem["kind"]) {
     }
     if (
       /\b(?:before|after|around|approximately|of)\s+$/iu.test(prefix) ||
+      /^(?:please )?(?:confirm|verify|check)\b/iu.test(prefix) ||
       /^\s*\?|\b(?:if|unless|whether)\b/iu.test(suffix) ||
       /\b(?:not|never|might|could|possibly|perhaps|maybe|if|unless|whether|may(?=\s+\p{L}))\b[^.;!?\n]*$/iu.test(
         prefix,
@@ -162,16 +163,8 @@ function statementText(text: string) {
 }
 
 function citedStatement(excerpt: string, text: string) {
-  const start = excerpt.indexOf(text);
-  if (
-    start >= 0 &&
-    (start === 0 || /(?:[.!?]|\n)\s*(?:[-*+]\s+)?$/u.test(excerpt.slice(0, start))) &&
-    /^(?:[.!](?:\s|$)|\n|$)/u.test(excerpt.slice(start + text.length))
-  ) {
-    return text;
-  }
   const candidates = excerpt
-    .split(/\n|(?<=[.!?])\s+/u)
+    .split(/\n|(?<=[.!?])(?<!\b(?:Mr|Mrs|Ms|Dr|Prof)\.)\s+/iu)
     .map(statementText)
     .filter((statement) => {
       if (statement === text) {
