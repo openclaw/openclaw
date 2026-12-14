@@ -432,6 +432,7 @@ export function planCronJobMutation(
       reconcileCronOperatorSource({
         job: nextJob,
         previousJob,
+        updatePatch: mutation.kind === "update" ? mutation.patch : undefined,
         captured:
           mutation.kind === "add" || options.operatorSourceCaptured
             ? options.operatorSource

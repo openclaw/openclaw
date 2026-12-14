@@ -22,6 +22,7 @@ import {
 } from "../tools-allow-provenance.js";
 import { cronJobUsesToolRuntime, resolveCronRunToolsAllow } from "../tools-allow.js";
 import type {
+  CronJobPatch,
   CronStoredJob,
   CronToolsAllowExecTarget,
   CronToolsAllowExecTargetRequirement,
@@ -164,6 +165,7 @@ export function cronJobControlInputsEqual(previous: CronStoredJob, next: CronSto
 export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
+  updatePatch?: CronJobPatch;
   captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   capturedExecutionRevision?: string;
   requestedExecutionRevision?: string;
@@ -211,7 +213,10 @@ export function reconcileCronOperatorSource(params: {
   const previousExecutionRevision =
     previousJob && resolveCronOperatorExecutionRevision(previousJob);
   if (!captured && previous && previous.executionRevision !== previousExecutionRevision) {
-    if (!job.enabled && executionRevision === previousExecutionRevision) {
+    const keys = Object.keys(params.updatePatch ?? {});
+    const metadataOnly =
+      keys.length > 0 && keys.every((key) => key === "description" || key === "displayName");
+    if ((!job.enabled || metadataOnly) && executionRevision === previousExecutionRevision) {
       job.operatorSource = previous;
       return;
     }

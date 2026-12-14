@@ -58,12 +58,14 @@ import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { mintCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronAuthenticatedChannelRequester } from "../cron-creator-authority-grant.types.js";
 import { captureCronJobTurnTarget } from "../cron-job-turn-target.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { callCron, createHistoryJob, createReadService } from "./cron-read.test-support.js";
 import { cronAccountPolicy, requireRecord } from "./cron.validation.test-support.js";
-import type { GatewayClient } from "./types.js";
+import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
@@ -163,7 +165,7 @@ async function withAgentManagement<T>(
   }
 }
 
-function createFixture() {
+function createFixture(overrides: Partial<Parameters<typeof createReadService>[0]> = {}) {
   const storePath = path.join(expectDefined(stateDir, "test state"), "cron", "jobs.json");
   const service = createReadService({
     storePath,
@@ -171,6 +173,7 @@ function createFixture() {
     cronEnabled: false,
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+    ...overrides,
   });
   cron = service;
   const context = createDirectChatContext({
@@ -188,6 +191,164 @@ function createFixture() {
   });
   return { storePath, service, context, makeJob };
 }
+
+it("keeps stale conversation seals on enabled metadata edits without authorizing execution", async () => {
+  let context: GatewayRequestContext;
+  const headless = vi.fn(async () => ({
+    status: "completed" as const,
+    value: { fire: true },
+    output: [],
+    toolCallCount: 0,
+  }));
+  const payload = vi.fn(async () => ({ status: "ok" as const }));
+  const runtime = createCronScriptRuntime({
+    config: cfg,
+    resolveGatewayContext: () => context,
+    prepareRuntime: async () => ({
+      context: { config: cfg, agentId: "main", sessionKey: "agent:main:cron:stale-metadata" },
+      scheduledToolPolicy: undefined,
+      createTools: async () => [],
+    }),
+    runHeadless: headless,
+  });
+  const fixture = createFixture({
+    admitScheduledOccurrence: ({ job }) =>
+      admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" }),
+    evaluateCronTrigger: runtime.evaluateTrigger,
+    runIsolatedAgentJob: payload,
+  });
+  context = fixture.context;
+  context.resolveGatewayContext = () => context;
+  const { storePath, service, makeJob } = fixture;
+  const parent = "agent:main:dashboard:stale-metadata";
+  const author = await recoveryFixture(
+    expectDefined(stateDir, "test state"),
+    ensureProfileForEmail("stale-metadata-author@example.test").id,
+    { context, config: cfg, sessionKey: parent, sessionId: "stale-metadata-parent" },
+  );
+  author.client.internal = {
+    ...author.client.internal,
+    authenticatedControlUi: true,
+    operatorAccessAuthority: null,
+  };
+  const job = await service.add(
+    makeJob({
+      owner: { agentId: "main", sessionKey: parent, accountId },
+      sessionKey: parent,
+      trigger: { script: "return { fire: true };" },
+      payload: { kind: "agentTurn", message: "Original conversation work", toolsAllow: [] },
+    }),
+    {
+      createdActor: { type: "human", source: "profile", id: author.snapshot.profileId },
+      sourceConversation: {
+        sessionKey: parent,
+        sessionId: author.target.sessionId,
+        lifecycleRevision: author.entry.lifecycleRevision,
+      },
+      scheduledToolPolicy: cronAccountPolicy(parent, accountId),
+      operatorSource: {
+        version: 1,
+        agentId: "main",
+        sessionKey: parent,
+        sourceRunId: "conversation-created",
+        snapshot: author.snapshot,
+      },
+    },
+  );
+  expect(job.operatorSource?.source.kind).toBeUndefined();
+  expect(job.operatorSource?.executionRevision).toBe(resolveCronOperatorExecutionRevision(job));
+  const stored = await loadCronStore(storePath);
+  const legacy = expectDefined(
+    stored.jobs.find(({ id }) => id === job.id),
+    "stored job",
+  );
+  if (legacy.payload.kind !== "agentTurn") {
+    throw new Error("Expected conversation work");
+  }
+  legacy.payload.message = "Legacy changed work";
+  await saveCronStore(storePath, stored);
+  const read = async () =>
+    expectDefined(
+      (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id),
+      "saved job",
+    );
+  await withAgentManagement(async (identity, management) => {
+    const client = createSyntheticPluginRuntimeClient({
+      operatorRunAuthority: createTestOperatorAuthority({
+        profileId: "gateway-owner",
+        scopes: ["operator.admin"],
+        channelOwner: { channelId: "discord", accountId, senderId: "owner-1" },
+      }),
+    });
+    const rpc = <T>(method: "cron.update" | "cron.run", params: Record<string, unknown>) => {
+      client.internal = {
+        ...client.internal,
+        agentRuntimeIdentity: { ...identity, cronManagementGrant: management.mint(method) },
+      };
+      return dispatchGatewayRequestInProcess<T>(method, params, { client, context });
+    };
+    const update = (patch: CronJobPatch) => rpc("cron.update", { id: job.id, patch });
+    for (const patch of [{ description: "Operator notes" }, { displayName: "Readable label" }]) {
+      const before = await read();
+      await update(patch);
+      const after = await read();
+      expect(after).toEqual({ ...before, ...patch, updatedAtMs: after.updatedAtMs });
+      expect(after.operatorSource?.executionRevision).not.toBe(
+        resolveCronOperatorExecutionRevision(after),
+      );
+    }
+    const beforeControls = await read();
+    const unchangedControls: CronJobPatch[] = [
+      { enabled: true },
+      { enabled: true, description: "Compound resume" },
+      { schedule: beforeControls.schedule },
+      { name: beforeControls.name, displayName: "Compound name" },
+      { payload: beforeControls.payload, description: "Compound executable" },
+    ];
+    for (const patch of [
+      ...unchangedControls,
+      { schedule: { kind: "every", everyMs: 7_200_000 } },
+      { name: "Different model-facing task" },
+      { payload: { kind: "agentTurn", message: "Different executable" } },
+    ] satisfies CronJobPatch[]) {
+      await expect(update(patch)).rejects.toThrow(/sign-in.*Automations/i);
+      expect(await read()).toEqual(beforeControls);
+    }
+    for (const patch of unchangedControls) {
+      await expect(service.update(job.id, patch)).rejects.toThrow(/sign-in.*Automations/i);
+      expect(await read()).toEqual(beforeControls);
+    }
+    await expect(
+      rpc("cron.run", { id: job.id, mode: "force", waitTimeoutMs: 10_000 }),
+    ).resolves.toMatchObject({ run: { status: "error" } });
+    expect(headless).not.toHaveBeenCalled();
+    expect(payload).not.toHaveBeenCalled();
+    expect((await read()).operatorSource).toEqual(beforeControls.operatorSource);
+    const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+    try {
+      await dispatchGatewayRequestInProcess(
+        "cron.update",
+        {
+          id: job.id,
+          patch: { payload: { kind: "agentTurn", message: "Reviewed fresh work" } },
+        },
+        { client: author.client, context, hasCurrentClientAuthority: capture.isCurrent },
+      );
+    } finally {
+      capture.release();
+    }
+    const renewed = await read();
+    expect(renewed.operatorSource?.executionRevision).toBe(
+      resolveCronOperatorExecutionRevision(renewed),
+    );
+    expect(renewed.operatorSource?.source.snapshot.profileId).toBe(author.snapshot.profileId);
+    await expect(
+      rpc("cron.run", { id: job.id, mode: "force", waitTimeoutMs: 10_000 }),
+    ).resolves.toMatchObject({ run: { status: "ok" } });
+    expect(headless).toHaveBeenCalledOnce();
+    expect(payload).toHaveBeenCalledOnce();
+  });
+});
 
 it("lets a channel owner resume and reschedule only a currently authorized job", async () => {
   const { storePath, service, context, makeJob } = createFixture();
