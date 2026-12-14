@@ -18,6 +18,12 @@ export type BrowserTabTargetOptions = BrowserOperationOptions & {
   assertCurrent?: () => void | Promise<void>;
 };
 
+export type InFlightTargetEntry = {
+  targetId?: string;
+  sessionKey?: string;
+  created?: Promise<void>;
+};
+
 export type ProfileRuntimeState = {
   profile: ResolvedBrowserProfile;
   running: RunningChrome | null;
@@ -32,6 +38,7 @@ export type ProfileRuntimeState = {
   };
   lastTargetId?: string | null;
   lastTargetIdBySession?: Map<string, string>;
+  inFlightTargetsByToken?: Map<symbol, InFlightTargetEntry>;
   tabAliases?: {
     nextTabNumber: number;
     byTargetId: Record<string, { tabId: string; label?: string; url?: string; crashedAt?: number }>;
@@ -51,6 +58,7 @@ export type BrowserOperationOptions = OperatorBrowserPagesOption & {
   signal?: AbortSignal;
   timeoutMs?: number;
   sessionKey?: string;
+  inFlightSelectionToken?: symbol;
 };
 
 export type EnsureTabAvailableOptions = BrowserOperationOptions & {
@@ -84,6 +92,8 @@ export type ProfileContext = {
       signal?: AbortSignal;
       timeoutMs?: number;
       requireDurableOwnership?: boolean;
+      sessionKey?: string;
+      inFlightSelectionToken?: symbol;
     },
   ) => Promise<BrowserOpenResult>;
   labelTab: (targetId: string, label: string) => Promise<BrowserTab>;

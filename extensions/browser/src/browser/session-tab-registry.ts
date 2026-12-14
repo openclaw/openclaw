@@ -18,6 +18,8 @@ import {
 import {
   activeDurableStorageKeys,
   deleteVolatileRegistrations,
+  hasSessionStickyTargetsForSessions,
+  retireSessionStickyTargetsForSessions,
   readColdNativeActivity,
   sameVolatileSessionTab,
   type VolatileSessionTab as VolatileTab,
@@ -355,13 +357,19 @@ export async function closeTrackedBrowserTabsForSessions(
       volatileTabs.push(...(volatile.get(sessionKey) ?? []));
     }
     const tabs = [...durable.filter((tab) => sessionKeys.has(tab.sessionKey)), ...volatileTabs];
-    return (
-      dashboardClosed +
-      (await closeTrackedTabs(tabs, {
-        ...params,
-        cleanupKind: "lifecycle",
-      }))
-    );
+    const closed = await closeTrackedTabs(tabs, {
+      ...params,
+      cleanupKind: "lifecycle",
+    });
+    if (hasSessionStickyTargetsForSessions(sessionKeys)) {
+      if ((!params.prepareCurrent || (await params.prepareCurrent())) && isCleanupCurrent(params)) {
+        try {
+          params.authority.assertCurrent?.();
+          retireSessionStickyTargetsForSessions(sessionKeys);
+        } catch {}
+      }
+    }
+    return dashboardClosed + closed;
   });
 }
 

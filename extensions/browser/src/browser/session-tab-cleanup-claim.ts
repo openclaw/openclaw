@@ -316,9 +316,7 @@ export async function closeDurableTab(
           }
         }
       }
-    } catch {
-      // Best-effort sticky retirement; never initialize Browser control on empty state.
-    }
+    } catch {}
   }
   return outcome.status === "closed" ? 1 : 0;
 }

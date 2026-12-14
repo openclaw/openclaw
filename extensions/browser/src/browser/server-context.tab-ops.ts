@@ -41,6 +41,9 @@ import {
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
 import {
+  beginInFlightTargetOpen,
+  claimInFlightTargetId,
+  releaseInFlightTargetId,
   resolveSelectionSessionKey,
   retireStickyTargetId,
   setStickyTargetId,
@@ -371,6 +374,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     };
     const cdpPolicy = getCdpControlPolicy();
     const cleanupTimeoutMs = state().resolved.remoteCdpTimeoutMs;
+    const selectionSessionKey = resolveSelectionSessionKey(opts?.sessionKey);
+    const externalInFlightToken = opts?.inFlightSelectionToken;
+    const inFlightToken = externalInFlightToken ?? Symbol("openTab");
     const adoptOwnedTab = async (tab: BrowserTab) =>
       adoptValidatedTab(await withTabOwnership(tab, opts), { ...opts, label: normalizedLabel });
 
@@ -379,14 +385,30 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       assertChromeMcpCdpTransportAllowed(profile, cdpPolicy);
       const { openChromeMcpTab } = await getChromeMcpModule();
       const cdpTimeouts = getRemoteCdpActionTimeouts();
-      const page = await openChromeMcpTab(profile.name, url, profile, {
-        signal: opts?.signal,
-        timeoutMs: opts?.timeoutMs,
-        cdpPolicy,
-        ...(cdpTimeouts ? { cdpTimeouts } : {}),
-      });
-      await assertBrowserNavigationResultAllowed({ url: page.url, ...ssrfPolicyOpts });
-      return adoptValidatedTab(page, { ...opts, label: normalizedLabel });
+      const finishCreate = beginInFlightTargetOpen(runtime, selectionSessionKey);
+      let page: BrowserTab;
+      try {
+        page = await openChromeMcpTab(profile.name, url, profile, {
+          signal: opts?.signal,
+          timeoutMs: opts?.timeoutMs,
+          cdpPolicy,
+          ...(cdpTimeouts ? { cdpTimeouts } : {}),
+        });
+        claimInFlightTargetId(runtime, inFlightToken, page.targetId, selectionSessionKey);
+      } finally {
+        finishCreate();
+      }
+      try {
+        await assertBrowserNavigationResultAllowed({ url: page.url, ...ssrfPolicyOpts });
+        return adoptValidatedTab(page, { ...opts, label: normalizedLabel });
+      } catch (openError) {
+        releaseInFlightTargetId(runtime, inFlightToken);
+        throw openError;
+      } finally {
+        if (!externalInFlightToken) {
+          releaseInFlightTargetId(runtime, inFlightToken);
+        }
+      }
     }
 
     let createdTargetId: string | undefined;
@@ -403,18 +425,25 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       ) {
         const mod = await getPwAiModule({ mode: "strict" });
         if (mod) {
-          const page = await mod.createPageViaPlaywright({
-            cdpUrl: profile.cdpUrl,
-            ...(profile.engine ? { engine: profile.engine } : {}),
-            url,
-            cdpPolicy,
-            ...(headless ? { headless: true } : {}),
-            ...(opts?.signal ? { signal: opts.signal } : {}),
-            ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
-            ...ssrfPolicyOpts,
-          });
-          closeCreatedPage = page.close;
-          createdTargetId = page.targetId;
+          const finishCreate = beginInFlightTargetOpen(runtime, selectionSessionKey);
+          let page: Awaited<ReturnType<typeof mod.createPageViaPlaywright>>;
+          try {
+            page = await mod.createPageViaPlaywright({
+              cdpUrl: profile.cdpUrl,
+              ...(profile.engine ? { engine: profile.engine } : {}),
+              url,
+              cdpPolicy,
+              ...(headless ? { headless: true } : {}),
+              ...(opts?.signal ? { signal: opts.signal } : {}),
+              ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+              ...ssrfPolicyOpts,
+            });
+            closeCreatedPage = page.close;
+            createdTargetId = page.targetId;
+            claimInFlightTargetId(runtime, inFlightToken, page.targetId, selectionSessionKey);
+          } finally {
+            finishCreate();
+          }
           return await adoptOwnedTab({
             targetId: page.targetId,
             title: page.title,
@@ -438,17 +467,31 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
 
       await assertBrowserNavigationAllowed({ url, ...ssrfPolicyOpts });
       const cdpActionTimeouts = getRemoteCdpActionTimeouts();
-      const createdViaCdp = await createTargetViaCdp({
-        cdpUrl: profile.cdpUrl,
-        url,
-        cdpPolicy,
-        ssrfPolicy: ssrfPolicyOpts.ssrfPolicy,
-        waitForNavigationResult: true,
-        ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
-        ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),
-        ...(opts?.signal ? { signal: opts.signal } : {}),
-      }).catch(() => null);
-      createdTargetId = createdViaCdp?.targetId;
+      const finishCdpCreate = beginInFlightTargetOpen(runtime, selectionSessionKey);
+      let createdViaCdp: Awaited<ReturnType<typeof createTargetViaCdp>> | null = null;
+      try {
+        createdViaCdp = await createTargetViaCdp({
+          cdpUrl: profile.cdpUrl,
+          url,
+          cdpPolicy,
+          ssrfPolicy: ssrfPolicyOpts.ssrfPolicy,
+          waitForNavigationResult: true,
+          ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
+          ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        }).catch(() => null);
+        createdTargetId = createdViaCdp?.targetId;
+        if (createdViaCdp?.targetId) {
+          claimInFlightTargetId(
+            runtime,
+            inFlightToken,
+            createdViaCdp.targetId,
+            selectionSessionKey,
+          );
+        }
+      } finally {
+        finishCdpCreate();
+      }
       opts?.signal?.throwIfAborted();
 
       if (createdViaCdp) {
@@ -490,26 +533,34 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           })()
         : `${endpointUrl.toString()}?${encoded}`;
       opts?.signal?.throwIfAborted();
-      const created = await fetchJson<CdpTarget>(
-        endpoint,
-        cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
-        {
-          method: "PUT",
-        },
-        getCdpControlPolicy(),
-      ).catch(async (err: unknown) => {
-        if (String(err).includes("HTTP 405")) {
-          return await fetchJson<CdpTarget>(
-            endpoint,
-            cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
-            undefined,
-            getCdpControlPolicy(),
-          );
+      const finishJsonNewCreate = beginInFlightTargetOpen(runtime, selectionSessionKey);
+      let created: CdpTarget;
+      try {
+        created = await fetchJson<CdpTarget>(
+          endpoint,
+          cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
+          {
+            method: "PUT",
+          },
+          getCdpControlPolicy(),
+        ).catch(async (err: unknown) => {
+          if (String(err).includes("HTTP 405")) {
+            return await fetchJson<CdpTarget>(
+              endpoint,
+              cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
+              undefined,
+              getCdpControlPolicy(),
+            );
+          }
+          throw err;
+        });
+        createdTargetId = created.id;
+        if (created.id) {
+          claimInFlightTargetId(runtime, inFlightToken, created.id, selectionSessionKey);
         }
-        throw err;
-      });
-
-      createdTargetId = created.id;
+      } finally {
+        finishJsonNewCreate();
+      }
       opts?.signal?.throwIfAborted();
       if (!created.id) {
         throw new Error("Failed to open tab (missing id)");
@@ -553,6 +604,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       );
       return committedUrl ? adoptValidatedTab(opened, { ...opts, label: normalizedLabel }) : opened;
     } catch (openError) {
+      releaseInFlightTargetId(runtime, inFlightToken);
       if (closeCreatedPage) {
         await closeCreatedPage().catch(() => {});
       } else if (createdTargetId) {
@@ -564,6 +616,10 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         ).catch(() => {});
       }
       throw openError;
+    } finally {
+      if (!externalInFlightToken) {
+        releaseInFlightTargetId(runtime, inFlightToken);
+      }
     }
   };
 

@@ -28,6 +28,8 @@ const PROFILE = "dark-templar";
 const SESSION_A = "agent:enzo:subagent:4187402e-1111-4000-8000-000000000001";
 const SESSION_B = "agent:enzo:subagent:fdc82b16-2222-4000-8000-000000000002";
 const SESSION_C = "agent:enzo:subagent:80db3c06-3333-4000-8000-000000000003";
+const SESSION_D = "agent:enzo:subagent:91ec4d17-4444-4000-8000-000000000004";
+const SESSION_E = "agent:enzo:subagent:a2fd5e28-5555-4000-8000-000000000005";
 
 let restoreHome: (() => Promise<void>) | undefined;
 
@@ -45,6 +47,14 @@ async function startFixtureHttpServer() {
     }
     if (pathname === "/c") {
       res.end("<html><head><title>Page C</title></head><body>SESSION_C_PAGE</body></html>");
+      return;
+    }
+    if (pathname === "/d") {
+      res.end("<html><head><title>Page D</title></head><body>SESSION_D_PAGE</body></html>");
+      return;
+    }
+    if (pathname === "/e") {
+      res.end("<html><head><title>Page E</title></head><body>SESSION_E_PAGE</body></html>");
       return;
     }
     res.end("<html><head><title>Blank</title></head><body>INITIAL_PAGE</body></html>");
@@ -82,7 +92,7 @@ afterEach(async () => {
 describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
   "concurrent browser sessions on a shared attachOnly Chromium profile (#206535)",
   () => {
-    it("isolates implicit target selection across sessions, survives owner cleanup, and keeps own stale-target protection", async () => {
+    it("isolates implicit target selection across concurrent first-use opens, unowned-tab retirement, owner cleanup, and own stale-target protection", async () => {
       const tempHome = await createTempHomeEnv("openclaw-browser-206535-");
       restoreHome = tempHome.restore;
       resetPluginStateStoreForTests();
@@ -121,37 +131,34 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         const toolA = createBrowserTool({ agentId: "enzo", agentSessionKey: SESSION_A });
         const toolB = createBrowserTool({ agentId: "enzo", agentSessionKey: SESSION_B });
         const toolC = createBrowserTool({ agentId: "enzo", agentSessionKey: SESSION_C });
+        const toolD = createBrowserTool({ agentId: "enzo", agentSessionKey: SESSION_D });
+        const toolE = createBrowserTool({ agentId: "enzo", agentSessionKey: SESSION_E });
 
-        // 1. Session A opens its own tab on the shared attachOnly profile, then close the
-        //    initial blank page so Session A owns the only live page before Session B navigates.
-        const initialPages = context.pages();
-        const openedA = await toolA.execute("open-a", {
-          action: "open",
-          profile: PROFILE,
-          url: `${http.baseUrl}/a`,
-        });
-        const tabA = readTargetIdFromResult(openedA);
-        for (const page of initialPages) {
+        for (const page of context.pages()) {
           await page.close();
         }
 
-        // 2. Session B calls navigate WITHOUT targetId -> must NOT hijack Session A's live tab;
-        //    it implicitly allocates a new page and registers durable cleanup ownership for it.
-        const navB = await toolB.execute("nav-b", {
-          action: "navigate",
-          profile: PROFILE,
-          url: `${http.baseUrl}/b`,
-        });
+        const [navA, navB] = await Promise.all([
+          toolA.execute("nav-a", {
+            action: "navigate",
+            profile: PROFILE,
+            url: `${http.baseUrl}/a`,
+          }),
+          toolB.execute("nav-b", {
+            action: "navigate",
+            profile: PROFILE,
+            url: `${http.baseUrl}/b`,
+          }),
+        ]);
+        const tabA = readTargetIdFromResult(navA);
         const tabB = readTargetIdFromResult(navB);
         expect(tabB).not.toBe(tabA);
 
-        // Both sessions keep reading their own pages on subsequent targetless calls.
         const textA = await toolA.execute("text-a", { action: "text", profile: PROFILE });
         const textB = await toolB.execute("text-b", { action: "text", profile: PROFILE });
         expect((textA.details as Record<string, unknown>).text).toContain("SESSION_A_PAGE");
         expect((textB.details as Record<string, unknown>).text).toContain("SESSION_B_PAGE");
 
-        // 3. Session A ends and its durable tracked tab is cleaned up over real CDP.
         const closedACount = await closeTrackedBrowserTabsForSessions({
           sessionKeys: [SESSION_A],
         });
@@ -160,9 +167,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
           getBrowserControlState()?.profiles.get(PROFILE)?.lastTargetIdBySession?.has(SESSION_A),
         ).toBe(false);
 
-        // 4. Simulate Gateway restart (empty in-memory sticky map) and verify Session C
-        //    calling navigate WITHOUT targetId still respects Session B's durable SQLite
-        //    ownership of implicitly allocated tabB (no hijack, no phantom tab not found).
         getBrowserControlState()?.profiles.get(PROFILE)?.lastTargetIdBySession?.clear();
         const navC = await toolC.execute("nav-c", {
           action: "navigate",
@@ -173,7 +177,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         expect(tabC).not.toBe(tabA);
         expect(tabC).not.toBe(tabB);
 
-        // Session B still resolves to its own durable tabB after the in-memory reset.
         const textBAfterRestart = await toolB.execute("text-b-2", {
           action: "text",
           profile: PROFILE,
@@ -182,8 +185,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
           "SESSION_B_PAGE",
         );
 
-        // 5. Session B ends -> closeTrackedBrowserTabsForSessions must clean up Session B's
-        //    implicitly allocated tabB over real CDP and retire its sticky target.
         const closedBCount = await closeTrackedBrowserTabsForSessions({
           sessionKeys: [SESSION_B],
         });
@@ -199,8 +200,30 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         );
         expect(remainingTabs.some((t) => t.id === tabB)).toBe(false);
 
-        // 6. Anti-spoofing / stale-identity control: externally closing Session C's own tab
-        //    still causes Session C's targetless call to fail with tab not found for tabC.
+        const preExisting = await context.newPage();
+        await preExisting.goto(`${http.baseUrl}/d`);
+        const navD = await toolD.execute("nav-d", {
+          action: "navigate",
+          profile: PROFILE,
+          url: `${http.baseUrl}/d`,
+        });
+        const tabD = readTargetIdFromResult(navD);
+        expect(tabD).not.toBe(tabC);
+        const closedDCount = await closeTrackedBrowserTabsForSessions({
+          sessionKeys: [SESSION_D],
+        });
+        expect(closedDCount).toBe(0);
+        expect(
+          getBrowserControlState()?.profiles.get(PROFILE)?.lastTargetIdBySession?.has(SESSION_D),
+        ).toBe(false);
+        const navE = await toolE.execute("nav-e", {
+          action: "navigate",
+          profile: PROFILE,
+          url: `${http.baseUrl}/e`,
+        });
+        const tabE = readTargetIdFromResult(navE);
+        expect(tabE).toBe(tabD);
+
         await fetchOk(`${cdpUrl}/json/close/${tabC}`, undefined, undefined, {
           dangerouslyAllowPrivateNetwork: true,
         });

@@ -18,11 +18,15 @@ import {
 } from "./server-context.constants.js";
 import { getProfileLifecycle } from "./server-context.lifecycle.js";
 import {
+  claimInFlightTargetId,
   getStickyTargetId,
+  listOtherSessionInFlightTargetIds,
   listOtherSessionStickyTargetIds,
+  releaseInFlightTargetId,
   resolveSelectionSessionKey,
   retireStickyTargetId,
   setStickyTargetId,
+  waitForOtherInFlightTargetCreations,
 } from "./server-context.sticky.js";
 import type {
   BrowserTab,
@@ -87,195 +91,214 @@ export function createProfileSelectionOps({
     options?.signal?.throwIfAborted();
     const sessionKey = resolveSelectionSessionKey(options?.sessionKey);
     const currentStickyTargetId = () => getStickyTargetId(runtime, sessionKey);
+    const inFlightSelectionToken = Symbol("ensureTabAvailable");
     const ownSessionTargetIds = new Set<string>();
     const trackedOtherSessionTargetIds = new Set<string>();
-    if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
-      const trackedOwners = await readTrackedBrowserTabOwnersForProfile(profile.name);
-      options?.signal?.throwIfAborted();
-      for (const [trackedTargetId, owners] of trackedOwners.entries()) {
-        if (owners.has(sessionKey)) {
-          ownSessionTargetIds.add(trackedTargetId);
-        } else if (owners.size > 0) {
-          trackedOtherSessionTargetIds.add(trackedTargetId);
+    let durableOwnershipAvailable = true;
+    try {
+      if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
+        const tracked = await readTrackedBrowserTabOwnersForProfile(profile.name);
+        options?.signal?.throwIfAborted();
+        durableOwnershipAvailable = tracked.durableReadAvailable;
+        for (const [trackedTargetId, owners] of tracked.owners.entries()) {
+          if (owners.has(sessionKey)) {
+            ownSessionTargetIds.add(trackedTargetId);
+          } else if (owners.size > 0) {
+            trackedOtherSessionTargetIds.add(trackedTargetId);
+          }
         }
       }
-    }
-    const eligibleSessionTabs = (tabs: BrowserTab[]) => {
-      if (!sessionKey || targetId !== undefined || currentStickyTargetId()) {
-        return tabs;
-      }
-      const otherStickyTargetIds = listOtherSessionStickyTargetIds(runtime, sessionKey);
-      if (trackedOtherSessionTargetIds.size === 0 && otherStickyTargetIds.size === 0) {
-        return tabs;
-      }
-      return tabs.filter(
-        (tab) =>
-          ownSessionTargetIds.has(tab.targetId) ||
-          (!trackedOtherSessionTargetIds.has(tab.targetId) &&
-            !otherStickyTargetIds.has(tab.targetId)),
-      );
-    };
-
-    let lastNonEmptyTabs: BrowserTab[] = [];
-    let lastListError: unknown;
-    let sawSuccessfulList = false;
-    let openedTab: BrowserTab | undefined;
-
-    const readTabs = async (): Promise<BrowserTab[]> => {
-      try {
-        const tabs = await listTabs(options);
-        options?.signal?.throwIfAborted();
-        sawSuccessfulList = true;
-        if (tabs.length > 0) {
-          lastNonEmptyTabs = tabs;
+      const eligibleSessionTabs = (tabs: BrowserTab[]) => {
+        if (!sessionKey || targetId !== undefined || currentStickyTargetId()) {
+          return tabs;
         }
-        return tabs;
-      } catch (err) {
-        options?.signal?.throwIfAborted();
-        lastListError = err;
-        return [];
-      }
-    };
-
-    const openImplicitTab = async (): Promise<BrowserTab> => {
-      noteBrowserPageAccess("startedOrOpened");
-      const opened = await openTab("about:blank", options);
-      const trackImplicitOpenedTab = getBrowserRequestScope()?.trackImplicitOpenedTab;
-      if (trackImplicitOpenedTab && sessionKey) {
-        await trackImplicitOpenedTab(
-          { ...opened, resolvedProfile: profile.name },
-          async (openedTargetId) => {
-            await closeTab(openedTargetId, { timeoutMs: options?.timeoutMs });
-          },
+        if (!durableOwnershipAvailable) {
+          return tabs.filter((tab) => ownSessionTargetIds.has(tab.targetId));
+        }
+        const otherStickyTargetIds = listOtherSessionStickyTargetIds(runtime, sessionKey);
+        const otherInFlightTargetIds = listOtherSessionInFlightTargetIds(runtime, sessionKey);
+        if (
+          trackedOtherSessionTargetIds.size === 0 &&
+          otherStickyTargetIds.size === 0 &&
+          otherInFlightTargetIds.size === 0
+        ) {
+          return tabs;
+        }
+        return tabs.filter(
+          (tab) =>
+            ownSessionTargetIds.has(tab.targetId) ||
+            (!trackedOtherSessionTargetIds.has(tab.targetId) &&
+              !otherStickyTargetIds.has(tab.targetId) &&
+              !otherInFlightTargetIds.has(tab.targetId)),
         );
-      }
-      return opened;
-    };
+      };
 
-    const openWhenConfirmedEmpty = async (tabs: BrowserTab[]): Promise<void> => {
-      if (targetId !== undefined || currentStickyTargetId()) {
-        return;
-      }
-      const eligibleCurrent = eligibleSessionTabs(tabs);
-      const eligibleObserved = eligibleSessionTabs(lastNonEmptyTabs);
+      let lastNonEmptyTabs: BrowserTab[] = [];
+      let lastListError: unknown;
+      let sawSuccessfulList = false;
+      let openedTab: BrowserTab | undefined;
+
+      const readTabs = async (): Promise<BrowserTab[]> => {
+        try {
+          if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
+            await waitForOtherInFlightTargetCreations(runtime, sessionKey, options?.signal);
+          }
+          const tabs = await listTabs(options);
+          options?.signal?.throwIfAborted();
+          sawSuccessfulList = true;
+          if (tabs.length > 0) {
+            lastNonEmptyTabs = tabs;
+          }
+          return tabs;
+        } catch (err) {
+          options?.signal?.throwIfAborted();
+          lastListError = err;
+          return [];
+        }
+      };
+
+      const openImplicitTab = async (): Promise<BrowserTab> => {
+        noteBrowserPageAccess("startedOrOpened");
+        const opened = await openTab("about:blank", {
+          ...options,
+          inFlightSelectionToken,
+        });
+        claimInFlightTargetId(runtime, inFlightSelectionToken, opened.targetId, sessionKey);
+        const trackImplicitOpenedTab = getBrowserRequestScope()?.trackImplicitOpenedTab;
+        if (trackImplicitOpenedTab && sessionKey) {
+          await trackImplicitOpenedTab(
+            { ...opened, resolvedProfile: profile.name },
+            async (openedTargetId) => {
+              await closeTab(openedTargetId, { timeoutMs: options?.timeoutMs });
+            },
+          );
+        }
+        return opened;
+      };
+
+      const openWhenConfirmedEmpty = async (tabs: BrowserTab[]): Promise<void> => {
+        if (targetId !== undefined || currentStickyTargetId()) {
+          return;
+        }
+        const eligibleCurrent = eligibleSessionTabs(tabs);
+        const eligibleObserved = eligibleSessionTabs(lastNonEmptyTabs);
+        if (
+          !openedTab &&
+          sawSuccessfulList &&
+          eligibleObserved.length === 0 &&
+          eligibleCurrent.length === 0
+        ) {
+          openedTab = await openImplicitTab();
+        }
+      };
+
+      const candidateTabs = (tabs: BrowserTab[]) =>
+        capabilities.supportsPerTabWs ? tabs.filter((tab) => Boolean(tab.wsUrl)) : tabs;
+      const canResolveSelection = (tabs: BrowserTab[]) => {
+        const desiredTargetId =
+          targetId ?? openedTab?.targetId ?? currentStickyTargetId() ?? undefined;
+        if (!desiredTargetId) {
+          return eligibleSessionTabs(tabs).length > 0;
+        }
+        if (targetId === undefined) {
+          return tabs.some((tab) => tab.targetId === desiredTargetId);
+        }
+        const resolved = resolveTargetIdFromTabs(desiredTargetId, tabs);
+        return resolved.ok || resolved.reason === "ambiguous";
+      };
+
+      const tabs1 = await readTabs();
+      await openWhenConfirmedEmpty(tabs1);
+
+      let listedTabs = capabilities.usesChromeMcp && tabs1.length > 0 ? tabs1 : await readTabs();
+      await openWhenConfirmedEmpty(listedTabs);
+      let unfilteredTabs = mergeOpenedTabSnapshot(listedTabs, openedTab);
+      let candidates = candidateTabs(unfilteredTabs);
+      const preservedCanResolveSelection = () =>
+        canResolveSelection(mergeOpenedTabSnapshot(lastNonEmptyTabs, openedTab));
+
       if (
-        !openedTab &&
-        sawSuccessfulList &&
-        eligibleObserved.length === 0 &&
-        eligibleCurrent.length === 0
+        capabilities.supportsPerTabWs &&
+        !canResolveSelection(candidates) &&
+        (candidates.length === 0 ||
+          canResolveSelection(unfilteredTabs) ||
+          preservedCanResolveSelection())
       ) {
-        openedTab = await openImplicitTab();
-      }
-    };
-
-    const candidateTabs = (tabs: BrowserTab[]) =>
-      capabilities.supportsPerTabWs ? tabs.filter((tab) => Boolean(tab.wsUrl)) : tabs;
-    const canResolveSelection = (tabs: BrowserTab[]) => {
-      const desiredTargetId =
-        targetId ?? openedTab?.targetId ?? currentStickyTargetId() ?? undefined;
-      if (!desiredTargetId) {
-        return eligibleSessionTabs(tabs).length > 0;
-      }
-      if (targetId === undefined) {
-        return tabs.some((tab) => tab.targetId === desiredTargetId);
-      }
-      const resolved = resolveTargetIdFromTabs(desiredTargetId, tabs);
-      return resolved.ok || resolved.reason === "ambiguous";
-    };
-
-    const tabs1 = await readTabs();
-    await openWhenConfirmedEmpty(tabs1);
-
-    let listedTabs = capabilities.usesChromeMcp && tabs1.length > 0 ? tabs1 : await readTabs();
-    await openWhenConfirmedEmpty(listedTabs);
-    let unfilteredTabs = mergeOpenedTabSnapshot(listedTabs, openedTab);
-    let candidates = candidateTabs(unfilteredTabs);
-    const preservedCanResolveSelection = () =>
-      canResolveSelection(mergeOpenedTabSnapshot(lastNonEmptyTabs, openedTab));
-
-    if (
-      capabilities.supportsPerTabWs &&
-      !canResolveSelection(candidates) &&
-      (candidates.length === 0 ||
-        canResolveSelection(unfilteredTabs) ||
-        preservedCanResolveSelection())
-    ) {
-      const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
-      while (performance.now() < deadline) {
-        await sleepWithAbort(OPEN_TAB_DISCOVERY_POLL_MS, options?.signal);
-        listedTabs = await readTabs();
-        await openWhenConfirmedEmpty(listedTabs);
-        unfilteredTabs = mergeOpenedTabSnapshot(listedTabs, openedTab);
-        candidates = candidateTabs(unfilteredTabs);
-        if (canResolveSelection(candidates)) {
-          break;
+        const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
+        while (performance.now() < deadline) {
+          await sleepWithAbort(OPEN_TAB_DISCOVERY_POLL_MS, options?.signal);
+          listedTabs = await readTabs();
+          await openWhenConfirmedEmpty(listedTabs);
+          unfilteredTabs = mergeOpenedTabSnapshot(listedTabs, openedTab);
+          candidates = candidateTabs(unfilteredTabs);
+          if (canResolveSelection(candidates)) {
+            break;
+          }
         }
       }
-    }
 
-    if (!canResolveSelection(candidates)) {
-      const preservedTabs = mergeOpenedTabSnapshot(lastNonEmptyTabs, openedTab);
-      const preservedCandidates = candidateTabs(preservedTabs);
-      if (canResolveSelection(preservedCandidates)) {
-        candidates = preservedCandidates;
-      } else if (options?.allowPlaywrightFallback && canResolveSelection(preservedTabs)) {
-        candidates = preservedTabs;
-      }
-    }
-
-    if (candidates.length === 0 && !sawSuccessfulList && lastListError) {
-      throw lastListError instanceof Error
-        ? lastListError
-        : new Error(formatErrorMessage(lastListError));
-    }
-
-    // Re-read sticky state after discovery so confident alias migrations performed
-    // during listTabs() remain continuous while unmigrated vanished targets still fail.
-    const effectiveStickyTargetId = currentStickyTargetId() ?? openedTab?.targetId;
-    const selectableCandidates = eligibleSessionTabs(candidates);
-    const selectImplicitTab = () => {
-      if (ownSessionTargetIds.size > 0) {
-        const ownTab =
-          selectableCandidates.find(
-            (tab) => ownSessionTargetIds.has(tab.targetId) && (tab.type ?? "page") === "page",
-          ) ?? selectableCandidates.find((tab) => ownSessionTargetIds.has(tab.targetId));
-        if (ownTab) {
-          return ownTab;
+      if (!canResolveSelection(candidates)) {
+        const preservedTabs = mergeOpenedTabSnapshot(lastNonEmptyTabs, openedTab);
+        const preservedCandidates = candidateTabs(preservedTabs);
+        if (canResolveSelection(preservedCandidates)) {
+          candidates = preservedCandidates;
+        } else if (options?.allowPlaywrightFallback && canResolveSelection(preservedTabs)) {
+          candidates = preservedTabs;
         }
       }
-      return (
-        selectableCandidates.find((tab) => (tab.type ?? "page") === "page") ??
-        selectableCandidates.at(0)
-      );
-    };
-    let chosen = targetId
-      ? resolveBrowserTabOrThrow(targetId, candidates)
-      : effectiveStickyTargetId
-        ? candidates.find((tab) => tab.targetId === effectiveStickyTargetId)
-        : selectImplicitTab();
 
-    // If a sibling session claimed the last unowned candidate while this first-use
-    // call awaited discovery, open a separate page instead of adopting that tab.
-    if (
-      !chosen &&
-      targetId === undefined &&
-      sessionKey &&
-      !effectiveStickyTargetId &&
-      sawSuccessfulList
-    ) {
-      chosen = await openImplicitTab();
-    }
+      if (candidates.length === 0 && !sawSuccessfulList && lastListError) {
+        throw lastListError instanceof Error
+          ? lastListError
+          : new Error(formatErrorMessage(lastListError));
+      }
 
-    if (!chosen) {
-      throw new BrowserTabNotFoundError({ input: targetId ?? effectiveStickyTargetId });
+      const effectiveStickyTargetId = currentStickyTargetId() ?? openedTab?.targetId;
+      const selectableCandidates = eligibleSessionTabs(candidates);
+      const selectImplicitTab = () => {
+        if (ownSessionTargetIds.size > 0) {
+          const ownTab =
+            selectableCandidates.find(
+              (tab) => ownSessionTargetIds.has(tab.targetId) && (tab.type ?? "page") === "page",
+            ) ?? selectableCandidates.find((tab) => ownSessionTargetIds.has(tab.targetId));
+          if (ownTab) {
+            return ownTab;
+          }
+        }
+        return (
+          selectableCandidates.find((tab) => (tab.type ?? "page") === "page") ??
+          selectableCandidates.at(0)
+        );
+      };
+      let chosen = targetId
+        ? resolveBrowserTabOrThrow(targetId, candidates)
+        : effectiveStickyTargetId
+          ? candidates.find((tab) => tab.targetId === effectiveStickyTargetId)
+          : selectImplicitTab();
+
+      if (
+        !chosen &&
+        targetId === undefined &&
+        sessionKey &&
+        !effectiveStickyTargetId &&
+        sawSuccessfulList
+      ) {
+        chosen = await openImplicitTab();
+      }
+
+      if (!chosen) {
+        throw new BrowserTabNotFoundError({ input: targetId ?? effectiveStickyTargetId });
+      }
+      if (
+        !isOperatorOnlyBrowserPageUrl(chosen.url) &&
+        !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
+      ) {
+        setStickyTargetId(runtime, chosen.targetId, sessionKey);
+      }
+      return chosen;
+    } finally {
+      releaseInFlightTargetId(runtime, inFlightSelectionToken);
     }
-    if (
-      !isOperatorOnlyBrowserPageUrl(chosen.url) &&
-      !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
-    ) {
-      setStickyTargetId(runtime, chosen.targetId, sessionKey);
-    }
-    return chosen;
   };
 
   const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {

@@ -42,6 +42,9 @@ const activeDurableStateSymbol = Symbol.for("openclaw.browser.session-tabs.activ
 const coldNativeActivityStateSymbol = Symbol.for(
   "openclaw.browser.session-tabs.cold-native-activity",
 );
+const activeSessionStickyMapsSymbol = Symbol.for(
+  "openclaw.browser.session-tabs.active-session-sticky-maps",
+);
 
 export function activeDurableStorageKeys(): Set<string> {
   return resolveGlobalSingleton(activeDurableStateSymbol, () => new Set<string>());
@@ -106,4 +109,51 @@ export function forgetColdNativeActivity(identity: string): void {
 
 export function readColdNativeActivity(identity: string): number | undefined {
   return coldNativeActivity().get(identity);
+}
+
+function activeSessionStickyTargetMaps(): Set<Map<string, string>> {
+  return resolveGlobalSingleton(
+    activeSessionStickyMapsSymbol,
+    () => new Set<Map<string, string>>(),
+  );
+}
+
+export function registerSessionStickyTargetMap(bySession: Map<string, string>): void {
+  activeSessionStickyTargetMaps().add(bySession);
+}
+
+export function unregisterSessionStickyTargetMap(bySession: Map<string, string> | undefined): void {
+  if (bySession) {
+    activeSessionStickyTargetMaps().delete(bySession);
+  }
+}
+
+export function hasSessionStickyTargetsForSessions(sessionKeys: ReadonlySet<string>): boolean {
+  const maps = activeSessionStickyTargetMaps();
+  if (maps.size === 0 || sessionKeys.size === 0) {
+    return false;
+  }
+  for (const bySession of maps) {
+    for (const sessionKey of sessionKeys) {
+      if (bySession.has(sessionKey)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function retireSessionStickyTargetsForSessions(sessionKeys: ReadonlySet<string>): void {
+  const maps = activeSessionStickyTargetMaps();
+  if (maps.size === 0 || sessionKeys.size === 0) {
+    return;
+  }
+  for (const bySession of maps) {
+    for (const sessionKey of sessionKeys) {
+      bySession.delete(sessionKey);
+    }
+    if (bySession.size === 0) {
+      maps.delete(bySession);
+    }
+  }
 }

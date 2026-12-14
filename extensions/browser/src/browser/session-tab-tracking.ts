@@ -210,13 +210,18 @@ export function resolveVolatile(
   return { tab, tabKey: target.tabKey, isExact: Boolean(exactMatch.target) };
 }
 
+export type TrackedBrowserTabOwnersSnapshot = {
+  owners: Map<string, Set<string>>;
+  durableReadAvailable: boolean;
+};
+
 export async function readTrackedBrowserTabOwnersForProfile(
   profileName: string,
-): Promise<Map<string, Set<string>>> {
+): Promise<TrackedBrowserTabOwnersSnapshot> {
   const owners = new Map<string, Set<string>>();
   const profile = normalizeOptionalLowercaseString(profileName);
   if (!profile) {
-    return owners;
+    return { owners, durableReadAvailable: true };
   }
   const addOwner = (targetId: string | undefined, sessionKey: string | undefined) => {
     const trimmedTarget = targetId?.trim();
@@ -235,14 +240,17 @@ export async function readTrackedBrowserTabOwnersForProfile(
       }
     }
   }
+  let durableReadAvailable = true;
   try {
     for (const record of await readDurableTabs(undefined, {}, { readOnly: true })) {
       if (record.profile === profile || record.profileAliases?.includes(profile)) {
         addOwner(record.nativeTargetId, record.sessionKey);
       }
     }
-  } catch {}
-  return owners;
+  } catch {
+    durableReadAvailable = false;
+  }
+  return { owners, durableReadAvailable };
 }
 
 export async function filterTrackedSessionBrowserTabs<

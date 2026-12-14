@@ -20,7 +20,17 @@ import {
 import { resolveBrowserConfig } from "./config.js";
 import { withBrowserRequestScope } from "./request-scope.js";
 import { createProfileSelectionOps } from "./server-context.selection.js";
-import type { BrowserTab, ProfileRuntimeState } from "./server-context.types.js";
+import {
+  beginInFlightTargetOpen,
+  claimInFlightTargetId,
+  releaseInFlightTargetId,
+  resolveSelectionSessionKey,
+} from "./server-context.sticky.js";
+import type {
+  BrowserOperationOptions,
+  BrowserTab,
+  ProfileRuntimeState,
+} from "./server-context.types.js";
 import {
   closeTrackedBrowserTabsForSessions,
   trackSessionBrowserTab,
@@ -30,6 +40,7 @@ import { assignTabAliases } from "./target-id.js";
 
 const SESSION_A = "agent:enzo:subagent:session-a";
 const SESSION_B = "agent:enzo:subagent:session-b";
+const SESSION_C = "agent:enzo:subagent:session-c";
 
 let restoreHome: (() => Promise<void>) | undefined;
 
@@ -45,6 +56,15 @@ function createSelectionHarness(
   initialTabs: BrowserTab[],
   opts?: {
     listTabs?: (runtime: ProfileRuntimeState, tabs: BrowserTab[]) => Promise<BrowserTab[]>;
+    openTab?: (
+      url: string,
+      options: BrowserOperationOptions | undefined,
+      helpers: {
+        runtime: ProfileRuntimeState;
+        tabs: BrowserTab[];
+        allocateTab: (url: string) => BrowserTab;
+      },
+    ) => Promise<BrowserTab>;
   },
 ) {
   const tabs = initialTabs.map((tab) => ({ ...tab }));
@@ -65,17 +85,26 @@ function createSelectionHarness(
     running: null,
     lastTargetId: null,
   };
-  const openTab = vi.fn(async (url: string): Promise<BrowserTab> => {
+  const allocateTab = (url: string): BrowserTab => {
+    const id = `OPENED_${nextOpened++}`;
     const opened: BrowserTab = {
-      targetId: `OPENED_${nextOpened++}`,
+      targetId: id,
       title: "New Tab",
       url,
       type: "page",
-      wsUrl: `ws://127.0.0.1:18800/devtools/page/OPENED_${nextOpened - 1}`,
+      wsUrl: `ws://127.0.0.1:18800/devtools/page/${id}`,
     };
     tabs.push(opened);
     return opened;
-  });
+  };
+  const openTab = vi.fn(
+    async (url: string, options?: BrowserOperationOptions): Promise<BrowserTab> => {
+      if (opts?.openTab) {
+        return await opts.openTab(url, options, { runtime, tabs, allocateTab });
+      }
+      return allocateTab(url);
+    },
+  );
   const ops = createProfileSelectionOps({
     profile,
     runtime,
@@ -98,14 +127,11 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     };
     const harness = createSelectionHarness([tabA]);
 
-    // Session A explicitly selects TAB_A (simulating open/focus/act in session A).
     const chosenA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
       harness.ops.ensureTabAvailable("TAB_A"),
     );
     expect(chosenA.targetId).toBe("TAB_A");
 
-    // Session B calls without targetId: must NOT hijack TAB_A; opens its own tab instead
-    // and registers that newly opened tab through trackImplicitOpenedTab.
     const trackedImplicitTabs: Record<string, unknown>[] = [];
     const chosenB = await withBrowserRequestScope(
       {
@@ -122,7 +148,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     ]);
     expect(harness.openTab).toHaveBeenCalledTimes(1);
 
-    // Subsequent targetless calls stay sticky per session without cross-interference.
     const againA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
@@ -147,11 +172,8 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       harness.ops.ensureTabAvailable("TAB_A"),
     );
 
-    // Simulate external close of TAB_A on CDP (0 tabs remain).
     harness.tabs.splice(0);
 
-    // Session A's own disappeared sticky target STILL throws BrowserTabNotFoundError
-    // without opening an orphan about:blank tab or overwriting Session A's sticky target.
     await expect(
       withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
         harness.ops.ensureTabAvailable(undefined),
@@ -160,7 +182,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     expect(harness.tabs).toHaveLength(0);
     expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("TAB_A");
 
-    // Session B never opened TAB_A; omitting targetId opens a fresh tab instead of throwing tab not found.
     const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
@@ -197,7 +218,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     expect(trackImplicitOpenedTab).not.toHaveBeenCalled();
     expect(harness.openTab).not.toHaveBeenCalled();
 
-    // Explicit targetId still resolves TAB_A if session B explicitly asks for it.
     const explicitB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
       harness.ops.ensureTabAvailable("TAB_A"),
     );
@@ -214,12 +234,10 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     };
     const harness = createSelectionHarness([tab1]);
 
-    // Non-session caller uses profile-level lastTargetId.
     const nonSession = await harness.ops.ensureTabAvailable(undefined);
     expect(nonSession.targetId).toBe("TAB_1");
     expect(harness.runtime.lastTargetId).toBe("TAB_1");
 
-    // Session A selects TAB_1; alias migration updates both profile and session sticky maps.
     await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
       harness.ops.ensureTabAvailable("TAB_1"),
     );
@@ -305,21 +323,17 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       },
     });
 
-    // Even with an empty in-memory lastTargetIdBySession (e.g. after Gateway restart),
-    // session B will not hijack session A's durable tab.
     const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
     expect(chosenB.targetId).toBe("OPENED_1");
 
-    // Session A prefers its own durable tab when calling without targetId.
     const chosenA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
     expect(chosenA.targetId).toBe("DURABLE_TAB_A");
     expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("DURABLE_TAB_A");
 
-    // Durable session cleanup retires DURABLE_TAB_A from sticky state.
     const closed = await closeTrackedBrowserTabsForSessions({
       sessionKeys: [SESSION_A],
       closeTab: async () => {
@@ -359,7 +373,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
         ),
     });
 
-    // Establish sticky identities for both a session-scoped caller and a non-session CLI caller.
     const initialA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
       harness.ops.ensureTabAvailable("OLD_SESSION"),
     );
@@ -367,7 +380,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     const initialCli = await harness.ops.ensureTabAvailable("OLD_CLI");
     expect(initialCli.targetId).toBe("OLD_CLI");
 
-    // Simulate confident one-for-one CDP tab replacements discovered during listTabs().
     harness.tabs.splice(
       0,
       harness.tabs.length,
@@ -387,7 +399,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       },
     );
 
-    // Both session-scoped and non-session callers must observe the migrated NEW sticky target.
     const migratedA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
@@ -398,8 +409,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     expect(migratedCli.targetId).toBe("NEW_CLI");
     expect(harness.runtime.lastTargetId).toBe("NEW_CLI");
 
-    // When replacement is ambiguous (two duplicate-URL tabs), assignTabAliases does NOT migrate
-    // and ensureTabAvailable still fails closed with BrowserTabNotFoundError for NEW_SESSION.
     harness.tabs.splice(
       0,
       harness.tabs.length,
@@ -451,7 +460,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     const harness = createSelectionHarness([unownedTab], {
       listTabs: async (_runtime, tabs) => {
         listCallCount += 1;
-        // Calls 1 & 2 are the first discovery read for Session A and Session B simultaneously.
         if (listCallCount === 1) {
           await gateFirst;
         } else if (listCallCount === 2) {
@@ -462,7 +470,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       },
     });
 
-    // Both sessions enter ensureTabAvailable(undefined) together with empty lastTargetIdBySession.
     const trackA = vi.fn(async () => {});
     const trackB = vi.fn(async () => {});
     const promiseA = withBrowserRequestScope(
@@ -475,10 +482,8 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     );
 
     await enteredPromise;
-    // Let Session A finish discovery and claim TAB_UNOWNED first.
     releaseFirstCall();
     const chosenA = await promiseA;
-    // Now let Session B finish discovery; it must NOT also adopt TAB_UNOWNED.
     releaseSecondCall();
     const chosenB = await promiseB;
 
@@ -494,7 +499,6 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("TAB_UNOWNED");
     expect(harness.runtime.lastTargetIdBySession?.get(SESSION_B)).toBe("OPENED_1");
 
-    // Subsequent targetless calls stay isolated on each session's own tab.
     const followUpA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
       harness.ops.ensureTabAvailable(undefined),
     );
@@ -503,5 +507,181 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
     );
     expect(followUpA.targetId).toBe("TAB_UNOWNED");
     expect(followUpB.targetId).toBe("OPENED_1");
+  });
+
+  it("keeps concurrent first-use selection off a sibling page published to CDP while openTab awaits ownership", async () => {
+    let releaseFirstOwnershipProbe!: () => void;
+    const firstOwnershipGate = new Promise<void>((resolve) => {
+      releaseFirstOwnershipProbe = resolve;
+    });
+    let firstTargetPublishedToCdp!: () => void;
+    const publishedPromise = new Promise<void>((resolve) => {
+      firstTargetPublishedToCdp = resolve;
+    });
+
+    let openCalls = 0;
+    const harness = createSelectionHarness([], {
+      openTab: async (url, options, { runtime, allocateTab }) => {
+        openCalls += 1;
+        const callIndex = openCalls;
+        const selectionSessionKey = resolveSelectionSessionKey(options?.sessionKey);
+        const externalToken = options?.inFlightSelectionToken;
+        const token = externalToken ?? Symbol("openTabTest");
+        const finishCreate = beginInFlightTargetOpen(runtime, selectionSessionKey);
+        let opened: BrowserTab;
+        try {
+          opened = allocateTab(url);
+          claimInFlightTargetId(runtime, token, opened.targetId, selectionSessionKey);
+        } finally {
+          finishCreate();
+        }
+        try {
+          if (callIndex === 1) {
+            firstTargetPublishedToCdp();
+            await firstOwnershipGate;
+          }
+          return opened;
+        } finally {
+          if (!externalToken) {
+            releaseInFlightTargetId(runtime, token);
+          }
+        }
+      },
+    });
+
+    const trackA = vi.fn(async () => {});
+    const trackB = vi.fn(async () => {});
+    const promiseA = withBrowserRequestScope(
+      { sessionKey: SESSION_A, trackImplicitOpenedTab: trackA },
+      () => harness.ops.ensureTabAvailable(undefined),
+    );
+    await publishedPromise;
+    expect(harness.tabs.map((tab) => tab.targetId)).toEqual(["OPENED_1"]);
+    expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBeUndefined();
+    expect(trackA).not.toHaveBeenCalled();
+
+    const promiseB = withBrowserRequestScope(
+      { sessionKey: SESSION_B, trackImplicitOpenedTab: trackB },
+      () => harness.ops.ensureTabAvailable(undefined),
+    );
+    const chosenB = await promiseB;
+    releaseFirstOwnershipProbe();
+    const chosenA = await promiseA;
+
+    expect(chosenA.targetId).toBe("OPENED_1");
+    expect(chosenB.targetId).toBe("OPENED_2");
+    expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("OPENED_1");
+    expect(harness.runtime.lastTargetIdBySession?.get(SESSION_B)).toBe("OPENED_2");
+    expect(harness.runtime.inFlightTargetsByToken?.size ?? 0).toBe(0);
+  });
+
+  it("releases a finished session's sticky binding on an unowned pre-existing tab without closing that tab", async () => {
+    const preExistingTab: BrowserTab = {
+      targetId: "TAB_PREEXISTING",
+      title: "Shared Landing",
+      url: "https://landing.example/",
+      type: "page",
+      wsUrl: "ws://127.0.0.1:18800/devtools/page/TAB_PREEXISTING",
+    };
+    const harness = createSelectionHarness([preExistingTab]);
+    const trackA = vi.fn(async () => {});
+
+    const chosenA = await withBrowserRequestScope(
+      { sessionKey: SESSION_A, trackImplicitOpenedTab: trackA },
+      () => harness.ops.ensureTabAvailable(undefined),
+    );
+    expect(chosenA.targetId).toBe("TAB_PREEXISTING");
+    expect(trackA).not.toHaveBeenCalled();
+    expect(harness.runtime.lastTargetIdBySession?.get(SESSION_A)).toBe("TAB_PREEXISTING");
+
+    const closed = await closeTrackedBrowserTabsForSessions({
+      sessionKeys: [SESSION_A],
+    });
+    expect(closed).toBe(0);
+    expect(harness.tabs.map((tab) => tab.targetId)).toEqual(["TAB_PREEXISTING"]);
+    expect(harness.runtime.lastTargetIdBySession?.has(SESSION_A)).toBe(false);
+
+    const trackC = vi.fn(async () => {});
+    const chosenC = await withBrowserRequestScope(
+      { sessionKey: SESSION_C, trackImplicitOpenedTab: trackC },
+      () => harness.ops.ensureTabAvailable(undefined),
+    );
+    expect(chosenC.targetId).toBe("TAB_PREEXISTING");
+    expect(trackC).not.toHaveBeenCalled();
+    expect(harness.openTab).not.toHaveBeenCalled();
+  });
+
+  it("refuses to adopt an existing page when the durable SQLite ownership read rejects after restart", async () => {
+    const tempHome = await createTempHomeEnv("openclaw-browser-206535-read-fail-");
+    restoreHome = tempHome.restore;
+    resetPluginStateStoreForTests();
+    let failEntriesRead = false;
+    registerBrowserPlugin(
+      createTestPluginApi({
+        id: "browser",
+        name: "Browser",
+        source: "test",
+        rootDir: "/plugins/browser",
+        config: {},
+        runtime: {
+          state: {
+            openKeyedStore: (options: OpenKeyedStoreOptions) => {
+              const store = createPluginStateKeyedStoreForTests("browser", options);
+              const origEntries = store.entries.bind(store);
+              store.entries = async () => {
+                if (failEntriesRead) {
+                  throw new Error("simulated SQLite store.entries() I/O failure");
+                }
+                return await origEntries();
+              };
+              const { withCurrent } = store;
+              store.withCurrent = (authority) => {
+                const current = withCurrent(authority);
+                const origCurrentEntries = current.entries.bind(current);
+                current.entries = async () => {
+                  if (failEntriesRead) {
+                    throw new Error("simulated SQLite store.entries() I/O failure");
+                  }
+                  return await origCurrentEntries();
+                };
+                return current;
+              };
+              return store;
+            },
+          },
+        } as unknown as OpenClawPluginApi["runtime"],
+      }),
+    );
+    await ensureBrowserSessionTabStoreReady();
+
+    const tabA: BrowserTab = {
+      targetId: "DURABLE_TAB_A",
+      title: "Durable A",
+      url: "https://a.example/",
+      type: "page",
+      wsUrl: "ws://127.0.0.1:18800/devtools/page/DURABLE_TAB_A",
+    };
+    const harness = createSelectionHarness([tabA]);
+
+    await trackSessionBrowserTab({
+      sessionKey: SESSION_A,
+      targetId: "DURABLE_TAB_A",
+      profile: "dark-templar",
+      route: { kind: "browser-control" },
+      ownership: {
+        status: "durable",
+        nativeTargetId: "DURABLE_TAB_A",
+        profileFingerprint: "fp-profile",
+        browserInstanceFingerprint: "fp-browser",
+      },
+    });
+
+    failEntriesRead = true;
+    const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+      harness.ops.ensureTabAvailable(undefined),
+    );
+    expect(chosenB.targetId).toBe("OPENED_1");
+    expect(chosenB.targetId).not.toBe("DURABLE_TAB_A");
+    expect(harness.openTab).toHaveBeenCalledTimes(1);
   });
 });
