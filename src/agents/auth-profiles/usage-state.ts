@@ -130,9 +130,7 @@ export function resetAuthProfileFailureState(
   };
 }
 
-export function isProviderManagedCooldownReason(
-  reason: AuthProfileFailureReason | undefined,
-): boolean {
+function isProviderManagedCooldownReason(reason: AuthProfileFailureReason | undefined): boolean {
   return reason === "rate_limit" || reason === "overloaded";
 }
 
