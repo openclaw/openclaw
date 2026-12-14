@@ -502,11 +502,20 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   it.each([
-    ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, 110_000],
-    ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, 110_000],
-    ["anthropic-messages", model.id, 128_000, undefined, undefined, 1, 110_000, "anthropic-vertex"],
+    ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, { window: 110_000 }],
+    ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, { window: 110_000 }],
+    [
+      "anthropic-messages",
+      model.id,
+      128_000,
+      undefined,
+      undefined,
+      1,
+      { window: 110_000, strategy: "anthropic-vertex" },
+    ],
     ["openai-completions", "local", 1_200, 3_000, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 0],
+    ["openai-completions", "local", 1_200, undefined, undefined, 1, { nativeLimit: 3_000 }],
     ["openai-responses", "local", 3_000, undefined, undefined, 1],
     ["openai-responses", "local", 1_200, undefined, undefined, 0],
     ["google-generative-ai", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
@@ -530,10 +539,9 @@ describe("warm text compaction at the request boundary", () => {
       maxTokens,
       budget,
       count,
-      windowTokens?: number,
-      streamStrategy?: string,
+      route: { window?: number; strategy?: string; nativeLimit?: number } = {},
     ) => {
-      const contextTokenBudget = windowTokens ?? 8_000;
+      const { window: contextTokenBudget = 8_000, strategy: streamStrategy, nativeLimit } = route;
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({
         role: "user",
@@ -549,6 +557,8 @@ describe("warm text compaction at the request boundary", () => {
           api,
           id,
           provider: streamStrategy ?? model.provider,
+          compactionOutputTokens: nativeLimit,
+          params: { maxTokens: nativeLimit },
           reasoning: true,
           maxTokens: limit,
           contextWindow: contextTokenBudget,

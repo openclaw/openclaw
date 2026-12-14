@@ -390,15 +390,14 @@ export function createRequestBoundaryCompaction(params: {
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
-    const requestedMaxTokens =
-      (options?.maxTokens ?? params.maxOutputTokens) || model.compactionOutputTokens;
+    const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
     const usesApiTransport =
       !params.streamStrategy ||
       params.streamStrategy === "provider" ||
       params.streamStrategy === `boundary-aware:${model.api}`;
     const reservation =
-      requestedMaxTokens === null
-        ? undefined
+      !requestedMaxTokens && model.compactionOutputTokens !== undefined
+        ? model.compactionOutputTokens
         : await resolveRequestOutputTokens(
             model,
             {
@@ -408,11 +407,10 @@ export function createRequestBoundaryCompaction(params: {
             },
             usesApiTransport,
           );
-    const maxOutputTokens =
-      reservation ?? (requestedMaxTokens === null ? windowTokens : model.maxTokens);
+    const maxOutputTokens = reservation === null ? windowTokens : (reservation ?? model.maxTokens);
     if (
       !requestAnchor &&
-      reservation !== undefined &&
+      typeof reservation === "number" &&
       reservation > 0 &&
       outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
