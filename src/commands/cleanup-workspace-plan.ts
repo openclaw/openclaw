@@ -362,9 +362,9 @@ export async function prepareWorkspaceRemoval(
   // A proven terminal cycle has no workspace directory to inspect. Unreadable or
   // merely over-limit chains remain discovery scopes and retain strict refusal.
   const cyclicScopes = new Set(
-    workspaces
-      .filter((workspace) => workspace.cycle)
-      .flatMap((workspace) => [workspace.requested, workspace.entry]),
+    workspaces.flatMap((workspace) =>
+      workspace.cycle ? [workspace.requested, workspace.entry] : [],
+    ),
   );
   const sharedWorkspace =
     tryResolveConfiguredAgentWorkspaceDir(retainedState.cfg, env) ??

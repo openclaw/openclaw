@@ -41,6 +41,7 @@ import {
   maintenanceConfig,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
@@ -48,6 +49,7 @@ import { resolveClientCredentialStorePath } from "../infra/client-credential-pat
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { isFileLoggingSuppressed, withoutFileLogging } from "../logging/state.js";
+import { discoverOpenClawPlugins } from "../plugins/discovery.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { readCurrentInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
 import { loadInstalledPluginIndex } from "../plugins/installed-plugin-index.js";
@@ -1707,8 +1709,8 @@ it.skipIf(process.platform === "win32").for(["workspace", "tracked"] as const)(
             relativePath: "retention-owner/data",
           })
         : undefined;
-    const installRecords = plugin
-      ? { "retention-owner": { source: "archive" as const, installPath: plugin } }
+    const installRecords: Record<string, PluginInstallRecord> = plugin
+      ? { "retention-owner": { source: "archive", installPath: plugin } }
       : {};
     const options = { config, env: state.env, stateDir: state.stateDir, workspaceDir: workspace };
     const index = withPluginCache(createPluginCache(), () =>
@@ -1794,12 +1796,27 @@ it.skipIf(process.platform === "win32")(
       agents: { entries: { main: { workspace } } },
       plugins: { enabled: false },
     });
+    const inspect = () =>
+      withPluginCache(createPluginCache(), () =>
+        discoverOpenClawPlugins({ env: state.env, workspaceDir: workspace, installRecords: {} }),
+      );
     const mode = (await fs.stat(privateDir)).mode & 0o777;
     await fs.chmod(privateDir, 0);
     try {
       await expect(fs.stat(path.join(installed, "index.ts"))).rejects.toMatchObject({
         code: "EACCES",
       });
+      const partial = inspect();
+      expect(partial.candidates).toContainEqual(
+        expect.objectContaining({ source: path.join(installed, "index.js") }),
+      );
+      expect(partial.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: "plugin-discovery-inspection-failed",
+          source: path.join(installed, "index.ts"),
+          errorCode: "EACCES",
+        }),
+      );
       await expectWorkspaceRefusalPreserves(
         [state.configPath, retained],
         "Cannot verify retained plugin resources",
@@ -1807,6 +1824,16 @@ it.skipIf(process.platform === "win32")(
     } finally {
       await fs.chmod(privateDir, mode);
     }
+    const restored = inspect();
+    expect(restored.candidates).toContainEqual(
+      expect.objectContaining({ source: path.join(installed, "index.ts") }),
+    );
+    expect(restored.diagnostics).not.toContainEqual(
+      expect.objectContaining({
+        code: "plugin-discovery-inspection-failed",
+        source: path.join(installed, "index.ts"),
+      }),
+    );
     await expectWorkspaceRefusalPreserves([state.configPath, retained]);
     expect(await fs.readlink(resource)).toBe(retained);
   },

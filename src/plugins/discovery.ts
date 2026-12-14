@@ -758,7 +758,9 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
           continue;
         }
         diagnostics.push(pluginPathFailureDiagnostic(source, params.origin, error));
-        return true;
+        // Cleanup needs the incomplete-inspection fact, while ordinary discovery
+        // can still load a later implicit entry through the usual safety checks.
+        continue;
       }
     }
     if (indexFile && isExtensionFile(indexFile)) {

@@ -252,7 +252,7 @@ it.each([
   }
 });
 
-it.skipIf(process.platform === "win32").each(["missing", "later", "loop"] as const)(
+it.skipIf(process.platform === "win32").each(["missing", "later", "loop", "loop-only"] as const)(
   "keeps implicit entry outcome %s distinct from failed inspection",
   (kind) => {
     const root = tempDirs.make("openclaw-implicit-entry-");
@@ -262,21 +262,23 @@ it.skipIf(process.platform === "win32").each(["missing", "later", "loop"] as con
       path.join(plugin, "openclaw.plugin.json"),
       JSON.stringify({ id: "fixture", configSchema: { type: "object" } }),
     );
-    if (kind !== "missing") {
+    if (kind === "later" || kind === "loop") {
       fs.writeFileSync(path.join(plugin, "index.js"), "throw new Error('must not execute')");
     }
-    if (kind === "loop") {
+    if (kind === "loop" || kind === "loop-only") {
       fs.symlinkSync("index.ts", path.join(plugin, "index.ts"));
     }
     const discovery = discoverOpenClawPlugins(discoveryParams(root));
     const failures = discovery.diagnostics.filter(
       (item) => item.code === "plugin-discovery-inspection-failed",
     );
-    if (kind === "loop") {
+    if (kind === "loop" || kind === "loop-only") {
       expect(failures).toEqual([
         expect.objectContaining({ errorCode: "ELOOP", source: path.join(plugin, "index.ts") }),
       ]);
-      expect(discovery.candidates).toEqual([]);
+      expect(discovery.candidates.map((item) => item.source)).toEqual(
+        kind === "loop" ? [path.join(plugin, "index.js")] : [],
+      );
     } else {
       expect(failures).toEqual([]);
       expect(discovery.candidates.map((item) => item.source)).toEqual(
