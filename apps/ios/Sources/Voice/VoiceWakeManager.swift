@@ -40,7 +40,7 @@ final class VoiceWakeManager {
     private var isStarting: Bool = false
     private var audioSessionIsActive = false
 
-    private var timedGeneration: UInt64?
+    private var generationTimed = false
     private var segmentArrivals: [TimeInterval] = []
     private var sentSegmentCount = 0
     private var lastResultTimed = false
@@ -279,6 +279,7 @@ final class VoiceWakeManager {
         self.segmentArrivals = []
         self.sentSegmentCount = 0
         self.lastResultTimed = false
+        self.generationTimed = false
     }
 
     private func tearDownRecognitionPipeline() {
@@ -347,19 +348,18 @@ final class VoiceWakeManager {
         }
 
         guard let transcript else { return }
+        self.pauseCheckTask?.cancel()
+        let timed = segments.contains { $0.start > 0 || $0.duration > 0 }
         if self.lastResultTimed, segments.count < self.segmentArrivals.count {
             self.sentSegmentCount = 0
             self.segmentArrivals = []
         }
-        self.lastResultTimed = segments.contains { $0.start > 0 || $0.duration > 0 }
+        self.lastResultTimed = timed
+        self.generationTimed = self.generationTimed || timed
         self.sentSegmentCount = min(self.sentSegmentCount, segments.count)
         self.segmentArrivals = Array(self.segmentArrivals.prefix(segments.count)) +
             Array(repeating: arrival, count: max(0, segments.count - self.segmentArrivals.count))
         let unsent = Array(segments.dropFirst(self.sentSegmentCount))
-        if unsent.contains(where: { $0.start > 0 || $0.duration > 0 }) {
-            self.timedGeneration = recognitionGeneration
-            self.pauseCheckTask?.cancel()
-        }
         if let cmd = WakeWordGate.match(
             transcript: transcript,
             segments: unsent,
@@ -367,7 +367,7 @@ final class VoiceWakeManager {
         {
             self.sentSegmentCount = segments.count
             self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
-        } else if self.timedGeneration != recognitionGeneration, !unsent.isEmpty {
+        } else if !self.generationTimed, !unsent.isEmpty {
             self.schedulePauseCheck(
                 transcript: transcript,
                 segments: segments,
@@ -381,7 +381,6 @@ final class VoiceWakeManager {
         recognitionGeneration: UInt64)
     {
         let arrivals = self.segmentArrivals
-        self.pauseCheckTask?.cancel()
         self.pauseCheckTask = Task { @MainActor [weak self] in
             guard let self else { return }
             try? await Task.sleep(for: .seconds(self.silenceWindow))
@@ -396,23 +395,10 @@ final class VoiceWakeManager {
                     triggers: self.activeTriggerWords,
                     minPostTriggerGap: Self.minPostTriggerArrivalGap)),
                 match.postGap <= Self.triggerOnlySilenceWindow
-            else {
-                self.sentSegmentCount = segments.count - self.trailingWakeWordLength(unsent)
-                return
-            }
+            else { return }
             self.sentSegmentCount = segments.count
             self.dispatch(match.command, recognitionGeneration: recognitionGeneration)
         }
-    }
-
-    private func trailingWakeWordLength(_ segments: [WakeWordSegment]) -> Int {
-        let normalize = { (text: Substring) in
-            text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
-        }
-        let words = segments.map { normalize(Substring($0.text)) }
-        return self.activeTriggerWords
-            .map { $0.split(whereSeparator: \.isWhitespace).map(normalize) }
-            .filter { !$0.isEmpty && words.suffix($0.count).elementsEqual($0) }.map(\.count).max() ?? 0
     }
 
     private func dispatch(_ cmd: String, recognitionGeneration: UInt64) {
@@ -440,6 +426,9 @@ final class VoiceWakeManager {
             }
             guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
             else { return }
+            if self.isListening {
+                self.statusText = String(localized: "Listening")
+            }
             self.scheduleStart()
         }
     }
@@ -466,8 +455,6 @@ final class VoiceWakeManager {
     private func cancelPendingCommand() {
         self.commandTask?.cancel()
         self.commandTask = nil
-        self.pauseCheckTask?.cancel()
-        self.pauseCheckTask = nil
     }
 
     private func configureOwnedAudioSession() throws {
