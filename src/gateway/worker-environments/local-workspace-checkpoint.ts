@@ -65,10 +65,8 @@ export async function prehashLocalWorkspaceCheckpoint(
     if (snapshot.kind !== "scan" || snapshot.previousRoot === snapshot.resultingRoot) {
       return undefined;
     }
-    const entries = snapshot.preparedEntries!.toSorted((a, b) =>
-      a.entry.path.localeCompare(b.entry.path),
-    );
-    const output = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+    const entries = snapshot.preparedEntries!;
+    const objects = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
       ...snapshot,
       root: canonicalRoot,
       stagingRoot: row.projection_path,
@@ -77,12 +75,15 @@ export async function prehashLocalWorkspaceCheckpoint(
       assertCurrent: store.assertCurrent,
       workerAuthority: store.workerAuthority,
     });
-    const objects = output ? output.split("\n") : [];
-    if (objects.length !== entries.length) {
+    if (objects.size !== entries.length) {
       throw new Error("Workspace checkpoint blob preparation is incomplete");
     }
-    for (const [index, entry] of entries.entries()) {
-      entry.objectId = objects[index]!;
+    for (const entry of entries) {
+      const objectId = objects.get(entry.entry.path);
+      if (!objectId) {
+        throw new Error("Workspace checkpoint blob preparation is incomplete");
+      }
+      entry.objectId = objectId;
     }
     return entries;
   } catch {
