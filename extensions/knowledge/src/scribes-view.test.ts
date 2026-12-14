@@ -1146,6 +1146,32 @@ it.each(["failed", "done", "tagged"])("keeps a paged Memory retry result (%s)", 
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(failed ? 1 : 0);
 });
 
+it("keeps a completed retry report without guessing saves beyond the two pages", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = {
+    key: "memory",
+    sessionId: "s",
+    displayName: label,
+    status: "done",
+    lastRunId: "knowledge:scribe:memory:memory:retry",
+    startedAt: 2000,
+  };
+  const { ui, render, invoke, calls } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [{ ...statusLine("done", "Retry finished."), timestamp: 4000 }] },
+    olderHistory: { messages: [{ role: "toolResult" }], olderCursor: "earlier" },
+  });
+  ui.s.scribe = "memory";
+  const card = await render();
+  expect(card.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(card.textContent).toContain("Scribe reported: Retry finished.");
+  expect(card.textContent).toContain("Couldn’t check what was saved");
+  expect(invoke).not.toHaveBeenCalled();
+  expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(1);
+  session.startedAt = 5000;
+  expect((await render()).textContent).not.toContain("Retry finished.");
+});
+
 it("counts the Memory failure whose prompt is on the previous page", async () => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };

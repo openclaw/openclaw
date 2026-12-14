@@ -433,10 +433,16 @@ function selectMemoryReport(
       ? true
       : undefined;
   };
+  const reportOwner = (reply: unknown) =>
+    turnKey(reply) ??
+    (!canReadOlder && lastPrompt === undefined && inLastRun(messageTime(reply)) === true
+      ? lastRun
+      : undefined);
   let unconfirmed = false;
   const answer = parseScribeResult(messages, (sent, reply) => {
     const belongs =
-      isImport(reply) ?? (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
+      reportOwner(reply)?.startsWith(key) ??
+      (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
     unconfirmed ||= belongs === undefined;
     return belongs === true;
   });
@@ -460,7 +466,7 @@ function selectMemoryReport(
   );
   const current = index > latest && !stoppedRetry && !unconfirmed ? result : undefined;
   const inWindow = inLastRun(at);
-  const owner = turnKey(messages[index]);
+  const owner = reportOwner(answer.reply);
   const prompt = isPrompt(answer.prompt, at) ? answer.prompt : undefined;
   if (!owner && !prompt) {
     const state = memoryImportState(session, history);
