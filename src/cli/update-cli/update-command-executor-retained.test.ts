@@ -278,8 +278,6 @@ it.each([
   });
 });
 
-// Exercise the actual package continuation consumer against a valid private
-// journal whose authority comes from this live admission, not a guessed owner.
 function publishedPackageFixture(authority: ReturnType<typeof authorityOf>) {
   const anchor = resolvePackageActivationAnchor(authority.installKey);
   fs.mkdirSync(anchor, { mode: 0o700 });

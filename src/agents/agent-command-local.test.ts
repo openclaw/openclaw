@@ -19,7 +19,7 @@ import {
 import { resetPluginLoaderTestStateForTest, writePlugin } from "../plugins/loader.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   createGatewaySchedulerClock,
@@ -85,7 +85,6 @@ let state: OpenClawTestState;
 let clock: ReturnType<typeof createGatewaySchedulerClock>;
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
-  // A drained manager still retains the previous file's transport loader.
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
   clock = createGatewaySchedulerClock();
   mocks.scheduler.clock = clock.clock;
@@ -181,6 +180,7 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
     { name: "borrowed retained", borrowed: true, cleanup: false, preparationFailure: false },
     { name: "borrowed cleanup", borrowed: true, cleanup: true, preparationFailure: false },
   ])("settles $name without retiring another session", async (scenario) => {
+    const listing = await createMcpPeer("listing");
     const survivor = await createMcpPeer("survivor");
     const commandPeer = await createMcpPeer("command");
     const survivorClock = createGatewaySchedulerClock();
@@ -274,7 +274,9 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
       await disposeAllSessionMcpRuntimes();
       await scheduler.stop();
       await host.close();
-      await Promise.all([survivor.server.close(), commandPeer.server.close()]);
+      await Promise.all(
+        [listing, survivor, commandPeer].map(async (peer) => await peer.server.close()),
+      );
     }
   });
 });
@@ -439,7 +441,6 @@ describe("runLocalAgentCommand operator authority", () => {
         },
         { operatorAuthority },
       );
-      // The local-host grant names the sender owner; no caller option narrows it.
       expect(mocks.prepare.mock.calls.at(-1)?.[0]).toMatchObject({ senderIsOwner: true });
       if (operatorAuthority) {
         expect(() => retained?.assertActive()).toThrow();
@@ -511,7 +512,6 @@ it("runs on the prepared plugin registry without another registration", async ()
   try {
     await runCommand(
       async () => {
-        // Headless local runs still enforce the prepared registry's tool policy.
         expect(await runBeforeToolCallHook({ toolName: "exec", params: {} })).toMatchObject({
           blocked: true,
           reason: "local policy",
@@ -527,9 +527,6 @@ it("runs on the prepared plugin registry without another registration", async ()
   expect(registrations).toEqual(["discovery"]);
 });
 
-// This suite owns LiteLLM first-request capability proof. Authored models must
-// have capabilities that differ from the bundled defaults in both merge and
-// replace modes, or the cases cannot show which source won.
 describe("agent command static capabilities", () => {
   const cases = [
     { inventory: "empty", contextTokens: 1_000_000, thinking: "medium" },
@@ -598,9 +595,6 @@ describe("agent command static capabilities", () => {
           const baseUrl = `http://127.0.0.1:${address.port}/proxy/v1`;
           const env = { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath };
           const primary = "litellm/claude-opus-4-6";
-          // LiteLLM onboarding and replace-mode config generation are covered in
-          // extensions/litellm/index.test.ts. This integration test needs only the
-          // exact config inputs for each isolated first local request.
           const litellmProvider = {
             baseUrl,
             api: "openai-completions",

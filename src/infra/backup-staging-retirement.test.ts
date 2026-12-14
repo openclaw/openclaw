@@ -12,7 +12,6 @@ import { acquireSqliteStagingToken } from "./sqlite-staging-token.js";
 const directories = useAutoCleanupTempDirTracker(afterEach);
 const posixIt = process.platform === "win32" ? it.skip : it;
 
-// Deleted files this process still holds open keep their disk space allocated until exit.
 function deletedOpenFiles(): Set<string> {
   const files = new Set<string>();
   for (const name of fs.readdirSync("/dev/fd")) {
@@ -21,9 +20,7 @@ function deletedOpenFiles(): Set<string> {
       if (stat.isFile() && stat.nlink === 0n) {
         files.add(`${stat.dev}:${stat.ino}`);
       }
-    } catch {
-      // The directory listing's own descriptor is closed by the time it is inspected.
-    }
+    } catch {}
   }
   return files;
 }
@@ -61,7 +58,6 @@ posixIt("releases snapshot and verification databases when backup scratch retire
   const scratchRoot = path.join(root, "tmp");
   fs.mkdirSync(scratchRoot);
   const scratch = await createBackupScratchDirectory(scratchRoot);
-  // Capture publishes the snapshot into scratch; verify extracts and checks a copy under payload.
   await createVerifiedSqliteSnapshot({
     sourcePath: source,
     targetPath: path.join(scratch.directory, "openclaw-state-db-0.sqlite"),
@@ -72,7 +68,6 @@ posixIt("releases snapshot and verification databases when backup scratch retire
   const verification = openNodeSqliteDatabase(extracted, { readOnly: true });
   assertSqliteIntegrity(verification, "payload/state/openclaw.sqlite");
   verification.close();
-  // A payload can have the same basename as the root control; only the root control is excluded.
   const nestedControl = path.join(scratch.directory, "payload", "owner.sqlite");
   fs.copyFileSync(source, nestedControl);
   openNodeSqliteDatabase(nestedControl, { readOnly: true }).close();
@@ -81,7 +76,6 @@ posixIt("releases snapshot and verification databases when backup scratch retire
   let observedPayloadRemoval = false;
   using removal = vi.spyOn(scratch.boundary, "remove").mockImplementation(async (...args) => {
     observedPayloadRemoval = true;
-    // The real second connection must remain excluded until payload removal has finished.
     expect(() => acquireSqliteStagingToken(scratch.directory, "reclaim")).toThrow(/locked|busy/i);
     expect(fs.existsSync(path.join(scratch.directory, "owner.sqlite"))).toBe(true);
     return remove(...args);

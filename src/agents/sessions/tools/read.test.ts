@@ -361,9 +361,10 @@ console.log("headless-read-ok");`,
     );
     const scoring = vi.spyOn(String.prototype, "charCodeAt");
     try {
-      await expect(executeRead(tool, { path: "AGENT.md" })).rejects.toThrow(
-        /Did you mean: AGENT\.mdx, AGENTS\.md, AGENTs\.mdx\?/,
-      );
+      await expect(executeRead(tool, { path: "AGENT.md" })).rejects.toMatchObject({
+        message: `File not found: ${path.join(tempDir, "AGENT.md")}. Did you mean: AGENT.mdx, AGENTS.md, AGENTs.mdx?`,
+        code: "ENOENT",
+      });
       expect(scoring.mock.contexts).not.toContain(distant);
     } finally {
       scoring.mockRestore();
@@ -378,16 +379,33 @@ console.log("headless-read-ok");`,
     await Promise.all(
       [...names, distant].map((name) => fs.writeFile(path.join(tempDir, name), "")),
     );
-    const isDistant = (entry: string | { name: string | Buffer }) =>
-      (typeof entry === "string" ? entry : entry.name.toString()) === distant;
-    const readdir = fs.readdir;
-    const directory = vi
+    const compareDistantLast = (left: string | Buffer, right: string | Buffer) =>
+      Number(left.toString() === distant) - Number(right.toString() === distant);
+    const readdir = fs.readdir.bind(fs);
+    const list = vi
       .spyOn(fs, "readdir")
       .mockImplementation(async (...args) =>
-        (await readdir(...args)).toSorted(
-          (left, right) => Number(isDistant(left)) - Number(isDistant(right)),
+        (await readdir(...args)).toSorted((left, right) =>
+          compareDistantLast(
+            typeof left === "string" ? left : left.name,
+            typeof right === "string" ? right : right.name,
+          ),
         ),
       );
+    const opendir = fs.opendir.bind(fs);
+    const directory = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
+      const handle = await opendir(...args);
+      const iterate = handle[Symbol.asyncIterator].bind(handle);
+      vi.spyOn(handle, Symbol.asyncIterator).mockImplementation(async function* () {
+        const entries = [];
+        for await (const entry of { [Symbol.asyncIterator]: iterate }) {
+          entries.push(entry);
+        }
+        yield* entries.toSorted((left, right) => compareDistantLast(left.name, right.name));
+        return undefined;
+      });
+      return handle;
+    });
     syncBuiltinESMExports();
     const scoring = vi.spyOn(String.prototype, "charCodeAt");
     try {
@@ -400,6 +418,59 @@ console.log("headless-read-ok");`,
     } finally {
       scoring.mockRestore();
       directory.mockRestore();
+      list.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("keeps the original order of Unicode filenames with equal distance and collation", async () => {
+    const { tempDir, tool } = await fileFixture("age\u200dnts.md", "");
+    for (const name of ["ag\u200dents.md", "agen\u200dts.md", "agen\u00adts.md"]) {
+      await fs.writeFile(path.join(tempDir, name), "");
+    }
+    const names = await fs.readdir(tempDir);
+    expect(names).toHaveLength(4);
+    await expect(executeRead(tool, { path: "agents.md" })).rejects.toMatchObject({
+      message: `File not found: ${path.join(tempDir, "agents.md")}. Did you mean: ${names.slice(0, 3).join(", ")}?`,
+      code: "ENOENT",
+    });
+  });
+
+  it("skips suggestions after observing the first entry beyond the directory budget", async () => {
+    const { tempDir, tool } = await fileFixture("README.md", "");
+    for (let start = 0; start < 1025; start += 32) {
+      await Promise.all(
+        Array.from({ length: Math.min(32, 1025 - start) }, (_, offset) =>
+          fs.writeFile(path.join(tempDir, `session-${start + offset}.jsonl`), ""),
+        ),
+      );
+    }
+    const opendir = fs.opendir.bind(fs);
+    let entriesRead = 0;
+    const open = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
+      const handle = await opendir(...args);
+      const entries = handle[Symbol.asyncIterator]();
+      vi.spyOn(handle, Symbol.asyncIterator).mockImplementation(async function* () {
+        for await (const entry of entries) {
+          entriesRead++;
+          yield entry;
+        }
+        return undefined;
+      });
+      return handle;
+    });
+    syncBuiltinESMExports();
+    const scoring = vi.spyOn(String.prototype, "charCodeAt");
+    try {
+      await expect(executeRead(tool, { path: "READMZ.md" })).rejects.toMatchObject({
+        message: `File not found: ${path.join(tempDir, "READMZ.md")}. Path suggestions skipped because the directory is too large.`,
+        code: "ENOENT",
+      });
+      expect(entriesRead).toBe(process.versions.bun ? 0 : 1025);
+      expect(scoring.mock.contexts).not.toContain("readme.md");
+    } finally {
+      scoring.mockRestore();
+      open.mockRestore();
       syncBuiltinESMExports();
     }
   });

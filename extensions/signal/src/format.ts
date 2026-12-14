@@ -50,16 +50,12 @@ const SIGNAL_FORMAT_PROFILE = FormatCapabilityProfile.define({
     image: "fallback",
     mention: "strip",
   },
-  // Signal clients switch beyond 2 KiB bytes; byte-aware chunking remains an open question.
   chunk: { limit: 4_000, unit: "chars" },
 });
 
-// Parsers percent-encode non-ASCII destinations, while labels keep the authored characters.
 function decodeLinkHref(href: string): string {
   try {
-    // "%25" stays encoded: "%2541" (a literal "%41") and "%41" ("A") are different targets.
     const decoded = decodeURI(href.replace(/%25/gi, "%2525"));
-    // A decoded space or control would no longer read as one URL, so keep the suffix.
     return /[\s\p{Cc}]/u.test(decoded) ? href : decoded;
   } catch {
     return href;
@@ -67,40 +63,35 @@ function decodeLinkHref(href: string): string {
 }
 
 function renderSignalText(ir: MarkdownIR): SignalFormattedText {
-  // Preserve spaces owned by inline code, including at the end of a chunk.
-  // Slice in IR coordinates before link fallbacks can shift the style ranges.
   const codeEnd = ir.styles.findLast((span) => span.style === "code")?.end ?? 0;
   const keepCodeTail = codeEnd > 0 && codeEnd > ir.text.trimEnd().length;
-  const retained = keepCodeTail && codeEnd < ir.text.length ? sliceMarkdownIR(ir, 0, codeEnd) : ir;
+  const retained = sliceMarkdownIR(ir, 0, keepCodeTail ? codeEnd : ir.text.length);
   const normalize = (value: string, preserveSuffixCase: boolean) => {
     const normalized = value
       .trim()
       .replace(/^(?:https?:\/\/)?(?:www\.)?/i, "")
       .replace(/\/+$/, "");
-    // HTTP hosts ignore case, but paths, queries, and fragments can identify different targets.
     return preserveSuffixCase
       ? normalized.replace(/^[^/?#]+/, (host) => host.toLowerCase())
       : normalizeLowercaseStringOrEmpty(normalized);
   };
+  retained.links = retained.links.filter((link) => {
+    const label = retained.text.slice(link.start, link.end);
+    const href = link.href.trim();
+    const preserveSuffixCase = /^https?:\/\//i.test(href);
+    const comparableHref = href.replace(/^mailto:/, "");
+    const normalizedLabel = normalize(label, preserveSuffixCase);
+    return (
+      normalize(comparableHref, preserveSuffixCase) !== normalizedLabel &&
+      normalize(decodeLinkHref(comparableHref), preserveSuffixCase) !== normalizedLabel
+    );
+  });
   const rendered = renderMarkdownWithAttributedRanges(
-    // Core owns link suffixes; Signal retains its established normalized-URL de-duplication.
-    {
-      ...retained,
-      links: retained.links.filter((link) => {
-        const label = retained.text.slice(link.start, link.end);
-        const href = link.href.trim();
-        const preserveSuffixCase = /^https?:\/\//i.test(href);
-        const comparableHref = href.replace(/^mailto:/, "");
-        const normalizedLabel = normalize(label, preserveSuffixCase);
-        return (
-          normalize(comparableHref, preserveSuffixCase) !== normalizedLabel &&
-          normalize(decodeLinkHref(comparableHref), preserveSuffixCase) !== normalizedLabel
-        );
-      }),
-    },
+    retained,
     {
       styleMap: SIGNAL_STYLE_MAP,
       annotationStyleMap: { assistant_transcript_role: "MONOSPACE" },
+      blockquotePrefix: "> ",
       trimEnd: !keepCodeTail,
     },
     SIGNAL_FORMAT_PROFILE,
@@ -114,7 +105,6 @@ function markdownToSignalIR(markdown: string, options: SignalMarkdownOptions): M
     linkify: true,
     enableSpoilers: true,
     headingStyle: "rich",
-    blockquotePrefix: "> ",
     tableMode: options.tableMode,
   });
 }
@@ -134,8 +124,6 @@ function chunkSignalIRByParagraph(ir: MarkdownIR, limit: number): MarkdownIR[] {
   let start = 0;
   for (const match of ir.text.matchAll(/\n[\t ]*\n+/g)) {
     const end = match.index + match[0].length;
-    // IR has no fence delimiters: its parsed spans own internal code blank lines.
-    // A separator extending past the code span is the following block boundary.
     if (codeSpans.some((span) => span.start <= match.index && end <= span.end)) {
       continue;
     }
@@ -175,7 +163,6 @@ export function markdownToSignalTextChunks(
   options: SignalMarkdownOptions = {},
 ): SignalFormattedText[] {
   const ir = markdownToSignalIR(markdown, options);
-  // Signal uses public list markers; private source coordinates are only needed by block renderers.
   if (ir.listItems && ir.text.length > limit) {
     ir.listItems = ir.listItems.map((item) => ({ ...item }));
   }

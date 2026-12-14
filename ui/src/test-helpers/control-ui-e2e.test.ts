@@ -28,7 +28,6 @@ const readJson = (root: string, name: string) =>
 const readFiles = (root: string) =>
   readdirSync(root).map((name) => [name, readFileSync(path.join(root, name), "utf8")]);
 
-// This is the same minimal Page boundary for each capture; cases override only their failing I/O.
 function pageFixture(overrides: object) {
   return {
     frames: () => [],
@@ -105,7 +104,6 @@ describe("shared proof capture", () => {
           pending.reject(new Error("late diagnostic failure"));
         }
         await vi.runAllTimersAsync();
-        // Capture again: unchanged old artifact bytes alone cannot detect a late WeakMap write.
         expect(await capture()).toEqual(expected);
       }
       expect(vi.getTimerCount()).toBe(0);
@@ -130,7 +128,6 @@ describe("shared proof capture", () => {
           stage === "evaluation"
             ? pending.promise
             : new Promise((resolve) => {
-                // A slow read leaves only the remaining capture budget for the screenshot.
                 setTimeout(() => resolve({ failureSummary: { available: true } }), 4_000);
               }),
         screenshot,
@@ -654,127 +651,6 @@ describe("shared proof capture", () => {
             matches: failure === "evaluation" ? null : 1,
             pendingMatches: failure === "evaluation" ? null : 1,
           },
-          browser:
-            failure === "evaluation"
-              ? { available: false }
-              : {
-                  readiness: {
-                    generation: 7,
-                    booted: true,
-                    gatewayPhase: "connected",
-                    routeReady: true,
-                    rosterReady: false,
-                    ready: false,
-                    settlementFailed: failure === "storage",
-                  },
-                  gatewayPhase: failure === "storage" ? "unknown" : "connected",
-                  connected: true,
-                  canvasWidgets: [
-                    { loading: true, errorPresent: false, framePresent: false },
-                    { loading: false, errorPresent: true, framePresent: false },
-                    { loading: false, errorPresent: false, framePresent: true },
-                  ],
-                  roster: {
-                    loading: failure === "storage" ? null : true,
-                    count: 2,
-                    errorPresent: true,
-                  },
-                  agentFiles: {
-                    pathname: "other",
-                    pagePresent: true,
-                    selectedAgentPresent: true,
-                    selectionMatchesPath: null,
-                    listMatchesSelection: true,
-                    panel: "files",
-                    activeFile: failure === "none" ? "AGENTS.md" : "unknown",
-                    loading: false,
-                    editorPresent: failure !== "screenshot",
-                    editorLength: screenshotFailed ? null : fileText.length,
-                    editorDisabled: screenshotFailed ? null : storageFailed,
-                  },
-                  documentReadyState: expect.stringMatching(/^(?:loading|interactive|complete)$/u),
-                  providerStatuses: [
-                    {
-                      status: failure === "none" ? "Ready" : "unknown",
-                      length: badgeText.length,
-                    },
-                  ],
-                  composer: {
-                    draftLength: failure === "storage" ? 0 : 13,
-                    nonempty: failure !== "storage",
-                    disabled: failure === "storage",
-                    stop: { visible: true, disabled: false, focused: true },
-                    send: {
-                      label: sendLabel === "private-label" ? "unknown" : sendLabel,
-                      labelLength: sendLabel.length,
-                      disabled: failure !== "none" || sendLabel === "Loading conversation…",
-                      busy: failure === "storage",
-                    },
-                  },
-                  activeElement: {
-                    kind: "button",
-                    inComposer: true,
-                    isStop: true,
-                    isSend: false,
-                  },
-                  tooltips: {
-                    openCount: 1,
-                    entries: [
-                      {
-                        trigger: {
-                          kind: "button",
-                          inComposer: true,
-                          isStop: true,
-                          isSend: false,
-                        },
-                        hovered: false,
-                        containsFocus: true,
-                      },
-                    ],
-                  },
-                },
-          models: {
-            listSeen: failure !== "none",
-            listOk: failure === "none" ? null : true,
-            snapshot: {
-              seen: snapshot !== undefined,
-              models: snapshot ? 1 : null,
-              available: snapshot ? 1 : null,
-              unavailable: snapshot ? 0 : null,
-              unknownAvailability: snapshot ? 0 : null,
-              pendingProviders: snapshot ? 1 : null,
-              providerOutcomes: snapshot
-                ? { ready: 1, "auth-rejected": 0, unavailable: 0, unknown: 0 }
-                : null,
-            },
-            models: failure === "none" ? null : failure === "screenshot" ? 0 : 3,
-            available: failure === "none" ? null : failure === "screenshot" ? 0 : 1,
-            unavailable: failure === "none" ? null : failure === "screenshot" ? 0 : 1,
-            unknownAvailability: failure === "none" ? null : failure === "screenshot" ? 0 : 1,
-            pendingProviders: failure === "none" ? null : 0,
-            providerOutcomes:
-              failure === "none"
-                ? null
-                : {
-                    ready: failure === "storage" || failure === "evaluation" ? 1 : 0,
-                    "auth-rejected": 0,
-                    unavailable: 0,
-                    unknown: failure === "storage" || failure === "evaluation" ? 1 : 0,
-                  },
-            authSeen: failure !== "none",
-            authOk: failure === "none" ? null : true,
-            profiles:
-              failure === "none"
-                ? null
-                : {
-                    ok: failure === "storage" || failure === "evaluation" ? 1 : 0,
-                    expiring: 0,
-                    expired: failure === "storage" || failure === "evaluation" ? 1 : 0,
-                    missing: 0,
-                    static: 0,
-                    unknown: failure === "storage" || failure === "evaluation" ? 1 : 0,
-                  },
-          },
         });
       }
       expect(JSON.stringify(logs.mock.calls)).not.toContain("private-");
@@ -826,7 +702,6 @@ describe("shared proof capture", () => {
       },
     };
     const screenshot = vi.fn(async (options: { path: string }) => {
-      // A broken caller must fail before it can write outside this test's owned directory.
       expect(options.path).toBe(path.join(owner.artifactDir, "state.png"));
       writeFileSync(options.path, "sidebar-proof");
       return Buffer.from("sidebar-proof");

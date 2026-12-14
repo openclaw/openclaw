@@ -94,7 +94,6 @@ it("keeps committed recap progress across stale requests and summarizes new acti
       updatedAt: 1,
     },
   }));
-  // A batched ensure can retain this entry while another request finishes its recap.
   const requestedEntry = read()!;
   await ensure(requestedEntry);
   expectPrompt(1, "Earlier work.", []);
@@ -143,7 +142,6 @@ it("invalidates cached projection after an offline branch change without changin
   expect(readSessionTranscriptWatermark(scope).generation).toBe(oldWatermark.generation);
   expect(read()?.updatedAt).toBe(oldActivity);
   expect(view()?.state).toBe("stale");
-  // Offline edits rebuild asynchronously; finish the fixture before restarting its observer.
   await waitForSessionTranscriptProjection(scope);
   service = createService();
   await ensure();

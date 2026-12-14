@@ -170,8 +170,6 @@ describe("Codex app-server websocket transport", () => {
     const original = dial();
     await once(original.stdout, "data");
     original.kill?.();
-    // Both fixtures have the same key and loopback SAN, but the second leaf
-    // belongs to a different execution at the identical socket address.
     tls.setSecureContext({ key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE });
     const replacement = dial();
     const error = await new Promise<unknown>((resolve) => {
@@ -262,14 +260,12 @@ describe("Codex app-server websocket transport", () => {
   }, 5_000);
 
   it("can speak JSON-RPC over the canonical unix control socket", async () => {
-    // macOS socket paths must fit sockaddr_un even when the runner nests TMPDIR.
     const tempRoot = process.platform === "darwin" ? "/tmp" : os.tmpdir();
     const tempDir = await mkdtemp(path.join(tempRoot, "openclaw-codex-unix-"));
     tempDirs.push(tempDir);
     const socketPath = path.join(tempDir, "app-server.sock");
     const httpServer = http.createServer();
     httpServers.push(httpServer);
-    // Bind before ws forwards HTTP errors, so a listen failure rejects this test.
     await new Promise<void>((resolve, reject) => {
       httpServer.once("error", reject);
       httpServer.listen(socketPath, resolve);

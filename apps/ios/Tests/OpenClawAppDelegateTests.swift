@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 import Testing
 import UIKit
@@ -17,6 +18,48 @@ import UIKit
         #expect(identifier == "\(bundleIdentifier).bgrefresh")
         #expect(info["BGTaskSchedulerPermittedIdentifiers"] as? [String] == [identifier])
         #expect((info["UIBackgroundModes"] as? [String])?.contains("fetch") == true)
+    }
+
+    @Test @MainActor func `background wake resubmission count`() async {
+        await withUserDefaults(["gateway.autoconnect": true, "talk.enabled": false]) {
+            let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+            let delegate = OpenClawAppDelegate()
+            let previousModel = OpenClawAppModelRegistry.appModel
+            OpenClawAppModelRegistry.appModel = nil
+            defer { OpenClawAppModelRegistry.appModel = previousModel }
+
+            @MainActor func deliverWake() async -> Int {
+                var submissions = 0
+                let success: Bool = await withCheckedContinuation { continuation in
+                    delegate.handleBackgroundWakeRefresh(
+                        reschedule: { submissions += 1 },
+                        completion: { continuation.resume(returning: $0) })
+                }
+                #expect(!success)
+                return submissions
+            }
+
+            let coldLaunch = await deliverWake()
+            delegate.appModel = model
+            model.isBackgrounded = true
+            let recoverable = await deliverWake()
+            await model.resetGatewaySessionsForTargetSwitch()
+            #expect(!model.canAutoReconnect)
+            let suspended = await deliverWake()
+            model.disconnectGateway()
+            let disconnected = await deliverWake()
+            _ = model.beginGatewayConnectAttempt()
+            #expect(!model.canAutoReconnect)
+            let admitted = await deliverWake()
+
+            print("BGAppRefresh resubmits: startup=\(coldLaunch) recoverable=\(recoverable) "
+                + "suspended=\(suspended) disconnected=\(disconnected) admitted=\(admitted)")
+            #expect(coldLaunch == 1)
+            #expect(recoverable == 1)
+            #expect(suspended == 1)
+            #expect(disconnected == 0)
+            #expect(admitted == 1)
+        }
     }
 
     @Test func `live voice intent exposes its description through the AppIntent protocol`() {
@@ -85,7 +128,7 @@ import UIKit
                 #expect(model.talkMode.statusText == "Existing conversation")
                 #expect(model.chatSessionKey == "agent:main:voice-session")
                 #expect(model.consumeOpenChatRequest(model.openChatRequestID))
-                #expect(model.liveVoiceStartError == nil)
+                #expect(model.toasts.current == nil)
             }
         }
     }
@@ -103,7 +146,7 @@ import UIKit
 
             #expect(!model.pendingLiveVoiceStart)
             #expect(!model.talkMode.isEnabled)
-            #expect(model.liveVoiceStartError?.contains("Connect to your Gateway") == true)
+            #expect(model.toasts.current?.toast.text == "Connect to start Live Voice.")
             model.consumeLiveVoiceStartRequest(
                 isSceneActive: true, isOnboardingPresented: false, hasGatewayConfiguration: true)
             #expect(!model.talkMode.isEnabled)
@@ -122,7 +165,9 @@ import UIKit
 
             #expect(!model.pendingLiveVoiceStart)
             #expect(!model.talkMode.isEnabled)
-            #expect(model.liveVoiceStartError == "Demo mode only")
+            #expect(model.talkMode.statusText == "Demo mode only")
+            #expect(model.toasts.current?.toast.text == "Couldn’t start Live Voice.")
+            #expect(model.toasts.current?.toast.action?.title == "Try again")
             #expect(model.consumeOpenChatRequest(model.openChatRequestID))
         }
     }

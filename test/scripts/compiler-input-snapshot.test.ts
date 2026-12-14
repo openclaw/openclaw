@@ -34,7 +34,6 @@ function fixture(root = roots.make("compiler-input-snapshot-")) {
   fs.mkdirSync(path.join(root, "node_modules"));
   const link = (target: string, name: string) =>
     fs.symlinkSync(path.join(root, target), path.join(root, name), linkType);
-  // The source alias is visited before the installed alias upgrades this tree.
   link("packages/local", "alias");
   link("packages/local", "node_modules/fixture-package");
   link("packages/local", "packages/local/self");
@@ -144,18 +143,17 @@ it.each([
   expect(f.signature(after)).toBe(f.signature(f.snapshot()));
 });
 
-it("ignores checkout scratch packages that disappear during preparation", async () => {
+it.each([".tmp", ".openclaw/tmp"])("ignores disappearing packages in %s", async (dir) => {
   const f = fixture();
   const original = f.signature(f.snapshot());
-  const scratch = path.join(f.root, ".tmp", "fixture-package");
-  f.write(".tmp/fixture-package/package.json", '{"name":"transient-fixture"}');
+  const scratch = path.join(f.root, dir, "fixture-package");
+  f.write(`${dir}/fixture-package/package.json`, '{"name":"transient-fixture"}');
   const read = fs.promises.readdir.bind(fs.promises);
-  const reader = vi.spyOn(fs.promises, "readdir").mockImplementation(async (...args) => {
-    const entries = await read(...args);
+  const reader = vi.spyOn(fs.promises, "readdir").mockImplementation((...args) => {
     if (args[0] === scratch) {
       fs.rmSync(scratch, { recursive: true });
     }
-    return entries;
+    return read(...args);
   });
   try {
     const prepared = f.snapshot();
@@ -335,7 +333,6 @@ it("preloads sibling subtrees while the ordered visitor waits on a deeper direct
         reader.mockRestore();
       }
     })());
-  // Vitest runs these hooks in reverse order, after afterEach: join before removing inputs.
   onTestFinished(finishPreparation);
   try {
     await withinTest(

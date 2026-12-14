@@ -272,7 +272,6 @@ describe("memory actor metadata storage", () => {
       ["current", 2],
       ["assistant", 3],
     ]);
-    // Maintenance rewrites re-append copies; an original-file copy keeps its side.
     const trimmed = await hydrate(storage);
     const source = (id: string) => {
       const event = trimmed.events.find((item) => isIndexedSessionEntry(item) && item.id === id);

@@ -115,7 +115,6 @@ test("named preferences stay profile-scoped over authenticated multi-agent Gatew
         ok: true,
         payload: { status: "ok", entries: { [rail]: layout.slice(0, 2) } },
       });
-      // Both native handshakes belong to the same person. Only the negotiated wire contract differs.
       const connectNative = async (personal: boolean) => {
         const ws = await openWs(port, headers);
         nativeSockets.push(ws);

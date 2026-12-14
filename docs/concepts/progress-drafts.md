@@ -322,6 +322,13 @@ by default and does not bypass the normal activity gate for short turns;
 enabling `streaming.progress.commentary` hands preambles to the interleaved
 commentary lane instead.
 
+Providers with explicit text phases (OpenAI Responses `commentary`, Harmony)
+mark their preambles. For other providers (Anthropic Messages, Chat
+Completions, Gemini, and similar), the preamble is the visible text an
+assistant message writes before its tool calls, sent once when its first tool
+starts. With block streaming on, that text is already a delivered block and is
+not sent again.
+
 On Telegram, `/verbose on` and `/verbose full` keep this temporary preamble
 headline while sending tool diagnostics separately. The preamble is not copied
 into the final answer.

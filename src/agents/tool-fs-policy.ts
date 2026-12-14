@@ -1,6 +1,4 @@
-/**
- * Combines global and agent fs/tool policy into workspace-only and root-expansion decisions.
- */
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
@@ -12,15 +10,23 @@ import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js
 export type { PreparedSessionPermissionPolicy, ToolFsPolicy } from "./tool-fs-policy.types.js";
 export { resolveSessionPermissionExecMode } from "./session-permission-exec-mode.js";
 
-/** Capture the recorded boundary, or its resolved workspace when no root was pinned. */
 export function resolveStoredSessionPermissionPolicy(
   entry:
-    | { permissionMode?: PreparedSessionPermissionPolicy["mode"]; sessionRoot?: string }
+    | {
+        permissionMode?: PreparedSessionPermissionPolicy["mode"];
+        sessionRoot?: string;
+        sessionId?: string;
+        fullAccessConsentSessionId?: string;
+      }
     | undefined,
   resolvedWorkspace: string,
 ): PreparedSessionPermissionPolicy | undefined {
   return entry?.permissionMode
-    ? Object.freeze({ mode: entry.permissionMode, root: entry.sessionRoot ?? resolvedWorkspace })
+    ? Object.freeze({
+        mode: entry.permissionMode,
+        root: entry.sessionRoot ?? resolvedWorkspace,
+        fullAccessConsentSessionId: resolveSessionFullAccessConsent(entry),
+      })
     : undefined;
 }
 
@@ -36,18 +42,10 @@ export function resolveToolFsConfig(params: { cfg?: OpenClawConfig; agentId?: st
   };
 }
 
-/**
- * Derive the filesystem policy for callers that build OpenClaw tools without one.
- * Mirrors the embedded runner: a session permission mode decides when present,
- * otherwise `tools.fs.workspaceOnly`. Always explicit, so media tools see the same
- * host read access as `read` and a restricted run is never mistaken for an
- * unrestricted one by omission.
- */
 export function resolveOpenClawToolsFsPolicy(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
-  /** Host-owned roots read-only tools may consume, such as a subagent attachment root. */
   attachmentReadRoot?: string;
 }): ToolFsPolicy {
   const workspaceOnly = params.sessionPermissionPolicy
@@ -83,7 +81,6 @@ export function resolveEffectiveToolFsRootExpansionAllowed(params: {
   const globalTools = cfg.tools;
   const profile = agentTools?.profile ?? globalTools?.profile;
   const profileAlsoAllow = new Set(agentTools?.alsoAllow ?? globalTools?.alsoAllow ?? []);
-  // tools.fs presence does not grant access; require profile or alsoAllow (#47487).
   const profilePolicy = mergeAlsoAllowPolicy(
     resolveToolProfilePolicy(profile),
     profileAlsoAllow.size > 0 ? Array.from(profileAlsoAllow) : undefined,

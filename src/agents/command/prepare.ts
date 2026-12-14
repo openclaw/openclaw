@@ -29,6 +29,7 @@ import {
   AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE,
   resolveAgentHarnessSessionContextError,
 } from "../../sessions/agent-harness-session-key.js";
+import { isInterSessionInputProvenance } from "../../sessions/input-provenance.js";
 import {
   assertAgentDatabaseAdmitted,
   evaluateAgentDatabaseAdmissions,
@@ -70,7 +71,6 @@ import type { AgentCommandOpts } from "./types.js";
 export type PreparedAgentCommandRuntimeContext = Readonly<{
   config: OpenClawConfig;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
-  /** One-shot creation fact from the isolated child's in-process launch owner. */
   freshChild?: boolean;
 }>;
 
@@ -137,7 +137,6 @@ export async function prepareAgentCommandExecution(
     classifySessionKeyShape(rawExplicitSessionKey) === "legacy_or_alias" &&
     !isUnscopedSessionKeySentinel(rawExplicitSessionKey),
   );
-  // Storage sentinels keep their logical key; resolveSession validates the separate owner.
   let explicitSessionKey = toSessionKey ?? rawExplicitSessionKey;
   if (toSessionKey === undefined && !isUnscopedSessionKeySentinel(rawExplicitSessionKey)) {
     const unscopedOwnerAgentId =
@@ -186,6 +185,9 @@ export async function prepareAgentCommandExecution(
   const verboseOverride = normalizeVerboseLevel(opts.verbose);
   if (opts.verbose && !verboseOverride) {
     throw new Error('Invalid verbose level. Use "on", "full", or "off".');
+  }
+  if (opts.verboseOnce && !normalizeVerboseLevel(opts.verboseOnce)) {
+    throw new Error('Invalid one-shot verbose level. Use "on", "full", or "off".');
   }
 
   const isSubagentLane = normalizeOptionalString(opts.lane) === AGENT_LANE_SUBAGENT;
@@ -324,9 +326,6 @@ export async function prepareAgentCommandExecution(
         })
       : null;
     assertAcpPreparationCurrent();
-    // Configured run cwd is a Gateway-local path; ACP-placed sessions ("ready" or
-    // "stale") execute on their own node with a node-owned execCwd, so the config
-    // fallback applies only to ordinary sessions and never bridges into a node.
     const isAcpPlacedSession = acpResolution !== null && acpResolution.kind !== "none";
     if (isAcpPlacedSession) {
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
@@ -377,7 +376,6 @@ export async function prepareAgentCommandExecution(
     });
     commandOpts = {
       ...commandOpts,
-      // Seed the same reusable policy before the first row and on later completion turns.
       cliSessionBindingFacts: commandOpts.cliSessionBindingFacts ?? {
         sourceReplyDeliveryMode: sessionStableReplyMode,
       },
@@ -386,12 +384,10 @@ export async function prepareAgentCommandExecution(
         inputProvenance: commandOpts.inputProvenance,
       })
         ? {
-            // Direct Gateway wakes have no inbound dispatcher to apply effective reply policy.
             sourceReplyDeliveryMode: commandOpts.sourceReplyDeliveryMode ?? sessionStableReplyMode,
           }
         : {}),
     };
-    // Built only for the error, since it loads the selected model's bundled row.
     const formatThinkingLevelsHint = () =>
       formatThinkingLevels(
         configuredModel?.provider,
@@ -420,7 +416,10 @@ export async function prepareAgentCommandExecution(
       sessionKey && sessionEntryRaw?.worktree
         ? await resolveSessionWorktree({
             binding: sessionEntryRaw.worktree,
+            label: sessionEntryRaw.label ?? sessionEntryRaw.displayName,
             sessionKey,
+            createdAt: sessionEntryRaw.createdAt,
+            updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
           }).then((prepared) =>
@@ -446,7 +445,12 @@ export async function prepareAgentCommandExecution(
       });
       await ensureAgentWorkspace({
         dir: agentWorkspaceDir,
-        ensureBootstrapFiles: !agentCfg?.skipBootstrap && !opts.deferWorkspaceBootstrap,
+        ensureBootstrapFiles:
+          !agentCfg?.skipBootstrap &&
+          !opts.deferWorkspaceBootstrap &&
+          !opts.oneShotCliRun &&
+          !isSubagentLane &&
+          !isInterSessionInputProvenance(opts.inputProvenance),
         skipOptionalBootstrapFiles: agentCfg?.skipOptionalBootstrapFiles,
         provisioning: workspaceProvisioning,
         guard: { assertHost: assertAcpPreparationCurrent },

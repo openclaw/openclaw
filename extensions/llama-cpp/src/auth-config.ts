@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LLAMA_CPP_PROVIDER_ID } from "./defaults.js";
 
-export const LLAMA_CPP_DEFAULT_PROFILE_ID = `${LLAMA_CPP_PROVIDER_ID}:default`;
+const LLAMA_CPP_DEFAULT_PROFILE_ID = `${LLAMA_CPP_PROVIDER_ID}:default`;
 
 export function buildLlamaCppAuthProfileRemovalPatch(
   config: OpenClawConfig,
@@ -15,7 +15,6 @@ export function buildLlamaCppAuthProfileRemovalPatch(
     return {};
   }
   const authPatch: NonNullable<OpenClawConfig["auth"]> = {};
-  // Config patches use undefined map values as deletion markers.
   if (profileExists) {
     Reflect.set(authPatch, "profiles", { [profileId]: undefined });
   }

@@ -1,4 +1,3 @@
-/** Test-only access to the process-global ACP active-turn registry. */
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
 type AcpActiveTurnState = {

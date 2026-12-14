@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getMediaDir, saveMediaBuffer } from "../media/store.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createOpenClawCodingTools } from "./agent-tools.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { applyNodesToolWorkspaceGuard } from "./openclaw-tools.registration.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -85,6 +86,39 @@ async function sessionFiles(name = "reference.png") {
 }
 const expectOutside = (result: Promise<unknown>) =>
   expect(result).rejects.toThrow(/not under an allowed directory/i);
+
+it("applies the admitted sender read policy to host media while preserving inbound images", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-media-policy-state-"));
+  const workspaceDir = tempDirs.make("openclaw-media-policy-workspace-");
+  const agentDir = tempDirs.make("openclaw-media-policy-agent-");
+  const hostImage = path.join(tempDirs.make("openclaw-media-policy-host-"), "private.png");
+  await fs.writeFile(hostImage, png);
+  const inbound = await saveMediaBuffer(png, "image/png", "inbound");
+  const inspect = (senderId: string) => {
+    const tools = createOpenClawCodingTools({
+      config: {
+        plugins: { enabled: false },
+        tools: {
+          codeMode: false,
+          toolSearch: false,
+          toolsBySender: { "id:guest": { deny: ["group:fs"] } },
+        },
+      },
+      agentDir,
+      workspaceDir,
+      modelHasVision: true,
+      messageProvider: "telegram",
+      senderId,
+    });
+    const tool = tools.find((candidate) => candidate.name === "view_image");
+    assert(tool, "Expected registered view_image tool");
+    return tool;
+  };
+  await expectLoadedImage(inspect("allowed"), hostImage);
+  const denied = inspect("guest");
+  await expectOutside(denied.execute("inspect-host", { path: hostImage }));
+  await expectLoadedImage(denied, inbound.path);
+});
 
 it("loads Gateway media with workspace-only access while rejecting outside files and symlinks", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-media-state-"));
@@ -184,7 +218,6 @@ it("rejects image/png as a PDF after reading within the session root", async () 
     ...options,
   });
 
-  // Reaching content validation proves file access without invoking a PDF provider.
   for (const pdf of [imagePath, "../reference.png"]) {
     await expect(tool.execute("read-reference", { pdf })).rejects.toThrow(
       "Expected PDF but got image/png",
@@ -215,7 +248,6 @@ it("image_generate shared reference loader follows the task cwd and session boun
 it.runIf(process.platform !== "win32")(
   "reports a missing folder under a symlinked state dir as not found (#194406)",
   async () => {
-    // The reporter's state dir is an alias (/data/.openclaw -> /data/stronghold-wm/...).
     const base = tempDirs.make("openclaw-media-alias-");
     const realState = path.join(base, "stronghold");
     const aliasState = path.join(base, "openclaw");
@@ -236,7 +268,6 @@ it.runIf(process.platform !== "win32")(
     });
     await expect(missing).rejects.toThrow(/Local media file not found/);
     await expect(missing).rejects.not.toThrow(/allowed directory/);
-    // Outside controls stay denied whether or not the target exists.
     await expectOutside(tool.execute("outside", { path: path.join(base, "secret.png") }));
     await expectOutside(tool.execute("outside", { path: path.join(base, "gone", "p-1.png") }));
   },

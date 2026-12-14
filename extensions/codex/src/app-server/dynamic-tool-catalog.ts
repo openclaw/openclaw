@@ -1,4 +1,7 @@
-import { projectRuntimeToolInputSchema } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  getPluginToolMeta,
+  projectRuntimeToolInputSchema,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -11,6 +14,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexDynamicToolsLoading } from "./config.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+  isJsonObject,
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
   type JsonValue,
@@ -34,19 +38,10 @@ const CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE = "openclaw";
 const CODEX_DYNAMIC_TOOL_NAME_MAX_CHARS = 128;
 const CODEX_DYNAMIC_TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/u;
 
-// Keep OpenClaw control-path tools directly callable even when Codex tool_search
-// is unavailable or resolves a connector-only universe. Developer instructions
-// still steer normal Codex subagents to native spawn_agent.
-// sessions_yield is normally routed by its catalogMode "direct-only" before
-// this set is consulted; the name entry stays as the metadata-independent
-// contract that control-path tools remain directly callable.
 const ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES = new Set([
   "agents_list",
   "agents_wait",
-  // Native update_plan is disabled on every thread; its replacement must be
-  // available in the initial context, including catalogs prepared at creation.
   "progress_card",
-  // Native Goals are disabled; core controls must not depend on model tool-search support.
   "get_goal",
   "create_goal",
   "update_goal",
@@ -57,7 +52,6 @@ export function createCodexDynamicToolSpecs(params: {
   entries: readonly ProjectedCodexDynamicTool<CodexToolDescriptor>[];
   loading: CodexDynamicToolsLoading;
   directToolNames?: Iterable<string>;
-  /** Direct loading still namespaces direct-only tools; SIWC requires plain function specs. */
   functionToolsOnly?: boolean;
 }): CodexDynamicToolSpec[] {
   const directToolNames = new Set([
@@ -67,8 +61,6 @@ export function createCodexDynamicToolSpecs(params: {
   const specs: CodexDynamicToolSpec[] = [];
   const namespaceTools: CodexDynamicToolFunctionSpec[] = [];
   const directOnlyNamespaceTools: CodexDynamicToolFunctionSpec[] = [];
-  // Codex reuses its incremental websocket request only when the complete
-  // searchable surface is unchanged. Direct mode retains its compatibility order.
   const entries =
     params.loading === "direct"
       ? params.entries
@@ -81,16 +73,10 @@ export function createCodexDynamicToolSpecs(params: {
       inputSchema: entry.inputSchema,
     };
     if (entry.name === "openclaw" && directToolNames.has(entry.name)) {
-      // OpenClaw is ring-zero and its whole turn surface. Keep its canonical
-      // root name even though generic direct-only tools use a model namespace.
       specs.push(functionSpec);
       continue;
     }
-    // Codex has no on-demand promotion; on-demand tools keep their direct contract here.
-    if (
-      (entry.tool.catalogMode === "direct-only" || entry.tool.catalogMode === "on-demand") &&
-      !params.functionToolsOnly
-    ) {
+    if (entry.tool.catalogMode === "direct-only" && !params.functionToolsOnly) {
       directOnlyNamespaceTools.push(functionSpec);
       continue;
     }
@@ -131,8 +117,6 @@ export function projectCodexDynamicTools<T extends CodexToolDescriptor>(
       quarantinedTools.push(descriptor.diagnostic);
       continue;
     }
-    // Quarantine unreadable descriptors before policy reads them. Policy errors
-    // remain fatal, and the concrete tool retains its private control metadata.
     const tool = gatewayPolicy
       ? applyGatewayToolPolicy([candidate], gatewayPolicy.config)[0]
       : candidate;
@@ -219,8 +203,6 @@ function readCodexDynamicToolDescriptor(
   }
   if (hasGatewayPolicy) {
     try {
-      // Action narrowing copies enumerable metadata and checks the executor.
-      // Keep the original object so identity-backed host controls stay intact.
       Object.assign({}, tool);
       if ("execute" in tool) {
         void tool.execute;
@@ -265,4 +247,36 @@ export function assertCodexDynamicToolInputMatchesSchema(params: {
   const omitted = validation.errors.length - visibleErrors.length;
   const omittedSuffix = omitted > 0 ? `; ${omitted} more violation(s) omitted` : "";
   throw new Error(`Invalid arguments for tool "${params.toolName}": ${details}${omittedSuffix}.`);
+}
+
+export function omitUndeclaredTimeoutArguments(
+  entry: Pick<ProjectedCodexDynamicTool<CodexToolDescriptor>, "tool" | "inputSchema">,
+  value: JsonValue | undefined,
+): JsonValue | undefined {
+  const { additionalProperties, properties } = entry.inputSchema;
+  if (
+    !isJsonObject(value) ||
+    additionalProperties !== false ||
+    getPluginToolMeta(entry.tool)?.mcp?.operation === "tool"
+  ) {
+    return value;
+  }
+  let kept = value;
+  for (const key of ["timeoutMs", "timeoutSeconds"]) {
+    if (Object.hasOwn(kept, key) && !(isRecord(properties) && Object.hasOwn(properties, key))) {
+      const { [key]: _consumed, ...rest } = kept;
+      kept = rest;
+    }
+  }
+  return kept;
+}
+
+export function dedupeQuarantinedDynamicTools(
+  tools: readonly CodexDynamicToolSchemaQuarantine[],
+): CodexDynamicToolSchemaQuarantine[] {
+  const byName = new Map<string, CodexDynamicToolSchemaQuarantine>();
+  for (const { tool, violations } of tools) {
+    byName.set(tool, { tool, violations });
+  }
+  return [...byName.values()];
 }

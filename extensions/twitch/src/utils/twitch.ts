@@ -5,7 +5,6 @@ export function normalizeTwitchChannel(channel: string): string {
   return trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;
 }
 
-// Twurple expects the token without the IRC oauth: prefix.
 export function normalizeToken(token: string): string {
   return token.startsWith("oauth:") ? token.slice(6) : token;
 }

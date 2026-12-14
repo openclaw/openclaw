@@ -32,6 +32,7 @@ import {
   normalizeForwardedContext,
   resolveTelegramNonTextBody,
   resolveTelegramPrimaryMedia,
+  resolveTelegramQuoteText,
   resolveTelegramRichMessagePlaceholder,
   resolveTelegramTextContent,
   type TelegramForwardedContext,
@@ -163,7 +164,6 @@ export async function resolveTelegramForumFlag(params: {
   }
 }
 
-// Preserve recovered forum metadata so downstream handlers do not need to re-query getChat.
 export function withResolvedTelegramForumFlag<T extends { chat: object }>(
   message: T,
   isForum: boolean,
@@ -193,9 +193,6 @@ export async function resolveTelegramGroupAllowFromContext(params: {
   messageThreadId?: number | null;
   threadSpec?: TelegramThreadSpec;
   groupAllowFrom?: Array<string | number>;
-  // Set when the caller has already authorized the sender by some other config
-  // path (e.g. commands.allowFrom) and the pairing-store outcome cannot change
-  // the decision. Lets command auth survive transient store I/O failures.
   skipPairingStoreRead?: boolean;
   readChannelAllowFromStore?: typeof readChannelAllowFromStore;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
@@ -268,8 +265,6 @@ export async function resolveTelegramGroupAllowFromContext(params: {
     accountId,
     senderId: params.senderId,
   });
-  // Group sender access must remain explicit (groupAllowFrom/per-group allowFrom only).
-  // DM pairing store entries are not a group authorization source.
   const effectiveGroupAllow = normalizeAllowFrom(expandedGroupAllowFrom);
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   return {
@@ -294,7 +289,6 @@ export class TelegramPairingStoreReadError extends Error {
   }
 }
 
-// Reply threads in non-forum groups must not create separate sessions.
 export function resolveTelegramForumThreadId(params: {
   isForum?: boolean;
   messageThreadId?: number | null;
@@ -328,7 +322,6 @@ export function resolveTelegramMessageThreadSpec(
     const id = parseStrictPositiveInteger(message.direct_messages_topic?.topic_id);
     return id === undefined ? { scope: "none" } : { id, scope: "direct-messages" };
   }
-  // Topic fact decided once by the receiving account's ingress monitor.
   const adoptedDmThreadId = getTelegramAdoptedDmThreadId(message);
   if (adoptedDmThreadId !== undefined) {
     return { id: adoptedDmThreadId, scope: "dm" };
@@ -371,7 +364,6 @@ export function buildTelegramThreadParams(
     return undefined;
   }
 
-  // Telegram rejects message_thread_id=1 for General forum topic
   if (normalized === TELEGRAM_GENERAL_TOPIC_ID) {
     return undefined;
   }
@@ -379,7 +371,6 @@ export function buildTelegramThreadParams(
   return { message_thread_id: normalized };
 }
 
-// Generic reply plumbing may omit threadId, so keep sendable topic IDs in-band.
 export function buildTelegramRoutingTarget(
   chatId: number | string,
   thread?: TelegramThreadSpec | null,
@@ -394,7 +385,6 @@ export function buildTelegramRoutingTarget(
     : base;
 }
 
-// Bot-private thread IDs remain metadata-only for queued follow-up routing.
 export function buildTelegramInboundOriginTarget(
   chatId: number | string,
   thread?: TelegramThreadSpec | null,
@@ -405,7 +395,6 @@ export function buildTelegramInboundOriginTarget(
   return buildTelegramRoutingTarget(chatId, thread);
 }
 
-// Unlike sends, typing in General topic needs message_thread_id=1 to appear.
 export function buildTypingThreadParams(messageThreadId?: number) {
   if (messageThreadId == null) {
     return undefined;
@@ -437,7 +426,6 @@ export function isTelegramCommandsAllowFromConfigured(cfg: OpenClawConfig): bool
   );
 }
 
-// Topic routes inherit bindings from the base group when no exact topic binding matches.
 export function buildTelegramParentPeer(params: {
   isGroup: boolean;
   resolvedThreadId?: number;
@@ -470,7 +458,6 @@ export type TelegramReplyTarget = {
   quoteText?: string;
   quotePosition?: number;
   quoteEntities?: TelegramTextEntity[];
-  /** Forward context if the reply target was itself a forwarded message (issue #9619). */
   forwardedFrom?: TelegramForwardedContext;
   quoteSourceText?: string;
   quoteSourceEntities?: TelegramTextEntity[];
@@ -481,7 +468,7 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
   const externalReply = (msg as Message & { external_reply?: Message }).external_reply;
   const quote =
     msg.quote ?? (externalReply as (Message & { quote?: Message["quote"] }) | undefined)?.quote;
-  const rawQuoteText = quote?.text;
+  const rawQuoteText = resolveTelegramQuoteText(quote);
   const quoteText = resolveTelegramTextContent(rawQuoteText);
   let body = quoteText.trim();
   const kind: TelegramReplyTarget["kind"] = body ? "quote" : "reply";

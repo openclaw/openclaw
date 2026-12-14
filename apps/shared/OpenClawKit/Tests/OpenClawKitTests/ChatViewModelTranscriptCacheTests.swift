@@ -32,16 +32,19 @@ private func historyPayload(
 private actor TestTranscriptCache: OpenClawChatTranscriptCache {
     private var transcripts: [String: [OpenClawChatMessage]]
     private var sessions: [OpenClawChatSessionEntry]
+    private let transcriptGate: OutboxTestGate?
     private let loadSessionsHook: (@Sendable () async -> Void)?
     private(set) var storedTranscripts: [[OpenClawChatMessage]] = []
 
     init(
         transcripts: [String: [OpenClawChatMessage]] = [:],
         sessions: [OpenClawChatSessionEntry] = [],
+        transcriptGate: OutboxTestGate? = nil,
         loadSessionsHook: (@Sendable () async -> Void)? = nil)
     {
         self.transcripts = transcripts
         self.sessions = sessions
+        self.transcriptGate = transcriptGate
         self.loadSessionsHook = loadSessionsHook
     }
 
@@ -56,7 +59,8 @@ private actor TestTranscriptCache: OpenClawChatTranscriptCache {
     }
 
     func loadTranscript(sessionKey: String) async -> [OpenClawChatMessage] {
-        self.transcripts[sessionKey] ?? []
+        await self.transcriptGate?.wait()
+        return self.transcripts[sessionKey] ?? []
     }
 
     func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
@@ -197,6 +201,59 @@ private func makeViewModel(
 }
 
 struct ChatViewModelTranscriptCacheTests {
+    @Test(arguments: [false, true])
+    @MainActor
+    func cachedOpeningUsesBundledHistoryUnlessInvalidated(invalidated: Bool) async {
+        let cached = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "cached")], timestamp: 1)
+        let live = historyPayload(
+            sessionKey: "main", messages: [liveHistoryMessage(role: "assistant", text: "fresh", timestamp: 2)])
+        let afterInvalidation = historyPayload(
+            sessionKey: "main", messages: [liveHistoryMessage(role: "assistant", text: "updated", timestamp: 3)])
+        let cache = TestTranscriptCache(transcripts: ["main": [cached]])
+        let transport = GatedHistoryChatTransport { _, _ in invalidated ? afterInvalidation : live }
+        let vm = makeViewModel(transport: transport, cache: cache, load: false)
+        defer { vm.detachTransport() }
+
+        let request = vm.beginHistoryRequest()
+        vm.paintFromCacheIfNeeded(session: request.session)
+        await vm.transcriptCacheReadTask?.value
+        #expect(vm.isShowingCachedTranscript)
+        #expect(await visibleTexts(vm) == ["cached"])
+
+        if invalidated { vm.invalidateHistorySnapshots() }
+        let result = await vm.refreshHistory(request: request, policy: .init(), openingPage: { live })
+        #expect(result.applied)
+        #expect(await visibleTexts(vm) == [invalidated ? "updated" : "fresh"])
+        #expect(!vm.isShowingCachedTranscript)
+        #expect(transport.observedHistoryRequestCount() == (invalidated ? 1 : 0))
+    }
+
+    @Test
+    @MainActor
+    func invalidationDuringOpeningPageWaitDoesNotReadRetiredHistory() async {
+        let cached = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "cached")], timestamp: 1)
+        let cache = TestTranscriptCache(transcripts: ["main": [cached]])
+        let transport = GatedHistoryChatTransport { _, _ in
+            historyPayload(sessionKey: "main", messages: [])
+        }
+        let vm = makeViewModel(transport: transport, cache: cache, load: false)
+        defer { vm.detachTransport() }
+
+        let request = vm.beginHistoryRequest()
+        vm.paintFromCacheIfNeeded(session: request.session)
+        await vm.transcriptCacheReadTask?.value
+        #expect(vm.isShowingCachedTranscript)
+
+        let result = await vm.refreshHistory(request: request, policy: .init(), openingPage: {
+            await vm.invalidateHistoryCursor()
+            return nil
+        })
+        #expect(!result.applied)
+        #expect(transport.observedHistoryRequestCount() == 0)
+    }
+
     @Test(arguments: ["agent:main:main", "agent:other:main"])
     @MainActor
     func `canonical alias retains display but not live authority while fresh history waits`(
@@ -328,6 +385,202 @@ struct ChatViewModelTranscriptCacheTests {
         #expect(await MainActor.run { vm.sessionId == "sess-live" })
         #expect(await visibleTexts(vm) == ["cached question", "live answer", "newer turn"])
         #expect(await MainActor.run { !vm.isShowingCachedTranscript })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+    func `offline history preserves queued media and recall in either load order`(cacheFirst: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date().timeIntervalSince1970
+        let photo = try OpenClawChatOutboxAttachment(
+            type: "image",
+            mimeType: "image/jpeg",
+            fileName: "photo.jpg",
+            data: makeChatAttachmentJPEG(width: 32, height: 24))
+        let audio = OpenClawChatOutboxAttachment(
+            type: "audio", mimeType: "audio/mp4", fileName: "clip.m4a", data: Data([1, 2]), durationSeconds: 4.5)
+        let first = outboxCommand(id: "first", text: "Question", attachments: [photo, audio], createdAt: now)
+        let second = outboxCommand(id: "second", text: "Earlier", createdAt: now + 1)
+        try #require(await store.enqueueCommand(first))
+        try #require(await store.enqueueCommand(second))
+        let saved = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"user","timestamp":1000,"content":[{"type":"text","text":"Question"}],"__openclaw":{
+          "idempotencyKey":"first:user","media":[
+            {"url":"media://inbound/photo.jpg","kind":"image","contentType":"image/jpeg"},
+            {"url":"media://inbound/clip.m4a","kind":"audio"}
+          ]}}
+        """.utf8))
+        let history = [
+            cacheMessage(role: "user", text: "Earlier", timestamp: 500),
+            saved,
+            cacheMessage(role: "assistant", text: "Answer", timestamp: 2000),
+            cacheMessage(role: "user", text: "Later", timestamp: 3000),
+            cacheMessage(role: "user", text: "Question", timestamp: 4000, idempotencyKey: "repeat:user"),
+        ]
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: nil,
+            messages: history,
+            canonicalMessageIdempotencyKeys: ["first:user", "repeat:user"])
+        let rows = await store.loadTranscript(sessionKey: "main")
+        try #require(rows.count == 5)
+        #expect(rows[1].content.allSatisfy { $0.content == nil })
+        let gate = OutboxTestGate()
+        let outbox = ScriptedOutbox(base: store)
+        if cacheFirst { await outbox.holdNextLoad() }
+        let cache = TestTranscriptCache(transcripts: ["main": rows], transcriptGate: cacheFirst ? nil : gate)
+        let vm = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false),
+            outbox: outbox,
+            transcriptCache: cache,
+            activeAgentID: nil,
+            sessionRoutingContract: nil)
+        defer { vm.detachTransport() }
+        vm.load()
+        if cacheFirst {
+            await vm.transcriptCacheReadTask?.value
+        } else {
+            try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        }
+        let visibleIDs = vm.messages.map(\.id)
+        vm.input = "Draft"
+        #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        if !cacheFirst {
+            #expect(vm.input == "Earlier")
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        }
+        #expect(vm.input == "Question")
+        await outbox.releaseSnapshot()
+        await gate.release()
+        try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        await vm.transcriptCacheReadTask?.value
+        await vm.bootstrapTask?.value
+        #expect(vm.isShowingCachedTranscript)
+        #expect(await visibleTexts(vm) == ["Earlier", "Question", "Answer", "Later", "Question", "Earlier"])
+        #expect(vm.messages.map(\.id).filter { visibleIDs.contains($0) } == visibleIDs)
+        #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.queued, .queued])
+        let pending = try #require(vm.messages.first { $0.idempotencyKey == "first:user" })
+        let image = try #require(pending.content.first { $0.mediaKind == .image })
+        #expect(image.url == "media://inbound/photo.jpg")
+        let bytes = try #require(image.content?.stringValue.flatMap { Data(base64Encoded: $0) })
+        #expect(bytes == photo.data)
+        #expect(ChatMediaImageDecoder.decodePixels(bytes, maxPixelSize: 32)?.width == 32)
+        #if os(iOS)
+        #expect(ChatUserImageSource(image)?.local?.data == photo.data)
+        #endif
+        #expect(pending.content.first { $0.mediaKind == .audio }?.durationSeconds == audio.durationSeconds)
+        if cacheFirst {
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+            #expect(vm.input == "Later")
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+            #expect(vm.input == "Question")
+        }
+        #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        #expect(vm.input == "Earlier")
+        for expected in ["Question", "Later", "Question", "Earlier", "Draft"] {
+            #expect(vm.recallNextInput())
+            #expect(vm.input == expected)
+        }
+        #expect(await store.loadCommands() == [first, second])
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `offline albums match pending pixels by photo rather than position`(cacheFirst: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let a = try makeChatAttachmentJPEG(width: 32, height: 16)
+        let b = try makeChatAttachmentJPEG(width: 16, height: 32)
+        func photo(_ name: String, _ data: Data) -> OpenClawChatOutboxAttachment {
+            OpenClawChatOutboxAttachment(type: "image", mimeType: "image/jpeg", fileName: name, data: data)
+        }
+        let album = outboxCommand(id: "album", text: "Album", attachments: [photo("A.jpg", a), photo("B.jpg", b)])
+        let ambiguous = outboxCommand(
+            id: "ambiguous", text: "Ambiguous", attachments: [photo("same.jpg", a), photo("same.jpg", b)])
+        try #require(await store.enqueueCommand(album))
+        try #require(await store.enqueueCommand(ambiguous))
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data("""
+        [{"role":"user","timestamp":1,"content":[{"type":"text","text":"Album"}],"__openclaw":{
+          "idempotencyKey":"album:user","media":[
+            {"url":"media://inbound/B.jpg","kind":"image","contentType":"image/jpeg"},
+            {"url":"media://inbound/A.jpg","kind":"image","contentType":"image/jpeg"}]}},
+         {"role":"user","timestamp":2,"content":[{"type":"text","text":"Ambiguous"}],"__openclaw":{
+          "idempotencyKey":"ambiguous:user","media":[
+            {"url":"media://inbound/one.jpg","kind":"image","fileName":"same.jpg"},
+            {"url":"media://inbound/two.jpg","kind":"image","fileName":"same.jpg"}]}}]
+        """.utf8))
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: messages,
+            canonicalMessageIdempotencyKeys: ["album:user", "ambiguous:user"])
+        let rows = await store.loadTranscript(sessionKey: "main", agentID: "main")
+        try #require(rows.count == 2)
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        defer { vm.detachTransport() }
+        let session = vm.currentSessionSnapshot()
+        if cacheFirst { vm.paintCachedTranscript(rows, session: session) }
+        await vm.restoreOutboxMessages(session: session)?.value
+        if !cacheFirst { vm.paintCachedTranscript(rows, session: session) }
+        try #require(vm.messages.count == 2)
+        #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.queued, .queued])
+        let images = vm.messages[0].content.filter { $0.mediaKind == .image }
+        try #require(images.map(\.url) == ["media://inbound/B.jpg", "media://inbound/A.jpg"])
+        for (image, expected) in zip(images, [b, a]) {
+            let bytes = try #require(image.content?.stringValue.flatMap { Data(base64Encoded: $0) })
+            #expect(bytes == expected)
+            let pixels = try #require(ChatMediaImageDecoder.decodePixels(bytes, maxPixelSize: 32))
+            let original = try #require(ChatMediaImageDecoder.decodePixels(expected, maxPixelSize: 32))
+            #expect(pixels.width == original.width)
+            #expect(pixels.height == original.height)
+            let actualData = try #require(pixels.dataProvider?.data) as Data
+            let expectedData = try #require(original.dataProvider?.data) as Data
+            #expect(actualData == expectedData)
+        }
+        let unresolved = vm.messages[1].content.filter { $0.mediaKind == .image }
+        #expect(unresolved.map(\.url) == ["media://inbound/one.jpg", "media://inbound/two.jpg"])
+        #expect(unresolved.allSatisfy { $0.content == nil })
+    }
+
+    @Test @MainActor
+    func `offline recall returns the draft when a queued repeat evicts the oldest selection`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = (0..<100).map { cacheMessage(role: "user", text: "Question \($0)", timestamp: Double($0 + 1)) }
+        await store.storeCanonicalTranscript(
+            sessionKey: "main", agentID: "main", messages: history, canonicalMessageIdempotencyKeys: [])
+        let rows = await store.loadTranscript(sessionKey: "main", agentID: "main")
+        try #require(rows.count == 100)
+        let repeatCommand = outboxCommand(id: "repeat", text: "Question 0")
+        try #require(await store.enqueueCommand(repeatCommand))
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        await settleComposerDraft(vm)
+        let session = vm.currentSessionSnapshot()
+        vm.paintCachedTranscript(rows, session: session)
+        let draft = "  Café\nunfinished  \n"
+        vm.input = draft
+        for _ in 0..<100 {
+            try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        }
+        try #require(vm.input == "Question 0")
+        await vm.restoreOutboxMessages(session: session)?.value
+        try #require(vm.messages.count == 101 && vm.messages.last?.idempotencyKey == "repeat:user")
+        #expect(vm.input.utf8.elementsEqual(draft.utf8))
+        for cancel in [true, false] {
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+            #expect(vm.input == "Question 0")
+            #expect(cancel ? vm.cancelInputRecall() : vm.recallNextInput())
+            #expect(vm.input.utf8.elementsEqual(draft.utf8))
+        }
+        vm.detachTransport()
+        await settleComposerDraft(vm)
+        try databases.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let restored = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: reopened.store(gatewayID: "gw-test"))
+        defer { restored.detachTransport() }
+        await settleComposerDraft(restored)
+        #expect(restored.input.utf8.elementsEqual(draft.utf8))
     }
 
     @Test func `offline cold open keeps cached transcript browsable`() async throws {

@@ -32,7 +32,6 @@ import {
 import { holdProofSend } from "./gateway.sessions-send-provenance.transport.test-support.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 
-/** The channel authenticates the subject; canonical links supply its live human authority. */
 export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
   const originalRoles = getRuntimeConfig().gateway?.roles;
   const scopes = ["operator.read", "operator.write"];
@@ -69,7 +68,6 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
   await runQaGatewayFixture(
     async () => {
       await patchProofConfig({ gateway: { roles: { default: "member", definitions } } });
-      // Role publication invalidates the old connection after the config RPC responds.
       await disconnectGatewayClient(gateway.client);
       gateway.client = await connectGatewayClient({
         url: `ws://127.0.0.1:${gateway.port}`,
@@ -79,7 +77,6 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
       });
       await gateway.client.request("users.setRole", { profileId: profile.id, role: "admin" });
       await link(profile.id);
-      // Admission fixes the linked operator when the message starts; a later unlink applies to the next message.
       const id = "linked-current";
       const sourceKey = `agent:main:telegram:direct:provenance-source-${id}`;
       const scenario = createScenario(

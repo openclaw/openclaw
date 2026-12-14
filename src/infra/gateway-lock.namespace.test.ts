@@ -35,7 +35,6 @@ import {
 } from "./gateway-state-owner.js";
 import * as bootReader from "./update-managed-service-handoff-boot.js";
 
-// SQLite preload imports the machine owner before this file installs its native probe mock.
 vi.hoisted(() => vi.resetModules());
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -329,7 +328,6 @@ describe("gateway lock namespaces", () => {
         platform: "darwin",
         identity: "01234567-89ab-cdef-0123-456789abcdef",
       }));
-      // Discard the process-lifetime namespace cache from the preceding fixture.
       readGatewayLockProcessNamespace();
       platform.mockReturnValue("win32");
       boot.mockReturnValue(() => ({
@@ -400,7 +398,6 @@ describe("gateway lock namespaces", () => {
         platform: "darwin",
         identity: "01234567-89ab-cdef-0123-456789abcdef",
       }));
-      // A successful observation belongs to one platform; discard a prior Linux fixture's cache.
       readGatewayLockProcessNamespace();
       platform.mockReturnValue("linux");
       boot.mockReturnValue(() => {
@@ -453,7 +450,6 @@ describe("gateway lock namespaces", () => {
   it.each(["missing", "null", "malformed"])(
     "does not reclaim an expired owner with a %s namespace record",
     async (kind) => {
-      // macOS and Windows reclaim a provably exited owner without a namespace.
       vi.spyOn(process, "platform", "get").mockReturnValue("linux");
       const env = await makeEnv();
       const paths = resolveGatewayLockPaths(env, resolveTestLockDir(env));
@@ -504,7 +500,6 @@ describe("gateway lock namespaces", () => {
       startTime: 123,
       port: 18789,
     });
-    // Both historical projections and the state owner must agree before startup.
     for (const file of [paths.ownerLockPath, paths.stateLockPath, paths.configLockPath]) {
       fsSync.mkdirSync(path.dirname(file), { recursive: true });
       fsSync.writeFileSync(file, record);
@@ -567,7 +562,7 @@ describe("gateway lock namespaces", () => {
     }
   });
 
-  it("immediately replaces a fresh lock from the previous run of the same container", async () => {
+  it("replaces a fresh same-container lock only when namespace proof is optional", async () => {
     const env = await makeEnv();
     vi.spyOn(containerEnvironment, "isContainerEnvironment").mockReturnValue(true);
     vi.spyOn(os, "hostname").mockReturnValue("0123456789ab");
@@ -586,6 +581,14 @@ describe("gateway lock namespaces", () => {
         fsSync.mkdirSync(path.dirname(file), { recursive: true });
         fsSync.writeFileSync(file, record);
       }
+      vi.stubEnv("OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF", "1");
+      await expect(acquireForTest(env).then((lock) => lock?.release())).rejects.toThrow(
+        "cannot verify Gateway ownership",
+      );
+      for (const file of [paths.ownerLockPath, paths.stateLockPath]) {
+        expect(fsSync.readFileSync(file, "utf8")).toBe(record);
+      }
+      vi.unstubAllEnvs();
       const onWait = vi.fn();
       const lock = await acquireForTest(env, { onWait });
       try {
@@ -596,6 +599,7 @@ describe("gateway lock namespaces", () => {
         await lock?.release();
       }
     } finally {
+      vi.unstubAllEnvs();
       vi.mocked(os.hostname).mockRestore();
       vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       readGatewayLockProcessNamespace();
@@ -625,7 +629,6 @@ describe("gateway lock namespaces", () => {
       const fsync = fsSync.fsyncSync.bind(fsSync);
       vi.spyOn(fsSync, "fsyncSync").mockImplementation((fd) => {
         fsync(fd);
-        // Native file timestamps must follow the same fake clock as startup admission.
         fsSync.futimesSync(fd, new Date(), new Date());
       });
       const renew =
@@ -671,7 +674,6 @@ describe("gateway lock namespaces", () => {
         await vi.advanceTimersByTimeAsync(10_000);
         const outcome = await startup;
         if (kind === "renewing") {
-          // A live foreign owner keeps the bounded refusal it had before this change.
           expect(outcome).toEqual({ error: expect.any(GatewayLockError) });
           expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(payload);
           return;

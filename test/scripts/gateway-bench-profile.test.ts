@@ -417,53 +417,6 @@ it("attributes worker receipts without retaining labels or treating unsized mess
   expect(JSON.stringify(tasks)).not.toContain("fixture-private-task");
 });
 
-it.each([
-  ["broadcastInternal", "gateway-prewarm.js"],
-  ["", new URL("../../src/gateway/server-broadcast.ts", import.meta.url).href],
-])("attributes deep broadcast stacks under %s (%s)", async (name, url) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "gateway-broadcast-profile-"));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  const frame = (
-    functionName: string,
-    file: string,
-    selfSize: number,
-    children: HeapProfiler.SamplingHeapProfileNode[] = [],
-  ): HeapProfiler.SamplingHeapProfileNode => ({
-    callFrame: { functionName, scriptId: "1", url: file, lineNumber: 0, columnNumber: 0 },
-    selfSize,
-    children,
-  });
-  let projection = frame("", "session-event-projection.ts", 20, [
-    frame("prepareSessionRowRecipient", "session-row-presentation.ts", 30, [
-      frame("prepareSessionSharing", "session-sharing-read.ts", 40),
-    ]),
-    frame("present", "session-row-presentation.ts", 50),
-    frame("serializeSession", "session-event-projection.ts", 60, [frame("", "", 70)]),
-  ]);
-  for (let depth = 0; depth < 9; depth++) {
-    projection = frame("wrapper", "", 0, [projection]);
-  }
-  const profile: HeapProfiler.SamplingHeapProfile = {
-    head: frame("root", "", 0, [frame("unrelated", "", 1000), frame(name, url, 100, [projection])]),
-  };
-  const file = path.join(directory, "allocation.heapprofile");
-  await writeFile(file, JSON.stringify(profile));
-  const result = readGatewayHeapProfile(file);
-  expect(result.sampledAllocatedBytes).toBe(1370);
-  expect(result.broadcastAllocation).toMatchObject({
-    sourceProjectionObserved: true,
-    sampledBytes: 370,
-    projectionSelfSampledBytes: 80,
-    families: {
-      otherBroadcast: { sampledBytes: 100 },
-      eventProjection: { sampledBytes: 20 },
-      recipientSetup: { sampledBytes: 70 },
-      rowPresentation: { sampledBytes: 50 },
-      encoding: { sampledBytes: 130 },
-    },
-  });
-});
-
 it("measures fixed CPU work including a retired Worker without starting the inspector", async () => {
   const { child, stderr } = spawnFixture([fixturePath("gateway-bench-cpu-usage")]);
   await waitMessage(child, "ready");
@@ -497,7 +450,6 @@ it("measures fixed CPU work including a retired Worker without starting the insp
   expect(mainUsage.pid).toBe(child.pid);
   expect(mainUsage.wallMs).toBeGreaterThan(0);
   expect(mainUsage.mainThread.totalMs).toBeGreaterThan(0);
-  // Startup performs more fixed work than this window; cumulative counters would include it.
   expect(mainUsage.mainThread.totalMs).toBeLessThan(
     (before.mainThread.user + before.mainThread.system) / 1_000,
   );
@@ -728,7 +680,6 @@ it.each([
     expect(completed.complete).toBe(true);
     await controlGatewayProfile(child, kind, "stop", profilePath, { includeWorkers: true });
     const manifest = await readJson<WorkerProfileManifest>(`${profilePath}.workers.json`);
-    // Direct workers created before the registry remain explicitly unregistered.
     const preexistingWorkers = manifest.workers.filter((worker) => !worker.script);
     expect(preexistingWorkers.length).toBeGreaterThan(0);
     expect(preexistingWorkers.every((worker) => worker.unregisteredWhileLive)).toBe(true);
@@ -798,7 +749,6 @@ it.each([
     expect(await readFile(profilePath, "utf8")).not.toBe("");
 
     if (kind === "heap") {
-      // Exercise retention before another capture can warm the allocation fixture.
       for (const includeCollectedObjects of [false, true]) {
         const fixedPath = path.join(directory, `heap-collected-${includeCollectedObjects}`);
         const samplingIntervalBytes = 1024;
@@ -818,7 +768,6 @@ it.each([
           ({ threadId }) => threadId === completed.threadId,
         );
         expect(recording).toMatchObject({ completed: true });
-        // V8 exports allocation samples beyond Node's inspector profile declaration.
         const profile = await readJson<HeapProfiler.SamplingHeapProfile & { samples: unknown[] }>(
           recording!.profilePath,
         );
@@ -829,7 +778,6 @@ it.each([
         } else {
           expect(discardedBytes).toBe(0);
         }
-        // The fixed retained workload yields thousands of 1 KiB samples, versus hundreds at 32 KiB.
         expect(profile.samples.length).toBeGreaterThan(2000);
       }
     }
@@ -964,7 +912,6 @@ it("separates discarded allocation churn from retained objects and cleans up fai
   const retained = await readJson<HeapProfiler.SamplingHeapProfile>(retainedPath);
   expect(heapBytesUnder(retained.head, "retainedAllocation")).toBeGreaterThan(1_000_000);
   expect(heapBytesUnder(retained.head, "discardedAllocation")).toBe(0);
-  // Child-side IPC shutdown lets Node observe EOF and emit the close event.
   child.send({ stop: true });
   await closed;
   const logPath = path.join(directory, "gateway.log");

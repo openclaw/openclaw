@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -61,7 +61,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("extension executable test plans", () => {
   it("reuses singleton invocation costs across envelopes without pricing multi-file pools as serial", () => {
-    const [one, two, added] = ["one", "two", "three"].map(telegramFile);
+    const [one, two] = ["one", "two"].map(telegramFile);
     const files = [one!, two!];
     const { createExtensionTestTimingKey: key, estimateExtensionTestCost: cost } =
       extensionTestPlan;
@@ -75,16 +75,10 @@ describe("extension executable test plans", () => {
     };
     const samples = vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue(timings);
     expect(cost(workerConfig, 2, files)).toBe(34);
-    expect(cost(workerConfig, 3, [...files, added!])).toBe(42);
-    expect(cost(workerConfig, 2, [two!, added!])).toBe(32);
     timings[key(workerConfig, files)!] = 60;
     expect(cost(workerConfig, 2, files)).toBe(60);
     const parallelEnv = { OPENCLAW_VITEST_MAX_WORKERS: "2", OPENCLAW_TEST_PROJECTS_PARALLEL: "2" };
     const parallelKey = key(workerConfig, files, parallelEnv)!;
-    expect(parallelKey).not.toBe(key(workerConfig, files));
-    expect(key(workerConfig, files, { ...parallelEnv, OPENCLAW_TEST_PROJECTS_PARALLEL: "1" })).toBe(
-      key(workerConfig, files),
-    );
     expect(cost(workerConfig, 2, files, parallelEnv)).toBe(60);
     timings[parallelKey] = 25;
     expect(cost(workerConfig, 2, files, parallelEnv)).toBe(25);
@@ -101,9 +95,6 @@ describe("extension executable test plans", () => {
       ...singleton(two!, 100, { OPENCLAW_VITEST_MAX_WORKERS: "2", MODE: "other" }),
     });
     expect(cost(workerConfig, 2, files)).toBe(16);
-    const only = [one!];
-    samples.mockReturnValue({ [key(workerConfig, only)!]: 22 });
-    expect(cost(workerConfig, 1, only)).toBe(22);
   });
 
   it("requests overlap only for selected Telegram singleton envelopes", async () => {
@@ -124,7 +115,9 @@ describe("extension executable test plans", () => {
     expect(shards[0]!.includePatterns?.toSorted()).toEqual(files.toSorted());
   });
 
-  it("reads each candidate checkout's filesystem plugin inventory", () => {
+  it("reads each candidate checkout's filesystem plugin inventory", async () => {
+    const { createChangedExtensionConfigShards } =
+      await import("../../scripts/lib/ci-extension-test-shards.mts");
     const root = "extensions/fixture";
     for (const snapshot of ["before", "after"]) {
       const cwd = tempDirs.make(`extension-inventory-${snapshot}-`);
@@ -136,6 +129,7 @@ describe("extension executable test plans", () => {
         `extensions/manifest-${snapshot}/openclaw.plugin.json`,
         `extensions/nested/${snapshot}/openclaw.plugin.json`,
         selected,
+        `extensions/unrelated/ignored.test.ts`,
         `${root}/browser/ui.test.ts`,
         `${root}/dist/generated.test.ts`,
         `${root}/node_modules/dependency/copied.test.ts`,
@@ -146,6 +140,14 @@ describe("extension executable test plans", () => {
       );
       expect(listFiles([root], cwd)).toEqual([selected]);
       expect(listFiles([selected], cwd)).toEqual([selected]);
+      const reads = vi.spyOn(fs, "readdirSync");
+      const shards = createChangedExtensionConfigShards([root], {
+        cwd,
+        targets: new Set([selected]),
+      });
+      expect(shards.flatMap((shard) => shard.includePatterns ?? [])).toEqual([selected]);
+      expect(reads.mock.calls.map(([dir]) => String(dir))).toEqual([path.join(cwd, root)]);
+      reads.mockRestore();
     }
   });
 

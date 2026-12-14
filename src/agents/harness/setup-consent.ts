@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import type { AgentHarness } from "./types.js";
 
-/** Prepare consent with setup; only the setup owner's successful commit persists it. */
 export async function requestNativeRuntimeConsent(params: {
   config: OpenClawConfig;
   agentId: string;

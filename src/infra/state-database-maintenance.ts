@@ -27,7 +27,6 @@ export const StateSchemaMutationConflictError = resolveGlobalSingleton(
     },
 );
 
-/** Only a newly acquired lease belongs to this call's cleanup. */
 function acquireSchemaMaintenanceLease({
   databasePath,
   busyTimeoutMs,
@@ -54,7 +53,6 @@ function acquireSchemaMaintenanceLease({
   }
 }
 
-/** Ordinary transactions use SQLite; schema changes retain the installation's process owner. */
 export function withStateDatabaseSchemaMaintenance<T>(
   options: { databasePath: string; busyTimeoutMs?: number },
   operation: () => T,
@@ -66,7 +64,6 @@ export function withStateDatabaseSchemaMaintenance<T>(
   return runWithSqliteCleanup(lease, "state schema mutation", () => lease.run(operation));
 }
 
-/** Prepare asynchronous repair artifacts under the same lease as the later schema mutation. */
 export async function withStateDatabaseSchemaMaintenanceAsync<T>(
   options: { databasePath: string; busyTimeoutMs?: number },
   operation: () => T | Promise<T>,

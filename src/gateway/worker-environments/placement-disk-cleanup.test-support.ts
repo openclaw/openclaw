@@ -21,8 +21,6 @@ import { NodeRegistry, type NodeRegistryOptions } from "../node-registry.js";
 import { makeClient } from "../node-registry.test-helpers.js";
 import { gatewayTestTextTransport } from "../server/connection-transport.test-support.js";
 
-// Only the remote endpoint is a fixture. Discovery, dispatch authorization, pending
-// invokes, serialization and both directions of socket delivery use the real owners.
 export async function openDiskCleanupTransport(options: NodeRegistryOptions = {}) {
   const nodeId = "disk-cleanup-node";
   const connId = "disk-cleanup-connection";
@@ -62,6 +60,7 @@ export async function openDiskCleanupTransport(options: NodeRegistryOptions = {}
         promptContext: 1,
         workspaceQuiescence: 1,
         workspaceResultVersion: 2,
+        workspaceGitInspection: 1,
       },
     },
   });
@@ -118,8 +117,6 @@ export async function openDiskCleanupTransport(options: NodeRegistryOptions = {}
       } else {
         assert.equal(request.command, NODE_WORKER_WORKSPACE_EXEC_COMMAND);
         const input = parseNodeWorkerWorkspaceExecInput(request.paramsJSON);
-        // Cleanup-only consumers still reject any non-drain effect. Capture consumers
-        // supply the real HTTP endpoint and observe labels, never replacement results.
         if (!endpoint.gateway) {
           assert.deepEqual(input.argv, [NODE_WORKSPACE_DRAIN_COMMAND]);
         }

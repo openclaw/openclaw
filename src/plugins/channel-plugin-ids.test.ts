@@ -1,4 +1,3 @@
-/** Tests channel plugin id resolution from config, manifests, and installed state. */
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -241,8 +240,6 @@ function createManifestRegistryFixture(): PluginManifestRegistry {
       origin: "global",
       contracts: { trustedToolPolicies: ["workflow-budget"] },
     },
-    // Keep the legacy installed-index origin: #76576 must exercise the original
-    // context-engine regression even though current manifest origins are narrower.
     {
       id: "lossless-claw",
       kind: "context-engine",
@@ -285,7 +282,6 @@ function createManifestRegistryFixtureWithWorkspaceDemoChannel(): PluginManifest
 
 function filterManifestRegistryForInstalledIndex(params: {
   pluginIds?: readonly string[];
-  includeDisabled?: boolean;
 }): PluginManifestRegistry {
   const registry = loadPluginManifestRegistryCore() as PluginManifestRegistry;
   const pluginIdSet = params.pluginIds?.length ? new Set(params.pluginIds) : null;
@@ -1872,4 +1868,3 @@ describe("listConfiguredChannelIdsForReadOnlyScope", () => {
     ).toStrictEqual(["shared"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -22,7 +22,6 @@ import {
 afterEach(() =>
   clearEmbeddedSessionPromptStates(["ordinary-turn-teardown", "cache-ttl-soft", "cache-ttl-hard"]),
 );
-// Projects with a copy of the state, leaving the original's pruning state unchanged.
 const replayToolResultPromptProjections = (
   messages: AgentMessage[],
   state: ToolResultPromptProjectionState,
@@ -249,7 +248,7 @@ describe("cache-TTL tool-result projection", () => {
       sent = truncate(history, 128_000, maxChars, 8_000, state).messages;
     }
     expect(sent.filter((message) => message.role === "toolResult")).toHaveLength(3);
-    expect(toolText(sent, "batch-0")).toContain("truncated");
+    expect(toolText(sent, "batch-0")).toContain("chars omitted");
     expect(
       [0, 1, 2].reduce((sum, batch) => sum + toolText(sent, `batch-${batch}`).length, 0),
     ).toBeGreaterThan(8_000);
@@ -326,7 +325,6 @@ describe("cache-TTL tool-result projection", () => {
           expect.objectContaining({ key: expect.stringContaining("tool-0"), mode }),
         ]),
       });
-      // The marker carries keys only; pruned bytes never enter the transcript.
       expect(JSON.stringify(entries.at(-1)?.data)).not.toContain("x".repeat(20));
       clearEmbeddedSessionPromptStates([sessionId]);
       using restartedLease = retainState(sessionId);

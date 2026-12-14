@@ -25,7 +25,6 @@ export function parseDiscordActivityCustomId(id: string): { widgetId: string } |
     const widgetId = id.slice(DISCORD_ACTIVITY_CUSTOM_ID_PREFIX.length);
     return isValidDiscordActivityWidgetId(widgetId) ? { widgetId } : null;
   }
-  // Discord messages keep buttons indefinitely, so the shipped delimiter format stays parseable.
   const parsed = parseCustomId(id);
   if (
     parsed.key !== DISCORD_ACTIVITY_CUSTOM_ID_KEY ||
@@ -127,9 +126,6 @@ export function parseDiscordModalCustomIdForInteraction(id: string): ComponentPa
   return parseDiscordCustomIdForInteraction(id, DISCORD_MODAL_CUSTOM_ID_KEY);
 }
 
-// Agent-authored presentation controls are stateless: a button carries its core-marked
-// value in the id and a select carries it in the option values, so a tap needs no
-// registry entry and survives restarts. The index keeps ids unique per message.
 const DISCORD_AGENT_BUTTON_CUSTOM_ID_KEY = "agent";
 const DISCORD_AGENT_SELECT_CUSTOM_ID_KEY = "agentsel";
 const DISCORD_CUSTOM_ID_MAX_LENGTH = 100;

@@ -7,8 +7,6 @@ export type FileTransferToolDescriptor = Pick<
   "label" | "name" | "description" | "parameters"
 >;
 
-// Keep fetched files in the managed tool-media namespace so sandboxed replies
-// can attach them and follow-up file_write calls can reuse the media id.
 export const FILE_TRANSFER_SUBDIR = "tool-file-transfer";
 
 export const DIR_LIST_DEFAULT_MAX_ENTRIES = 200;
@@ -28,8 +26,6 @@ const FileFetchToolSchema = Type.Object({
   maxBytes: optionalPositiveIntegerSchema({
     description: "Max bytes to fetch. Default 8 MB, hard ceiling 16 MB (single round-trip).",
   }),
-  gatewayUrl: Type.Optional(Type.String()),
-  gatewayToken: Type.Optional(Type.String()),
   timeoutMs: optionalPositiveIntegerSchema(),
 });
 
@@ -57,8 +53,6 @@ const DirListToolSchema = Type.Object({
   maxEntries: optionalPositiveIntegerSchema({
     description: `Max entries per page. Default ${DIR_LIST_DEFAULT_MAX_ENTRIES}, hard ceiling ${DIR_LIST_HARD_MAX_ENTRIES}.`,
   }),
-  gatewayUrl: Type.Optional(Type.String()),
-  gatewayToken: Type.Optional(Type.String()),
   timeoutMs: optionalPositiveIntegerSchema(),
 });
 
@@ -81,8 +75,6 @@ const DirFetchToolSchema = Type.Object({
     description:
       "Max gzipped tarball bytes to fetch. Default 8 MB, hard ceiling 16 MB (single round-trip).",
   }),
-  gatewayUrl: Type.Optional(Type.String()),
-  gatewayToken: Type.Optional(Type.String()),
   timeoutMs: optionalPositiveIntegerSchema(),
 });
 

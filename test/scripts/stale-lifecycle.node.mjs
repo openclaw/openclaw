@@ -23,6 +23,7 @@ import {
 
 const NOW = Date.parse("2026-10-14T12:00:00Z");
 const HEAD = "a".repeat(40);
+const BOUNDARY_LABEL = "merge-risk: 🚨 security-boundary";
 const OLD = "2026-07-01T00:00:00Z";
 const WARNING = "2026-08-01T00:00:00Z";
 const RECENT = "2026-10-14T10:00:00Z";
@@ -83,7 +84,11 @@ function snapshot(number = 10) {
   return value;
 }
 
-function harness(seed = snapshot(), onComment) {
+function commentForItem(entry, source, target) {
+  return { ...entry, body: entry.body.replace(`item=${source} `, `item=${target} `) };
+}
+
+function harness(seed = snapshot(), onComment = null) {
   const state = structuredClone(seed);
   const writes = [];
   const pages = [];
@@ -97,10 +102,7 @@ function harness(seed = snapshot(), onComment) {
         .slice((page - 1) * 100, page * 100)
         .map((value) =>
           endpoint === "comments" && issue_number
-            ? {
-                ...value,
-                body: value.body.replace(`item=${seed.pr.number} `, `item=${issue_number} `),
-              }
+            ? commentForItem(value, seed.pr.number, issue_number)
             : value,
         );
       return data(key ? { [key]: values } : values);
@@ -197,10 +199,13 @@ function harness(seed = snapshot(), onComment) {
           if (!content) {
             return null;
           }
-          const edits = state.edits
-            .filter((edit) => edit.nodeId === id)
-            .map((edit, index) => ({ ...edit, id: `${id}-edit-${index}` }))
-            .toReversed();
+          const edits = [];
+          for (const edit of state.edits) {
+            if (edit.nodeId === id) {
+              edits.push({ ...edit, id: `${id}-edit-${edits.length}` });
+            }
+          }
+          edits.reverse();
           const start = Number(variables.after ?? 0);
           pages.push({ endpoint: "edits", id, start });
           return {
@@ -359,7 +364,7 @@ describe("Barnacle unified lifecycle", () => {
       const createdAt = "2026-10-14T12:00:04Z";
       const create = h.options.github.rest.issues.createComment;
       h.options.github.rest.issues.createComment = async (params) => {
-        const result = await create(params);
+        await create(params);
         Object.assign(h.state.comments.at(-1), { created_at: createdAt, updated_at: createdAt });
         return { data: structuredClone(h.state.comments.at(-1)) };
       };
@@ -480,7 +485,9 @@ describe("Barnacle unified lifecycle", () => {
           seed.pr.body =
             "## What Problem This Solves\n\nA gateway reply was lost.\n\n## Evidence\n\nRegression coverage reproduces the lost reply.";
           seed.pr.labels = [{ name: label }, { name: "r: support" }];
-          if (hold === "present") seed.pr.labels.push({ name: "no-stale" });
+          if (hold === "present") {
+            seed.pr.labels.push({ name: "no-stale" });
+          }
           seed.comments = [];
           const h = harness(seed);
           h.options.github.paginate = async () => [
@@ -509,7 +516,9 @@ describe("Barnacle unified lifecycle", () => {
           });
           assert.deepEqual(h.writes, hold === "none" ? ["warning", "close"] : []);
           assert.equal(h.state.pr.state, hold === "none" ? "closed" : "open");
-          if (hold === "arriving") assert.equal(reads, 2);
+          if (hold === "arriving") {
+            assert.equal(reads, 2);
+          }
         });
       }
     }
@@ -752,7 +761,6 @@ describe("Barnacle unified lifecycle", () => {
               if (mutation === "remove") {
                 h.state.comments.pop();
               } else {
-                // Same-second edit-and-restore leaves exact REST body/timestamps.
                 h.state.edits.push({
                   nodeId: receipt.node_id,
                   editedAt: at,
@@ -934,6 +942,7 @@ describe("Barnacle unified lifecycle", () => {
     "no-stale",
     "P0",
     "P1",
+    BOUNDARY_LABEL,
     "security",
     "impact:security",
     "clawsweeper:needs-security-review",
@@ -1002,8 +1011,6 @@ describe("Barnacle unified lifecycle", () => {
               lookup++;
             }
             const result = await list(params);
-            // The closure's initial snapshot already reads comments. Change
-            // only the publisher's second page, after its former admission.
             if (params.page === 2 && lookup === (surface === "reply" ? 1 : 2)) {
               changed = true;
               if (["no-stale", "bad-barnacle"].includes(change)) {
@@ -1032,9 +1039,11 @@ describe("Barnacle unified lifecycle", () => {
             expectedAppId: 2729701,
           };
           let failure;
-          await runBarnacleAutoResponse(options).catch((error) => {
+          try {
+            await runBarnacleAutoResponse(options);
+          } catch (error) {
             failure = error;
-          });
+          }
           assert.equal(changed, true);
           if (change === "none") {
             assert.equal(failure, undefined);
@@ -1111,7 +1120,6 @@ describe("Barnacle unified lifecycle", () => {
 });
 
 describe("Barnacle PR inactivity", () => {
-  // Keep these REST contract values independent of the production event set.
   for (const event of [
     "renamed",
     "reopened",
@@ -1303,10 +1311,7 @@ describe("Barnacle PR inactivity", () => {
       const comments =
         issue_number === 1
           ? Array.from({ length: 700 }, (_, id) => comment(id + 1, warningBody))
-          : h.state.comments.map((comment) => ({
-              ...comment,
-              body: comment.body.replace("item=10 ", `item=${issue_number} `),
-            }));
+          : h.state.comments.map((entry) => commentForItem(entry, 10, issue_number));
       return { data: structuredClone(comments.slice((page - 1) * 100, page * 100)) };
     };
     const result = await runStaleLifecycle({
@@ -1477,23 +1482,38 @@ describe("Barnacle PR inactivity", () => {
     });
   });
 
-  it("records actual head in a new warning and preserves the real seven-day grace", async () => {
-    const seed = snapshot();
-    seed.comments = [];
-    seed.pr.labels = [];
-    const h = harness(seed);
-    await runStaleLifecycle({ ...h.options, dryRun: false });
-    assert.deepEqual(h.writes, ["warning", "label"]);
-    assert.ok(
-      h.state.comments[0].body.includes(
-        `<!-- barnacle-stale:v2 item=10 kind=pull-request lane=unassigned head=${HEAD} -->`,
-      ),
-    );
-    assert.partialDeepStrictEqual(evaluateItem(h.state, NOW + 6 * 86_400_000), {
-      action: "preserve",
-      reason: "warning-grace",
+  for (const boundary of [false, true]) {
+    it(`warns and closes an inactive PR after full grace ${boundary ? "with" : "without"} the security-boundary label`, async () => {
+      const seed = snapshot();
+      seed.comments = [];
+      seed.pr.labels = boundary ? [{ name: BOUNDARY_LABEL }] : [];
+      const h = harness(seed);
+      const scan = (at) =>
+        runStaleLifecycle({ ...h.options, targets: [], now: () => at, dryRun: false });
+
+      await scan(NOW);
+      assert.deepEqual(h.writes, ["warning", "label"]);
+      assert.ok(
+        h.state.comments[0].body.includes(
+          `<!-- barnacle-stale:v2 item=10 kind=pull-request lane=unassigned head=${HEAD} -->`,
+        ),
+      );
+      const graceEnd = NOW + 7 * 86_400_000;
+      const grace = await scan(graceEnd - 1);
+      assert.equal(grace.decisions[0].reason, "warning-grace");
+      assert.deepEqual(h.writes, ["warning", "label"]);
+      assert.equal((await scan(graceEnd)).closed, 1);
+      assert.deepEqual(h.writes, ["warning", "label", "close-comment", "close"]);
     });
-    assert.equal(evaluateItem(h.state, NOW + 7 * 86_400_000).action, "close");
+  }
+
+  it("preserves an issue with the security-boundary merge-risk label", async () => {
+    const seed = issueSnapshot();
+    seed.pr.labels = [{ name: BOUNDARY_LABEL }];
+    const h = harness(seed);
+    const result = await runStaleLifecycle({ ...h.options, dryRun: false });
+    assert.equal(result.decisions[0].reason, "protected-label");
+    assert.deepEqual(h.writes, []);
   });
 
   it("retains a saturated PR's warning, continues the scan, and does not warn twice", async () => {
@@ -1647,7 +1667,6 @@ describe("Barnacle PR inactivity", () => {
           nodeId = content.node_id;
           (surface === "comment" ? seed.comments : seed.reviewComments).push(content);
         }
-        // A subsequent bot edit must not hide an earlier human edit.
         if (humanEdit) {
           seed.edits.push({ nodeId, editedAt: "2026-10-13T10:00:00Z", editor: human });
         }
@@ -1812,6 +1831,7 @@ describe("Barnacle PR inactivity", () => {
 
   it("distinguishes trusted security markers from ordinary blocked verdicts", () => {
     const seed = snapshot();
+    seed.pr.labels.push({ name: BOUNDARY_LABEL });
     const review = {
       ...comment(
         8,
@@ -1832,11 +1852,15 @@ describe("Barnacle PR inactivity", () => {
     assert.equal(evaluateItem(seed, NOW).reason, "unknown-security-head");
     review.body = review.body.replace("security-sensitive item=10", "security-sensitive item=11");
     assert.equal(evaluateItem(seed, NOW).action, "close");
+    review.body = "<!-- clawsweeper-security:security-sensitive -->";
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-security-marker");
   });
 
   for (const kind of ["human", "head", "assignment"]) {
     it(`revalidates a ${kind} race after posting the close comment`, async () => {
-      const h = harness(snapshot(), (state) => {
+      const seed = snapshot();
+      seed.pr.labels.push({ name: BOUNDARY_LABEL });
+      const h = harness(seed, (state) => {
         if (kind === "human") {
           state.comments.push(comment(999, "working on this", RECENT, human));
         }
@@ -1900,7 +1924,6 @@ describe("Barnacle PR inactivity", () => {
         );
         assert.deepEqual(h.writes, ["close-comment"]);
         assert.equal(h.state.pr.state, "open");
-        // A new scan can admit a replacement or create a fresh receipt safely.
         await runStaleLifecycle({ ...h.options, dryRun: false });
         assert.deepEqual(
           h.writes,
@@ -1953,14 +1976,18 @@ describe("Barnacle PR inactivity", () => {
     assert.deepEqual(h.writes, ["close-comment"]);
   });
 
-  it("preserves a security exemption arriving after its close comment", async () => {
-    const h = harness(snapshot(), (state) => state.pr.labels.push({ name: "security" }));
-    await assert.rejects(
-      runStaleLifecycle({ ...h.options, dryRun: false }),
-      /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
-    );
-    assert.deepEqual(h.writes, ["close-comment"]);
-  });
+  for (const hold of ["security", "no-stale"]) {
+    it(`honors ${hold} arriving on a security-boundary PR after the close comment`, async () => {
+      const seed = snapshot();
+      seed.pr.labels.push({ name: BOUNDARY_LABEL });
+      const h = harness(seed, (state) => state.pr.labels.push({ name: hold }));
+      await assert.rejects(
+        runStaleLifecycle({ ...h.options, dryRun: false }),
+        /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
+      );
+      assert.deepEqual(h.writes, ["close-comment"]);
+    });
+  }
 
   it("keeps post-warning receipts and checkpoints before an unfinished target", async () => {
     const dir = await mkdtemp(join(tmpdir(), "stale-pr-test-"));

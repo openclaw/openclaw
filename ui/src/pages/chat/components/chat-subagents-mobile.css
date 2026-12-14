@@ -144,6 +144,7 @@
   align-items: center;
   gap: 5px;
   margin-top: 0;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -264,7 +265,6 @@
   outline-offset: 2px;
 }
 
-/* The child owns Back while open; the list keeps the host's return to Details. */
 .side-panel:has(.chat-subagents__detail-pane) > .chat-mobile-host__local-back {
   display: none;
 }

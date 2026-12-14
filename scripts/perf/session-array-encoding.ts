@@ -1,20 +1,3 @@
-/**
- * Owner-only sidebar array encoding: 10k immutable rows, 1k-row pages, 66 retained viewers.
- * Transpile each revision's serialized-json.ts to ESM without bundling (TypeScript or esbuild),
- * preserve import specifiers, and record source hashes. Run five alternating A/B and B/A pairs:
- * node --expose-gc scripts/perf/session-array-encoding.ts \
- *   --owner-file .local/base-serialized-json.mjs --scenario delta --iterations 3000
- * Repeat with candidate ESM, and --scenario full for the full-send control. Without --owner-file,
- * run the repository source through node --expose-gc --import ./scripts/tsx.mjs instead.
- * Measure allocation separately with --allocations (includes collected objects).
- * Concurrent pairs: --barrier-dir <fresh-directory> --side base|candidate writes <side>.ready;
- * the controller waits for both ready files, then creates go in that directory.
- * Acceptance: lower delta-path allocation; no adverse full-send result with valid A/A controls.
- * Report absolute CPU/GC deltas and sample counts; sparse loop/GC tails are context only.
- * This does not measure Gateway authorization, selection, sockets, model turns or throughput.
- * Standalone source capsule: this file, serialized-json.ts, shared/owned-buffer.ts,
- * and packages/normalization-core/src/record-coerce.ts at their repository-relative paths.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -30,6 +13,7 @@ import {
 } from "node:perf_hooks";
 import { setImmediate as yieldToLoop, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -133,7 +117,6 @@ for (let index = 0; index < clients; index++) {
 }
 function send(index: number) {
   const encoded = owner.serializeGatewayFrame(prepare(index));
-  // Production WebSocket transport can send the owned segments without flattening them.
   return typeof encoded === "string" ? Buffer.byteLength(encoded) : encoded.byteLength;
 }
 for (let index = 0; index < 200; index++) {
@@ -153,12 +136,7 @@ if (values["barrier-dir"]) {
 }
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 16_384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 16_384);
 }
 const collections: { ms: number; kind: number }[] = [];
 const observer = new PerformanceObserver((list) => {

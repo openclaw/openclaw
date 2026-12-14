@@ -20,7 +20,6 @@ type Account = { accountId: string; token: string };
 type Probe = { online: boolean };
 type Audit = { count: number };
 
-// Compile-only coverage for published V1 calls and inferred registration callbacks.
 async function verifyChannelRegistrationTypes(params: {
   api: Pick<OpenClawPluginApi, "registerChannel">;
   base: Pick<ChannelPlugin<Account>, "id" | "meta" | "capabilities" | "config">;

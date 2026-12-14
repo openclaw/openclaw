@@ -7,14 +7,17 @@ import { WORKER_COMPUTER_PROTOCOL_FEATURE } from "./worker-computer.js";
 import {
   WORKER_EXEC_APPROVAL_METHOD,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
+  WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,
 } from "./worker-exec-approval-schemas.js";
 import {
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOL_METHODS,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
-} from "./worker-gateway-tool.js";
+} from "./worker-gateway-tool-schemas.js";
+import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "./worker-model-observation.js";
 import {
   WORKER_PROTOCOL_MAX_FEATURES,
   WORKER_PROTOCOL_MAX_FEATURE_LENGTH,
@@ -24,9 +27,11 @@ import {
   LiveSequenceSchema,
   LiveTextSchema,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
+  WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
   WorkerAdmissionFailureReasonSchema,
   WorkerErrorShapeSchema,
   WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
   WorkerProtocolCloseReasonSchema,
   WorkerProviderReplayStateSchema,
   WORKER_TRANSCRIPT_MAX_CONTENT_PARTS,
@@ -35,7 +40,16 @@ import {
   workerRequestSchema,
   workerResponseSchema,
 } from "./worker-protocol-primitives.js";
+import { WorkerRuntimeContextFragmentsSchema } from "./worker-runtime-context.js";
+import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+} from "./worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "./worker-turn-admission.js";
+import {
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+} from "./worker-turn-steer.js";
 
 export * from "./worker-session-tools.js";
 export {
@@ -51,7 +65,6 @@ export {
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
 } from "./worker-protocol-primitives.js";
 
-// Additive RPCs require exact build-bound features; bump only for an incompatible base set.
 export const WORKER_RPC_SET_VERSION = 1;
 export const WORKER_BUNDLE_PREWARM_VERSION = 1;
 export const WORKER_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -67,29 +80,34 @@ export const WORKER_PROTOCOL_METHODS = [
 ] as const;
 export const WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE = "worker-transcript-commit-v1";
 export const WORKER_LIVE_EVENT_PROTOCOL_FEATURE = "worker-live-event-v1";
+export const WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE = "worker-tool-attempts-v1";
 export const WORKER_LAUNCH_V2_PROTOCOL_FEATURE = "worker-launch-v2";
 export const WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE = "worker-execution-context-v2";
 export const WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE = "worker-execution-authority-v1";
 export const WORKER_LINEAGE_START_PROTOCOL_FEATURE = "worker-lineage-start-v1";
 export const WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE = "worker-native-process-owner-v1";
-// V1 workers couple an inherited native owner to Linux subreaper ownership.
 export const WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE = "worker-native-process-owner-v2";
 export const NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE = "node-worker-idle-retention-v1";
+export const WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE = "worker-requester-process-stop-v1";
 export const NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE = "node-worker-process-changes-v1";
-// v1 launch parsers reject the optional per-tool question grant.
 export const WORKER_LOCAL_MCP_PROTOCOL_FEATURE = "worker-local-mcp-v2";
+export const WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE = "worker-terminal-evidence-v1";
 export const WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE = "worker-local-inference-v1";
 export const WORKER_PROTOCOL_FEATURES = [
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
   WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
+  WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
   WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
   "skill-resources-v1",
   "worker-heartbeat-v1",
   WORKER_GITHUB_REFRESH_PROTOCOL_FEATURE,
   WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE,
   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
-  // Execution context is a build-bound V2 dialect. Do not advertise legacy
-  // launch V2: an older gateway would adopt this worker and send the old shape.
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
   WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
   WORKER_LINEAGE_START_PROTOCOL_FEATURE,
@@ -97,11 +115,15 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE,
   NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
   NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
+  WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+  WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
+  WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   "worker-inference-v1",
 ] as const;
 export const WORKER_PROTOCOL_MAX_METHOD_LENGTH = 64;
@@ -122,7 +144,6 @@ const WorkerBundleHashSchema = Type.String({
   pattern: "^[a-f0-9]{64}$",
 });
 
-/** Build identity presented by a worker before the gateway admits it. */
 export const WorkerAdmissionHandshakeSchema = withSince(
   "2026.7",
   closedObject({
@@ -157,7 +178,6 @@ const WorkerConnectAdmissionSchema = Type.Union([
   }),
 ]);
 
-/** Dedicated first-frame payload accepted only on the worker ingress. */
 const WorkerConnectParamsSchema = closedObject({
   minProtocol: Type.Integer({ minimum: 1 }),
   maxProtocol: Type.Integer({ minimum: 1 }),
@@ -176,7 +196,6 @@ export const WorkerConnectRequestFrameSchema = workerRequestSchema(
   WorkerConnectParamsSchema,
 );
 
-/** Minimal admission response; workers never receive the general gateway snapshot. */
 const WorkerHelloOkSchema = closedObject({
   type: Type.Literal("worker-hello-ok"),
   environmentId: WorkerIdentifierSchema,
@@ -189,6 +208,18 @@ const WorkerHelloOkSchema = closedObject({
   }),
   credentialExpiresAtMs: Type.Integer({ minimum: 0 }),
   toolSurface: Type.Optional(WorkerToolSurfaceSchema),
+  reportModelCalls: Type.Optional(Type.Literal(true)),
+  observeToolAttempts: Type.Optional(Type.Literal(true)),
+  admitToolCalls: Type.Optional(Type.Literal(true)),
+  admitToolCallsInteractive: Type.Optional(Type.Literal(true)),
+  admitToolCallNames: Type.Optional(
+    Type.Array(WorkerIdentifierSchema, {
+      minItems: 1,
+      maxItems: 256,
+      uniqueItems: true,
+    }),
+  ),
+  reportExecReviewEnvOrigin: Type.Optional(Type.Literal(true)),
   policy: closedObject({
     heartbeatIntervalMs: Type.Integer({ minimum: 1 }),
     maxPayload: Type.Integer({ minimum: 1 }),
@@ -230,8 +261,8 @@ export const WorkerHeartbeatRequestFrameSchema = workerRequestSchema(
 export const WorkerHeartbeatResponseFrameSchema = workerResponseSchema(WorkerHeartbeatResultSchema);
 
 const transcriptSchemas = workerMessageSchemas(
-  LiveTextSchema,
-  Type.String({ minLength: 1, maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES }),
+  Type.String({ maxLength: WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES }),
+  Type.String({ minLength: 1, maxLength: WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES }),
   Type.Integer({ minimum: 0 }),
 );
 
@@ -240,14 +271,11 @@ export const WorkerTranscriptUserMessageSchema = closedObject({
   content: transcriptSchemas.userContent,
   timestamp: Type.Integer({ minimum: 0 }),
   operatorMessage: Type.Optional(transcriptSchemas.operatorMessage),
+  /** Receipt for a `worker.turn.steer` input; never stored. */
+  steerIdentity: Type.Optional(WorkerIdentifierSchema),
 });
 
-export const WorkerRuntimeContextFragmentsSchema = Type.Array(
-  closedObject({
-    kind: Type.Enum(["runtime-instruction", "conversation-data", "heartbeat-outcome"]),
-    text: Type.String(),
-  }),
-);
+export { WorkerRuntimeContextFragmentsSchema };
 
 const workerRuntimeContextFields = {
   role: Type.Literal("custom"),
@@ -274,6 +302,15 @@ export const WorkerRuntimeContextMessageSchema = Type.Union([
     details: closedObject({
       kind: Type.Enum(["prompt-update", "runtime-context"]),
       turnScoped: Type.Boolean(),
+      replay: Type.Optional(Type.Literal("append")),
+      dataRanges: Type.Optional(
+        Type.Array(
+          closedObject({
+            start: Type.Integer({ minimum: 0 }),
+            end: Type.Integer({ minimum: 1 }),
+          }),
+        ),
+      ),
     }),
   }),
 ]);
@@ -359,15 +396,31 @@ const WorkerLiveThinkingPayloadSchema = closedObject({
 
 const WorkerLiveToolCommonProperties = {
   name: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
   hideFromChannelProgress: Type.Optional(Type.Literal(true)),
 };
+
+const WorkerToolAttemptFields = {
+  name: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
+  attemptId: WorkerIdentifierSchema,
+};
+const WorkerToolAttemptSchema = Type.Union([
+  closedObject({ ...WorkerToolAttemptFields, phase: Type.Literal("attempt_started") }),
+  closedObject({
+    ...WorkerToolAttemptFields,
+    phase: Type.Literal("attempt_completed"),
+    outcome: Type.Enum(["succeeded", "failed", "cancelled", "blocked", "unknown"]),
+  }),
+]);
+export type WorkerToolAttempt = Static<typeof WorkerToolAttemptSchema>;
 
 const WorkerLiveToolPayloadSchema = Type.Union([
   closedObject({
     ...WorkerLiveToolCommonProperties,
     phase: Type.Literal("start"),
     args: Type.Unknown(),
+    parentToolCallId: Type.Optional(WorkerProviderIdSchema),
   }),
   closedObject({
     ...WorkerLiveToolCommonProperties,
@@ -388,7 +441,7 @@ const WorkerLiveApprovalCommonProperties = {
   kind: Type.Enum(["exec", "plugin", "unknown"]),
   title: LiveTextSchema,
   itemId: Type.Optional(WorkerIdentifierSchema),
-  toolCallId: Type.Optional(WorkerIdentifierSchema),
+  toolCallId: Type.Optional(WorkerProviderIdSchema),
   approvalId: Type.Optional(WorkerIdentifierSchema),
   approvalSlug: Type.Optional(WorkerIdentifierSchema),
   command: OptionalLiveTextSchema,
@@ -514,6 +567,7 @@ export const WorkerLiveEventSchema = Type.Union([
   closedObject({ kind: Type.Literal("assistant"), payload: WorkerLiveAssistantPayloadSchema }),
   closedObject({ kind: Type.Literal("thinking"), payload: WorkerLiveThinkingPayloadSchema }),
   closedObject({ kind: Type.Literal("tool"), payload: WorkerLiveToolPayloadSchema }),
+  closedObject({ kind: Type.Literal("exec_audit"), payload: WorkerToolAttemptSchema }),
   closedObject({ kind: Type.Literal("approval"), payload: WorkerLiveApprovalPayloadSchema }),
   closedObject({ kind: Type.Literal("lifecycle"), payload: WorkerLiveLifecyclePayloadSchema }),
 ]);

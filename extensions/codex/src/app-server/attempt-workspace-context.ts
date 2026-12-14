@@ -9,10 +9,10 @@ import {
   prepareAgentWorkspaceContext,
   embeddedAgentLog,
   type EmbeddedContextFile,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveBootstrapFilesForPreparation } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { isMessageOnlyCodexSourceReply } from "./dynamic-tool-profile.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
 
@@ -42,15 +42,14 @@ export type CodexWorkspaceBootstrapContext = {
   memoryToolRouted?: boolean;
   promptContext?: string;
   threadDeveloperInstructions?: string;
-  personaInstructions?: string;
   sharedPersonaInstructions?: string;
+  personalPersonaInstructions?: string;
   memoryInstructions?: string;
   sessionProjectGuidance?: string;
 };
 
-/** A child baseline reads the bounded workspace snapshot without invoking admission hooks. */
 export async function prepareCodexWorkspaceDeveloperInstructions(params: {
-  config: EmbeddedRunAttemptParams["config"];
+  config: CodexRunAttemptParams["config"];
   agentId: string;
   sessionKey: string;
   sessionId: string;
@@ -69,7 +68,7 @@ export async function prepareCodexWorkspaceDeveloperInstructions(params: {
 }
 
 export async function buildCodexWorkspaceBootstrapContext(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   agentWorkspaceDeveloperInstructions?: string;
   resolvedWorkspace: string;
   executionWorkspace?: string;
@@ -162,7 +161,6 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       memoryToolNames,
       memoryToolRouted,
       promptContext: renderCodexWorkspaceBootstrapPromptContext(promptContextFiles),
-      // Keep the last delivered instructions only when the current file is empty or missing.
       threadDeveloperInstructions: includeAgentWorkspaceInstructions
         ? instructionSnapshot.instructions || params.agentWorkspaceDeveloperInstructions || ""
         : undefined,
@@ -170,9 +168,11 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
         injectOpenClawContext && availableToolNames.has("session_project")
           ? await params.params.prepareSessionProjectGuidance?.()
           : undefined,
-      personaInstructions: injectOpenClawContext ? prepared.personaInstructions : undefined,
       sharedPersonaInstructions: injectOpenClawContext
         ? prepared.sharedPersonaInstructions
+        : undefined,
+      personalPersonaInstructions: injectOpenClawContext
+        ? prepared.personalPersonaInstructions
         : undefined,
       memoryInstructions: injectOpenClawContext
         ? renderCodexWorkspaceMemoryInstructions({
@@ -255,10 +255,6 @@ function renderCodexMemoryToolSearchBridge(toolNames: readonly string[]): string
   return `Codex may expose ${memoryToolNames.join(" and ")} as deferred tools. When the memory guidance above calls for memory recall, use an already-loaded memory tool directly. If the needed memory tool is deferred and not currently callable, use \`tool_search\` to load it, then call that memory tool.`;
 }
 
-/**
- * Remaps bootstrap file paths from the resolved workspace to the effective Codex
- * workspace while preserving platform path separators.
- */
 function remapCodexContextFilePath(params: {
   filePath: string;
   sourceWorkspaceDir: string;

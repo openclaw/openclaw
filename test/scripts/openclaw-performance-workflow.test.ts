@@ -1,4 +1,3 @@
-// Openclaw Performance Workflow tests cover openclaw performance workflow script behavior.
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -25,8 +24,6 @@ import {
 
 const WORKFLOW = ".github/workflows/openclaw-performance.yml";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Actual Ubuntu workflow bodies need POSIX paths; native Windows ownership is
-// exercised by ci-platform-checkout, while static workflow contracts run everywhere.
 const posixIt = it.skipIf(process.platform === "win32");
 
 type WorkflowStep = {
@@ -959,7 +956,6 @@ describe("OpenClaw performance workflow", () => {
     expect(workflow).toContain(`KOVA_LEGACY_LIST_CONFIG_REF: ${legacyKovaRef}`);
     expect(workflow).toContain(`KOVA_TRUSTED_LIVE_REF: ${trustedLiveKovaRef}`);
     expect(workflow).toContain("kova_config_contract:");
-    expect(workflow).toContain("Optional fixture-contract override for a custom Kova ref");
     expect(readWorkflow().jobs?.resolve_target?.outputs?.kova_ref).toBe(
       "${{ steps.resolve.outputs.kova_ref }}",
     );

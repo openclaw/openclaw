@@ -88,7 +88,7 @@ function fileInfo(overrides: Record<string, unknown> = {}) {
 function privateShare(channel: string, ts: string, thread_ts?: string) {
   return { shares: { private: { [channel]: [{ ts, ...(thread_ts ? { thread_ts } : {}) }] } } };
 }
-const media = { path: "/tmp/a.png", contentType: "image/png", placeholder: "[file]" };
+const media = { path: "/tmp/a.png", size: 1, contentType: "image/png", placeholder: "[file]" };
 function download(
   client: WebClient,
   overrides: Partial<Parameters<typeof downloadSlackFile>[1]> = {},
@@ -266,7 +266,7 @@ it("adds author profile names with one lookup per distinct author and keeps fail
     ],
     has_more: false,
   });
-  const { messages } = await readSlackMessages("C1", { client, includeAuthorProfiles: true });
+  const { messages } = await readSlackMessages("C1", { client, includeUserProfiles: true });
   expect(info.mock.calls.map(([args]) => args.user)).toEqual(["U1", "U2", "U3"]);
   expect(messages).toEqual([
     {
@@ -286,6 +286,43 @@ it("adds author profile names with one lookup per distinct author and keeps fail
     { ts: "5", user: "U4", user_profile: ownProfile, text: "five" },
     { ts: "6", bot_id: "B1", text: "six" },
   ]);
+});
+
+it("names the users messages mention, sharing lookups with authors and keeping unresolved IDs", async () => {
+  resetSlackUserProfileCache("default");
+  const client = createClient();
+  const info = vi.fn(async ({ user }: { user: string }) => {
+    if (user === "U2") {
+      throw new Error("user_not_found");
+    }
+    return { user: { name: `handle-${user}`, profile: { display_name: `Name ${user}` } } };
+  });
+  Object.assign(client, { users: { info } });
+  const text = "<@U1> and <@U2> please review, cc <@U3|old-label>";
+  const blocks = [
+    {
+      type: "rich_text",
+      elements: [{ type: "rich_text_section", elements: [{ type: "user", user_id: "U4" }] }],
+    },
+  ];
+  client.conversations.history.mockResolvedValueOnce({
+    messages: [
+      { ts: "1", user: "U1", text },
+      { ts: "2", user: "U5", text: "see above", blocks },
+    ],
+    has_more: false,
+  });
+  const result = await readSlackMessages("C1", { client, includeUserProfiles: true });
+  expect(info.mock.calls.map(([args]) => args.user).toSorted()).toEqual([
+    "U1",
+    "U2",
+    "U3",
+    "U4",
+    "U5",
+  ]);
+  const named = (id: string) => ({ display_name: `Name ${id}`, name: `handle-${id}` });
+  expect(result.userProfiles).toEqual({ U1: named("U1"), U3: named("U3"), U4: named("U4") });
+  expect(result.messages[0]).toEqual({ ts: "1", user: "U1", text, user_profile: named("U1") });
 });
 
 it("skips author lookups unless requested", async () => {
@@ -324,7 +361,7 @@ it("reuses author lookups across reads for one account, team and token, never ac
     const { messages } = await readSlackMessages("C1", {
       client,
       ...scope,
-      includeAuthorProfiles: true,
+      includeUserProfiles: true,
     });
     return messages.map((message) => message.user_profile?.display_name);
   };

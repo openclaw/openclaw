@@ -111,7 +111,6 @@ it("releases a lease after its cleanup met another process's offline maintenance
   await withOpenClawTestState({ label: "lease-maintenance-release" }, async (state) => {
     const database = openOpenClawStateDatabase({ env: state.env });
     const ownerPath = resolveGatewayStateOwnerPath(database.path);
-    // A live foreign process records offline maintenance custody, as a CLI one-shot can.
     const holder = spawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
     });
@@ -142,7 +141,6 @@ it("releases a lease after its cleanup met another process's offline maintenance
       ).rejects.toThrow("State lease operation and cleanup failed");
       expect(leaseOwners()).toHaveLength(1);
       endMaintenance();
-      // Without a retried release, the stored lease holds every acquirer until it expires.
       await expect(
         withOpenClawStateLease({ ...options, waitMs: 10_000 }, async () => leaseOwners()),
       ).resolves.toHaveLength(1);
@@ -164,7 +162,6 @@ it("renews behind its own workspace writes without SQLite BUSY or reacquisition"
         if (command.type !== "localWorkspace.mutate") {
           return write;
         }
-        // Queue renewal while the real mutation still owns its worker command.
         const renewal = Promise.resolve(lease.renew?.()).then(() => outcomes.push("renewed"));
         const result = await write;
         outcomes.push("committed");
@@ -256,8 +253,6 @@ it("releases a lease after another writer holds the lock longer than two seconds
         held.close();
       }
     };
-    // Each contended release retry advances the clock one second; the writer
-    // commits three seconds after cleanup first met it.
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     const backoffDelay = vi.spyOn(backoff, "computeBackoff").mockImplementation(() => {
@@ -327,7 +322,6 @@ it("retries a lock-contended lease release after the writer commits", async () =
       clock.mockRestore();
       expect(leaseOwners()).toHaveLength(1);
       held.exec("ROLLBACK");
-      // Without a retried release, the stored lease holds every acquirer until it expires.
       await expect(
         withOpenClawStateLease({ ...options, waitMs: 10_000 }, async () => leaseOwners()),
       ).resolves.toHaveLength(1);

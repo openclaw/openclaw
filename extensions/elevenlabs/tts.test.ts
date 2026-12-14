@@ -73,13 +73,14 @@ describe("elevenlabs tts diagnostics", () => {
   });
 
   it.each([
-    ["configured key", "  test-key  ", "env-key", true, "test-key", 0],
-    ["blank configured key", " \t ", "env-key", true, "env-key", 1],
-    ["profile key", undefined, undefined, true, "profile-key", 1],
-    ["XI key", undefined, undefined, false, "xi-key", 1],
+    ["configured key", "  test-key  ", "env-key", true, "test-key", 0, false],
+    ["inherited Talk key", "  test-key  ", "revoked-key", true, "test-key", 0, true],
+    ["blank configured key", " \t ", "env-key", true, "env-key", 1, false],
+    ["profile key", undefined, undefined, true, "profile-key", 1, false],
+    ["XI key", undefined, undefined, false, "xi-key", 1, false],
   ] as const)(
     "uses the streaming endpoint without buffering the audio body with %s",
-    async (_name, apiKey, envKey, profile, expectedKey, profileLookups) => {
+    async (_name, apiKey, envKey, profile, expectedKey, profileLookups, talk) => {
       await withOpenClawTestState(
         { layout: "home", env: { ELEVENLABS_API_KEY: envKey, XI_API_KEY: "xi-key" } },
         async (state) => {
@@ -96,9 +97,22 @@ describe("elevenlabs tts diagnostics", () => {
             const chunk = new Uint8Array([1, 2, 3]);
             const audioStream = createClosedChunkStream([chunk]);
             const fetchMock = mockFetch(new Response(audioStream));
+            const providerConfig = talk
+              ? expectDefined(
+                  provider.resolveTalkConfig?.({
+                    cfg: {},
+                    baseTtsConfig: { providers: { elevenlabs: { apiKey } } },
+                    talkProviderConfig: {},
+                    timeoutMs: request.timeoutMs,
+                  }),
+                  "resolved Talk config",
+                )
+              : apiKey === undefined
+                ? {}
+                : { apiKey };
             const result = await streamSynthesize({
               ...request,
-              providerConfig: apiKey === undefined ? {} : { apiKey },
+              providerConfig,
               providerOverrides: { outputFormat: "mp3_44100_128", latencyTier: 2 },
             });
             const release = expectDefined(result.release, "ElevenLabs stream release");

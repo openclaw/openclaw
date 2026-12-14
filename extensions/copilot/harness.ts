@@ -1,7 +1,6 @@
 import type { CopilotClient, SessionConfig } from "@github/copilot-sdk";
 import {
   compactWithSafetyTimeout,
-  getModelProviderRequestTransport,
   projectSettledTurnFinalizationAttemptResult,
   resolveCompactionTimeoutMs,
   runAgentHarnessAfterCompactionHook,
@@ -14,21 +13,13 @@ import {
   type AgentHarnessCompactResult,
   type AgentHarnessResetParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type {
-  AttemptParamsLike,
-  CopilotAttemptParams,
-  ModelRefInputObject,
-} from "./src/attempt-types.js";
 import {
-  createCopilotByokAuth,
-  resolveCopilotAuth,
-  sessionAuthFields,
-  sessionAuthMatches,
-  tokenFingerprint,
-} from "./src/auth-bridge.js";
+  isActiveTurnTainted,
+  withAssistantTurnTaint,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import type { CopilotAttemptParams } from "./src/attempt-types.js";
+import { sessionAuthFields, sessionAuthMatches } from "./src/auth-bridge.js";
 import { createCopilotByokProxy } from "./src/byok-proxy.js";
 import {
   buildCopilotCompactionHookContext,
@@ -40,7 +31,6 @@ import {
 } from "./src/history-compaction.js";
 import {
   isCopilotByokUnsupportedProviderError,
-  resolveCopilotProvider,
   supportsCopilotByokProviderShape,
 } from "./src/provider-bridge.js";
 import type {
@@ -50,6 +40,19 @@ import type {
   PooledClient,
   PoolKey,
 } from "./src/runtime.js";
+import {
+  deleteStoredBinding,
+  lookupStoredBinding,
+  registerStoredBinding,
+  type CopilotSessionBinding,
+  type CopilotSessionBindingStore,
+} from "./src/session-bindings.js";
+import {
+  computeSessionCompatKey,
+  computeAttemptCompactKey,
+  computeCompactRequestKey,
+} from "./src/session-compat.js";
+export type { CopilotSessionBinding } from "./src/session-bindings.js";
 
 type AgentHarnessIsolatedCompletion = NonNullable<AgentHarness["runIsolatedCompletionV2"]>;
 type AgentHarnessIsolatedCompletionParams = Parameters<AgentHarnessIsolatedCompletion>[0];
@@ -78,294 +81,11 @@ interface TrackedSession extends Omit<CopilotSessionBinding, "schemaVersion" | "
   sessionConfig: SessionConfig;
 }
 
-export type CopilotSessionBinding = {
-  schemaVersion: 2;
-  journalVersion?: 1;
-  sdkSessionId: string;
-  // A provider/model/cwd/auth change starts a fresh SDK session instead of resuming.
-  compatKey: string;
-  compactKey: string;
-  authMode: "gitHubToken" | "useLoggedInUser" | "byok";
-  authProfileId?: string;
-  authProfileVersion?: string;
-  updatedAt: number;
-};
-
-type LegacyCopilotSessionBinding = {
-  schemaVersion: 1;
-  sdkSessionId: string;
-  compatKey: string;
-  updatedAt: number;
-};
-
-type CopilotAttemptSessionBinding = Pick<
-  CopilotSessionBinding,
-  "compatKey" | "journalVersion" | "sdkSessionId"
->;
 type DeferredCompactionCleanupOutcome = "aborted" | "completed" | "deadline";
 type DeferredCompactionCleanup = {
   abort: () => void;
   sdkSessionId: string;
 };
-
-type CopilotSessionBindingStore = Pick<
-  PluginStateKeyedStore<CopilotSessionBinding>,
-  "delete" | "lookup" | "register"
->;
-
-function normalizeBinding(
-  value: CopilotSessionBinding | undefined,
-): CopilotSessionBinding | undefined {
-  if (
-    !value ||
-    value.schemaVersion !== 2 ||
-    typeof value.sdkSessionId !== "string" ||
-    value.sdkSessionId.trim() === "" ||
-    typeof value.compatKey !== "string" ||
-    value.compatKey.trim() === "" ||
-    typeof value.compactKey !== "string" ||
-    value.compactKey.trim() === "" ||
-    (value.journalVersion !== undefined && value.journalVersion !== 1) ||
-    (value.authMode !== "gitHubToken" &&
-      value.authMode !== "byok" &&
-      value.authMode !== "useLoggedInUser") ||
-    ((value.authMode === "gitHubToken" || value.authMode === "byok") &&
-      (typeof value.authProfileId !== "string" ||
-        value.authProfileId.trim() === "" ||
-        typeof value.authProfileVersion !== "string" ||
-        value.authProfileVersion.trim() === "")) ||
-    typeof value.updatedAt !== "number" ||
-    !Number.isFinite(value.updatedAt)
-  ) {
-    return undefined;
-  }
-  return {
-    schemaVersion: 2,
-    ...(value.journalVersion === 1 ? { journalVersion: 1 as const } : {}),
-    sdkSessionId: value.sdkSessionId.trim(),
-    compatKey: value.compatKey,
-    compactKey: value.compactKey,
-    ...sessionAuthFields(value),
-    updatedAt: value.updatedAt,
-  };
-}
-
-function normalizeAttemptBinding(value: unknown): CopilotAttemptSessionBinding | undefined {
-  const current = normalizeBinding(value as CopilotSessionBinding | undefined);
-  if (current) {
-    return current;
-  }
-  const legacy = value as LegacyCopilotSessionBinding | undefined;
-  if (
-    !legacy ||
-    legacy.schemaVersion !== 1 ||
-    typeof legacy.sdkSessionId !== "string" ||
-    legacy.sdkSessionId.trim() === "" ||
-    typeof legacy.compatKey !== "string" ||
-    legacy.compatKey.trim() === "" ||
-    typeof legacy.updatedAt !== "number" ||
-    !Number.isFinite(legacy.updatedAt)
-  ) {
-    return undefined;
-  }
-  return {
-    sdkSessionId: legacy.sdkSessionId.trim(),
-    compatKey: legacy.compatKey,
-  };
-}
-
-async function lookupStoredBinding(
-  store: CopilotSessionBindingStore | undefined,
-  key: string,
-): Promise<CopilotAttemptSessionBinding | undefined> {
-  try {
-    return normalizeAttemptBinding(await store?.lookup(key));
-  } catch {
-    await deleteStoredBinding(store, key);
-    return undefined;
-  }
-}
-
-async function registerStoredBinding(
-  store: CopilotSessionBindingStore | undefined,
-  key: string,
-  binding: TrackedSession,
-): Promise<void> {
-  const stored: CopilotSessionBinding = {
-    schemaVersion: 2,
-    ...(binding.journalVersion === 1 ? { journalVersion: 1 } : {}),
-    sdkSessionId: binding.sdkSessionId,
-    compatKey: binding.compatKey,
-    compactKey: binding.compactKey,
-    ...sessionAuthFields(binding),
-    updatedAt: Date.now(),
-  };
-  try {
-    await store?.register(key, stored);
-  } catch {
-    await deleteStoredBinding(store, key);
-  }
-}
-
-async function deleteStoredBinding(
-  store: CopilotSessionBindingStore | undefined,
-  key: string,
-): Promise<boolean> {
-  try {
-    await store?.delete(key);
-    return true;
-  } catch {
-    // Failed durable cleanup must not block fresh sessions or tracked-session reset.
-    return false;
-  }
-}
-
-type CopilotCompactParamsLike = Omit<AgentHarnessCompactParams, "model"> &
-  Pick<AttemptParamsLike, "auth" | "copilotHome" | "profileVersion"> & {
-    model?: string | ModelRefInputObject;
-    modelId?: string;
-  };
-
-type CopilotSessionCompatInput =
-  | { kind: "attempt"; params: AttemptParamsLike }
-  | { kind: "compact"; params: CopilotCompactParamsLike };
-
-function readAgentIdFromSessionKey(sessionKey: unknown): string | undefined {
-  if (typeof sessionKey !== "string") {
-    return undefined;
-  }
-  const parts = sessionKey.trim().split(":");
-  return parts[0] === "agent" && parts[1]?.trim() ? parts[1].trim() : undefined;
-}
-
-function computeSessionKey(
-  input: CopilotSessionCompatInput,
-  options: { includeApi: boolean; includeAuth: boolean },
-): string {
-  // Match the pool's effective auth resolution; hash tokens so rotation invalidates
-  // replay without retaining the credential itself.
-  const attempt = input.kind === "attempt" ? input.params : undefined;
-  const compact = input.kind === "compact" ? input.params : undefined;
-  const attemptModel = attempt?.model;
-  const compactModel = compact?.model;
-  const rawModel: string | ModelRefInputObject | undefined = attemptModel ?? compactModel;
-  const modelObj: ModelRefInputObject =
-    rawModel && typeof rawModel === "object"
-      ? rawModel
-      : (compact?.runtimeModel ?? {
-          id: typeof rawModel === "string" ? rawModel : undefined,
-        });
-  const provider =
-    normalizeOptionalString(modelObj.provider) ?? attempt?.provider ?? compact?.provider ?? "";
-  const modelId =
-    normalizeOptionalString(modelObj.id) ??
-    attempt?.modelId ??
-    compact?.modelId ??
-    (typeof compactModel === "string" ? compactModel : "");
-  const requestTransport =
-    rawModel && typeof rawModel === "object"
-      ? getModelProviderRequestTransport(rawModel)
-      : undefined;
-  const requestAuthMode = normalizeOptionalString(
-    requestTransport?.auth?.mode ?? modelObj.request?.auth?.mode,
-  );
-  const azureApiVersion = normalizeOptionalString(
-    modelObj.azureApiVersion ?? modelObj.params?.azureApiVersion,
-  );
-  // Invalid explicit auth fails in resolvePoolAcquire; keep its fingerprint
-  // deterministic here without allowing it to match a valid session.
-  let authParts: string[];
-  let resolvedAgentId = "";
-  let resolvedCopilotHome = "";
-  try {
-    const authContext = {
-      agentId: input.params.agentId ?? readAgentIdFromSessionKey(input.params.sessionKey),
-      agentDir: input.params.agentDir,
-      copilotHome: input.params.copilotHome,
-    };
-    const resolved = !options.includeAuth
-      ? resolveCopilotAuth({
-          ...authContext,
-          auth: { useLoggedInUser: true },
-        })
-      : (() => {
-          const modelProvider = resolveCopilotProvider({
-            model: {
-              api: normalizeOptionalString(modelObj.api),
-              id: modelId,
-              provider,
-              baseUrl: normalizeOptionalString(modelObj.baseUrl),
-              azureApiVersion,
-              headers: modelObj.headers,
-              authHeader: modelObj.authHeader,
-              requestAuthMode,
-              requestProxy: requestTransport?.proxy ?? modelObj.request?.proxy,
-              requestTls: requestTransport?.tls ?? modelObj.request?.tls,
-              requestAllowPrivateNetwork:
-                requestTransport?.allowPrivateNetwork ?? modelObj.request?.allowPrivateNetwork,
-              contextTokens: modelObj.contextTokens,
-              contextWindow: modelObj.contextWindow,
-              maxTokens: modelObj.maxTokens,
-            },
-            resolvedApiKey: input.params.resolvedApiKey,
-            authProfileId: input.params.authProfileId,
-          });
-          return modelProvider.mode === "byok"
-            ? createCopilotByokAuth({
-                ...authContext,
-                authProfileId: modelProvider.authProfileId,
-                authProfileVersion: modelProvider.authProfileVersion,
-              })
-            : resolveCopilotAuth({
-                ...authContext,
-                auth: input.params.auth,
-                resolvedApiKey: input.params.resolvedApiKey,
-                authProfileId: input.params.authProfileId,
-                profileVersion: input.params.profileVersion,
-              });
-        })();
-    resolvedAgentId = resolved.agentId;
-    resolvedCopilotHome = resolved.copilotHome;
-    authParts = [
-      `auth.mode=${resolved.authMode}`,
-      `auth.profileId=${resolved.authProfileId ?? ""}`,
-      `auth.profileVersion=${resolved.authProfileVersion ?? ""}`,
-    ];
-  } catch {
-    authParts = ["auth=unresolvable"];
-  }
-  const parts = [
-    `provider=${provider}`,
-    `model=${modelId}`,
-    ...(options.includeApi ? [`api=${normalizeOptionalString(modelObj.api) ?? ""}`] : []),
-    ...(options.includeApi
-      ? [`baseUrlFingerprint=${fingerprintSessionValue(modelObj.baseUrl)}`]
-      : []),
-    `cwd=${input.params.cwd ?? input.params.workspaceDir ?? ""}`,
-    `agentId=${resolvedAgentId}`,
-    `agentDir=${input.params.agentDir ?? ""}`,
-    `copilotHome=${input.params.copilotHome ?? ""}`,
-    `resolvedCopilotHome=${resolvedCopilotHome}`,
-    ...(options.includeAuth ? authParts : []),
-  ];
-  return parts.join("|");
-}
-
-function fingerprintSessionValue(value: unknown): string {
-  return typeof value === "string" && value ? tokenFingerprint(value) : "";
-}
-
-function computeSessionCompatKey(params: AttemptParamsLike): string {
-  return computeSessionKey({ kind: "attempt", params }, { includeApi: true, includeAuth: true });
-}
-
-function computeAttemptCompactKey(params: AttemptParamsLike): string {
-  return computeSessionKey({ kind: "attempt", params }, { includeApi: false, includeAuth: false });
-}
-
-function computeCompactRequestKey(params: CopilotCompactParamsLike): string {
-  return computeSessionKey({ kind: "compact", params }, { includeApi: false, includeAuth: false });
-}
 
 function failedCompaction(reason: string, rawError?: string): AgentHarnessCompactResult {
   return {
@@ -470,24 +190,14 @@ export function createCopilotAgentHarness(
       try {
         poolAcquire = resolvePoolAcquire(params as never);
       } catch (error) {
-        // Keep invalid forced BYOK model configuration on the normal attempt
-        // result path so callers receive `model_not_supported` instead of an
-        // uncaught harness rejection. Finalization cannot safely create a new
-        // incompatible session and therefore keeps the failure closed.
         if (operation === "attempt" && isCopilotByokUnsupportedProviderError(error)) {
           return runCopilotAttempt(params, { pool });
         }
         throw error;
       }
-      // An in-memory manager alone is not one-shot: memory Ask reuses it across turns.
-      // Explicitly detached runs own fresh native history, never a resumable binding.
       const openclawSessionId =
         params.sessionPersistence === "detached" ? undefined : params.sessionId;
 
-      // Reuse the SDK session across turns within the same OpenClaw session so
-      // Copilot's prompt cache, tool history, and compaction state survive.
-      // Compatibility covers provider/model/cwd/auth; incompatible state starts
-      // a fresh ordinary attempt but cannot be used for settled finalization.
       const currentCompatKey = computeSessionCompatKey(params);
       const currentCompactKey = computeAttemptCompactKey(params);
       const resumableBinding = openclawSessionId
@@ -515,9 +225,6 @@ export function createCopilotAgentHarness(
       const effectiveParams: CopilotHarnessAttemptParams = resumableSessionId
         ? ({
             ...params,
-            // Finalization is a new, isolated turn over settled state, not a
-            // replay of the side-effecting prompt. Ignore replayInvalid while
-            // still requiring the exact compatible native session above.
             initialReplayState: {
               ...(operation === "attempt" ? params.initialReplayState : undefined),
               ...(resumableBinding?.journalVersion === 1 ? { journalValidated: true } : {}),
@@ -561,9 +268,6 @@ export function createCopilotAgentHarness(
                 if (!ownsTrackedSession && !ownsStoredSession) {
                   return;
                 }
-                // The attempt retains this SDK session until its background
-                // compaction resolves. Preserve its binding for a successful
-                // completion, but do not let a new turn resume it yet.
                 resetBlockedStoredSessions.add(openclawSessionId);
                 const bindingCleanup = cleanup.then((outcome) =>
                   bindingQueue.enqueue(openclawSessionId, async () => {
@@ -701,9 +405,37 @@ export function createCopilotAgentHarness(
 
     runIsolatedCompletionV2,
 
-    finalizeSettledTurn: async ({ attempt }) => {
-      const result = await runHarnessAttempt(attempt, "settled-tool-finalization");
-      return projectSettledTurnFinalizationAttemptResult(result);
+    runSideQuestion: (params) =>
+      trackOperation(async () => {
+        if (disposed) {
+          throw new Error("[copilot] harness has been disposed; cannot answer side questions");
+        }
+        const { runCopilotSideQuestion } = await import("./src/side-question.js");
+        return await runCopilotSideQuestion(params, getPool);
+      }),
+
+    modelCatalogProviderIds: [...COPILOT_PROVIDER_IDS],
+    loadModelCatalog: (params) =>
+      trackOperation(async () => {
+        if (disposed) {
+          throw new Error("[copilot] harness has been disposed; cannot discover models");
+        }
+        if (params.providerIds && !params.providerIds.includes("github-copilot")) {
+          return [];
+        }
+        const { loadCopilotModelCatalog } = await import("./src/model-catalog.js");
+        return await loadCopilotModelCatalog(params, await getPool(), options?.id ?? "copilot");
+      }),
+
+    finalizeSettledTurn: async ({ attempt, settledAttempt }) => {
+      const tainted =
+        attempt.isTurnTainted?.() === true || isActiveTurnTainted(settledAttempt.messagesSnapshot);
+      const result = await runHarnessAttempt(
+        { ...attempt, isTurnTainted: () => tainted },
+        "settled-tool-finalization",
+      );
+      const final = projectSettledTurnFinalizationAttemptResult(result);
+      return { ...final, assistant: withAssistantTurnTaint(final.assistant, tainted) };
     },
 
     reset: (params: AgentHarnessResetParams): Promise<void> =>
@@ -715,9 +447,6 @@ export function createCopilotAgentHarness(
         if (!openclawSessionId) {
           return;
         }
-        // Deferred cleanup yields while another attempt can establish a fresh
-        // session. Capture the reset target first so reset never deletes that
-        // replacement session or its durable binding.
         const { tracked, stored } = await bindingQueue.enqueue(openclawSessionId, async () => {
           const binding = await lookupStoredBinding(options?.sessionStore, openclawSessionId);
           resetBlockedStoredSessions.add(openclawSessionId);
@@ -743,17 +472,11 @@ export function createCopilotAgentHarness(
           }
         });
         if (!tracked) {
-          // Session was created by a different harness, or already reset.
           return;
         }
         try {
           await tracked.client.deleteSession(tracked.sdkSessionId);
-        } catch {
-          // Best-effort: client may be stopped, session may not exist
-          // server-side, or the SDK may report a transient error. The
-          // registry already logs broadcast reset failures; swallow here
-          // so one harness cannot block the reset broadcast.
-        }
+        } catch {}
       }),
 
     compact: (
@@ -776,10 +499,6 @@ export function createCopilotAgentHarness(
           );
         }
         hostCapabilities.assertActive();
-        // The SDK owns Copilot history compaction. OpenClaw only resumes
-        // the tracked SDK session and calls the session-scoped RPC; durable
-        // OpenClaw session/transcript state stays in SQLite, with no marker
-        // sidecars under the workspace.
         const openclawSessionId = params.sessionId;
         if (!openclawSessionId) {
           return {
@@ -813,9 +532,6 @@ export function createCopilotAgentHarness(
             ? tracked
             : undefined;
         if (!compatibleTracked) {
-          // Durable bindings only carry SDK session ids. Manual SDK compaction also
-          // needs the live SessionConfig with OpenClaw hooks/tools, so preserve the
-          // binding for the next attempt and let the host compact transcript state.
           return failedCompaction("missing_thread_binding");
         }
         const poolAcquire = {
@@ -844,8 +560,6 @@ export function createCopilotAgentHarness(
           const sessionConfig = byokProxy?.provider.provider
             ? { ...compatibleTracked.sessionConfig, provider: byokProxy.provider.provider }
             : compatibleTracked.sessionConfig;
-          // Manual compaction resumes a distinct SDK session, bypassing the attempt event bridge.
-          // Run the portable lifecycle hook here so both compaction paths stay observable.
           await runAgentHarnessBeforeCompactionHook({
             sessionFile: params.sessionFile,
             ctx: hookContext,
@@ -898,9 +612,7 @@ export function createCopilotAgentHarness(
           if (pool && handle) {
             try {
               await pool.release(handle);
-            } catch {
-              // Pool release failure must not mask the compaction outcome.
-            }
+            } catch {}
           }
         }
         if (!compactResult.success) {
@@ -945,8 +657,6 @@ export function createCopilotAgentHarness(
         if (inFlight.size > 0) {
           await Promise.allSettled(inFlight);
         }
-        // Deferred compaction callbacks retain pooled clients after an attempt.
-        // Cancel them before pool disposal so they cannot outlive this harness.
         const cleanupSessionIds = [...deferredCompactionCleanups.keys()];
         for (const sessionId of cleanupSessionIds) {
           await abortDeferredCompactionCleanups(sessionId);
@@ -964,4 +674,3 @@ export function createCopilotAgentHarness(
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

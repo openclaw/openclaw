@@ -22,14 +22,8 @@ export interface DescribeStickerParams {
   agentId?: string;
 }
 
-/**
- * Describe a sticker image using vision API.
- * Uses the shared image-model policy, then describes the sticker once.
- * Returns null if no model is selected or description fails.
- */
 export async function describeStickerImage(params: DescribeStickerParams): Promise<string | null> {
   const { imagePath, cfg, agentDir, agentId } = params;
-  // Sticker descriptions are image understanding; the operator's off switch covers them too.
   if (cfg.tools?.media?.image?.enabled === false) {
     logVerbose("telegram: image understanding disabled; skipping sticker description");
     return null;

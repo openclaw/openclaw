@@ -92,8 +92,6 @@ async function fixtureEventBeforeSettlement(
     Promise.race([
       receipts.waitFor(record, text),
       operation.then(() => {
-        // Receipt and process output use separate pipes. The fixture writes this
-        // record before it can exit or let the owning operation settle.
         if (
           !fs.existsSync(record) ||
           !(text === ""
@@ -113,8 +111,6 @@ async function fixtureEventBeforeSettlement(
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
 const TEST_PHYSICAL_MEMORY_BYTES = 16 * GiB;
-// Memory detection is a process-global input. Freeze it for this suite so fake cgroup
-// fixtures prove only their declared hierarchy instead of inheriting the runner's RAM.
 vi.spyOn(os, "totalmem").mockReturnValue(TEST_PHYSICAL_MEMORY_BYTES);
 const readFileSync = fs.readFileSync.bind(fs);
 vi.spyOn(fs, "readFileSync").mockImplementation(
@@ -392,7 +388,6 @@ describe("resolveTsdownBuildInvocation", () => {
       expect(invocation.args).toEqual(expect.arrayContaining(["--concurrency", "1"]));
       expect(invocation.args.slice(-args.length)).toEqual(args);
       expect(invocation.options.env.NODE_OPTIONS).toBe("--max-old-space-size=4352");
-      // Native children (the declaration emitter) read the same frozen, capped budget.
       expect(invocation.options.env.OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB).toBe("4352");
     }
   });
@@ -684,14 +679,69 @@ describe("resolveTsdownBuildInvocation", () => {
     });
   });
 
-  it("points Docker refusals at the public build heap override", () => {
-    const shortfall = describeInsufficientTsdownHeap({
-      env: { OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: "" },
+  it("advertises and honors OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB for local selected-plugin builds", () => {
+    const env = {
+      OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: "codex",
+      OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB: "4608",
+    };
+    const refusal = describeInsufficientTsdownHeap({ env, cgroupMemoryLimitBytes: 4 * GiB });
+    expect(refusal?.fatal).toBe(true);
+    expect(refusal?.message).toContain("set OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    expect(refusal?.message).not.toContain("OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB");
+    const hintedEnv = refusal?.message.match(/set (OPENCLAW_[A-Z0-9_]+)=<MB>/u)?.[1];
+    expect(hintedEnv).toBe("OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB");
+    const admitted = resolveTsdownBuildPlan({
+      env: { ...env, [hintedEnv!]: "4608" },
       cgroupMemoryLimitBytes: 4 * GiB,
     });
-    expect(shortfall?.fatal).toBe(true);
-    expect(shortfall?.message).toContain("set OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
-    expect(shortfall?.message).not.toContain("set OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    expect(admitted.maxOldSpaceMb).toBe(4608);
+    expect(admitted.heapShortfall).toBeNull();
+    const optedIn = describeInsufficientTsdownHeap({
+      env: { ...env, [hintedEnv!]: "4096" },
+      cgroupMemoryLimitBytes: 4 * GiB,
+    });
+    expect(optedIn?.fatal).toBe(false);
+    expect(optedIn?.message).toContain(
+      "Continuing because OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB explicitly requests 4096MB",
+    );
+  });
+
+  it("points Docker refusals and overrides at the public build heap override", () => {
+    expect(fs.readFileSync(path.resolve("Dockerfile"), "utf8")).toMatch(
+      /OPENCLAW_INTERNAL_DOCKER_BUILD=1[^\n]*OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB="\$OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB"[^\n]*pnpm build:docker/u,
+    );
+    const dockerEnv = {
+      OPENCLAW_INTERNAL_DOCKER_BUILD: "1",
+      OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: "",
+      OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "",
+    };
+    const refusal = describeInsufficientTsdownHeap({
+      env: dockerEnv,
+      cgroupMemoryLimitBytes: 4 * GiB,
+    });
+    expect(refusal?.fatal).toBe(true);
+    expect(refusal?.message).toContain("set OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    expect(refusal?.message).not.toContain("set OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    const optedIn = describeInsufficientTsdownHeap({
+      env: { ...dockerEnv, OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "4096" },
+      cgroupMemoryLimitBytes: 4 * GiB,
+    });
+    expect(optedIn?.fatal).toBe(false);
+    expect(optedIn?.message).toContain(
+      "Continuing because OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB explicitly requests 4096MB",
+    );
+    expect(
+      resolveTsdownBuildPlan({
+        env: { ...dockerEnv, OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "4608" },
+        cgroupMemoryLimitBytes: 4 * GiB,
+      }).heapShortfall,
+    ).toBeNull();
+    expect(() =>
+      resolveTsdownBuildPlan({
+        env: { ...dockerEnv, OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "0" },
+        ...NO_MEMORY_LIMIT,
+      }),
+    ).toThrow("OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB must be");
   });
 
   it("refuses a fatal plan before cleanup and lets an explicit heap override proceed", async () => {
@@ -1678,8 +1728,6 @@ describe("runTsdownBuildInvocation", () => {
     const clock = vi.spyOn(Date, "now");
     let abortFailure: Error | undefined;
     const pending = new Map<ReturnType<typeof setTimeout>, { at: number; fire: () => void }>();
-    // Only the watchdog and escalation use 250ms. Group polling stays real, but
-    // its Date.now deadline shares this logical clock with both callbacks.
     const timers = vi
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, ms, ...args) => {
@@ -1766,8 +1814,6 @@ describe("runTsdownBuildInvocation", () => {
           supervisor.resume();
         }
       } catch (error) {
-        // Event listeners cannot reject the driver promise. Report the failure
-        // from restoration after the caller has awaited the owned completion.
         abortFailure = new Error("Controlled supervisor cancellation failed", { cause: error });
       }
     };
@@ -1858,8 +1904,6 @@ describe("runTsdownBuildInvocation", () => {
         ]);
         const parentScript = [
           `const child = require('node:child_process').spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
-          // Readiness owns the race: the compiler exits only once its same-group
-          // descendant is running, without that descendant holding output pipes.
           "child.once('message', () => { child.disconnect(); child.unref(); process.exit(0); });",
         ].join("");
         const output = createWriteSink();
@@ -1951,7 +1995,6 @@ describe("runTsdownBuildInvocation", () => {
         `await build({ ...${JSON.stringify(buildOptions)}, dts: ${dtsOptions} });`,
       ].join("\n");
       const output = createWriteSink();
-      // Keep compiler scratch output inside the fixture even when compilation rejects.
       const env = { ...process.env, TMPDIR: rootDir, TEMP: rootDir, TMP: rootDir };
       const invocation = {
         command: process.execPath,
@@ -1992,7 +2035,6 @@ describe("runTsdownBuildInvocation", () => {
         const childPidPath = path.join(rootDir, "child.pid");
         const parentPidPath = path.join(rootDir, "parent.pid");
         const termPath = path.join(rootDir, "child.term");
-        // Allocate the marker before readiness; filesystem setup must not consume termination grace.
         const childScript = receiptFixtureScript([
           "const fs = require('node:fs');",
           `const termFd = fs.openSync(${JSON.stringify(termPath)}, 'wx');`,
@@ -2013,7 +2055,6 @@ describe("runTsdownBuildInvocation", () => {
         let childPid: number | undefined;
 
         try {
-          // The descendant publishes its PID only after installing its SIGTERM handler.
           await fixtureEventBeforeSettlement(childPidPath, "", supervisor.completion, signal);
           childPid = Number(fs.readFileSync(childPidPath, "utf8"));
           expect(isProcessAlive(childPid)).toBe(true);
@@ -2050,7 +2091,6 @@ describe("runTsdownBuildInvocation", () => {
         const releasePath = path.join(rootDir, "child.release");
         const childPidPath = path.join(rootDir, "child.pid");
         const parentPidPath = path.join(rootDir, "parent.pid");
-        // Allocate markers before readiness; their contents record signal and released cleanup.
         const childScript = receiptFixtureScript([
           "const fs = require('node:fs');",
           `const termFd = fs.openSync(${JSON.stringify(termPath)}, 'wx');`,
@@ -2063,8 +2103,6 @@ describe("runTsdownBuildInvocation", () => {
           "    fs.writeSync(cleanupFd, 'clean', 0);",
           "    process.exit(0);",
           "  });",
-          // Install the release observer before acknowledging TERM, so the test's
-          // subsequent file creation cannot outrun watcher registration.
           `  sendReceipt(${JSON.stringify(termPath)}, "SIGTERM");`,
           "});",
           `fs.writeFileSync(${JSON.stringify(parentPidPath)}, String(process.ppid));`,
@@ -2083,7 +2121,6 @@ describe("runTsdownBuildInvocation", () => {
         let childPid: number | undefined;
 
         try {
-          // The descendant publishes its PID only after installing its SIGTERM handler.
           await fixtureEventBeforeSettlement(childPidPath, "", supervisor.completion, signal);
           childPid = Number(fs.readFileSync(childPidPath, "utf8"));
           supervisor.advance(250);
@@ -2100,7 +2137,6 @@ describe("runTsdownBuildInvocation", () => {
           expect(result).toMatchObject({ timedOut: true, status: 0, signal: null, error: null });
           expect(fs.readFileSync(cleanupPath, "utf8")).toBe("clean");
           expect(output.chunks.join("")).not.toContain("forcing SIGKILL");
-          // Even a late escalation callback must be inert after the real join.
           supervisor.advance(1);
           expect(output.chunks.join("")).not.toContain("forcing SIGKILL");
           supervisor.resume();

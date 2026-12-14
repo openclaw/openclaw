@@ -38,7 +38,7 @@ import {
   prepareApprovalSessionAccess,
   readOperatorApprovalRequestSource,
 } from "./approval-record-lookup.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import { approvalReviewer, createApprovalRequestAuthority } from "./approval-request-authority.js";
 import { respondApprovalStorageUnavailable } from "./approval-shared.js";
 import { loadVisibleApproval } from "./approval-visible-record.js";
 import { respondError } from "./response.js";
@@ -62,7 +62,6 @@ function buildApprovalSnapshot(
   if (!snapshot || snapshot.status === "pending") {
     return snapshot;
   }
-  // Terminal attribution belongs to RPC readers; session events omit it.
   return {
     ...snapshot,
     source: {
@@ -135,6 +134,7 @@ async function applyApprovalDecision<TPayload>(params: {
   forceMalformedDeny: boolean;
   resolver: OperatorApprovalResolver;
   localResolvedBy: string | null;
+  operatorReview: { reviewerId?: string };
   grantExpiresAtMs?: number;
   guard: OperatorApprovalStoreGuard;
 }): Promise<ApplyApprovalDecisionResult<TPayload>> {
@@ -158,6 +158,7 @@ async function applyApprovalDecision<TPayload>(params: {
         "operator",
         {
           guard: params.guard,
+          operatorReview: params.operatorReview,
           ...(params.grantExpiresAtMs !== undefined
             ? { grantExpiresAtMs: params.grantExpiresAtMs }
             : {}),
@@ -278,7 +279,17 @@ export function createApprovalHandlers(
         respondApprovalNotFound(respond);
         return;
       }
-      respond(true, { approval }, undefined);
+      const reviewEvidence =
+        rawParams.includeReviewEvidence &&
+        approval.status === "pending" &&
+        approval.presentation.kind === "plugin"
+          ? params.pluginApprovalManager.getLiveSnapshot(approval.id)?.pluginReviewEvidence
+          : undefined;
+      respond(
+        true,
+        { approval, ...(reviewEvidence !== undefined ? { reviewEvidence } : {}) },
+        undefined,
+      );
     },
 
     "approval.resolve": async (options) => {
@@ -353,8 +364,6 @@ export function createApprovalHandlers(
         return;
       }
       if (record.status !== "pending") {
-        // Durable terminal state outlives the process-local waiter. Every later
-        // surface receives the same winner without re-opening execution rights.
         const controlUiBasePath = normalizeControlUiBasePath(
           context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
         );
@@ -396,6 +405,7 @@ export function createApprovalHandlers(
           forceMalformedDeny,
           resolver,
           localResolvedBy,
+          operatorReview: approvalReviewer(client, Boolean(custody)),
           guard: { family: approvalGuard.family, assertCurrent },
           manager:
             record.kind === "exec"
@@ -403,8 +413,6 @@ export function createApprovalHandlers(
               : record.kind === "plugin"
                 ? params.pluginApprovalManager
                 : params.systemAgentApprovalManager!,
-          // Grant terms freeze at resolve; an explicit per-resolve
-          // override (custom operator UIs, CLI) beats the config default.
           ...(record.kind === "exec" &&
           requestedDecision === "allow-always" &&
           typeof resolveParams?.grantExpiresInDays === "number"
@@ -441,8 +449,6 @@ export function createApprovalHandlers(
       }
       respond(true, { applied: resolution.applied, approval }, undefined);
       if (resolution.applied && resolution.liveRecord) {
-        // SQLite CAS is canonical. Never make the winning surface wait for
-        // best-effort channel, push, or legacy-event reconciliation.
         void publishAppliedApprovalResolution({
           ...params,
           record: terminalRecord,

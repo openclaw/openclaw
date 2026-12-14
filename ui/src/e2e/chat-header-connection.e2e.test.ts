@@ -111,7 +111,6 @@ suite.define(() => {
                 return { x, y, width, height };
               }),
             );
-        // Earlier user rows can leave the virtualizer; keep measuring the cached tail.
         const footer = page
           .locator(".chat-pane-cache__pane--visible .chat-group.user .chat-group-footer__meta")
           .last();
@@ -140,10 +139,18 @@ suite.define(() => {
           }
         };
 
-        await page.clock.install();
+        const bootTime = Date.now();
+        await page.clock.install({ time: bootTime - 60_000 });
+        await page.clock.pauseAt(bootTime);
         await page.reload({ waitUntil: "domcontentloaded" });
-        await gateway.waitForRequest("connect");
-        await conversation.waitFor();
+        await expect
+          .poll(async () => {
+            await page.clock.runFor(16);
+            return (
+              (await gateway.getRequests("connect")).length > 0 && (await conversation.isVisible())
+            );
+          })
+          .toBe(true);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         expect.soft(await boundary.textContent()).toBe(finalBoundary);
         await capture("boot");
@@ -155,8 +162,6 @@ suite.define(() => {
         await page.clock.fastForward(2_000);
         await status.waitFor({ state: "visible" });
         expect.soft(await geometry()).toEqual(before);
-        // The indicator floats at the pane's top center, above the transcript, and
-        // the pane notice lane starts below it.
         expect(
           await status.evaluate((element) => {
             const indicator = element.getBoundingClientRect();
@@ -197,6 +202,7 @@ suite.define(() => {
           / · Saved conversation$/,
         );
         await capture("slow");
+        await page.clock.resume();
         await gateway.resolveDeferred("connect");
         await status.waitFor({ state: "hidden" });
         await header.locator(".chat-header-session-menu__trigger").waitFor();

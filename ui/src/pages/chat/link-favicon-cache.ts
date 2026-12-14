@@ -37,7 +37,6 @@ function trim(cache: FaviconCache) {
   }
 }
 
-/** A transcript or browser retains a bounded warm cache across row/tab remounts. */
 export function retainLinkFaviconCache(fetcher: LinkFaviconFetcher): () => void {
   const cache = faviconCache(fetcher);
   cache.scopes += 1;
@@ -89,7 +88,6 @@ export function createLinkFaviconReader(onSettled: () => void) {
         void fetcher(hostname, controller.signal)
           .catch(() => null)
           .then((url) => {
-            // A fetcher may finish after its final reader released the request.
             if (cache.entries.get(hostname) !== pending) {
               if (url) {
                 URL.revokeObjectURL(url);

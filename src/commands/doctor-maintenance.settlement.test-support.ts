@@ -98,8 +98,8 @@ vi.mock("../infra/update-run-ledger.js", () => ({
   recordUpdateRunPhase: vi.fn(),
   recordUpdateRunStep: boundary.step,
 }));
-vi.mock("../infra/update-run-activity.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/update-run-activity.js")>()),
+vi.mock("../infra/update-repair-driver-admission.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/update-repair-driver-admission.js")>()),
   inspectUpdateRepairDriverAdmission: boundary.admission,
 }));
 vi.mock("../infra/update-managed-service-handoff-boot.js", async (importOriginal) => ({
@@ -191,7 +191,8 @@ vi.mock("./doctor-gateway-services.js", () => ({
   maybeRepairGatewayServiceConfig: boundary.repair,
 }));
 vi.mock("./doctor-prompter.js", () => ({ createDoctorPrompter: () => ({}) }));
-vi.mock("../cli/update-cli/update-command-service-plan.js", () => ({
+vi.mock("../cli/update-cli/update-command-service-plan.js", async (original) => ({
+  ...(await original<typeof import("../cli/update-cli/update-command-service-plan.js")>()),
   resolveUpdatedGatewayRestartPort: async () => 18789,
 }));
 vi.mock("../cli/daemon-cli/restart-health.js", async () => ({
@@ -298,7 +299,6 @@ afterEach(() => {
   try {
     expect(boundary.native).not.toHaveBeenCalled();
   } finally {
-    // Retained runtime owners can outlive this module; restore captured callables in place.
     for (const native of nativeFunctions) {
       vi.mocked(native).mockReset();
     }

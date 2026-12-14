@@ -211,8 +211,6 @@ export function runReefOutboundOperation(
       verdict,
     });
   }
-  // A review changed while the classifier ran. Never treat a fresh approval as
-  // the post-approval classification this attempt did not perform.
   const review = lookupReefReviewDecision(tx, 5, binding.approvalDigest);
   if (
     (afterApproval && (review === "none" || review === "pending" || !review.approved)) ||

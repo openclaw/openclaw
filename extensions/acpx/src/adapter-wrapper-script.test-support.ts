@@ -1,4 +1,3 @@
-// Executed in a disposable child: mock native events and clocks, not generated lifecycle code.
 export const GENERATED_ADAPTER_ORPHAN_SCENARIO = `import { EventEmitter } from "node:events";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";

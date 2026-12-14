@@ -95,12 +95,8 @@ async function resolveTalkResponseFromConfig(params: {
 }): Promise<
   { talk: TalkConfigResponse; realtimeClientHints?: RealtimeVoicePublicClientHints } | undefined
 > {
-  // Normalize once at the Gateway boundary. Legacy flat provider fields belong to doctor
-  // migration and must not leak into steady-state response construction.
   const normalizedTalk = normalizeTalkSection(params.sourceConfig.talk);
   const configuredPayload = normalizedTalk ? buildTalkConfigResponse(normalizedTalk) : undefined;
-  // Resolve provider selection from materialized config, but project provider-owned fields from
-  // source config so SecretRefs stay redacted.
   const runtimeRealtime = await buildTalkRealtimeConfig(params.runtimeConfig);
   const effectiveProvider = canonicalizeRealtimeVoiceProviderId(
     runtimeRealtime.provider,
@@ -177,7 +173,6 @@ async function resolveTalkResponseFromConfig(params: {
   if (params.includeSecrets) {
     assertSecretOwnerAvailable("capability", "talk:speech");
   } else if (!isSecretOwnerAvailable("capability", "talk:speech")) {
-    // A readable redacted projection must not normalize a cold ref into provider/env fallback.
     return { talk: payload, realtimeClientHints };
   }
 
@@ -235,9 +230,6 @@ function projectTalkResolvedProviderConfig(params: {
       : { ...params.resolvedConfig, apiKey: params.sourceProviderConfig.apiKey };
   }
 
-  // includeSecrets authorizes the active Talk provider key only. Keep resolver
-  // defaults in the resolved payload, but do not turn arbitrary provider-owned
-  // secret-like fields into a new native-client credential surface.
   const projected = redactConfigObject(params.resolvedConfig);
   const apiKey = normalizeOptionalString(params.resolvedConfig.apiKey);
   return apiKey === undefined ? projected : { ...projected, apiKey };
@@ -289,7 +281,6 @@ function stripUnresolvedSecretApiKeysFromBaseTtsProviders(
     return base;
   }
   let mutated = false;
-  // Provider ids come from operator config and must remain inert object keys.
   const cleaned: Record<string, unknown> = Object.create(null);
   for (const [providerId, providerConfig] of Object.entries(providers)) {
     const cfg = asOptionalRecord(providerConfig);
@@ -378,7 +369,6 @@ export const talkHandlers: GatewayRequestHandlers = {
     const profileAccent = preferences
       ? normalizeUiAppearancePreference(accentKey, preferences.entries[accentKey])
       : undefined;
-    // Profile accent overrides gateway prefs, then the gateway seam color and theme default.
     const seamColor =
       profileAccent ?? runtimeConfig.ui?.prefs?.accent ?? runtimeConfig.ui?.seamColor;
     if (typeof seamColor === "string" && seamColor !== "theme") {
@@ -430,6 +420,9 @@ export const talkHandlers: GatewayRequestHandlers = {
           talkProviderConfig: setup.providerConfig,
           params: {
             ...params,
+            outputFormat:
+              normalizeOptionalString(params.outputFormat) ??
+              setup.cfg.tts?.providers?.[setup.provider]?.outputFormat,
             ...(resolvedVoiceId == null ? {} : { voiceId: resolvedVoiceId }),
             ...(resolvedSpeed == null ? {} : { speed: resolvedSpeed }),
           },

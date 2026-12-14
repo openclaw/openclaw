@@ -21,11 +21,8 @@ const registryEntrypoint = createPluginRuntimeProcessEntrypoint(
   "knowledgeRegistry",
   import.meta.url,
 );
-/** Registry failure that needs operator recovery, not a retry. */
 export class RegistryUnavailable extends Error {}
 
-/** Main-thread handle to the registry worker. It installs each published
- * snapshot so store resolution can read registry facts synchronously. */
 export class RegistryClient {
   private worker?: Worker;
   private idleTimer?: NodeJS.Timeout;
@@ -33,15 +30,10 @@ export class RegistryClient {
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
   private disposed = false;
-  /** Latest published registry facts; undefined until the first load. */
   current?: RegistrySnapshot;
-  /** Set when the registry cannot be opened; every store is then unavailable. */
   failure?: RegistryUnavailable;
-  /** `stateRoot` resolves on first use: plugin registration may run where the
-   * host runtime is unavailable (CLI metadata), so construction must not ask. */
   constructor(private readonly stateRoot: () => string) {}
 
-  /** Call a registry operation. Operations that return a snapshot publish it. */
   async call<Op extends keyof RegistryOperations>(
     op: Op,
     ...args: Parameters<RegistryOperations[Op]>
@@ -64,7 +56,6 @@ export class RegistryClient {
     // SAFETY: the registry worker answers each operation with that operation's return value.
     return value as ReturnType<RegistryOperations[Op]>;
   }
-  /** Load (or reload) published facts. */
   async load(): Promise<RegistrySnapshot> {
     try {
       this.failure = undefined;
@@ -76,8 +67,6 @@ export class RegistryClient {
       throw e;
     }
   }
-  /** Stop the worker and resolve once it has exited. Outstanding calls fail;
-   * the next call starts a new worker unless the client was disposed. */
   close(): Promise<void> {
     clearTimeout(this.idleTimer);
     const worker = this.worker;
@@ -90,7 +79,6 @@ export class RegistryClient {
     }
     return this.closing ?? Promise.resolve();
   }
-  /** Close for good: no later call starts a worker. */
   dispose() {
     this.disposed = true;
     return this.close();
@@ -117,7 +105,6 @@ export class RegistryClient {
         if (getResourceProfile() === "lean") {
           this.idleTimer = setTimeout(() => {
             if (this.worker === worker && !this.pending.size) {
-              // Keep a failed termination as the next call's visible failure.
               void this.close().catch(() => {});
             }
           }, 60_000).unref();

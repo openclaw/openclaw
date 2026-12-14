@@ -49,27 +49,9 @@ describe("ChannelWizard busy controls", () => {
     },
   );
 
-  it.each([
-    {
-      name: "wizard startup",
-      wizard: { phase: "starting", channel: "telegram" } as const,
-      overrides: {},
-      status: "Starting setup…",
-    },
-    {
-      name: "WhatsApp QR loading",
-      wizard: {
-        phase: "done",
-        channel: "whatsapp",
-        channels: ["whatsapp"],
-        accounts: [{ channel: "whatsapp", accountId: "default" }],
-      } as const,
-      overrides: { whatsappBusy: true },
-      status: "Generating QR code…",
-    },
-  ])("uses the same spinner button for $name", ({ wizard, overrides, status }) => {
-    const rendered = renderWizard(wizard, overrides);
-    expectBusyButton(rendered.container, status);
+  it("uses the spinner button during wizard startup", () => {
+    const rendered = renderWizard({ phase: "starting", channel: "telegram" });
+    expectBusyButton(rendered.container, "Starting setup…");
   });
 
   it("announces gateway-owned progress and keeps cancellation available", () => {

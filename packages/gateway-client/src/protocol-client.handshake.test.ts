@@ -135,7 +135,6 @@ it.each(["before response", "before publication"])(
     if (closingOrder === "before publication") {
       receiveHello(connection);
     }
-    // Keep promise publication queued until the deadline closes the transport.
     vi.advanceTimersByTime(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
     expect(connection.close).toHaveBeenCalledExactlyOnceWith(4000, "connect timeout");
     if (closingOrder === "before response") {
@@ -151,7 +150,6 @@ it.each(["before response", "before publication"])(
     );
     expect(onSent).not.toHaveBeenCalled();
     connection.handlers.close(4000, "connect timeout");
-    // An unusable hello must not reset the second retry's exponential delay.
     await expectCountAfter(10, connections, 2);
     await vi.advanceTimersByTimeAsync(10);
     const replacement = connections[2];
@@ -232,6 +230,19 @@ it.each([{ nonce: "legacy-nonce" }, { nonce: "malformed-nonce", ts: "not-a-numbe
     );
   },
 );
+it("accepts a delayed hello within the handshake budget despite a shorter RPC deadline", async () => {
+  const onHello = vi.fn();
+  const { connection } = startProtocolHarness({
+    connectTimeoutMs: 60_000,
+    requestTimeoutMs: 30_000,
+    onHello,
+  });
+  receiveConnectChallenge(connection);
+  await vi.advanceTimersByTimeAsync(35_000);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledExactlyOnceWith({ type: "hello-ok" });
+});
 it("retires device preparation that outlives the connect handshake", async () => {
   const plan = createDeferred<Record<string, never>>();
   const { first: connection } = createHandshakeClient(() => plan.promise);
@@ -480,7 +491,6 @@ test.each([
     const { client, connection } = startProtocolHarness({ onEvent });
     client.addEventListener(firstListener);
     client.addEventListener(staleListener);
-    // A real WebSocket's close notification arrives after close() returns.
     connection.close.mockImplementation(() => {});
     receive(connection, {
       type: "event",
@@ -511,7 +521,6 @@ test("does not revive a removed subscription replaced with the same callback", (
   expect(listener).not.toHaveBeenCalled();
   receive(connection, { type: "event", event: "board.changed", payload: {}, seq: 2 });
   expect(listener).toHaveBeenCalledOnce();
-  // Calling the retired subscription's disposer cannot remove its replacement.
   removeListener();
   receive(connection, { type: "event", event: "board.changed", payload: {}, seq: 3 });
   expect(listener).toHaveBeenCalledTimes(2);

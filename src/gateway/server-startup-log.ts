@@ -13,10 +13,7 @@ import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
-import {
-  inspectGatewayServiceInstallationDrift,
-  summarizeGatewayServiceLayout,
-} from "../daemon/service-layout.js";
+import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import {
   ensureSqliteLibrarySelected,
   getSqliteRuntimeCapabilities,
@@ -31,7 +28,6 @@ import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { collectEnabledInsecureOrDangerousFlagsFromCurrentSnapshot } from "../security/dangerous-config-flags-current.js";
 import { VERSION } from "../version.js";
 
-/** Emit startup summary lines after Gateway bind and plugin loading complete. */
 export async function logGatewayStartup(params: {
   cfg: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -65,7 +61,7 @@ export async function logGatewayStartup(params: {
   params.log.info(
     `http server listening (${formatReadyDetails(params.loadedPluginIds, startupDurationLabel)})`,
   );
-  params.log.info(`log file: ${(await getResolvedLoggerSettings()).file}`);
+  params.log.info(`log file: ${(await getResolvedLoggerSettings()).file ?? "unavailable"}`);
   params.log.info(
     "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
   );
@@ -85,17 +81,14 @@ export async function logGatewayStartup(params: {
         gatewayRoot &&
         cli?.packageRootReal &&
         cli.packageVersion &&
-        ((await inspectGatewayServiceInstallationDrift(cli, gatewayRoot)) ||
-          cli.packageVersion !== VERSION)
+        cli.packageVersion !== VERSION
       ) {
         params.log.warn(
           `PATH CLI ${cli.packageVersion} at ${cli.packageRootReal} differs from this Gateway ${VERSION} at ${gatewayRoot}. Run openclaw update or use the CLI from ${gatewayRoot}.`,
         );
       }
     }
-  } catch {
-    // Optional PATH/package inspection must never prevent Gateway startup.
-  }
+  } catch {}
   try {
     const packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
     const nodePrefixSkew = packageRoot
@@ -104,9 +97,7 @@ export async function logGatewayStartup(params: {
     if (nodePrefixSkew) {
       params.log.warn(nodePrefixSkew);
     }
-  } catch {
-    // Version-prefix detection must never prevent Gateway startup.
-  }
+  } catch {}
   const sqliteLibrary = ensureSqliteLibrarySelected();
   params.log.info(
     `native runtime: ${JSON.stringify({
@@ -199,9 +190,15 @@ export async function logGatewayStartup(params: {
       "Run `openclaw security audit`.";
     params.log.warn(warning);
   }
+  const auditSuppressionCount = params.cfg.security?.audit?.suppressions?.length ?? 0;
+  if (auditSuppressionCount > 0) {
+    params.log.warn(
+      `security warning: security.audit.suppressions configured (${auditSuppressionCount}); ` +
+        "audit output is filtered. Run `openclaw security audit --json` to review suppressedFindings.",
+    );
+  }
 }
 
-/** Format the startup model line from the model ref already selected by the caller. */
 function formatAgentModelStartupLogLine(params: {
   cfg: OpenClawConfig;
   provider: string;
@@ -224,8 +221,6 @@ function formatAgentModelStartupDetails(params: {
   let thinking = resolveConfiguredThinkingDefaultCore({ ...params, agentId: soleAgentId });
   if (thinking === undefined) {
     const configuredCatalog = buildThinkingCatalog(params);
-    // Catalog reasoning=false is authoritative; avoid loading provider policy artifacts
-    // only to discard their default below.
     if (
       configuredCatalog.some(
         (entry) =>

@@ -42,9 +42,7 @@ function decodeRole(stored: string): { role: string; gateway: string | null } {
         );
       };
       return { gateway: decode(parts[1]), role: decode(parts[2]) };
-    } catch {
-      /* Older malformed keys remain unscoped, matching the native codec. */
-    }
+    } catch {}
   }
   return { role: stored, gateway: null };
 }
@@ -92,7 +90,6 @@ function clearClientNativeTokens(
   return roles.length;
 }
 
-/** A scoped winner is retained; the ambiguous legacy token is always consumed. */
 function claimClientNativeToken(
   database: DatabaseSync,
   deviceId: string,
@@ -139,7 +136,6 @@ export type ClientTokenKey = Pick<ClientTokenRecord, "device_id" | "role"> & {
   gateway_scope?: string;
 };
 
-/** Typed owner operations; IPC decoding belongs at its local transport boundary. */
 export type ClientCredentialOperation =
   | { kind: "identity.read"; identity_key: string }
   | { kind: "identity.create"; identity: ClientIdentityRecord }
@@ -196,9 +192,7 @@ export function performClientCredentialOperation(
           try {
             storedDeviceIdentityFromRow(current, key);
             return { kind: "identityRepair", identity: current, repaired: false, rotated: false };
-          } catch {
-            /* Only explicit Doctor repair may replace invalid material. */
-          }
+          } catch {}
         }
         const salvaged = current
           ? salvageStoredIdentityRow(current, key, operation.identity.updated_at_ms)
@@ -285,7 +279,6 @@ export function performClientCredentialOperation(
       const { key } = operation;
       const table =
         key.gateway_scope === undefined ? "device_auth_tokens" : "gateway_origin_device_tokens";
-      // Keep the two key spaces distinct; role strings already carry their native scope.
       const eb = expressionBuilder<
         ClientCredentialDatabase,
         "device_auth_tokens" | "gateway_origin_device_tokens"

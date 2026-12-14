@@ -9,7 +9,7 @@ import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginDetailShell as PluginDetailShell } from "../plugins/detail-shell.tsx";
 import { undoMutationFor } from "./api.ts";
-import { Diff, LoadState, splitFrontmatter } from "./diff.tsx";
+import { LoadState, VersionContent } from "./diff.tsx";
 import { History, VersionLink } from "./history.tsx";
 import {
   MutationButton,
@@ -20,9 +20,7 @@ import {
   type WorkshopReads,
 } from "./view-shared.tsx";
 
-/** The skill and draft pages share the detail model: breadcrumb, header, content and facts. */
 export function WorkshopDetailShell(props: {
-  /** A skill page has one header action; a draft page has Discard and Apply. */
   kind: "skill" | "draft";
   view: WorkshopView;
   page: WorkshopPage;
@@ -38,7 +36,6 @@ export function WorkshopDetailShell(props: {
     <div class={["sw-detail", `sw-detail--${props.kind}`]}>
       <PluginDetailShell
         id={id}
-        rail
         name={props.name}
         summary={props.summary}
         backHref={props.view().context.router.getState().location.pathname}
@@ -79,6 +76,23 @@ export function Detail(props: {
   const versions = createMemo(
     () => snapshot().list.archived.find((entry) => entry.name === target().name)?.versions ?? [],
   );
+  const canRestore = () => {
+    const { target: selected, result, current } = viewer();
+    return (
+      selected.versionId !== undefined &&
+      result !== undefined &&
+      current === undefined &&
+      versions().some((version) => version.id === selected.versionId)
+    );
+  };
+  const moving = () => {
+    const move = props.view().membership;
+    return move?.name === target().name ? move : null;
+  };
+  const archiving = () => {
+    const move = moving();
+    return move ? move.destination === "archived" : Boolean(skill());
+  };
   const history = createMemo(() =>
     snapshot().changes.filter((change) => change.skillName === target().name),
   );
@@ -141,17 +155,20 @@ export function Detail(props: {
       summary={description()}
       byline={byline()}
       actions={
-        <MutationButton
-          view={props.view}
-          label={t(skill() ? "skillWorkshop.viewer.archive" : "skillWorkshop.viewer.restore")}
-          title={skill() ? t("skillWorkshop.viewer.archiveTitle") : undefined}
-          mutation={{
-            method: skill() ? "skills.workshop.archive" : "skills.workshop.restore",
-            name: target().name,
-          }}
-          actionKey={`${skill() ? "archive" : "restore"}:${target().name}`}
-          icon={skill() ? "archive" : "archiveRestore"}
-        />
+        <Show when={Boolean(moving() || skill() || canRestore())}>
+          <MutationButton
+            view={props.view}
+            label={t(archiving() ? "skillWorkshop.viewer.archive" : "skillWorkshop.viewer.restore")}
+            title={archiving() ? t("skillWorkshop.viewer.archiveTitle") : undefined}
+            mutation={{
+              method: archiving() ? "skills.workshop.archive" : "skills.workshop.restore",
+              name: target().name,
+            }}
+            actionKey={`${archiving() ? "archive" : "restore"}:${target().name}`}
+            destination={archiving() ? "archived" : "active"}
+            icon={archiving() ? "archive" : "archiveRestore"}
+          />
+        </Show>
       }
       panel={
         <>
@@ -188,7 +205,7 @@ export function Detail(props: {
               </For>
             </nav>
             <div class="sw-detail__body">
-              {/* Boolean conditions keep each tab mounted across owner updates. */}
+              {}
               <Show
                 when={props.view().tab === "history"}
                 fallback={
@@ -347,22 +364,7 @@ function Instructions(props: { view: WorkshopView; reads: WorkshopReads }) {
                     </span>
                   </div>
                 )}
-                {viewer().current !== undefined ? (
-                  <Diff
-                    before={viewer().result.content}
-                    after={viewer().current!}
-                    beforeLabel={t("skillWorkshop.viewer.diffVersion")}
-                    afterLabel={t("skillWorkshop.viewer.diffCurrent")}
-                  />
-                ) : (
-                  <div class="sw-well">
-                    <MarkdownHtml
-                      class="sw-markdown chat-text"
-                      markdown={splitFrontmatter(viewer().result.content).body}
-                      options={{ mode: "document" }}
-                    />
-                  </div>
-                )}
+                <VersionContent content={viewer().result.content} current={viewer().current} />
               </>
             );
           }}
@@ -372,14 +374,11 @@ function Instructions(props: { view: WorkshopView; reads: WorkshopReads }) {
   );
 }
 
-/** Support files grouped by their folder; root files come first without a label. */
 function fileGroups(files: readonly string[]) {
-  const groups = new Map<string, string[]>();
-  for (const file of files) {
+  const groups = Map.groupBy(files, (file) => {
     const slash = file.lastIndexOf("/");
-    const folder = slash === -1 ? "" : file.slice(0, slash);
-    groups.set(folder, [...(groups.get(folder) ?? []), file]);
-  }
+    return slash === -1 ? "" : file.slice(0, slash);
+  });
   return [...groups].map(([folder, entries]) => ({ folder, entries }));
 }
 
@@ -440,17 +439,19 @@ function FileContent(props: { reads: WorkshopReads }) {
     <Loading on={props.reads.viewerRequest()} fallback={<LoadState />}>
       <Errored fallback={(error) => <LoadState error={error()} />}>
         <Show when={props.reads.viewer()}>
-          {(viewer) =>
-            viewer().target.filePath.endsWith(".md") ? (
-              <MarkdownHtml
-                class="sw-markdown chat-text"
-                markdown={viewer().result.content}
-                options={{ mode: "document" }}
-              />
-            ) : (
-              <pre class="sw-file">{viewer().result.content}</pre>
-            )
-          }
+          {(viewer) => (
+            <>
+              {viewer().target.filePath.endsWith(".md") ? (
+                <MarkdownHtml
+                  class="sw-markdown chat-text"
+                  markdown={viewer().result.content}
+                  options={{ mode: "document" }}
+                />
+              ) : (
+                <pre class="sw-file">{viewer().result.content}</pre>
+              )}
+            </>
+          )}
         </Show>
       </Errored>
     </Loading>
