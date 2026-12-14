@@ -541,7 +541,7 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
-  it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
+  it.each(["attach", "renew", "legacy"])("disarms after interval edits (%s)", async (source) => {
     const operatorSource = {
       version: 1,
       kind: "gateway",
@@ -553,7 +553,9 @@ describe("cron trigger evaluation", () => {
     } as const;
     const pending = await pendingWatcher(
       { schedule: { kind: "every", everyMs: 30_000 } },
-      source === "renew" ? { operatorSource, directGatewayCapture: true } : undefined,
+      source === "attach"
+        ? undefined
+        : { operatorSource, directGatewayCapture: source === "renew" ? true : undefined },
     );
     const schedule = { kind: "every", everyMs: 45_000 } as const;
     const labels = { displayName: "Build ready", description: "Notify once" };
@@ -854,7 +856,7 @@ describe("cron trigger evaluation", () => {
     expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
   });
 
-  it.each(["ok", "unknown", "error"] as const)("legacy delivery edit on %s", async (status) => {
+  it.each(["ok", "unknown", "error", "inherited"] as const)("delivery on %s", async (status) => {
     const reset = Date.now() + 3_600_000;
     const operatorSource = {
       version: 1,
@@ -882,7 +884,7 @@ describe("cron trigger evaluation", () => {
         if (status === "error") {
           return { status, error: "429", rateLimitResetAt: reset };
         }
-        return { status: "ok", delivered: status === "ok" ? true : undefined };
+        return { status: "ok", delivered: status === "unknown" ? undefined : true };
       },
     });
     const job = await h.cron.add(
@@ -890,7 +892,7 @@ describe("cron trigger evaluation", () => {
         trigger: { script: "fire", once: true },
         delivery: { mode: "announce", channel: "matrix", to: "old-room" },
       }),
-      { operatorSource },
+      { operatorSource, directGatewayCapture: status === "inherited" ? false : undefined },
     );
     await runWhenDue(h.cron, job.id);
     const saved = h.cron.getJob(job.id)!;
@@ -904,7 +906,9 @@ describe("cron trigger evaluation", () => {
       expect(saved.state.nextRunAtMs).toBeTypeOf("number");
     } else {
       expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("succeeded");
-      expect(saved.state.nextRunAtMs).toBeUndefined();
+      expect(saved.state.nextRunAtMs).toEqual(
+        status === "inherited" ? expect.any(Number) : undefined,
+      );
     }
   });
 
@@ -914,6 +918,9 @@ describe("cron trigger evaluation", () => {
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
+        if (job.payload.kind === "agentTurn" && job.payload.model === "second/test") {
+          return { status: "ok", delivered: true };
+        }
         const saved = await h.cron.update(
           job.id,
           edit === "delivery"
@@ -953,6 +960,11 @@ describe("cron trigger evaluation", () => {
       if (edit === "early") {
         expect(nextCheck).toBeGreaterThan(Date.now());
         expect(saved.state.nextRunAtMs).toBe(nextCheck);
+        expect(await runWhenDue(h.cron, job.id)).toEqual({ ok: true, ran: true });
+        expect(h.cron.getJob(job.id)).toMatchObject({
+          enabled: false,
+          state: { lastRunAtMs: nextCheck, lastRunStatus: "ok" },
+        });
       } else {
         expect(nextCheck).toBe(Date.now());
         expect(saved.state.nextRunAtMs).toBe(Date.now() + 30_000);

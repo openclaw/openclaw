@@ -172,9 +172,8 @@ export async function persistUpdatedJob(params: {
             ? isIndependentOperator(oldSource) &&
               oldSource.snapshot.profileId === newSource.snapshot.profileId &&
               oldSource.agentId === newSource.agentId &&
-              (previousJob.operatorSource?.directGatewayCapture ||
-                (!scheduleChanged &&
-                  deliveryChanged &&
+              (previousJob.operatorSource?.directGatewayCapture ??
+                (((!scheduleChanged && deliveryChanged) || previous.kind === "every") &&
                   isDeepStrictEqual(oldSource.snapshot, newSource.snapshot)))
             : cadenceEdit);
         const sameTask =

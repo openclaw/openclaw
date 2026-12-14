@@ -560,9 +560,11 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
         ? { sourceConversation: operatorCapture.sourceConversation }
         : {}),
-      ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
-      ...(operatorSourceCaptured && operatorCapture?.directGatewayCapture
-        ? { directGatewayCapture: true }
+      ...(operatorSourceCaptured
+        ? {
+            operatorSourceCaptured: true,
+            directGatewayCapture: operatorCapture?.directGatewayCapture,
+          }
         : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),

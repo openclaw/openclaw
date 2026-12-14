@@ -190,13 +190,14 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
-            const completedSlot =
+            const checkAt = job.state.nextRunAtMs;
+            const matchedSlot =
               completed.activeJobMarker?.scheduleMutated === true &&
               completed.job.trigger?.once === true &&
-              job.state.nextRunAtMs !== undefined &&
-              job.state.nextRunAtMs <= completed.startedAt &&
-              job.state.nextRunAtMs === completed.job.state.nextRunAtMs &&
+              checkAt !== undefined &&
+              checkAt === completed.job.state.nextRunAtMs &&
               cronSchedulingInputsEqual(completed.job, job);
+            const completedSlot = matchedSlot && checkAt <= completed.startedAt;
             const checkedCurrentTrigger =
               quietTrigger &&
               completedSlot &&
@@ -224,6 +225,8 @@ export function finalizeCronRunsInWorker(
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
                   if (completedSlot) {
                     delete job.state.runningScheduleChangeId;
+                  } else if (matchedSlot && completed.status === "error" && receipt) {
+                    job.state.runningScheduleChangeId ??= receipt.receiptId;
                   }
                   recomputeSingleJobForMaintenance(
                     state,
