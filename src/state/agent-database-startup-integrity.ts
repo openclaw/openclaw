@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentityAsync } from "../infra/sqlite-file-generation.js";
@@ -43,6 +44,8 @@ type IntegrityWork = {
 };
 
 const pending = new Map<string, IntegrityWork>();
+const VERIFICATION_RETRY_BASE_MS = 60_000;
+const VERIFICATION_RETRY_MAX_MS = 30 * 60_000;
 
 function releaseAgentDatabaseStartupVerification(signal: AbortSignal): void {
   for (const [key, owner] of pending) {
@@ -206,35 +209,66 @@ export function prepareAgentDatabaseStartupVerification(
           }
           owner.status = "running";
           return (owner.completion = (async () => {
-            let release: (() => void) | null | undefined;
-            try {
-              release = await permits.acquire({ signal: owner.signal });
-              owner.assertCurrent();
-              const integrityWitness = await readSqliteIntegrityFileIdentityAsync(
-                owner.identity.canonicalPath,
-                undefined,
-                owner.identity,
-              );
-              owner.assertCurrent();
-              await verify({
-                ...input,
-                configurationBound: prepared === undefined,
-                paths: [owner.identity.canonicalPath],
-                identity: owner.identity,
-                integrityWitness,
-                assertCurrent: owner.assertCurrent,
-              });
-              owner.status = "settled";
-            } catch (error) {
-              owner.status = "inconclusive";
-              if (!owner.signal.aborted) {
-                createSubsystemLogger("state/agent-admission").warn(
-                  `agent database background integrity verification incomplete: ${formatErrorMessage(error)}`,
-                  { agentId: input.agentId, reason: formatErrorMessage(error) },
+            // Boot never scans, so this verifier is the only detector of silent damage such as
+            // index divergence. A non-terminal failure re-arms until this Gateway stops owning it.
+            const owedSince = Date.now();
+            for (let attempt = 0; ; attempt += 1) {
+              let release: (() => void) | null | undefined;
+              try {
+                release = await permits.acquire({ signal: owner.signal });
+                owner.assertCurrent();
+                const integrityWitness = await readSqliteIntegrityFileIdentityAsync(
+                  owner.identity.canonicalPath,
+                  undefined,
+                  owner.identity,
                 );
+                owner.assertCurrent();
+                await verify({
+                  ...input,
+                  configurationBound: prepared === undefined,
+                  paths: [owner.identity.canonicalPath],
+                  identity: owner.identity,
+                  integrityWitness,
+                  assertCurrent: owner.assertCurrent,
+                });
+                owner.status = "settled";
+                return;
+              } catch (error) {
+                release?.();
+                release = undefined;
+                const retryInMs = Math.min(
+                  VERIFICATION_RETRY_BASE_MS * 2 ** attempt,
+                  VERIFICATION_RETRY_MAX_MS,
+                );
+                let stillOwned = false;
+                try {
+                  owner.assertCurrent();
+                  stillOwned = true;
+                } catch {}
+                if (!owner.signal.aborted) {
+                  createSubsystemLogger("state/agent-admission").warn(
+                    `agent database background integrity verification incomplete: ${formatErrorMessage(error)}`,
+                    {
+                      agentId: input.agentId,
+                      reason: formatErrorMessage(error),
+                      owedMs: Date.now() - owedSince,
+                      ...(stillOwned ? { retryInMs } : {}),
+                    },
+                  );
+                }
+                if (!stillOwned) {
+                  owner.status = "inconclusive";
+                  return;
+                }
+                try {
+                  await sleep(retryInMs, undefined, { signal: owner.signal });
+                } catch {
+                  owner.status = "inconclusive";
+                  return;
+                }
+              } finally {
+                release?.();
               }
-            } finally {
-              release?.();
             }
           })());
         }),

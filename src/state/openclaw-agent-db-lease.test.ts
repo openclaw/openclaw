@@ -1,10 +1,19 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  readSqliteDatabaseIntegrityVerification,
+  recordSqliteDatabaseIntegrity,
+} from "../infra/sqlite-database-admission.js";
 import * as bootReader from "../infra/update-managed-service-handoff-boot.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "./openclaw-agent-db-lease-inspection.js";
 import * as provenance from "./openclaw-agent-db-lease-provenance.js";
+import {
+  readAgentDatabaseLeases,
+  releaseExitedOpenClawAgentDatabaseLeaseInDatabase,
+} from "./openclaw-agent-db-lease-rows.js";
 import {
   assertNoOpenClawAgentDatabaseLeases,
   claimOpenClawAgentDatabaseLease,
@@ -169,6 +178,42 @@ it("excludes cleaned stale claims while retaining unknown peers until their rele
   expectRows(state.db, "SELECT lease_id FROM agent_database_leases", [{ lease_id: "second" }]);
   releaseOpenClawAgentDatabaseLease("second", { env: params.env }, "read-only");
 });
+
+it.each(["exited-owner", "unhealthy-close"] as const)(
+  "keeps full verification across lease release only for an exited owner (%s)",
+  async (release) => {
+    const { params } = createLeaseOwner();
+    const database = openOpenClawAgentDatabase(params);
+    recordSqliteDatabaseIntegrity(requireNativeSqliteDatabase(database.db), 1234);
+    const leaseId = claimOpenClawAgentDatabaseLease(params, "peer");
+    if (release === "exited-owner") {
+      runOpenClawStateWriteTransaction(
+        ({ db }) => {
+          const row = readAgentDatabaseLeases(db, leaseId)[0]!;
+          releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
+            db,
+            {
+              leaseId,
+              agentId: row.agent_id,
+              path: row.path,
+              ownerPid: row.owner_pid,
+              ownerStartTime: row.owner_start_time,
+            },
+            "unknown",
+          );
+        },
+        { env: params.env },
+      );
+    } else {
+      releaseOpenClawAgentDatabaseLease(leaseId, { env: params.env });
+    }
+
+    expect(readSqliteDatabaseIntegrityVerification(database.path)).toEqual(
+      release === "exited-owner" ? { verifiedAt: 1234 } : undefined,
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(database.path);
+  },
+);
 
 it("reports a slow worker join when only asynchronous database resources remain", async () => {
   const { params } = createLeaseOwner();
