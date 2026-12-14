@@ -16,6 +16,9 @@ describe("native protocol build artifacts", () => {
     const output = await generateNativeProtocol(root, "swift");
     assertNativeProtocolContract("swift", output);
     const swift = output["GatewayModels.swift"];
+    if (typeof swift !== "string") {
+      throw new Error("Missing generated Swift model output");
+    }
     expect(swift).not.toContain("UserBackgroundAssetId");
     expect(swift).toContain("public enum TemplateSkillAcknowledgement: Codable, Sendable");
     expect(swift).toContain("public let acknowledgeskillwarnings: [TemplateSkillAcknowledgement]?");
@@ -30,12 +33,15 @@ describe("native protocol build artifacts", () => {
         /public struct (\w+): Codable, Sendable \{([\s\S]*?)(?=\npublic (?:struct|enum)|$)/g,
       ),
     ]
-      .flatMap(([, model, body]) =>
-        [...body!.matchAll(/self\.(\w+) = try container\.decode\((\w+)\?\.self/g)].map(
+      .flatMap(([, model, body]) => {
+        if (body === undefined) {
+          throw new Error("Missing generated Swift model body");
+        }
+        return [...body.matchAll(/self\.(\w+) = try container\.decode\((\w+)\?\.self/g)].map(
           ([, property, type]) => `${model}.${property}: ${type}?`,
-        ),
-      )
-      .sort();
+        );
+      })
+      .toSorted();
     expect(nullableScalars).toEqual(
       expect.arrayContaining([
         "ProgressCardChangedEvent.revision: Double?",
@@ -103,8 +109,12 @@ export const RequiredNullableScalarsFixtureSchema = closedObject({
       expect(scalarFixture).toContain(`container.encode(${property}, forKey: .${property})`);
     }
     expect(scalarFixture).toContain("public let optionaltext: String?");
-    expect(scalarFixture).toContain("container.decodeIfPresent(String.self, forKey: .optionaltext)");
-    expect(scalarFixture).toContain("container.encodeIfPresent(optionaltext, forKey: .optionaltext)");
+    expect(scalarFixture).toContain(
+      "container.decodeIfPresent(String.self, forKey: .optionaltext)",
+    );
+    expect(scalarFixture).toContain(
+      "container.encodeIfPresent(optionaltext, forKey: .optionaltext)",
+    );
     expect(scalarFixture).toContain("public let opaque: AnyCodable");
     const kotlin = fs.readFileSync(kotlinPath, "utf8");
     expect(() =>
