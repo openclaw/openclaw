@@ -85,28 +85,25 @@ const SOURCE_PR_TRAILER =
 const ASTRA_STABLE_CARRIER = "c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3";
 const ASTRA_PR_HEAD = "c0812fdcb58f49cab7e9074911672491e8aa361f";
 
-function patchIdentity(rootDir: string, hash: string) {
-  try {
-    const patch = git(rootDir, [
-      "show",
-      "--format=",
+function commitTreeDelta(rootDir: string, hash: string) {
+  return execFileSync(
+    "git",
+    [
+      "diff-tree",
+      "--raw",
+      "--no-commit-id",
+      "--no-abbrev",
+      "--no-renames",
       "--no-ext-diff",
       "--no-textconv",
-      "--no-renames",
-      "--binary",
+      "--ignore-submodules=none",
+      "-r",
+      "-z",
       hash,
       "--",
-    ]);
-    return execFileSync("git", ["patch-id", "--verbatim"], {
-      cwd: rootDir,
-      input: patch + "\n",
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-    }).split(" ")[0];
-  } catch {
-    // Squashed PR head objects need not be available in a protected checkout.
-    return undefined;
-  }
+    ],
+    { cwd: rootDir, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
+  );
 }
 
 function verifiedStableCarrierPullRequests(
@@ -165,15 +162,11 @@ function verifiedStableCarrierPullRequests(
       continue;
     }
     const sources = sourceCommits(number);
-    if (sources.length !== 1) {
+    if (sources.length !== 1 || sources[0] !== origin) {
       continue;
     }
-    const identity = patchIdentity(rootDir, hash);
-    if (
-      identity &&
-      identity === patchIdentity(rootDir, origin) &&
-      (origin === sources[0] || identity === patchIdentity(rootDir, sources[0]!))
-    ) {
+    const delta = commitTreeDelta(rootDir, hash);
+    if (delta.length > 0 && delta.equals(commitTreeDelta(rootDir, origin))) {
       verifiedCarriers.push({ ...carrier, number });
     }
   }

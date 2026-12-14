@@ -634,18 +634,16 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       git("commit", "-m", subject, ...(body ? ["-m", body] : []));
       return git("rev-parse", "HEAD");
     };
-    const changes = [101, 102, 103, 104, 105, 106].map((number) => ({
+    const changes = [101, 102, 103, 104, 105, 106, 107].map((number) => ({
       number,
       file: `${number}.txt`,
       text: `verified change ${number}\n`,
     }));
-    const heads = changes.map(({ number, file, text }) =>
-      record(file, text, `feat: PR head ${number}`),
-    );
+    const danglingHead = record("107.txt", "verified change 107\n", "feat: unmerged PR head");
     git("switch", "-c", "canonical-main", common);
-    for (const { number, file, text } of changes) {
-      record(file, text, `feat: squash merge (#${number})`);
-    }
+    const canonical = changes.map(({ number, file, text }) =>
+      record(file, text, `feat: squash merge (#${number})`),
+    );
     const target = git("rev-parse", "HEAD");
     git("switch", "-c", "stable", common);
     const makeCarrier = ({ number, file, text }: (typeof changes)[number], index: number) => {
@@ -654,7 +652,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           ? "https://github.com/unrelated/project"
           : "https://github.com/openclaw/openclaw";
       const trailer = `Source PR: ${url}/pull/${number}`;
-      const origin = `(cherry picked from commit ${heads[index]})`;
+      const origin = `(cherry picked from commit ${number === 107 ? danglingHead : canonical[index]})`;
       return record(
         file,
         number === 102 ? "unrelated change\n" : text,
@@ -662,7 +660,8 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         number === 104 ? `${trailer}\n\n${origin}` : `${origin}\n${trailer}`,
       );
     };
-    const carriers = changes.slice(0, -1).map(makeCarrier);
+    const carriers = changes.slice(0, 5).map(makeCarrier);
+    makeCarrier(changes[6]!, 6);
     git("revert", "--no-edit", carriers[4]!);
     const baseline = "v2026.6.11";
     git("tag", baseline);
@@ -670,6 +669,26 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     git("tag", "v2026.6.11-beta.1");
     makeCarrier(changes[5]!, 5);
 
+    const clean = tempDirs.make("release-candidate-carrier-objects-");
+    execFileSync("git", [
+      "clone",
+      "--no-local",
+      "--no-tags",
+      "--single-branch",
+      "--branch",
+      "canonical-main",
+      root,
+      clean,
+    ]);
+    execFileSync(
+      "git",
+      ["fetch", "--no-tags", root, `refs/tags/${baseline}:refs/tags/${baseline}`],
+      { cwd: clean },
+    );
+    expect(spawnSync("git", ["cat-file", "-e", danglingHead], { cwd: clean }).status).not.toBe(0);
+    expect(loadChangelogShippedBaseline(baseline, clean, target).pullRequests).toEqual(
+      new Set([101]),
+    );
     expect(loadChangelogShippedBaseline(baseline, root, target).pullRequests).toEqual(
       new Set([101]),
     );
@@ -686,7 +705,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         { rootDir: root, targetSha: target, isAncestor: undefined },
       );
     expect(validate(101).status).toBe("passed");
-    for (const rejected of [102, 103, 104, 105, 106]) {
+    for (const rejected of [102, 103, 104, 105, 106, 107]) {
       expect(() => validate(rejected)).toThrow(
         `lists PRs absent from shipped baseline ${baseline}: #${rejected}`,
       );
