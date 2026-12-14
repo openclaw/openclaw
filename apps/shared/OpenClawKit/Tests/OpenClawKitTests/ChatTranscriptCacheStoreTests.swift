@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import OpenClawKit
+import os
 import SQLite3
 import Testing
 @testable import OpenClawChatUI
@@ -82,6 +83,18 @@ private struct CacheMessageRowProbe: Sendable {
     let position: Int
     let idempotencyKey: String?
     let payloadJSON: String
+}
+
+private final class TranscriptDecodeWork: NSObject, NSCacheDelegate, Sendable {
+    let counts = OSAllocatedUnfairLock(initialState: (decoded: 0, evicted: 0))
+
+    var requiredDecodes: ClosedRange<Int> {
+        self.counts.withLock { ($0.decoded - $0.evicted)...$0.decoded }
+    }
+
+    func cache(_: NSCache<AnyObject, AnyObject>, willEvictObject _: Any) {
+        self.counts.withLock { $0.evicted += 1 }
+    }
 }
 
 private final class OutboxReadCounter: @unchecked Sendable {
@@ -561,6 +574,47 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             _ = try OpenClawClientDatabases(directoryURL: stateDirectory)
         }
         #expect(try Data(contentsOf: stateURL) == bytes)
+    }
+
+    @Test func `returning to a chat decodes only changed or evicted messages`() async throws {
+        let writer = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? writer.close() }
+        let other = writer.store(gatewayID: "gw-a")
+        let work = TranscriptDecodeWork()
+        databases.decodedTranscriptMessages.entries.delegate = work
+        databases.cacheDecoder.keyDecodingStrategy = .custom { path in
+            let key = path[path.count - 1]
+            if path.count == 1, key.stringValue == "role" {
+                work.counts.withLock { $0.decoded += 1 }
+            }
+            return key
+        }
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let edit = cacheMessage(role: "assistant", text: "other", timestamp: 1)
+        let last = cacheMessage(role: "user", text: "last", timestamp: 2, idempotencyKey: "turn:user")
+        await store.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.storeTestTranscript(sessionKey: "b", messages: [last])
+        let initial = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(initial) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(2))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "b")) == ["last"])
+        #expect(work.requiredDecodes.contains(3))
+        let repeated = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(repeated) == ["first", "last"])
+        #expect(Set(initial.map(\.id)).isDisjoint(with: repeated.map(\.id)))
+        #expect(work.requiredDecodes.contains(3))
+
+        await other.storeTestTranscript(sessionKey: "a", messages: [edit, last])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["other", "last"])
+        #expect(work.requiredDecodes.contains(4))
+        await other.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "a", agentID: nil, message: last, canonicalMessageIdempotencyKey: "turn:user")
+        #expect(work.requiredDecodes.contains(5))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(5))
+        await other.storeTestTranscript(sessionKey: "a", messages: [])
+        #expect(await store.loadTranscript(sessionKey: "a").isEmpty)
     }
 
     @Test func `transcripts are scoped by gateway and agent in one cache`() async {

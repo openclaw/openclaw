@@ -55,14 +55,14 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             try await self.databases.cacheQueue.write { db in
-                let rows = try Row.fetchAll(
-                    db, sql: Self.transcriptRowsSQL, arguments: [gatewayID, sessionKey, normalizedAgentID])
-                let decoder = JSONDecoder()
+                let scope = [gatewayID, sessionKey, normalizedAgentID]
+                let partition = scope.map { Data($0.utf8) }
+                let rows = try Row.fetchAll(db, sql: Self.transcriptRowsSQL, arguments: StatementArguments(scope))
+                let decoder = self.databases.cacheDecoder
                 var cached = rows.compactMap { row -> TranscriptRecord? in
                     let payload: Data = row["payload_json"]
-                    guard let stored = try? decoder.decode(OpenClawChatMessage.self, from: payload) else {
-                        return nil
-                    }
+                    guard let stored = try? self.databases.decodedTranscriptMessages.message(
+                        rowID: row["rowid"], partition: partition, json: payload, decoder: decoder) else { return nil }
                     return TranscriptRecord(
                         timestamp: stored.timestamp,
                         idempotencyKey: stored.idempotencyKey,
