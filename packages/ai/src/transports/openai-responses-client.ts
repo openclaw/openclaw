@@ -13,7 +13,7 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -34,8 +34,13 @@ import {
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { isTimingItem, recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  isTimingItem,
+  preserveCompactedTransition,
+  recordResponsesInputReplay,
+} from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
+import { projectJsonValue } from "./openai-responses-json-projection.js";
 import {
   buildOpenAIResponsesParams,
   sanitizeOpenAICodexResponsesParams,
@@ -197,6 +202,10 @@ function createResponsesTransportExecutor(config: {
           !responsesOptions?.openclawCodeModeToolSurface;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
+          const validatePayload =
+            persistent && responsesOptions?.missingCompactedDeadline && options?.onPayload
+              ? preserveCompactedTransition(params, "hook")
+              : undefined;
           const nextParams = await awaitProviderLifecycleCallback(
             options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
             options?.signal,
@@ -204,6 +213,7 @@ function createResponsesTransportExecutor(config: {
           if (nextParams !== undefined) {
             params = nextParams as typeof params;
           }
+          validatePayload?.(params);
           params = sanitizeOpenAICodexResponsesParams(
             model,
             params as Record<string, unknown>,
@@ -309,6 +319,7 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
+          missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
         if (
@@ -381,12 +392,25 @@ function createResponsesTransportExecutor(config: {
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
+          const missingDeadline = responsesOptions?.missingCompactedDeadline;
+          const request = persistent
+            ? persistent.wireRequest(initialRequest, missingDeadline)
+            : initialRequest;
+          const encodeCompactedBody =
+            persistent &&
+            missingDeadline &&
+            options &&
+            modelRequestBodyState(options).hasFinalPolicy
+              ? prepareModelRequestBody(options, preserveCompactedTransition(request, "wire"))
+              : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
-            request: persistent ? persistent.wireRequest(initialRequest) : initialRequest,
+            request,
             requestOptions,
             model,
-            encodeBody,
+            encodeBody: encodeCompactedBody
+              ? (payload) => encodeCompactedBody(projectJsonValue(payload, "", new Map()))
+              : encodeBody,
             observePrompt,
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),

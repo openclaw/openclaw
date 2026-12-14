@@ -35,7 +35,6 @@ import { listMatchedTestFiles } from "./ci-node-test-plan.test-support.js";
 
 const prepareNodeTestVolumes = planOwner.prepareNodeTestVolumes;
 
-// Volume policies vary independently of the planner fixture's timing profile.
 function useNodePlanningTimings() {
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "node");
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", undefined);
@@ -123,7 +122,6 @@ it("counts the compact full plan's scheduled Docker membership, not its config d
   const entries = describe(volumeGroup([docker])).entries;
   expect(entries).toHaveLength(1);
   expect(entries[0]?.selected?.count).toBe(1);
-  // An unadmitted tooling owner has no PR denominator: never claim 2/2.
   expect(entries[0]?.full).toBeNull();
   const toolingFull = createNodeTestShardBundles({
     compactMode: "pull-request",
@@ -292,7 +290,6 @@ it("keeps direct volume bound to the real source config instead of its canonical
     {
       target,
       configs: [source],
-      // The full schedule uses the canonical config. It is not a source-config oracle.
       volume: expect.objectContaining({ entries: [] }),
     },
   ]);

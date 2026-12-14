@@ -227,9 +227,11 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
       }
       if (value && typeof value === "object" && "patch" in value) {
         return [
-          value.patch.buffer,
-          value.basePack.buffer,
-          ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ...new Set([
+            value.patch.buffer,
+            value.basePack.buffer,
+            ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ]),
         ];
       }
       return [];

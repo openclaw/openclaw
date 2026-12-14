@@ -1,4 +1,3 @@
-/** Harness-only DOM attachment census; serialize this function into the browser. */
 export function createControlUiRemountAudit() {
   type Scope = { id: number; kind: string; label: string };
   type Snapshot = { id: number; label: string; elements: number; content: string; scopes: Scope[] };
@@ -70,7 +69,6 @@ export function createControlUiRemountAudit() {
         content += child.shadowRoot.innerHTML;
       }
     });
-    // Content stays in-page and bounded; truncated snapshots never establish equality.
     if (content.length > 262_144) {
       truncated = true;
       content = "";
@@ -139,8 +137,6 @@ export function createControlUiRemountAudit() {
     }
   };
   const observer = new MutationObserver(collect);
-  // Flush before and after each operation: callbacks otherwise see already-emptied
-  // removed subtrees, and an add/remove in one task loses its transient content.
   const intercept = (
     prototype: object,
     name: string,

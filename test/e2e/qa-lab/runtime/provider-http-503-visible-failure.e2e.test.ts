@@ -44,8 +44,6 @@ it("delivers a shared-room HTTP 503 once, with guidance only for the Gateway own
   );
   expect(steps).toMatchObject([{ status: "pass" }]);
 
-  // These are the retained channel sends and provider request counts collected by the YAML,
-  // not messages manufactured by this test. The flow also verifies the 503/read call-ID linkage.
   const [member, owner] = z.tuple([capture, capture]).parse(JSON.parse(steps[0]!.details ?? ""));
   expect([member.role, owner.role]).toEqual(["member", "owner"]);
   expect(member.sourceId).not.toBe(owner.sourceId);
@@ -57,7 +55,5 @@ it("delivers a shared-room HTTP 503 once, with guidance only for the Gateway own
   expect(stripWarning(owner.text)).toBe(
     `${cause} ${owner.retryAt}. The Gateway owner can choose another model under Models in the OpenClaw app.`,
   );
-  // E2E normally silences console output. Retain only the two verified, synthetic QA-channel
-  // captures in the job log; the runner owns and cleans the temporary state and full report.
   writeSync(1, `${scenarioId}: ${JSON.stringify([member, owner])}\n`);
 }, 600_000);

@@ -1,4 +1,3 @@
-
 .login-gate {
   display: flex;
   align-items: center;
@@ -340,7 +339,6 @@
     display: none;
   }
 }
-
 
 .login-gate__status-head {
   display: flex;

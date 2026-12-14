@@ -68,7 +68,6 @@ async function probe(cliPath: string, directory: string) {
   assert.equal(warm.status, "ok", JSON.stringify(warm));
   console.log("warm: history=ok");
 
-  // Keep the child behind a gate until its PID and OK history have been observed.
   const marker = (name: string) => path.join(directory, name);
   const child = marker("child.mjs");
   const argv = [process.execPath, child]

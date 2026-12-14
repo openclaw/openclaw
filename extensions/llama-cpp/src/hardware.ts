@@ -62,7 +62,7 @@ async function readAvailableMemory(
   signal?: AbortSignal,
 ): Promise<number> {
   if (platform === "linux") {
-    const meminfo = await fs.readFile("/proc/meminfo", "utf8").catch(() => "");
+    const meminfo = await readLinuxMeminfo().catch(() => "");
     const available = /^MemAvailable:\s+(\d+)\s+kB$/mu.exec(meminfo)?.[1];
     if (available) {
       return Number(available) * 1024;
@@ -78,6 +78,17 @@ async function readAvailableMemory(
     }
   }
   return os.freemem();
+}
+
+async function readLinuxMeminfo(): Promise<string> {
+  const buffer = Buffer.allocUnsafe(4096);
+  const file = await fs.open("/proc/meminfo", "r");
+  try {
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await file.close();
+  }
 }
 
 async function readAvailableDisk(

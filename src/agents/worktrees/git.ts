@@ -422,8 +422,7 @@ export async function resolveGitRepositoryPaths(
 ): Promise<{ canonicalRoot: string; commonDir: string }> {
   const commonRaw = await requireGitPath(sourceRoot, ["rev-parse", "--git-common-dir"], options);
   const commonDir = await fs.realpath(path.resolve(sourceRoot, commonRaw));
-  const primary = worktreePaths(await readGitWorktreeList(sourceRoot, options)).next().value;
-  const canonicalRoot = await fs.realpath(primary ?? sourceRoot);
+  const canonicalRoot = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : commonDir;
   return { canonicalRoot, commonDir };
 }
 

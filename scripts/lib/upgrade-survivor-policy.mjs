@@ -2,7 +2,6 @@ import { compareReleaseVersions, parseReleaseVersion } from "./release-version.m
 import catalog from "./upgrade-survivor-scenarios.json" with { type: "json" };
 
 const UPGRADE_SURVIVOR_SCENARIOS = Object.freeze(catalog.scenarios);
-// Frozen Codex allowlist recipes retain their assertion-only scenario.
 export const UPGRADE_SURVIVOR_ASSERTION_SCENARIOS = Object.freeze([
   ...UPGRADE_SURVIVOR_SCENARIOS,
   ...catalog.assertionOnlyScenarios,
@@ -11,7 +10,6 @@ export const UPGRADE_SURVIVOR_ASSERTION_SCENARIOS = Object.freeze([
 export const MINIMUM_UPGRADE_SURVIVOR_BASELINE = "2026.6.1";
 export const CUSTOM_PLUGIN_SIBLINGS_BASELINE = "openclaw@2026.9.4";
 
-// Keep the released strict readers in the matrix after latest/previous advance.
 const PACKAGE_RECOVERY_BASELINES = ["openclaw@2026.9.8", "openclaw@2026.9.9"];
 export function isPackageRecoveryScenario(scenario) {
   return (
@@ -26,13 +24,11 @@ export function packageRecoveryBaselines(scenario) {
     : PACKAGE_RECOVERY_BASELINES;
 }
 
-// 2026.9.7 retired code mode; older baselines must still seed the migration specimen.
 export function usesStructuredToolSearchAtBaseline(baselineVersion) {
   const comparison = compareReleaseVersions(baselineVersion ?? "", "2026.9.7");
   return comparison !== null && comparison >= 0;
 }
 
-// The June SQLite cron codec predates persisted owners; July introduced the owner columns.
 export function usesCronOwnerAtBaseline(baselineVersion) {
   const comparison = compareReleaseVersions(baselineVersion ?? "", "2026.7.1");
   return comparison !== null && comparison >= 0;
@@ -45,8 +41,6 @@ const scenarioMinimumBaselines = new Map([
   ["watchos-direct-node", "openclaw@2026.8.1"],
 ]);
 
-// These black-box scenarios are implemented entirely by the current trusted
-// release harness and treat the selected tree only as the package under test.
 const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
   "git-release",
   "pnpm-first-hop",
@@ -68,10 +62,6 @@ export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
   return TRUSTED_HARNESS_OWNED_SCENARIOS.has(scenario);
 }
 
-// Registry proof needs its artifact contract; versioned auth fixtures exercise
-// legacy import rather than native state from every baseline in a broad sweep.
-// Platform pairing probes run only through explicit or dedicated scheduled
-// qualification until their runtime cost justifies aggregate release coverage.
 const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
   (scenario) =>
     scenario !== "abandoned-update" &&
@@ -102,8 +92,6 @@ const scenarioAliases = new Map([
   ["far-reaching", aggregateScenarios],
 ]);
 
-// Historical catalogs contain only scenarios. Candidate-owned qualification also
-// records its support floor; neither format can introduce executable policy.
 export function readUpgradeSurvivorScenarioCatalog(text, { includeAssertionOnly = true } = {}) {
   let value;
   try {
@@ -182,7 +170,6 @@ export function parseUpgradeSurvivorBaselineSpecs(raw) {
   ];
 }
 
-// Historical receipts retain syntax-only parsing; active harnesses enforce the floor.
 export function assertSupportedUpgradeSurvivorBaselineSpec(spec) {
   if (!spec || /^openclaw@(alpha|beta|latest)$/u.test(spec)) {
     return;
@@ -271,7 +258,6 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
   }
   if (scenario === "missing-load-path") {
     const release = parseReleaseVersion((baselineSpec ?? "").replace(/^openclaw@/u, ""));
-    // Floating tags are checked again against the installed baseline before seeding.
     if (!release) {
       return true;
     }

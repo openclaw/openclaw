@@ -1,4 +1,3 @@
-// Process-local facts shared by test runners without importing the executable bootstrap.
 export type VitestWorkerPreset = "full" | "runtime" | "tooling";
 export type VitestWorkerDescriptor = { directory: string; preset?: VitestWorkerPreset };
 

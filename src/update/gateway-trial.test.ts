@@ -44,7 +44,7 @@ import {
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
-import { settleTrialHistory } from "../infra/update-run-trial.js";
+import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import type * as ProcessExec from "../process/exec.js";
@@ -667,6 +667,40 @@ it("keeps the launcher's restart window when an earlier trial settles hours late
   expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
     status: "completed",
     startedAtMs: at - 26_000,
+    endedAtMs: at,
+  });
+});
+
+it("leaves an unmeasured restart start unknown", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  await writes.recordUpdateRunPhaseAsync(run.runId, "activating", undefined, options);
+  const at = Date.now() - 60_000;
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at },
+  });
+  const restarting = settled?.steps.find((step) => step.step === "restarting");
+  expect(restarting?.endedAtMs).toBe(at);
+  expect(restarting?.startedAtMs).toBeUndefined();
+});
+
+it("measures restart downtime from the Gateway fence when the launcher reports none", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  const at = Date.now();
+  await recordUpdateRestartFence(run.runId, at - 40_000);
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at },
+  });
+  expect(settled).toMatchObject({ status: "succeeded", downtimeMs: 40_000 });
+  expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
+    startedAtMs: at - 40_000,
     endedAtMs: at,
   });
 });

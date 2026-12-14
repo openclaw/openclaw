@@ -484,6 +484,17 @@ it("creates a configured agent job from a positional cron schedule and prompt", 
   expect(defaultRuntime.error).not.toHaveBeenCalled();
 });
 
+it("prints an edit warning separately from the saved job JSON", async () => {
+  resetGatewayMock();
+  const warning = "Some waiting webhook notices may not be delivered.";
+  callGatewayFromCli.mockImplementation(async (method: string, opts: unknown, params?: unknown) =>
+    method === "cron.update" ? { id: "job-1", warning } : defaultGatewayMock(method, opts, params),
+  );
+  await parse([...EDIT, "--at", "+30m"]);
+  expectRuntimeErrorContaining(warning);
+  expect(JSON.parse(stdoutText())).toEqual({ id: "job-1" });
+});
+
 it("keeps the default-agent warning off JSON stdout and preserves an empty tool grant", async () => {
   const params = await namedAdd("--message", "    code\r\n    line\r\n", "--tools", "", "--json");
   expect(params).toMatchObject({
