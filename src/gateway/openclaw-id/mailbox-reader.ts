@@ -1,6 +1,5 @@
 import {
   DISCOVERY_SIGNATURE_MAX_SKEW,
-  GATEWAY_MAILBOX_KINDS,
   isRandomId,
   MAILBOX_MAX_WAIT_SECONDS,
   MAILBOX_TTL_SECONDS,
@@ -174,18 +173,12 @@ function openPage(ack?: MailboxAck): MailboxAck {
   return withEarlier({ cursor, incorrectEmail: [], covered }, earlier);
 }
 
-function needsSeparateAck(page: MailboxAck) {
-  return (
-    page.incorrectEmail.length + (page.covered?.incorrectEmail.length ?? 0) > MAILBOX_PAGE_SIZE
-  );
-}
-
 function finishPage(page: MailboxAck, cursor: string): MailboxAck {
   const { covered, earlier, cursor: previous, prefixExpiries: _prefix, ...current } = page;
   if (!covered || previous === null) {
     return { ...current, cursor };
   }
-  if (needsSeparateAck(page)) {
+  if (covered.incorrectEmail.length + current.incorrectEmail.length > MAILBOX_PAGE_SIZE) {
     return { ...current, cursor, earlier: [...(earlier ?? []), { ...covered, cursor: previous }] };
   }
   const processed = [...(covered.processed ?? []), ...(current.processed ?? [])];
@@ -256,6 +249,7 @@ export function startMailboxReader(params: {
     if (
       message.payload.kind === "member_browser_request" &&
       (message.payload.action === "request" || message.payload.action === "cancel") &&
+      message.payload.expires_at > Date.now() / 1000 &&
       params.sink.memberBrowserRequest
     ) {
       return "processed";
@@ -377,11 +371,7 @@ export function startMailboxReader(params: {
             continue;
           }
           const full = kind && receiptCount(page) >= MAX_RECEIPTS;
-          if (
-            (full && kind === "processed") ||
-            (needsSeparateAck(page) &&
-              !GATEWAY_MAILBOX_KINDS.some((supported) => supported === message.payload.kind))
-          ) {
+          if (full && kind === "processed") {
             break;
           }
           let blocked = false;

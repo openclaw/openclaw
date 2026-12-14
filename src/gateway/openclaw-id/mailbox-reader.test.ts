@@ -327,20 +327,26 @@ describe("mailbox reader callbacks", () => {
     },
   );
 
-  it("rechecks a blocked redemption after its invite expires with all receipts still live", async () => {
-    const f = await mailboxFixture();
-    const second = ids(99, 100);
-    await seed(f, ids(100), second);
-    const wrong = await f.mail(await f.register(60, "first"), "other");
-    const blocked = await f.mail(await f.register(10, "second"), "other");
-    const invite = await f.register(20);
-    f.page("2", "3", wrong, blocked, await f.mail(invite, "invited"));
-    await deliver(f, invite.inviteId, 1, true);
-    expect(f.onRefused.mock.calls).toEqual([refusal(wrong), refusal(blocked, "expired")]);
-    await f.restore();
-    await f.settle("3", [...second, wrong.message_id]);
-    await f.expectAck("1", ids(100), f.accepted[0]);
-  });
+  it.each(["invitation", "browser request"])(
+    "rechecks a blocked %s after expiry with all receipts still live",
+    async (kind) => {
+      const f = await memberFixture();
+      const second = ids(99, 100);
+      await seed(f, ids(100), second);
+      const wrong = await f.mail(await f.register(60, "first"), "other");
+      const blocked =
+        kind === "invitation"
+          ? await f.mail(await f.register(10, "second"), "other")
+          : f.browserRequest(wrong, "request", 10);
+      const invite = await f.register(20);
+      f.page("2", "3", wrong, blocked, await f.mail(invite, "invited"));
+      await deliver(f, invite.inviteId, 1, true);
+      expect(f.onRefused.mock.calls).toEqual([refusal(wrong), refusal(blocked, "expired")]);
+      await f.restore();
+      await f.settle("3", [...second, wrong.message_id]);
+      await f.expectAck("1", ids(100), f.accepted[0]);
+    },
+  );
 
   async function memberFixture() {
     const f = await mailboxFixture();
@@ -361,7 +367,21 @@ describe("mailbox reader callbacks", () => {
       await change(member);
       await f.restore();
     };
-    return { ...f, rejoin };
+    const browserRequest = (other: MailboxMessage, action: "request" | "cancel", ttl = 60) =>
+      ({
+        ...other,
+        message_id: "f".repeat(32),
+        from: { ...other.from, account_id: "member" },
+        payload: {
+          kind: "member_browser_request",
+          action,
+          request_id: "d".repeat(32),
+          member_account_id: "member",
+          label: "New browser",
+          expires_at: other.received_at + ttl,
+        },
+      }) satisfies MailboxMessage;
+    return { ...f, rejoin, browserRequest };
   }
 
   it.each(["first browser request", "member rejoined", "browser cancellation"])(
@@ -372,19 +392,7 @@ describe("mailbox reader callbacks", () => {
       const cancel = scenario === "browser cancellation";
       const invite = await f.register(10);
       const other = await f.mail(invite, "other");
-      const request = {
-        ...other,
-        message_id: "f".repeat(32),
-        from: { ...other.from, account_id: "member" },
-        payload: {
-          kind: "member_browser_request",
-          action: cancel ? "cancel" : "request",
-          request_id: "d".repeat(32),
-          member_account_id: "member",
-          label: "New browser",
-          expires_at: other.received_at + 60,
-        },
-      } satisfies MailboxMessage;
+      const request = f.browserRequest(other, cancel ? "cancel" : "request");
       if (cancel) {
         expect(
           await f.claw.authority.memberBrowserRequest({
