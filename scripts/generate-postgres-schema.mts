@@ -260,8 +260,9 @@ export async function generatePostgresSchemas(
         path.join(root, `src/state/openclaw-${name}-schema.sql`),
         "utf8",
       );
+      const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
       db.exec(
-        name === "state" && Number(OPENCLAW_STATE_SCHEMA_VERSION) === 42
+        name === "state" && stateSchemaVersion === 42
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );

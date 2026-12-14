@@ -251,12 +251,16 @@ function createStatePortDescriptor(
     eager.tables.push(...credentials.tables);
     eager.expectedCatalog.push(...credentials.expectedCatalog);
   }
+  const subagentRunsHasPostgresMaintenanceProtected =
+    eager.tables
+      .find((table) => table.name === "subagent_runs")
+      ?.columns.some((column) => column.name === "maintenance_protected") ?? false;
   const descriptor: PortDescriptor = {
     id: "state",
     version: sourceVersion,
     minimumPostgresVersion: manifest.minimumPostgresVersion,
     retainedSqliteTables: RETAINED_STATE_TABLES,
-    ...(sourceVersion === 42
+    ...(!subagentRunsHasPostgresMaintenanceProtected
       ? { sqliteSourceOnlyColumns: { subagent_runs: ["maintenance_protected"] } }
       : {}),
     ...eager,
@@ -281,7 +285,7 @@ function createStatePortDescriptor(
         migrationRequired: false,
         pendingColumns: pendingSqliteColumns(
           db,
-          sourceVersion === 42
+          !subagentRunsHasPostgresMaintenanceProtected
             ? CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS.filter(
                 (col) =>
                   !(
