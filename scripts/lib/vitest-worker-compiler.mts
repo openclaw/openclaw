@@ -162,7 +162,11 @@ async function compileVitestWorkerArtifacts(
         : preservedModuleBuildSources;
   const preservedAssets =
     preset === "tooling"
-      ? ["scripts/lib/vitest-worker-bootstrap.mts", "scripts/lib/vitest-worker-descriptor.mts"]
+      ? [
+          "scripts/lib/vitest-worker-bootstrap.mts",
+          "scripts/lib/vitest-worker-descriptor.mts",
+          "scripts/lib/vitest-outcome.mts",
+        ]
       : preset === "runtime"
         ? []
         : preservedModuleBuildAssets;
