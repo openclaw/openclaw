@@ -250,6 +250,57 @@ describe("configured file transcription through Talk RPCs", () => {
     },
   );
 
+  it.each([
+    { chatType: "direct", allowed: true },
+    { chatType: "group", allowed: false },
+    { chatType: undefined, allowed: false },
+  ] as const)(
+    "applies the selected conversation's audio scope ($chatType)",
+    async ({ chatType, allowed }) => {
+      await withOpenClawTestState({ label: "talk-audio-scope" }, async (state) => {
+        const sessionKey = chatType ? "agent:main:dictation" : undefined;
+        const config = withModels([audioModel()], {
+          scope: {
+            default: "deny",
+            rules: [
+              {
+                action: "allow",
+                match: {
+                  chatType: "direct",
+                  channel: "webchat",
+                  rawKeyPrefix: "agent:main:dictation",
+                },
+              },
+            ],
+          },
+        });
+        await state.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+        if (sessionKey) {
+          await replaceSessionEntry(
+            { sessionKey, agentId: "main" },
+            { sessionId: "dictation", updatedAt: 1, chatType, delivery: { kind: "internal" } },
+          );
+        }
+        await withFileProvider(async (requests) => {
+          const { open, append, call, events } = fileRpc(config, talkSessionHandlers, {
+            connId: "conn-1",
+            connect: { scopes: ["operator.admin"] },
+          });
+          const sessionId = await open({ sessionKey });
+          await append(sessionId);
+          expectRespondOk(await call("talk.session.close", { sessionId }));
+          expect(requests).toHaveLength(allowed ? 1 : 0);
+          if (allowed) {
+            expect(events).toContainEqual(
+              expect.objectContaining({ type: "transcript", text: "Turn the lights on" }),
+            );
+          }
+        });
+      });
+    },
+  );
+
   it("transcribes captured browser audio with the configured media model", async () => {
     const transcribing = createDeferred();
     const release = createDeferred();
