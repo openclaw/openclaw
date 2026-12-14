@@ -403,11 +403,14 @@ export function meetStatusScript(params: {
   } else if (!inCall && (allowMicrophone ? !microphoneChoice : !noMicrophoneChoice) && /do you want people to hear you in the meeting/i.test(pageText)) {
     manualAction = manualActionFor("meet-audio-choice-required", allowMicrophone ? "Meet is showing the microphone choice. Click Use microphone in the OpenClaw browser profile, then retry." : "Meet is showing the microphone choice. Choose the no-microphone option in the OpenClaw browser profile, then retry.");
   }
+  const microphoneUnavailable = readOnly && !allowMicrophone && inCall && host === "meet.google.com" &&
+    [...document.querySelectorAll('[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"]')]
+      .some((notice) => notice.getClientRects().length > 0 && /^microphone not found[.!]?(?:\\n|$)/i.test(text(notice)));
   return JSON.stringify({
     clickedJoin: Boolean(join),
     clickedMicrophoneChoice: Boolean(allowMicrophone && microphoneChoice),
     inCall,
-    micMuted: mic ? /turn on microphone/i.test(buttonLabel(mic)) : undefined,
+    micMuted: microphoneUnavailable ? true : mic ? /turn on microphone/i.test(buttonLabel(mic)) : undefined,
     lobbyWaiting,
     leaveReason,
     captioning,

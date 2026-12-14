@@ -124,6 +124,65 @@ it("falls back from a tracked target that identifies another meeting", async () 
   expect(recovered).toMatchObject({ found: true, targetId: "matching-meet-tab" });
 });
 
+it.each([
+  { notice: "Microphone not found", toggle: "Turn off microphone", expected: true },
+  { notice: "Speaker not found", toggle: "Turn off microphone", expected: false },
+  { notice: "Microphone not found", hidden: true, toggle: "Turn off microphone", expected: false },
+  { chat: "Microphone not found", toggle: "Turn off microphone", expected: false },
+  { toggle: "Turn on microphone", expected: true },
+  { expected: undefined },
+])(
+  "reports Meet's read-only microphone state: %j",
+  async ({ notice, hidden, chat, toggle, expected }) => {
+    const targetId = "meet-tab";
+    const click = vi.fn(unexpected);
+    const button = (label: string) => ({
+      getAttribute: (name: string) => (name === "aria-label" ? label : null),
+      click,
+    });
+    const gatewayRequest: TestGatewayRequest = async (_method, params) => {
+      if (params.path === "/tabs") {
+        return { tabs: [meetTab(targetId)] };
+      }
+      if (params.path === "/tabs/focus") {
+        return { ok: true };
+      }
+      if (params.path !== "/act") {
+        return unexpected();
+      }
+      const body = params.body as { fn: string };
+      return {
+        result: await runInNewContext(`(${body.fn})()`, {
+          location: new URL(MEET_URL_EN),
+          crypto: globalThis.crypto,
+          MutationObserver: class {
+            observe() {}
+          },
+          document: {
+            body: { innerText: chat ?? "Google Meet" },
+            title: "Google Meet",
+            querySelector: () => null,
+            querySelectorAll: (selector: string) => {
+              if (selector === "button") {
+                return [button("Leave call"), ...(toggle ? [button(toggle)] : [])];
+              }
+              if (selector.includes('[role="alert"]') && notice) {
+                return [{ innerText: notice, getClientRects: () => (hidden ? [] : [{}]) }];
+              }
+              return [];
+            },
+          },
+          window: {},
+        }),
+      };
+    };
+    const recovered = await recover(gatewayRequest);
+    expect(recovered.browser?.inCall).toBe(true);
+    expect(recovered.browser?.micMuted).toBe(expected);
+    expect(click).not.toHaveBeenCalled();
+  },
+);
+
 it("wraps malformed browser status JSON through tab recovery", async () => {
   const gatewayRequest = recoveryGateway([meetTab("meet-tab")], "{not json");
   await expect(recover(gatewayRequest)).rejects.toThrow(
