@@ -670,6 +670,46 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect(requestSchemas.at(-1)).toEqual(reread);
   });
 
+  describe("a pending subscription that the server rejects", () => {
+    const withTenant = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    const failOnce = (error: Error) => {
+      beforeReply = async () => {
+        beforeReply = undefined;
+        throw error;
+      };
+    };
+
+    it("re-reads the event type after HeaderMismatch so the next attempt sends the current headers", async () => {
+      failOnce(Object.assign(new Error("HeaderMismatch"), { code: -32020 }));
+      await current!.start();
+      expect(diagnostics()).toMatchObject([{ status: "pending" }]);
+      expect(requestSchemas).toEqual([definition.inputSchema]);
+      listEvents.mockImplementationOnce(() => [
+        { ...definition, inputSchema: withTenant, payloadSchema },
+      ]);
+      await runSchedule("refresh:" + bindingId, true);
+      expect(requestSchemas.at(-1)).toEqual(withTenant);
+      expect(diagnostics()).toMatchObject([{ status: "active" }]);
+      expect(await bindings().lookup(bindingId)).toMatchObject({ status: "active" });
+      expect((await bindings().lookup(bindingId))?.pendingSecret).toBeUndefined();
+    });
+
+    it("keeps the stored event type when the failure is not HeaderMismatch", async () => {
+      failOnce(Object.assign(new Error("CallbackEndpointError"), { code: -32015 }));
+      await current!.start();
+      const listed = listEvents.mock.calls.length;
+      await runSchedule("refresh:" + bindingId, true);
+      expect(listEvents.mock.calls.length).toBe(listed);
+      expect(requestSchemas.at(-1)).toEqual(definition.inputSchema);
+    });
+  });
+
   it("rejects authentication, schema, envelope, control, and size failures without queue writes", async () => {
     await current!.start();
     const body = JSON.stringify(event());
