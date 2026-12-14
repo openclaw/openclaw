@@ -1105,13 +1105,15 @@ exit "$status"
       "dependency-cache-recover",
       ...sealPrDependencyPlan(fixture.root, plan, "--confirmed-operator-recovery"),
     ];
+    const retirementKey = "a".repeat(64);
+    const retirement = ["dependency-cache-retire", "--dry-run", "--key", retirementKey];
     const untouched = readFileSync(database);
     for (const origin of [
       join(fixture.root, "origin.git"),
       "https://github.com/fixture/repo.git",
     ]) {
       fixture.git(fixture.canonical, ["remote", "set-url", "origin", origin]);
-      for (const command of [args, ["dependency-hold-release", "--dry-run"]]) {
+      for (const command of [args, retirement, ["dependency-hold-release", "--dry-run"]]) {
         const rejected = runWrapper(fixture, command, "canonical");
         expect(rejected.status).not.toBe(0);
         expect(rejected.stderr).toContain("requires the official OpenClaw repository origin");
@@ -1128,7 +1130,6 @@ exit "$status"
     expect(JSON.parse(released.stdout)).toEqual({ version: 1, cache, anchors: [], blocked: [] });
     expect(readdirSync(cache)).toEqual(["lifetime.sqlite"]);
     expect(existsSync(join(fixture.canonical, "node_modules"))).toBe(false);
-
     const helper = "scripts/pr-lib/cache-lifetime.mjs";
     const marker = join(fixture.root, "unlanded-helper-executed");
     fixture.write(
@@ -1171,6 +1172,24 @@ exit "$status"
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain("complete authenticated official-main wrapper");
     expect(readFileSync(database)).toEqual(before);
+  });
+
+  itPosix("plans one idle dependency install without loading packages", () => {
+    const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+    const cache = join(realpathSync(fixture.env.HOME), ".cache/openclaw/pr-dependencies/v3");
+    const retirementKey = "a".repeat(64);
+    const retirement = ["dependency-cache-retire", "--dry-run", "--key", retirementKey];
+    rmSync(join(fixture.canonical, "node_modules"), { recursive: true });
+    useOfficialOrigin(fixture);
+    const entry = createSettledPrCacheEntry(cache, retirementKey);
+    const prepared = runWrapper(fixture, retirement, "canonical");
+    expect(prepared.status, prepared.stderr).toBe(0);
+    expect(JSON.parse(prepared.stdout)).toMatchObject({
+      key: retirementKey,
+      kind: "dependency-cache-retirement",
+    });
+    expect(existsSync(entry)).toBe(true);
+    expect(existsSync(join(fixture.canonical, "node_modules"))).toBe(false);
   });
 
   itPosix("preserves a real hot journal when extracted recovery refuses the ledger", () => {
