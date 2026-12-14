@@ -460,7 +460,8 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   inventory?: PluginDoctorStateMigrationInventory;
   inspectPluginIds?: readonly string[];
   inspectDisabled?: boolean;
-  inspectBeforeMaintenance?: boolean;
+  inspectBeforeMaintenance?: boolean | "defer";
+  signal?: AbortSignal;
   beforeCompletion?: (
     completedPluginIds: readonly string[],
     assertCurrent: () => void,
@@ -570,21 +571,32 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   maintenance.assertCurrent();
   let expectedPending = readDeferredPluginMigrations({ env: params.env });
   const certifyCompletion = expectedPending.length > 0 || params.beforeCompletion !== undefined;
-  if (params.inspectBeforeMaintenance && !certifyCompletion) {
+  if (
+    params.inspectBeforeMaintenance &&
+    (!certifyCompletion || params.inspectBeforeMaintenance === "defer")
+  ) {
     const warnings: string[] = [];
     const inspection = await collect(warnings);
     maintenance.assertCurrent();
-    if (
-      inspection.plans.length === 0 &&
-      warnings.length === 0 &&
-      inspection.unavailablePlugins.size === 0
-    ) {
-      return {
+    const needsMaintenance =
+      certifyCompletion ||
+      inspection.plans.length > 0 ||
+      warnings.length > 0 ||
+      inspection.unavailablePlugins.size > 0;
+    if (!needsMaintenance || params.inspectBeforeMaintenance === "defer") {
+      const result: MigrationMessages = {
         changes: [],
-        warnings,
+        warnings: [],
         notices: inspection.notices,
         ...pluginInspectionFacts(inspection),
       };
+      return needsMaintenance
+        ? {
+            ...result,
+            ...pluginDoctorWarnings(result, warnings, inspection.unavailablePlugins),
+            outcome: "deferred",
+          }
+        : result;
     }
   }
   const assertCompletionCurrent = () => {
@@ -592,7 +604,11 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
     assertDeferredPluginMigrationsCurrent({ env: params.env, expectedPending });
   };
   let completed: MigrationMessages = { changes: [], warnings: [] };
-  const pluginLeaseOptions = { env: params.env, assertCurrent: () => maintenance.assertCurrent() };
+  const pluginLeaseOptions = {
+    env: params.env,
+    signal: params.signal,
+    assertCurrent: () => maintenance.assertCurrent(),
+  };
   const settle = (settlement: Parameters<typeof recordDeferredPluginMigrations>[0]) =>
     withPluginLifecycleLease(pluginLeaseOptions, () =>
       recordDeferredPluginMigrations({ ...settlement, env, expectedPending }),

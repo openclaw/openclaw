@@ -10,12 +10,18 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
+import {
+  readExecApprovalsConfigRow,
+  writeExecApprovalsConfigRow,
+} from "../infra/exec-approvals-sqlite.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "../plugins/plugin-lifecycle-lease-identity.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
@@ -23,7 +29,15 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "./openclaw-state-db-cache.js";
-import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "./openclaw-state-db.js";
+import * as leaseAcquisition from "./openclaw-state-lease-acquisition.js";
+import {
+  acquireOpenClawStateLeaseInTransaction,
+  readOpenClawStateLease,
+} from "./openclaw-state-lease-store.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
@@ -62,6 +76,100 @@ const startupPrimaryConfig: OpenClawConfig = {
     },
   },
 };
+
+it("starts past a retained approvals conflict without taking an unrelated plugin lifecycle lease", async () => {
+  await withOpenClawTestState(
+    {
+      label: "boot-approvals-plugin-lease",
+      env: { OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions") },
+    },
+    async (state) => {
+      await state.writeConfig({
+        ...startupPrimaryConfig,
+        plugins: { allow: ["acpx"], entries: { acpx: { enabled: true } } },
+      });
+      const start = () => upgradeStateOnGatewayStart(state.env, ({ mode }) => mode === "local");
+      await start();
+      const database = openOpenClawStateDatabase({ env: state.env });
+      writeExecApprovalsConfigRow({
+        db: database.db,
+        file: { version: 1, defaults: { security: "deny" }, agents: {} },
+      });
+      const canonical = readExecApprovalsConfigRow(database.db);
+      const legacy = { version: 1, defaults: { security: "full" }, agents: {} };
+      const source = await state.writeJson("exec-approvals.json", legacy);
+      const identity = { ...PLUGIN_LIFECYCLE_LEASE_IDENTITY, owner: "abandoned-fixture" };
+      const lease = runOpenClawStateWriteTransaction(
+        ({ db }) => {
+          acquireOpenClawStateLeaseInTransaction(db, identity, 10_000);
+          return readOpenClawStateLease(db, identity);
+        },
+        { env: state.env, database },
+      );
+      expect(lease).toMatchObject({ owner: identity.owner, payloadJson: null });
+      await closeOpenClawStateDatabaseAsync();
+      const acquire = vi.spyOn(leaseAcquisition, "acquireOpenClawStateLease");
+
+      await start();
+
+      expect(
+        acquire.mock.calls.filter(
+          ([{ label }]) => label === `plugin lifecycle lease ${identity.scope}/${identity.key}`,
+        ),
+      ).toHaveLength(0);
+      const restarted = openOpenClawStateDatabase({ env: state.env });
+      expect(readOpenClawStateLease(restarted.db, identity)).toEqual(lease);
+      expect(readExecApprovalsConfigRow(restarted.db)).toEqual(canonical);
+      expect(JSON.parse(fs.readFileSync(source, "utf8"))).toEqual(legacy);
+    },
+  );
+});
+
+it("settles a required plugin repair during update canary startup", async () => {
+  await withOpenClawTestState(
+    {
+      label: "boot-canary-plugin-repair",
+      env: { OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions") },
+    },
+    async (state) => {
+      await state.writeConfig({
+        ...startupPrimaryConfig,
+        plugins: { allow: ["telegram"], entries: { telegram: { enabled: true } } },
+      });
+      const start = () => upgradeStateOnGatewayStart(state.env, ({ mode }) => mode === "local");
+      await start();
+      const database = openOpenClawStateDatabase({ env: state.env });
+      writeExecApprovalsConfigRow({
+        db: database.db,
+        file: { version: 1, defaults: { security: "deny" }, agents: {} },
+      });
+      database.db
+        .prepare(
+          "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at) VALUES ('telegram', 'telegram.update-offsets', 'fixture', ?, 1)",
+        )
+        .run(JSON.stringify({ version: 1, lastUpdateId: 777 }));
+      await state.writeJson("exec-approvals.json", {
+        version: 1,
+        defaults: { security: "full" },
+        agents: {},
+      });
+      await closeOpenClawStateDatabaseAsync();
+
+      await withAgentDatabaseStartupAdmission(start, { deferInspections: false });
+
+      const restarted = openOpenClawStateDatabase({ env: state.env });
+      const offset = restarted.db
+        .prepare(
+          "SELECT value_json FROM plugin_state_entries WHERE plugin_id = 'telegram' AND namespace = 'telegram.update-offsets' AND entry_key = 'fixture'",
+        )
+        .get();
+      expect(JSON.parse(String(offset?.value_json ?? "null"))).toMatchObject({
+        version: 3,
+        lastUpdateId: 777,
+      });
+    },
+  );
+});
 
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {

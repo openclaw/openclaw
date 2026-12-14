@@ -88,7 +88,7 @@ export class AgentDatabaseStartupSupersededError extends Error {
 }
 
 class AgentDatabaseStartupAdmission {
-  constructor(private readonly deferInspections = true) {}
+  constructor(readonly deferInspections = true) {}
 
   private readonly controller = new AbortController();
   readonly signal = this.controller.signal;
@@ -364,6 +364,7 @@ class AgentDatabaseStartupAdmission {
             result.status === "fulfilled" ? [result.value] : [],
           );
           if (completed.length === reports.length) {
+            await ready;
             assertGatewayCurrent();
             await settle(completed, { assertCurrent: assertGatewayCurrent });
           }
