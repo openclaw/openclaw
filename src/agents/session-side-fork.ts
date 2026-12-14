@@ -116,7 +116,7 @@ export async function runSessionSideFork(
       ...(params.images?.length ? { images: params.images } : {}),
       ...blocks.runInput,
       tools: params.tools,
-      sessionModel: true,
+      currentModel: { provider: params.provider, model: params.model },
       ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
       ...(params.requester ? { requester: params.requester } : {}),
       operatorAuthority: params.operatorAuthority,

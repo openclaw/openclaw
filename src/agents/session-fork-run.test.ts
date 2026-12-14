@@ -15,7 +15,7 @@ import { modelConfig } from "./context-config.test-support.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
-import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
+import { forkSessionLatestTurn, prepareSessionFork, runSessionFork } from "./session-fork-run.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 
@@ -119,6 +119,73 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
     ),
   ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
   await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
+});
+
+it("forks on the caller's current model with the session's selected auth profile", async () => {
+  await withSessionState("current-model-fork", async ({ scope }) => {
+    const entry = {
+      sessionId: scope.sessionId,
+      updatedAt: 1,
+      providerOverride: "openai",
+      modelOverride: "gpt-stored",
+      authProfileOverride: "openai:work",
+    };
+    await upsertSessionEntryCore(scope, entry);
+    const manager = SessionManager.open(scope);
+    await manager.appendMessageAsync({ role: "user", content: "hello", timestamp: 100 });
+    await manager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-turn",
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 200,
+    });
+    const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+      payloads: [{ text: "answer" }],
+      meta: {
+        durationMs: 1,
+        agentMeta: { sessionId: "fork", provider: "openai", model: "gpt-channel" },
+      },
+    });
+    onTestFinished(() => spy.mockRestore());
+    const forked = await forkSessionLatestTurn({
+      cfg: {},
+      agentId: scope.agentId,
+      owner: "btw",
+      session: {
+        key: scope.sessionKey,
+        storePath: scope.storePath,
+        sessionId: scope.sessionId,
+        entry,
+      },
+      prompt: "what changed?",
+      tools: [],
+      currentModel: { provider: "openai", model: "gpt-channel" },
+      operatorAuthority: undefined,
+      runId: "current-model-fork-run",
+      timeoutMs: 30_000,
+      abortSignal: new AbortController().signal,
+      assertCurrent: () => {},
+      run: (work) => work(),
+      onSettled: (outcome) => outcome,
+    });
+    expect(forked.status).toBe("settled");
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({
+      provider: "openai",
+      model: "gpt-channel",
+      authProfileId: "openai:work",
+    });
+  });
 });
 
 describe("assertSessionForkRunSucceeded", () => {

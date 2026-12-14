@@ -830,8 +830,12 @@ export async function forkSessionLatestTurn<T>(
     runtimePluginToolGrant?: RuntimePluginToolGrant;
     override?: { provider: string; model: string };
     authorizeModelOverride?: (model: ModelRef, authProfileId?: string) => void;
-    /** Use the session's current model selection instead of the latest turn's model. */
-    sessionModel?: true;
+    /**
+     * The caller's current model selection (for example a channel-pinned model) to use instead of
+     * the latest turn's model. The session's selected auth profile still applies when the provider
+     * matches.
+     */
+    currentModel?: { provider: string; model: string };
     operatorAuthority: AdmittedRunOperatorAuthority | undefined;
     runId: string;
     timeoutMs: number;
@@ -879,7 +883,7 @@ export async function forkSessionLatestTurn<T>(
     cfg,
     agentId,
     entry: session.entry,
-    turnModel: input.sessionModel ? undefined : turn?.model,
+    turnModel: input.currentModel ?? turn?.model,
   });
   const override = input.override ? splitTrailingAuthProfile(input.override.model) : undefined;
   const model = override
