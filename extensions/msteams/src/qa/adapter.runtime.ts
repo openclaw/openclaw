@@ -258,6 +258,9 @@ export async function createMSTeamsQaTransportAdapter(
     createRuntimePreloads: () => [bootstrapUrl],
     prepareFlow: async ({ gateway }) => {
       webhookUrl = new URL("/api/messages", gateway.baseUrl).toString();
+      // Flow messages use bus IDs; send receipts and explicit thread targets use
+      // Connector IDs. Keep that translation with the adapter that records it.
+      return { msteamsNativeMessageId: (busId: string) => nativeByBusMessageId.get(busId) };
     },
     waitReady: ({ gateway, timeoutMs, pollIntervalMs }) =>
       waitForMSTeamsChannelReady(gateway, timeoutMs, pollIntervalMs),
