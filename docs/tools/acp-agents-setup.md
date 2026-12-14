@@ -216,6 +216,17 @@ Antigravity client. Ordinary tool permissions follow the chat's access: see
 The native permission and sandbox boundaries below apply, including
 Antigravity's browser, scheduling, subagent and image tools.
 
+Antigravity reports Google backend failures as reply text, such as
+`⚠ NOT_FOUND (code 404): Requested entity was not found.`, and then ends the
+turn normally. When the agent identifies itself as Antigravity over ACP,
+OpenClaw keeps these notices out of the chat. After a temporary failure (HTTP
+429, a 5xx status, or a 404 partway through a turn) OpenClaw waits briefly and
+sends `continue` once in the same Antigravity conversation, which still holds
+the earlier tool results. If the retry also fails,
+or the failure is not temporary, the turn fails with the provider error, and a
+configured fallback model can answer instead. A `⚠ Verification Required`
+notice fails the turn with steps to verify the Google account.
+
 To use an installed agent for new chats, choose one of its `acp-…` models under
 **Models → Defaults**. You do not need to select the runtime again in each chat.
 
@@ -270,6 +281,15 @@ before enabling it. Accepting remembers consent for the selected OpenClaw agent
 in the same config update as enablement. New chats using that runtime then start
 with **Full access** and optional sandboxing off, without repeating the prompt.
 Enabling a native app does not sign you in to that app.
+
+A runtime without remembered consent, for example one OpenClaw enabled
+automatically because its CLI is on `PATH`, asks the same question once, as an
+approval with **Always allow** and **Deny**, at the start of the owner's first
+chat turn with it. This works on any channel that shows approvals. **Always allow**
+remembers consent for the OpenClaw agent, as enabling does, and the turn continues
+with Full access. **Deny**, or no answer, remembers nothing: the chat keeps its
+current permission mode, and OpenClaw does not ask again in that chat until the
+Gateway restarts. Scheduled runs and other senders never see the question.
 
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests

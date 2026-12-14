@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { skillLibraryRevisionDir } from "../../skills/library/bundle.js";
+import { skillLibraryRevisionDir } from "../../skills/library/paths.js";
 import * as selectionRead from "../../skills/library/selection-read.js";
 import * as librarySelection from "../../skills/library/selection.js";
 import { saveSkillLibrary } from "../../skills/library/service.js";
