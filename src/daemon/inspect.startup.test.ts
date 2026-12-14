@@ -141,7 +141,11 @@ describe("Startup entries", () => {
       const taskName = legacy ? "OpenClaw Gateway" : "OpenClaw Gateway (rescue)";
       const { startupPath, scriptPath } = await startup(form, taskName);
       if (legacy) {
-        await fs.writeFile(scriptPath, '@echo off\r\n"C:/Tools/clawdbot.exe" run\r\n');
+        await fs.writeFile(
+          scriptPath,
+          '@echo off\r\nset "CLAWDBOT_SERVICE_MARKER=clawdbot"\r\nset "CLAWDBOT_SERVICE_KIND=gateway"\r\n' +
+            `cd /d "${root}"\r\nnode.exe dist\\entry.js gateway\r\n`,
+        );
       }
       if (!legacy) {
         vi.mocked(taskProbe.listScheduledTasks).mockImplementation(() => {

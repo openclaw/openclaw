@@ -61,8 +61,8 @@ const scopedLabels = (system: string, user: string) => [
   ...user.split(" ").map((label) => `user:${label}`),
 ];
 
-const serviceMetadata = (kind: string) =>
-  `<key>EnvironmentVariables</key><dict><key>OPENCLAW_SERVICE_MARKER</key><string>openclaw</string><key>OPENCLAW_SERVICE_KIND</key><string>${kind}</string></dict>`;
+const serviceMetadata = (kind: string, marker = "openclaw") =>
+  `<key>EnvironmentVariables</key><dict><key>${marker.toUpperCase()}_SERVICE_MARKER</key><string>${marker}</string><key>${marker.toUpperCase()}_SERVICE_KIND</key><string>${kind}</string></dict>`;
 
 it.skipIf(process.platform !== "linux")("reports an orphaned legacy systemd backup", async () => {
   const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
@@ -503,9 +503,20 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   const { home, write, userDir } = nativeFixture("darwin", "managed-launchd-");
   const writePlist = (label: string, args?: string[], program?: string) =>
     write(path.join(userDir, `${label}.plist`), plist(label, args, program));
-  for (const label of ["ai.openclaw.gateway", "ai.openclaw.gateway.dev", "org.example.rescue"]) {
+  for (const label of ["ai.openclaw.gateway", "ai.openclaw.gateway.dev"]) {
     await writePlist(label);
   }
+  await write(path.join(home, "apps/openclaw/package.json"), '{"name":"openclaw"}');
+  await write(
+    path.join(userDir, "org.example.rescue.plist"),
+    plist(
+      "org.example.rescue",
+      ["node", "./openclaw/dist/entry.js", "gateway"],
+      "",
+      `<key>WorkingDirectory</key><string>${home}/apps</string>` +
+        serviceMetadata("gateway", "clawdbot"),
+    ),
+  );
   await write("/Library/LaunchAgents/org.example.global.plist", plist("org.example.global"));
   await write("/Library/LaunchDaemons/ai.openclaw.gateway.plist", plist("ai.openclaw.gateway"));
   const wrapper = ["/opt/service-env/rescue-env-wrapper.sh", "/opt/service-env/rescue.env"];
