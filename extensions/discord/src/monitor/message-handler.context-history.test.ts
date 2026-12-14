@@ -129,6 +129,7 @@ describe("Discord native recent history through process context", () => {
     };
     const original = nativeMessage(899, "Thursday", {
       attachments: [attachment],
+      embeds: [{ title: "Removed link preview", description: "Removed description" }],
       edited_timestamp: "2026-01-01T00:00:09.000200Z",
     });
     const laterRest = nativeMessage(900, "REST caption", {
@@ -206,10 +207,16 @@ describe("Discord native recent history through process context", () => {
       const latest = selected.body.replace("Friday", "Saturday");
       expect(read?.(selected)).toBe(latest);
       expect(payload?.BodyForAgent).toBe("Which day?");
+      await edit("", "2026-01-01T00:00:09.000800Z", { embeds: [] });
+      const cleared = read?.(selected);
+      expect(cleared).toContain("<media:image>");
+      expect(cleared).not.toMatch(/Removed link preview|Removed description|Thursday|Friday|Saturday/);
+      await edit("", "2026-01-01T00:00:09.000900Z");
+      expect(read?.(selected)).toBe(cleared);
       expect(selected.media).toEqual([image]);
       retention.abort();
       await edit("after settlement", "2026-01-01T00:00:10.000000Z");
-      expect(read?.(selected)).toBe(latest);
+      expect(read?.(selected)).toBe(cleared);
     } finally {
       retention.abort();
     }

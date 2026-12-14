@@ -91,14 +91,14 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
       initial: { historyBody: string; quoteBody: string; historyWithoutCaption: string },
       render: (message: Message) => { historyBody: string; quoteBody: string },
     ) {
-      const original = message.rawData;
+      let current = message.rawData;
       let revision =
-        parseDiscordRevision(original.edited_timestamp) ?? parseDiscordRevision(original.timestamp);
+        parseDiscordRevision(current.edited_timestamp) ?? parseDiscordRevision(current.timestamp);
       let body = initial.historyBody;
       let quote = initial.quoteBody;
       const read = () => body;
       rows.set(message.id, {
-        authorId: original.author.id,
+        authorId: current.author.id,
         read,
         readNewerCaption: (reference) =>
           revision !== undefined && revision > reference
@@ -108,13 +108,14 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
           if (revision !== undefined && edit.revision <= revision) {
             return;
           }
-          const { historyBody, quoteBody } = render(
-            new Message(client, {
-              ...original,
-              content: edit.content,
-              mentions: edit.mentions ?? original.mentions,
-            }),
-          );
+          current = {
+            ...current,
+            content: edit.content,
+            mentions: edit.mentions ?? current.mentions,
+            embeds: edit.embeds ?? current.embeds,
+            components: edit.components ?? current.components,
+          };
+          const { historyBody, quoteBody } = render(new Message(client, current));
           body = historyBody;
           quote = quoteBody;
           revision = edit.revision;
