@@ -258,7 +258,6 @@ it("projects per-connection catalog presentations through refresh and retirement
   const provider = "workstation";
   const model = { id: "stable-id", name: "Local model", provider };
   const source = createApplicationGateway(createApplicationGatewaySnapshot({ client: first }));
-  // This standalone leaf exercises Gateway observation only, as in the canonical context harness.
   const context = { gateway: source.gateway } as ApplicationContext;
   const view = render(() => (
     <ApplicationProvider value={context}>

@@ -46,8 +46,6 @@ export default definePluginEntry({
         if (!contribution || !ctx.profilePromptOrigins) {
           return contribution;
         }
-        // These legacy defaults may complete the shared GPT-5 profile, but must not
-        // replace another profile's authored text or resurrect an explicit null.
         return {
           ...(ctx.profilePromptOrigins.instructions === "openclaw/gpt-5"
             ? { stablePrefix: contribution.stablePrefix }

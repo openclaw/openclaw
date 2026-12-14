@@ -48,7 +48,6 @@ export function resolveDiscordNativePolicyReader(
   );
 }
 
-/** Reads command access once, when the command is admitted. */
 export function resolveDiscordNativeCommandAccess(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;

@@ -135,7 +135,6 @@ it.each([
     );
     expect(outputItems(completed).map((item) => item.type)).toEqual(["message"]);
   }
-  // Current Codex additionalContext is a marked user message before the authored input.
   const currentContext = {
     type: "message",
     role: "user",

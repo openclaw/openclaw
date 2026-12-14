@@ -133,7 +133,6 @@ describe("session activity", () => {
     const first = automation("execution");
     const last = automation("next");
     last.provenance = { ...last.provenance, ...identity };
-    // Old envelopes can lack the projection marker and share a session-incarnation run ID.
     const messages = [first, last].map((message) =>
       Object.assign({}, message, { __openclaw: { id: message["__openclaw"].id } }),
     );

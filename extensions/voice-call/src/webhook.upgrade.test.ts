@@ -97,7 +97,6 @@ describe("VoiceCallWebhookServer upgrade rejection", () => {
       const created = originalCreateServer(...args);
       created.prependOnceListener("upgrade", (_request, socket) => {
         rejectedSocket = socket;
-        // errorMonitor observes the fault without becoming the missing error guard.
         socket.once(errorMonitor, (error: Error) => serverError.resolve(error));
         socket.once("close", () => serverClosed.resolve());
         const writeSpy = vi

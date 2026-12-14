@@ -1,4 +1,3 @@
-// Count-only observer. No pathname probes, file writes, or production hooks.
 import fs, { statSync as namedStatSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { getEnvironmentData, isMainThread } from "node:worker_threads";

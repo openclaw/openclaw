@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -132,7 +132,7 @@ echo "Creating Docker network..."
 docker_e2e_docker_cmd network create "$NET_NAME" >/dev/null
 
 echo "Starting gateway container..."
-# Harness files are mounted read-only; the app under test comes from /app/dist.
+
 docker_e2e_harness_mount_args
 docker_e2e_docker_cmd run -d \
   "${DOCKER_E2E_HARNESS_ARGS[@]}" \

@@ -24,7 +24,6 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { readRequestText } from "../helpers/gateway-integration-fixtures.js";
 
-// Keep the public artifact in the host graph: retry errors must retain their identity.
 const mattermostPublicApi = await importBundledChannelContractSourceArtifact<{
   mattermostPlugin: ReturnType<typeof mattermostEntry.loadChannelPlugin>;
 }>("mattermost", "channel-plugin-api.js", {});

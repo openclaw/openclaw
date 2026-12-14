@@ -63,7 +63,7 @@ it.each(owners)(
     const read = failingWake().mockReturnValue(restored);
     const { sessions, watch, listRows } = rosterReadFixture(read);
     watch(query);
-    watch(query); // A second consumer of the same window is not a second retry owner.
+    watch(query);
     await sessions.refreshList(query);
     await advance(102);
     expect(read).toHaveBeenCalledTimes(2);
@@ -122,7 +122,7 @@ it.each(owners)(
     const beforeExpiry = replace();
     await advance(102);
     expect(read).toHaveBeenCalledTimes(2);
-    same.resolve(held); // Sampled before the cutoff, delivered after: still needs a wake.
+    same.resolve(held);
     await beforeExpiry;
     await advance(5_000);
     expect(read).toHaveBeenCalledTimes(3);
@@ -132,7 +132,7 @@ it.each(owners)(
     expect(read).toHaveBeenCalledTimes(4);
     newer.resolve({ ...held, ts: 19_103, activityExpiresAt: 29_003 });
     await next;
-    await advance(6_000); // Its new receipt supersedes the old, now-due cutoff.
+    await advance(6_000);
     expect(read).toHaveBeenCalledTimes(4);
     await advance(4_000);
     expect(listRows(query)).toEqual([saved, returning]);
@@ -187,7 +187,6 @@ it.each([
     const read = vi
       .fn()
       .mockReturnValueOnce({ ...held, totalCount: 4 })
-      // The saved pin moved into the prefix, so offset 2 repeats the last held row.
       .mockReturnValueOnce({
         ...sessionsResult([recent, tail], 10_102),
         offset: 2,
@@ -197,7 +196,6 @@ it.each([
     const { sessions, watch, listRows } = rosterReadFixture(read);
     watch(query);
     await sessions.refreshList(query);
-    // Gateway time already crossed the cutoff, but the browser timer hasn't run.
     await sessions.refreshList({ ...query, offset: 2, append: true });
     expect(listRows(query)).toEqual([saved, recent, tail]);
     await advance(102);
@@ -362,7 +360,7 @@ it("does not lose the primary wake to an observed transport sampled before the c
   await advance(52);
   older.resolve(held);
   await membership;
-  observer.dispose(); // Its own wake cannot rescue a lost primary wake.
+  observer.dispose();
   await advance(5_001);
   expect(sessions.state.result?.sessions).toEqual(restored.sessions);
   await advance(120_000);
@@ -407,14 +405,14 @@ it.each([
     expect(pages).toEqual(pair);
     if (tailTs < held.activityExpiresAt) {
       await advance(held.activityExpiresAt - tailTs);
-      expect(pages).toEqual(pair); // Inclusive, sampled on the Gateway rather than the renderer.
+      expect(pages).toEqual(pair);
     }
     await advance(2);
     expect(pages).toEqual([...pair, ...pair]);
     await advance(120_000);
     expect(pages).toEqual([...pair, ...pair]);
     if (repeatTorn) {
-      await sessions.refreshList({ ...query, force: true }); // A new explicit read is still admitted.
+      await sessions.refreshList({ ...query, force: true });
     }
     expect(listRows(query)).toEqual(ordered);
   },
@@ -457,7 +455,6 @@ it("wakes the sidebar's own primary agent and retries one failed wake read", asy
   await sessions.refresh(owners[0]);
   await sessions.refresh({ ...owners[0], agentId: "other", force: true });
   const wakeReads = () => read.mock.calls.slice(2).map(([agentId]) => agentId);
-  // A later read for another agent owns the primary window; wake the requested agent.
   sessions.wakeList(owners[0]);
   await advance();
   expect(wakeReads()).toEqual(["main"]);

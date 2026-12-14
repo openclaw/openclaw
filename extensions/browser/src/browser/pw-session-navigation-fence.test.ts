@@ -148,7 +148,6 @@ describe("navigation authority fence lifecycle", () => {
       resourceType: "Document",
       request: { url: "https://example.com/target" },
     });
-    // Avoid DNS in this lifecycle-only proof; terminal network state owns cleanup.
     session.emit("Network.loadingFinished", { requestId: "document" });
     await cleanup;
     expect(send).toHaveBeenCalledWith("Fetch.continueRequest", { requestId: "redirect" });
@@ -187,7 +186,6 @@ describe("navigation authority fence lifecycle", () => {
     session.emit("Page.frameNavigated", { frame: { id: "main" } });
     await Promise.resolve();
     expect(released).toBe(false);
-    // Neither body reaches EOF. Only the child's own commit retires its chain.
     session.emit("Page.frameNavigated", { frame: { id: "child" } });
     await expect(cleanup).resolves.toBeUndefined();
     expect(send).not.toHaveBeenCalledWith("Page.stopLoading", undefined);
@@ -232,7 +230,6 @@ describe("navigation authority fence lifecycle", () => {
   });
 
   it("starts the next invocation's document tracking after the last release is acknowledged", async () => {
-    // A transport that applies the release when it answers it.
     const disabled = Promise.withResolvers<void>();
     let releasing = false;
     let tracking = false;
@@ -293,7 +290,6 @@ describe("navigation authority fence lifecycle", () => {
       outcome: new Error("Browser navigation interception was not released in time"),
       enabledAfterRelease: 0,
     });
-    // It started nothing, so it leaves the tab as it found it.
     expect(send).not.toHaveBeenCalledWith("Page.stopLoading", undefined);
     expect(send.mock.calls.filter(([method]) => method === "Network.disable")).toHaveLength(1);
     expect(await released).toEqual(
