@@ -241,6 +241,7 @@ export function createTerminalPanel(
       client: () => (element.gatewayConnected && element.available ? element.client : null),
       available: () => element.available,
       hosted: () => element.embedded,
+      openingInput: () => element.openingInput,
       initialOpen: () =>
         element.embedded && !element.mobile && !(element.page && element.routeTarget),
       soleChatShell: () => {

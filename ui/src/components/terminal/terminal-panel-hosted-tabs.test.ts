@@ -26,6 +26,7 @@ import {
   type CreateGhosttyTerminalMock,
 } from "./terminal-panel.test-support.ts";
 import type { OpenClawTerminalPanel } from "./terminal-panel.ts";
+import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 
 const createGhosttyTerminalMock: CreateGhosttyTerminalMock = vi.fn();
 const tagName = defineTestTerminalPanelElement(createGhosttyTerminalMock);
@@ -383,7 +384,7 @@ describe("OpenClawTerminalPanel accessibility", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it.each(["none", "keydown", "pointerdown"] as const)(
+  it.each(["none", "before mount", "keydown", "pointerdown"] as const)(
     "focuses the sole chat shell only after reveal and without newer input (%s)",
     async (interaction) => {
       const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
@@ -397,7 +398,16 @@ describe("OpenClawTerminalPanel accessibility", () => {
       });
       const controller = createTerminalController();
       createGhosttyTerminalMock.mockResolvedValue(controller);
-      const panel = createPanel(client, { embedded: true, sessionKey: "agent:main:review" });
+      const openingInput =
+        interaction === "before mount" ? observeTerminalRestoreInput(document) : undefined;
+      if (openingInput) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
+      }
+      const panel = createPanel(client, {
+        embedded: true,
+        sessionKey: "agent:main:review",
+        openingInput,
+      });
       const viewport = () => panel.findTerminalPanelViewport()!;
       const focusWhileHidden: (string | null)[] = [];
       controller.terminal.focus.mockImplementation(() => {
@@ -405,7 +415,7 @@ describe("OpenClawTerminalPanel accessibility", () => {
       });
       await waitForFast(() => expect(calls("terminal.list")).toHaveLength(1));
       expect(viewport().getAttribute("aria-hidden")).toBe("true");
-      if (interaction !== "none") {
+      if (interaction !== "none" && !openingInput) {
         document.dispatchEvent(new Event(interaction));
       }
       listing.resolve();

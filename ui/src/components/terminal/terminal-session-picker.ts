@@ -1,11 +1,14 @@
 import { createMemo, createSignal, isPending, onSettled } from "solid-js";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { TerminalGatewayClient, TerminalSessionInfo } from "./terminal-connection.ts";
-import { observeTerminalRestoreInput } from "./terminal-panel-session-boot.ts";
 import type {
   TerminalPanelSessionTab,
   TerminalSessionListOptions,
 } from "./terminal-panel-session-types.ts";
+import {
+  observeTerminalRestoreInput,
+  type TerminalRestoreInput,
+} from "./terminal-restore-input.ts";
 
 export function createTerminalSessionPicker(deps: {
   client: () => TerminalGatewayClient | null;
@@ -13,6 +16,7 @@ export function createTerminalSessionPicker(deps: {
   hosted: () => boolean;
   connected: () => boolean;
   initialOpen: () => boolean;
+  openingInput: () => TerminalRestoreInput | undefined;
   soleChatShell: () => TerminalPanelSessionTab | undefined;
   standalone: () => boolean;
   presented: () => boolean;
@@ -23,7 +27,7 @@ export function createTerminalSessionPicker(deps: {
   attach: (sessionId: string, agentOwned: boolean) => Promise<void>;
 }) {
   const [open, setOpenState] = createSignal<false | "initial" | "explicit">(false);
-  let initialInput: ReturnType<typeof observeTerminalRestoreInput> | undefined;
+  let initialInput: TerminalRestoreInput | undefined;
   function setOpen(next: false | "explicit") {
     initialInput?.stop();
     setOpenState(next);
@@ -138,8 +142,10 @@ export function createTerminalSessionPicker(deps: {
 
   onSettled(() => {
     if (deps.initialOpen()) {
-      initialInput = observeTerminalRestoreInput(document);
+      initialInput = deps.openingInput() ?? observeTerminalRestoreInput(document);
       setOpenState("initial");
+    } else {
+      deps.openingInput()?.stop();
     }
     const stop = listen(
       document,

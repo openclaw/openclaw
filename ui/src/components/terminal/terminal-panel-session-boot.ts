@@ -2,7 +2,6 @@ import type { GhosttyTerminalController } from "@openclaw/libterminal/browser";
 import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { listen } from "../../lib/reactive/listener.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { takePreparedCatalogTerminal } from "../../lib/sessions/catalog-terminal-start.ts";
 import {
@@ -95,22 +94,6 @@ export function adoptTerminalPanelSession(params: {
       params.readiness.markReady(tab);
     }
   }
-}
-
-export function observeTerminalRestoreInput(document: Document, signal?: AbortSignal) {
-  const input = { interacted: false, stop };
-  const onInteraction = () => {
-    input.interacted = true;
-  };
-  function stop() {
-    stopPointer();
-    stopKeyboard();
-    stopAbort?.();
-  }
-  const stopPointer = listen(document, "pointerdown", onInteraction, true);
-  const stopKeyboard = listen(document, "keydown", onInteraction, true);
-  const stopAbort = signal && listen(signal, "abort", stop, { once: true });
-  return input;
 }
 
 export async function bootTerminalPanelSession(params: {
