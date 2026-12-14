@@ -11,6 +11,17 @@ import {
   runCiManifestFixture,
 } from "./ci-workflow-manifest.test-support.js";
 
+function plannedFiles(encoded: string) {
+  return encoded
+    ? resolveShardPlans({ OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: encoded }).flatMap((entry) => {
+        if (entry.kind !== "group" || !entry.plan.includePatterns) {
+          throw new Error("UI fixture groups require an explicit file inventory");
+        }
+        return entry.plan.includePatterns;
+      })
+    : [];
+}
+
 function runUi(eventName: "schedule" | "pull_request", runNode = true) {
   const result = runCiManifestFixture({
     bundledPlanner: true,
@@ -31,21 +42,12 @@ function runUi(eventName: "schedule" | "pull_request", runNode = true) {
   expect(result.status, result.output).toBe(0);
   const outputs = result.outputs;
   const output = (name: string) => expectDefined(outputs[name], name);
-  const files = (encoded: string) =>
-    encoded
-      ? resolveShardPlans({ OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: encoded }).flatMap((entry) => {
-          if (entry.kind !== "group" || !entry.plan.includePatterns) {
-            throw new Error("UI fixture groups require an explicit file inventory");
-          }
-          return entry.plan.includePatterns;
-        })
-      : [];
   const real = JSON.parse(output("ui_real_gateway_matrix")).include;
   return {
-    unit: files(output("ui_test_groups_gzip_base64")),
-    e2e: files(output("ui_e2e_test_groups_gzip_base64")),
+    unit: plannedFiles(output("ui_test_groups_gzip_base64")),
+    e2e: plannedFiles(output("ui_e2e_test_groups_gzip_base64")),
     real: real.flatMap((row: { test_groups_gzip_base64: string }) =>
-      files(row.test_groups_gzip_base64),
+      plannedFiles(row.test_groups_gzip_base64),
     ),
     enabled: [outputs.run_ui_tests, outputs.run_ui_e2e, outputs.run_ui_real_gateway],
   };
@@ -81,3 +83,49 @@ it("partitions the real Gateway release suite across three nonempty shards", () 
       .toSorted(),
   );
 });
+
+it.each([
+  { eventName: "workflow_dispatch", releaseContext: true, shardCount: 3 },
+  { eventName: "pull_request", releaseContext: false, shardCount: 2 },
+] as const)(
+  "partitions the real-Gateway suites across $shardCount shards for $eventName",
+  ({ eventName, releaseContext, shardCount }) => {
+    const planner = new URL("../../scripts/lib/ci-ui-test-plan.mts", import.meta.url).href;
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName,
+      historicalCompatibility: false,
+      targetContextCompatibility: releaseContext,
+      runNode: false,
+      uiRealGatewayShards: false,
+      uiTestGroupsSource: `export { createUiTestShardGroups, createUiRealGatewayTestShards } from ${JSON.stringify(planner)};`,
+      scopeEnv: {
+        OPENCLAW_CI_FULL: String(eventName === "pull_request"),
+        OPENCLAW_CI_RUN_UI_TESTS: "true",
+        OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40),
+      },
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_ui_real_gateway).toBe("true");
+    const { include: rows } = JSON.parse(
+      expectDefined(result.outputs.ui_real_gateway_matrix, "real-Gateway matrix"),
+    ) as {
+      include: {
+        shard: number;
+        shard_count: number;
+        run_desktop: boolean;
+        test_groups_gzip_base64: string;
+      }[];
+    };
+    expect(rows.map((row) => [row.shard, row.shard_count, row.run_desktop])).toEqual(
+      Array.from({ length: shardCount }, (_, index) => [index + 1, shardCount, index === 0]),
+    );
+    const assignments = rows.map((row) => plannedFiles(row.test_groups_gzip_base64));
+    expect(assignments.every((assigned) => assigned.length > 0)).toBe(true);
+    expect(assignments.flat().toSorted()).toEqual(
+      uiE2eRealGatewayTestFiles
+        .filter((file) => !file.endsWith("/desktop-resize.real-gateway.e2e.test.ts"))
+        .toSorted(),
+    );
+  },
+);
