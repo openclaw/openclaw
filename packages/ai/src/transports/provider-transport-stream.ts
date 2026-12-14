@@ -64,11 +64,12 @@ function createProviderOwnedGoogleTransportStreamFn(
 }
 
 type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets">;
+type OutputLimit = number | { maxTokens: number; contextWindow: number } | null | undefined;
 type OutputReservation = (
   model: Model,
   options: OutputOptions,
-  transportLimit?: number | null,
-) => number | null | undefined | Promise<number | null | undefined>;
+  transportLimit?: OutputLimit,
+) => OutputLimit | Promise<OutputLimit>;
 export type TransportStream = StreamFn & { resolveOutputTokens?: OutputReservation };
 
 export function resolveWrappedOutputReservation(

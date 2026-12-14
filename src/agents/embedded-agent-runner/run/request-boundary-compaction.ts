@@ -407,19 +407,28 @@ export function createRequestBoundaryCompaction(params: {
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
     const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
-    const reservation = await params.resolveOutputTokens?.(model, {
+    const limit = await params.resolveOutputTokens?.(model, {
       maxTokens: requestedMaxTokens,
       reasoning: options?.reasoning,
       thinkingBudgets: options?.thinkingBudgets,
     });
     assertActive();
+    const { maxTokens: reservation, contextWindow } =
+      limit !== null && typeof limit === "object"
+        ? limit
+        : { maxTokens: limit, contextWindow: undefined };
+    const window = Math.min(
+      model.contextWindow ?? params.contextTokenBudget,
+      contextWindow ?? Number.POSITIVE_INFINITY,
+    );
+    const requestBudget = Math.min(contextTokens, window);
     const bounded =
       typeof reservation === "number" && Number.isFinite(reservation) && reservation > 0;
     if (
       !afterToolResult &&
       !requestAnchor &&
       bounded &&
-      outgoing.estimatedPromptTokens + reservation <= contextTokens &&
+      outgoing.estimatedPromptTokens + reservation <= requestBudget &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
@@ -443,13 +452,12 @@ export function createRequestBoundaryCompaction(params: {
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
-      conservativeInputTokens + maxOutputTokens <= contextTokens &&
+      conservativeInputTokens + maxOutputTokens <= requestBudget &&
       deferBoundaryMaintenanceOnce(params.runId)
     ) {
       return undefined;
     }
-    const overWindow =
-      outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget);
+    const overWindow = outgoing.estimatedPromptTokens > window;
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
@@ -490,7 +498,7 @@ export function createRequestBoundaryCompaction(params: {
               outgoing.estimatedPromptTokens +
                 Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
                 maxOutputTokens >
-              (model.contextWindow ?? params.contextTokenBudget)
+              window
             ) {
               throw new Error("the request, instruction and output exceed the context window");
             }

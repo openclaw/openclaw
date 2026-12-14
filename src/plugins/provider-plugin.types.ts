@@ -1,3 +1,4 @@
+import type { TransportStream } from "@openclaw/ai/transports";
 import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types.js";
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
 import type { ProviderFailoverReason } from "../agents/failover/signal.js";
@@ -181,14 +182,7 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
     ctx: ProviderExtraParamsForTransportContext,
   ) => ProviderExtraParamsForTransportResult | null | undefined;
   createStreamFn?: (ctx: ProviderCreateStreamFnContext) => StreamFn | null | undefined;
-  resolveRequestOutputTokens?: (
-    model: Parameters<StreamFn>[0],
-    options: Pick<
-      NonNullable<Parameters<StreamFn>[2]>,
-      "maxTokens" | "reasoning" | "thinkingBudgets"
-    >,
-    transportLimit?: number | null,
-  ) => number | null | undefined | Promise<number | null | undefined>;
+  resolveRequestOutputTokens?: TransportStream["resolveOutputTokens"];
   transportIgnoresBaseUrl?: boolean;
   supportsSystemPromptCacheBoundary?: boolean;
   wrapStreamFn?: (ctx: ProviderWrapStreamFnContext) =>

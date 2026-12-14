@@ -574,6 +574,7 @@ describe("warm text compaction at the request boundary", () => {
       { provider: "google" },
     ],
     ["ollama", "local", 1_200, 3_000, 1_024, 1, { provider: "ollama" }],
+    ["ollama", "local", 3_000, 1_200, undefined, 1, { provider: "ollama", numCtx: 7_000 }],
     ["ollama", "local", 3_000, 1_200, 1_024, 0, { provider: "ollama", nativeLimit: 3_000 }],
     ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
     [
@@ -601,7 +602,12 @@ describe("warm text compaction at the request boundary", () => {
       maxTokens,
       budget,
       count,
-      route: { window?: number; provider?: string | null; nativeLimit?: number } = {},
+      route: {
+        window?: number;
+        provider?: string | null;
+        nativeLimit?: number;
+        numCtx?: number;
+      } = {},
     ) => {
       const { window: contextTokenBudget = 8_000, provider: outputProvider, nativeLimit } = route;
       const history = SessionManager.inMemory();
@@ -619,7 +625,10 @@ describe("warm text compaction at the request boundary", () => {
           api,
           id,
           provider: outputProvider ?? model.provider,
-          params: api === "ollama" ? { num_predict: nativeLimit } : { maxTokens: nativeLimit },
+          params:
+            api === "ollama"
+              ? { num_predict: nativeLimit, num_ctx: route.numCtx }
+              : { maxTokens: nativeLimit },
           reasoning: true,
           maxTokens: limit,
           contextWindow: contextTokenBudget,
