@@ -14,7 +14,6 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
 import type { CommandOwnerAssertion } from "./command-owner-authority.js";
 import type { BlockReplySource } from "./reply/block-reply-source.types.js";
-import type { ReplyInputLane } from "./reply/reply-source-binding.types.js";
 
 export type {
   ReplyMediaAttachment,
@@ -231,6 +230,13 @@ export type SessionWriterDeliveryAuthority = {
   expectedWriterRunId?: string;
   sessionKey: string;
   storePath?: string;
+};
+
+export type ReplyInputLane = {
+  release: () => void;
+  isAdopted: () => boolean;
+  releaseDedupe?: () => void;
+  retry?: { error: unknown };
 };
 
 export type ReplyPayloadMetadata = {
