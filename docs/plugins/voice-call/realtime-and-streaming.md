@@ -225,10 +225,16 @@ Hold music is not speech, so choose a value that fits the expected hold time.
 
 For models that can speak on request, an inbound call or an outbound call with
 recognized caller speech asks "Hello? Are you still there?" in the language of the
-call at the first speech-idle timeout. The caller then has a full configured interval after the question finishes
-playing to answer. If the question produces no audio, the existing 45-second
-host-speech deadline ends the call instead of waiting indefinitely. Audio-only
+call at the first speech-idle timeout. The caller gets the full configured interval
+to answer after playback. If the carrier never confirms playback, OpenClaw uses
+the estimated end of the queued audio. If the model never signals completion,
+OpenClaw waits up to 45 seconds from the request before checking playback.
+If the question produces no audio, the call ends at that deadline. Audio-only
 translation models end at the configured idle timeout without a check-in.
+
+If the carrier replaces the stream mid-question, OpenClaw repeats the question.
+For continuous audio without a definite end signal, a replacement can replay
+an unanswered question even after a pause in playback.
 
 Recognized caller speech allows another check-in after the next silence, every
 time: a caller who answers and goes quiet again later is asked again. Only an

@@ -22,6 +22,7 @@ import {
 import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
+const HOST_SPEECH_QUIET_MS = 1_500;
 
 export function createRealtimeCallPlayback(params: {
   ws: WebSocket;
@@ -129,6 +130,15 @@ export function createRealtimeCallPlayback(params: {
         activity.noteSpeech();
       }
     };
+    const onDeadline = () => {
+      if (!pending?.checkIn?.audible) {
+        finish(new Error("Realtime speech did not finish within 45 seconds"));
+      } else if (audioPacer.hasPlaybackAudio(HOST_SPEECH_QUIET_MS)) {
+        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+      } else {
+        finish();
+      }
+    };
     const completePlayback = (definitive: boolean) => {
       const current = pending;
       if (!current?.checkIn || current.playbackMark) {
@@ -150,6 +160,10 @@ export function createRealtimeCallPlayback(params: {
         finish();
       });
       audioPacer.sendMark(markName);
+      if (current.checkIn.audible) {
+        clearTimeout(deadline);
+        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+      }
     };
     return {
       isActive: () => Boolean(pending),
@@ -180,11 +194,7 @@ export function createRealtimeCallPlayback(params: {
             }
             pending = { resolve, reject, checkIn };
             activity.noteSpeech();
-            deadline = setTimeout(
-              () => finish(new Error("Realtime speech did not finish within 45 seconds")),
-              timeoutMs,
-            );
-            deadline.unref();
+            deadline = setTimeout(onDeadline, timeoutMs).unref();
             const session = params.getSession();
             if (!session) {
               throw new Error("No active realtime bridge for call");
@@ -208,14 +218,13 @@ export function createRealtimeCallPlayback(params: {
         }
         if (pending.checkIn) {
           pending.checkIn.audible = true;
-          clearTimeout(deadline);
-          deadline = undefined;
         }
         if (!waitsForResponse()) {
           const current = pending;
           if (current.playbackMark) {
             pendingMarkAcks.delete(current.playbackMark);
             current.playbackMark = undefined;
+            clearTimeout(deadline);
           }
           clearTimeout(quietTimer);
           quietTimer = setTimeout(() => {
@@ -227,7 +236,7 @@ export function createRealtimeCallPlayback(params: {
             } else {
               finish();
             }
-          }, 1_500).unref();
+          }, HOST_SPEECH_QUIET_MS).unref();
         }
       },
       onPlaybackReset() {
