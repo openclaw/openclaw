@@ -180,3 +180,20 @@ it("keeps draining past the budget while a child it can signal remains", async (
   });
   expect(fixture.now()).toBeGreaterThan(8000);
 });
+
+it("names denied children only while every remaining child is one", () => {
+  const fixture = deniedFixture({ others: [5151] });
+  fixture.kill.mockImplementation((pid) => {
+    if (pid === 4242 || pid === 5151) {
+      throw errno(pid === 4242 ? "EPERM" : "ESRCH");
+    }
+    return true;
+  });
+  expect(fixture.owner.drain("SIGKILL")).toBe(false);
+  expect(fixture.owner.denied()).toEqual([4242]);
+  expect(fixture.owner.deniedOnly()).toEqual([]);
+  fixture.exit(5151);
+  expect(fixture.owner.deniedOnly()).toEqual([4242]);
+  fixture.exit(4242);
+  expect(fixture.owner.deniedOnly()).toEqual([]);
+});

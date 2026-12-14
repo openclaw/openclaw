@@ -111,6 +111,11 @@ export function acquireLinuxChildSubreaper() {
       const present = new Set(childPids());
       return [...deniedChildren].filter((pid) => present.has(pid));
     },
+    /** The denied children, only when every remaining adopted child is one; otherwise empty. */
+    deniedOnly(): number[] {
+      const denied = owner.denied();
+      return denied.length > 0 && childPids().every((pid) => denied.includes(pid)) ? denied : [];
+    },
     drain(signal?: "SIGTERM" | "SIGKILL"): boolean {
       if (closed) {
         return true;
@@ -173,7 +178,7 @@ export function acquireLinuxChildSubreaper() {
  * unconfirmed instead of polling and holding its descriptors without bound.
  */
 export async function drainWithinBudget(
-  owner: Pick<ReturnType<typeof acquireLinuxChildSubreaper>, "children" | "denied" | "drain">,
+  owner: Pick<ReturnType<typeof acquireLinuxChildSubreaper>, "deniedOnly" | "drain">,
   budgetMs: number,
   sleep: (ms: number) => Promise<unknown> = (ms) =>
     new Promise<void>((resolve) => {
@@ -183,12 +188,8 @@ export async function drainWithinBudget(
 ): Promise<{ extinct: true } | { extinct: false; denied: number[] }> {
   const startedAt = now();
   while (!owner.drain("SIGKILL")) {
-    const denied = owner.denied();
-    if (
-      now() - startedAt >= budgetMs &&
-      denied.length > 0 &&
-      owner.children().every((pid) => denied.includes(pid))
-    ) {
+    const denied = now() - startedAt >= budgetMs ? owner.deniedOnly() : [];
+    if (denied.length > 0) {
       return { extinct: false, denied };
     }
     await sleep(10);
