@@ -254,7 +254,7 @@ try {
         );
       let ancestorTraversals = 0;
       let frames = 0;
-      let serializations = 0;
+      let fragmentSerializations = 0;
       let verifiedReferences = 0;
       let digest: ReturnType<typeof createHash> | undefined;
       let leafIndex = 0;
@@ -336,7 +336,7 @@ try {
             if (!bytes) {
               bytes = serialize();
               fragments.set(serialize, bytes);
-              serializations++;
+              fragmentSerializations++;
             }
             if (digest) {
               const frame: unknown = JSON.parse(
@@ -442,7 +442,7 @@ try {
         clearHistories();
         frames = 0;
         verifiedReferences = 0;
-        serializations = 0;
+        fragmentSerializations = 0;
         digest = createHash("sha256");
         await run(index, leaves.length * 2);
         assert.equal(frames, leaves.length * 2 * clientCount);
@@ -450,7 +450,7 @@ try {
         digest = undefined;
       }
       const verifiedFrames = frames;
-      const verifiedSerializations = serializations;
+      const verifiedFragmentSerializations = fragmentSerializations;
       if (variants.length > 1) {
         assert.equal(digests[0], digests[1], "Normalized recipient payload bytes must match");
       }
@@ -464,7 +464,7 @@ try {
           globalThis.gc?.();
           ancestorTraversals = 0;
           frames = 0;
-          serializations = 0;
+          fragmentSerializations = 0;
           membershipReads = 0;
           consumeMs = [];
           if (values.allocations) {
@@ -509,7 +509,7 @@ try {
             arm: variants[index]!.name,
             events,
             frames,
-            serializations,
+            fragmentSerializations,
             ancestorTraversals,
             elapsedMs,
             threadCpuMs: (used.user + used.system) / 1000,
@@ -540,7 +540,7 @@ try {
         privateSibling,
         verifiedFrames,
         verifiedReferences,
-        verifiedSerializations,
+        verifiedFragmentSerializations,
         normalizedPayloadDigest: digests[0],
         sources: variants.map((variant) => ({
           arm: variant.name,
