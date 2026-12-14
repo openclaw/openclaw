@@ -18,6 +18,7 @@ import {
   deleteSession,
   getFinishedSession,
   getSession,
+  hasDeliveredExit,
   listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
@@ -232,7 +233,6 @@ export function collectFinishedProcess(
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
-      delete finished.runWaitsForExit;
       acknowledgeNotifyOnExitFrom(finished, reader);
     },
   };
@@ -241,7 +241,11 @@ export function collectFinishedProcess(
 /** A run waits for its uncollected finite jobs: until one exits, then it collects every exited one. */
 export async function awaitRunJobs(
   scopeKey: string | undefined,
-  params: { signal?: AbortSignal; watchdogAttempt?: SessionControllerWatchdogAttempt } = {},
+  params: {
+    signal?: AbortSignal;
+    watchdogAttempt?: SessionControllerWatchdogAttempt;
+    reader?: Pick<ProcessToolDefaults, "agentId" | "sessionKey">;
+  } = {},
 ): Promise<ReturnType<typeof collectFinishedProcess>[]> {
   const jobs = () =>
     listExecSessionsForCancellation().filter(
@@ -249,7 +253,8 @@ export async function awaitRunJobs(
         scopeKey !== undefined &&
         session.scopeKey === scopeKey &&
         session.runWaitsForExit === true &&
-        session.backgrounded,
+        session.backgrounded &&
+        !hasDeliveredExit(session),
     );
   const exited = () => jobs().filter((session) => session.exited && !session.finalizing);
   const running = jobs().filter((session) => !session.exited || session.finalizing);
@@ -271,7 +276,17 @@ export async function awaitRunJobs(
   }
   return signal?.aborted
     ? []
-    : exited().map((session) => collectFinishedProcess(session, session, {}));
+    : exited().map((session) => {
+        const { text, details, acknowledge } = collectFinishedProcess(session, params.reader, {});
+        return {
+          text,
+          details,
+          acknowledge: () => {
+            acknowledge();
+            delete session.runWaitsForExit;
+          },
+        };
+      });
 }
 
 function finishedPollResult(

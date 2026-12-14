@@ -208,6 +208,7 @@ export function createRequesterYieldCallback(params: {
     const exitedExecs = await awaitRunJobs(processScopeKey, {
       signal,
       watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
+      reader: { agentId: params.requesterAgentId, sessionKey: requesterSessionKey },
     });
     if (exitedExecs.length > 0) {
       return { exitedExecs };

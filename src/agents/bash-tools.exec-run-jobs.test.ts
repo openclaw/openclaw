@@ -1,11 +1,12 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, expect, it } from "vitest";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { stopSessionExecProcesses } from "./bash-process-control.js";
 import { getSession } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { nodeCommand, runningSession } from "./bash-tools.lifecycle.test-support.js";
-import { awaitRunJobs } from "./bash-tools.process.js";
+import { awaitRunJobs, createProcessTool } from "./bash-tools.process.js";
 
 const scopeKey = "agent:main:one-shot-jobs";
 
@@ -52,4 +53,23 @@ it("holds a one-shot run for its running job, delivers the result once and ignor
   result?.acknowledge();
   expect(await awaitRunJobs(scopeKey)).toEqual([]);
   expect(getSession(service.sessionId)?.exited).toBe(false);
+});
+
+it("does not deliver a job again after the model collected it with process poll", async () => {
+  const job = runningSession(
+    (
+      await oneShotExec().execute("job", {
+        command: nodeCommand('setTimeout(() => console.log("POLLED"), 200);'),
+        yieldMs: 1,
+      })
+    ).details,
+  );
+  const polled = await createProcessTool({ scopeKey }).execute("poll", {
+    action: "poll",
+    sessionId: job.sessionId,
+    timeout: 10_000,
+  });
+  expect(polled.details).toMatchObject({ status: "completed" });
+  acknowledgeInternalToolResult(polled);
+  expect(await awaitRunJobs(scopeKey)).toEqual([]);
 });

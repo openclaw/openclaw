@@ -178,7 +178,7 @@ it(
           );
         } else if (parentRequests > 4) {
           escrowed = JSON.stringify(body.input);
-          reply("parent complete");
+          reply(escrowed.includes("UNPOLLED_JOB_DONE") ? "parent complete" : "job result missing");
         } else {
           lastToolOutputs = Array.isArray(body.input)
             ? body.input
@@ -187,7 +187,7 @@ it(
             : body.input;
           collected = JSON.stringify(lastToolOutputs);
           await fs.writeFile(replied, "");
-          reply("parent complete");
+          reply("provisional answer");
         }
       },
     });
