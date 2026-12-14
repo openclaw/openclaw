@@ -578,10 +578,11 @@ async function findSavedRecords(
 export async function loadScribes(
   host: ScribeReader,
   agentId: string,
-  view?: Pick<Page, "s" | "feature">,
+  target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
+  const view = target === "count" ? undefined : target;
   return Promise.all(
     SCRIBES.map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
@@ -590,10 +591,12 @@ export async function loadScribes(
         return unchanged;
       }
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
-      const chat = session ? await readHistory(host, session, agentId) : undefined;
+      const detail = view?.s.scribe === scribe.id;
+      const needsOutcome = target !== "count" && (!view?.s.scribe || detail);
+      const chat =
+        session && (!job || needsOutcome) ? await readHistory(host, session, agentId) : undefined;
       const messages = chat?.messages ?? [];
-      const feature =
-        view && (!view.s.scribe || view.s.scribe === scribe.id) ? view.feature : undefined;
+      const feature = needsOutcome ? view?.feature : undefined;
       const imported =
         scribe.id === "memory" && session && !session.archived && !job
           ? await memoryReport(host, session, agentId, chat ?? {}, Boolean(feature))
@@ -601,8 +604,7 @@ export async function loadScribes(
       const answer = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
       let current = answer.index > sentIndex ? answer.result : undefined;
-      const detail = view?.s.scribe === scribe.id;
-      const settledAt = job?.state.lastRunAtMs;
+      const settledAt = needsOutcome ? job?.state.lastRunAtMs : undefined;
       const loaded =
         job && (detail || (session && settledAt !== undefined))
           ? await loadRuns(host, job, agentId, detail, session, messages).catch(() => undefined)

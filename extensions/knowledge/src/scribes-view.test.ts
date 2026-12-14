@@ -1455,7 +1455,7 @@ it("keeps the final failure over a successful summary as the run moves into olde
   const messages: unknown[] = [failure];
   const run = { ...receipt };
   const runs = [run];
-  const { job, render, calls, request } = reviewHistory(runs, { "s-review": messages });
+  const { job, render, calls, request, ui } = reviewHistory(runs, { "s-review": messages });
   const view = await render();
   expect(statusText(view)).toContain("Failing · Recent runs: 1 of 1 failed");
   expect(view.querySelector(".scribe-run")?.textContent).toContain("Source offline");
@@ -1463,8 +1463,6 @@ it("keeps the final failure over a successful summary as the run moves into olde
 
   const recent = { ...userText("Later"), timestamp: nextReview };
   messages.splice(0, 1, ...Array.from({ length: 100 }, () => recent));
-  runs.unshift({ ...nextRun });
-  job.state.lastRunAtMs = nextReview;
   const answer = request.getMockImplementation()!;
   let readable = true;
   request.mockImplementation(async (method, params) => {
@@ -1479,6 +1477,14 @@ it("keeps the final failure over a successful summary as the run moves into olde
     }
     return { messages: [failure] };
   });
+  request.mockClear();
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
+  const reads = request.mock.calls.map(([method]) => method);
+  expect(reads).not.toContain("cron.runs");
+  expect(reads).not.toContain("cron.history");
+
+  runs.unshift({ ...nextRun });
+  job.state.lastRunAtMs = nextReview;
   const newer = await render();
   expect(statusText(newer)).toMatch(/^On.*No saves found for this run.*1 of 2 recent runs failed/);
   expect(newer.querySelectorAll(".scribe-run")[1]?.textContent).toContain("Source offline");

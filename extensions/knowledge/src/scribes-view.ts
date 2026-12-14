@@ -243,7 +243,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
 }
 
 export async function countScribesOn(host: Parameters<typeof loadScribes>[0], agentId: string) {
-  return (await loadScribes(host, agentId)).filter((entry) => isOn(entry.status)).length;
+  return (await loadScribes(host, agentId, "count")).filter((entry) => isOn(entry.status)).length;
 }
 
 export function renderScribesTab(tab: HTMLButtonElement, on: number) {
