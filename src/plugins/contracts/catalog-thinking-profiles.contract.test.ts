@@ -224,6 +224,34 @@ it("omits Mistral choices whose mapped wire effort is rejected", () => {
     compat: { supportedReasoningEfforts: ["low"], reasoningEffortMap: { low: "none" } },
   };
   expect(resolve(onlyRejected, registry)).toEqual({ levels: ["off"], defaultLevel: "off" });
+  const adaptive = {
+    ...custom,
+    compat: {
+      adaptiveThinking: true,
+      supportedReasoningEfforts: ["low", "high"],
+      reasoningEffortMap: { low: "low", high: "high", adaptive: "high" },
+    },
+  };
+  expect(resolve(adaptive, registry).levels).toContain("adaptive");
+  const large = expectDefined(
+    readRowsOwningThinking().find(
+      (row) => row.provider === "mistral" && row.id === "mistral-large-latest",
+    ),
+    "bundled mistral-large-latest",
+  );
+  const largeCompat = resolveCatalogOwnedModelCompat({
+    catalogRoute: route,
+    configuredRoute: route,
+    catalogCompat: {
+      defaultThinkingLevel: large.compat?.defaultThinkingLevel,
+      thinkingLevels: large.compat?.thinkingLevels?.slice(),
+    },
+    configuredCompat: { supportedReasoningEfforts: ["low"], reasoningEffortMap: { low: "none" } },
+  });
+  expect(resolve({ ...large, compat: largeCompat }, registry)).toEqual({
+    levels: ["off"],
+    defaultLevel: "off",
+  });
 });
 
 it("sends a row without a default thinking level to its provider hook", () => {

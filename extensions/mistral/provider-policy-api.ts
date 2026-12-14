@@ -133,22 +133,28 @@ export function resolveThinkingProfile(
           return effort !== undefined && (!accepted?.length || accepted.includes(effort));
         })
         .map((id) => ({ id }));
-      if (levels.length) {
-        return {
-          levels,
-          defaultLevel:
-            levels.find(({ id }) => id === bundled.defaultThinkingLevel)?.id ?? levels.at(-1)?.id,
-        };
+      if (!levels.length) {
+        return { levels: [{ id: "off" }], defaultLevel: "off" };
       }
+      return {
+        levels,
+        defaultLevel:
+          levels.find(({ id }) => id === bundled.defaultThinkingLevel)?.id ?? levels.at(-1)?.id,
+      };
     }
     if (accepted?.length) {
       const mapping = reasoningEffortMap ?? {};
       const levels = [...accepted, ...Object.keys(mapping)].filter((level) =>
         accepted.includes(mapping[level] ?? level),
       );
-      return levels.length
-        ? resolveEffortThinkingProfile(levels)
-        : { levels: [{ id: "off" }], defaultLevel: "off" };
+      const profile = levels.length ? resolveEffortThinkingProfile(levels) : undefined;
+      if (!profile) {
+        return { levels: [{ id: "off" }], defaultLevel: "off" };
+      }
+      const adaptive = mapping.adaptive;
+      return context.compat?.adaptiveThinking && adaptive && accepted.includes(adaptive)
+        ? { ...profile, levels: [...profile.levels, { id: "adaptive" }] }
+        : profile;
     }
     if (!reasoningEffortMap || ENABLED_THINKING_LEVELS.some((level) => reasoningEffortMap[level])) {
       return undefined;
