@@ -223,7 +223,6 @@ test("evicts only the oldest unanswered request timings when the cap is exceeded
   clock.mockReturnValue(1_000 + 5_000);
   respond(frame("live"), "5000ms");
   respond(frame("newer-599"), "5000ms");
-  // Exactly the 101 oldest entries were dropped to hold the 2000 bound.
   respond(frame("stale-0"), null);
   respond(frame("stale-100"), null);
   respond(frame("stale-101"), "5000ms");
@@ -373,7 +372,6 @@ test("an Incognito chat.send refusal logs only the agent and session ids its eve
   setLoggerOverride({ level: "silent", consoleLevel: "info" });
   const output = captureConsole();
   const sessionKey = "agent:main:dashboard:incognito-refusal";
-  // Incognito event summaries drop the payload and keep exactly these ids.
   expect(
     summarizeAgentEventForWsLog({ sessionKey, stream: "assistant", data: { text: "private" } }),
   ).toEqual({ agent: "main", session: "dashboard:incognito-refusal", stream: "assistant" });

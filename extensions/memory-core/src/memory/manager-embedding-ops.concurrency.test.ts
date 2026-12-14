@@ -1,4 +1,3 @@
-// Memory Core tests cover provider-owned non-batch index concurrency.
 import { expect, it } from "vitest";
 import { MemoryManagerEmbeddingOps } from "./manager-embedding-ops.js";
 
@@ -12,13 +11,12 @@ function getIndexConcurrency(
   syncProviderGeneration?: IndexGeneration,
   batch = { enabled: false, concurrency: 8 },
 ): number {
-  const manager = Object.assign(Object.create(MemoryManagerEmbeddingOps.prototype), {
+  return MemoryManagerEmbeddingOps.prototype["getIndexConcurrency"].call({
     batch,
     provider: { id: "openai-compatible" },
     providerRuntime: { id: "openai-compatible", inlineIndexConcurrency },
     syncProviderGeneration,
-  }) as { getIndexConcurrency: () => number };
-  return manager.getIndexConcurrency();
+  });
 }
 
 it.each([1, 3])("uses provider-declared index concurrency %s", (declared) => {

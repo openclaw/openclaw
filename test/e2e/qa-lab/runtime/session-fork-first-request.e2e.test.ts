@@ -34,8 +34,6 @@ it(
   "continues an oversized chat fork from the recent decision on its first provider request",
   { timeout: 120_000 },
   async (context) => {
-    // Real archived transcript content, not inflated usage metadata. Detect leaked rows even
-    // if clipping stripped both labels around the ledger.
     const rows = new Set(
       Array.from({ length: 2_800 }, (_, i) =>
         createHash("sha256").update(`retired-ledger-row:${i}`).digest("hex"),
@@ -48,8 +46,7 @@ it(
       }
       expect([request.method, request.url]).toEqual(["POST", "/v1/chat/completions"]);
       const body: WireRequest = JSON.parse(raw);
-      first ??= { raw, body }; // Never skip a compaction request and inspect a later retry.
-      // A deterministic reader of the received text, not model inference.
+      first ??= { raw, body };
       const code = /the QA canary code is (\w+)/u.exec(
         body.messages.map(messageText).join("\n"),
       )?.[1];
@@ -125,7 +122,6 @@ it(
         await gateway.call("sessions.create", {
           agentId: "qa",
           key: child,
-          // Title generation is independent model work, not a continuation of this child.
           label: "Fork proof child",
           parentSessionKey: parent,
           fork: true,
@@ -159,8 +155,6 @@ it(
         expect(raw.includes(oldReceipt) || raw.includes(bulk)).toBe(false);
         expect(raw.match(/[a-f0-9]{64}/gu)?.some((row) => rows.has(row)) ?? false).toBe(false);
         expect(body.max_completion_tokens ?? body.max_tokens).toBe(maxTokens);
-        // One token per UTF-8 byte bounds this byte-level fixture. Count the entire wire envelope
-        // (instructions and tool schemas included); this is not measured provider usage.
         expect(Buffer.byteLength(raw) + maxTokens).toBeLessThanOrEqual(contextWindow);
         const delivered = (await gateway.call("chat.history", {
           sessionKey: child,

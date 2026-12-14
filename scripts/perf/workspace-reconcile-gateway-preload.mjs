@@ -1,4 +1,3 @@
-// Loaded only by the isolated Gateway measurement; descendants must not allocate ballast.
 import assert from "node:assert/strict";
 import { ChildProcess } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -62,7 +61,6 @@ if (
         response.writeHead(409).end();
         return;
       }
-      // Retain and observe the touched buffers for the complete Gateway lifetime.
       assert.equal(
         ballast.reduce((sum, buffer) => sum + buffer.byteLength, 0),
         ballastBytes,

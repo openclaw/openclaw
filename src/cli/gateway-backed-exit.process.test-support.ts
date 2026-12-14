@@ -45,7 +45,6 @@ export async function seedDeviceAuth(root: string, stateDir: string, url: string
     env,
   });
   closeOpenClawStateDatabaseForTest();
-  // Establish SQLite coordination files before asserting persistent RPC non-mutation.
   using database = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"), {
     readOnly: true,
   });
@@ -66,7 +65,6 @@ export async function snapshotDirectoryContents(root: string): Promise<Record<st
       } else if (stat.isSymbolicLink()) {
         snapshot[relativePath] = `symlink:${await fs.readlink(absolutePath)}`;
       } else if (name === "openclaw.sqlite-shm") {
-        // Read-only SQLite connections may update SHM read marks, but not its size or presence.
         snapshot[relativePath] = `file:sqlite-shared-memory:${stat.size}`;
       } else {
         snapshot[relativePath] = `file:${createHash("sha256")
@@ -126,8 +124,6 @@ export function runIsolatedGatewayCli(params: {
       ...process.env,
       HOME: params.root,
       USERPROFILE: params.root,
-      // Compile-cache respawn would hand these pipes to a detached grandchild,
-      // leaving them open if the parent is killed. entry.compile-cache owns that contract.
       NODE_DISABLE_COMPILE_CACHE: "1",
       NODE_ENV: undefined,
       NODE_OPTIONS: undefined,

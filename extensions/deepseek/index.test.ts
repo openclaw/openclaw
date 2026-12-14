@@ -198,7 +198,6 @@ it("keeps catalog cancellation unavailable without substituting static models", 
     expect(catalogFetch).toHaveBeenCalledOnce();
     expect(release).not.toHaveBeenCalled();
   } finally {
-    // The uncancelled follower joins parsing and cache publication, not just transport release.
     responseReady.resolve();
     await settled;
   }

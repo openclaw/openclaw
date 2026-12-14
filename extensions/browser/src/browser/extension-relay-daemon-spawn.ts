@@ -7,7 +7,6 @@ import { readExtensionRelayToken } from "./extension-relay/relay-auth.js";
 
 const PORT_PROBE_TIMEOUT_MS = 750;
 
-/** True when something already accepts connections on the loopback port. */
 async function isRelayPortServed(port: number): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
     const socket = net.connect({ host: "127.0.0.1", port });
@@ -21,18 +20,11 @@ async function isRelayPortServed(port: number): Promise<boolean> {
   });
 }
 
-/**
- * Ensure the standalone relay daemon serves the extension relay port. The
- * daemon is spawned detached so it outlives this one-shot native host; binding
- * the port is the single-instance lock, so concurrent spawns are harmless.
- */
 export async function ensureExtensionRelayDaemonProcess(params: {
   port: number;
   cfg: OpenClawConfig;
   entryPath: string;
 }): Promise<BrowserNativeRelayEnsureStatus> {
-  // Resolve current config only after native caller validation. A pairing may
-  // outlive its profile; never wake a removed target or substitute another port.
   const resolved = resolveBrowserConfig(params.cfg.browser, params.cfg);
   const configured = Object.keys(resolved.profiles).some((name) => {
     const profile = resolved.profiles[name];

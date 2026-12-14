@@ -44,17 +44,13 @@ it.each([
   ["viewer", "writer", false],
   ["invitedRead", "invitedSend", false],
   ["invitedSend", "writer", false],
-  // Invited tool limits apply to the next request, in either direction.
   ["invitedSend", "invitedSendExec", false],
   ["invitedSend", "invitedUncapped", false],
   ["invitedUncapped", "invitedRead", true],
-  // Without a ceiling a member's stored level is ignored; any ceiling applies it, so a member
-  // stored at read drops to read.
   ["invitedUncapped", "invitedSend", true],
   ["viewer", "viewer", false],
   ["viewer", "none", true],
   ["invitedSend", "invitedRead", true],
-  // Outside two invited roles, gaining or losing a ceiling changes what membership grants.
   ["invitedSend", "viewer", true],
   ["viewer", "reader", true],
   ["invitedSend", "viewerSend", false],
@@ -68,9 +64,7 @@ it.each([
 });
 
 it("compares the effective role, including a GitHub-login assignment", () => {
-  // Unassigned Carol is a writer through her GitHub login; an explicit viewer role narrows her.
   expect(loses(null, "viewer", "carol")).toBe(true);
-  // Clearing an explicit writer back to the same GitHub-login writer changes nothing.
   expect(loses("writer", null, "carol")).toBe(false);
 });
 

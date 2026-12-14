@@ -15,14 +15,10 @@ export type UsageAccumulator = {
   reasoningTokens: number;
   total: number;
   usageReport?: NormalizedUsage["usageReport"];
-  /** Undefined means unobserved; any missing call price makes the complete sum unavailable. */
   cost: NormalizedUsage["cost"] | "unavailable";
   costStatus?: NormalizedUsage["costStatus"];
-  /** Counts every attempt, including retries. */
   assistantTurns: number;
-  /** Omitted until an attempt reports a tool-search/code-mode catalog. */
   bridgeCalls?: EmbeddedAgentMeta["bridgeCalls"];
-  /** Tool terminals observed across retries within the selected model attempt. */
   toolSummary?: { calls: number; tools: string[]; failures: number };
 };
 
@@ -102,7 +98,6 @@ export const mergeUsageIntoAccumulator = (
   target.cost = cost;
 };
 
-/** Retains bridge counts before attempt cleanup clears its tool-search catalog. */
 export const mergeAttemptRunStatsIntoAccumulator = (
   target: UsageAccumulator,
   attempt: Pick<EmbeddedAgentMeta, "assistantTurns" | "bridgeCalls">,
@@ -133,7 +128,6 @@ export const mergeAttemptToolSummaryIntoAccumulator = (
   };
 };
 
-/** Run totals retain only the terminal attempt's unresolved error. */
 export const buildRunToolSummary = (
   target: UsageAccumulator,
   terminal: ToolSummaryTrace | undefined,

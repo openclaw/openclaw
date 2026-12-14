@@ -72,7 +72,7 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
     const writeGate = createDeferredCore();
     let nestedWrite: Promise<void> | undefined;
     const admitted = lifecycle.withTranscriptWrite(async () => {
-      await writeGate.promise; // Outlives the teardown budget; descendants remain admitted.
+      await writeGate.promise;
       nestedWrite = lifecycle.withTranscriptWrite(() => {
         expect([releaseOwner.mock.calls, releaseCallbacks.mock.calls]).toEqual([[], []]);
       });
@@ -94,7 +94,6 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
     const entrypoint = resolveRuntimeWorkerUrl(
       agentProcessTestEntrypoints.transcriptLifecycleRetention,
     );
-    // Exercise the legacy context implementation as well as the default in-process tests.
     const nodeMajor = Number(process.versions.node.split(".")[0]);
     const contextFlag =
       !process.versions.bun && nodeMajor >= 24 ? ["--no-async-context-frame"] : [];

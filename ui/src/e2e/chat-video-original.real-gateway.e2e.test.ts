@@ -1,4 +1,3 @@
-// Only inference is synthetic; the Gateway prepares and serves both videos.
 import { execFile } from "node:child_process";
 import { copyFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -113,7 +112,6 @@ const suite = createControlUiE2eSuite({
       instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.workspaceDir;
       const first = path.join(instance.state.workspaceDir, firstName);
       const second = path.join(instance.state.workspaceDir, "harbor.mp4");
-      // A QuickTime clip uses asynchronous playback preparation even with a warm rendition.
       await promisify(execFile)("ffmpeg", [
         "-hide_banner",
         "-loglevel",

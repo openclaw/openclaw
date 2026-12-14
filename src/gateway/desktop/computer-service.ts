@@ -58,7 +58,6 @@ type HostRuntime = {
   };
 };
 
-/** Owns the Gateway transport, while registered providers retain native action semantics. */
 export function createGatewayComputerService(options: {
   getConfig(): OpenClawConfig;
   getPluginRegistry(): PluginRegistry;
@@ -86,7 +85,6 @@ export function createGatewayComputerService(options: {
         plugin?.enabled === true &&
         plugin.status === "loaded" &&
         config.plugins?.enabled !== false &&
-        // Loading a node provider's default policy does not enable Gateway control.
         config.plugins?.entries?.[entry.pluginId]?.enabled === true
       );
     });
@@ -146,8 +144,6 @@ export function createGatewayComputerService(options: {
       if (!(error instanceof ComputerHostFinalizationError)) {
         throw error;
       }
-      // Physical cleanup is proven; report lost finalization without blocking
-      // the desktop or Gateway shutdown behind a process that has already exited.
       log.warn(error.message);
     }
   };
@@ -161,8 +157,6 @@ export function createGatewayComputerService(options: {
     if (runtime.closed || runtime.execution?.requests.size) {
       return;
     }
-    // Match the provider's five-minute idle execution lifetime. Discovery alone
-    // retains the desktop only for the ordinary observer linger period.
     runtime.idleTimer = setTimeout(
       () => retireInBackground(runtime),
       runtime.execution ? 300_000 : 60_000,
@@ -253,7 +247,6 @@ export function createGatewayComputerService(options: {
       const provider = current?.provider ?? configuredProvider();
       const affected = provider !== undefined && changedPluginIds.has(provider.pluginId);
       if (affected) {
-        // Fence discovery and input before the reload owner starts asynchronous draining.
         paused = true;
       }
       return {
@@ -288,8 +281,6 @@ export function createGatewayComputerService(options: {
       try {
         if (provider) {
           const config = options.getConfig();
-          // Declarations describe the action surface, not a prepared native generation.
-          // Plugin reload/config publication replaces their owning command/config identity.
           if (declaration?.command !== provider.command || declaration.config !== config) {
             declaration = {
               command: provider.command,
@@ -330,8 +321,6 @@ export function createGatewayComputerService(options: {
         throw new Error("Invalid computer invocation");
       }
       const runtime = current;
-      // An invocation can use only the generation returned by discovery. It never
-      // starts a replacement desktop for a possibly completed input operation.
       if (!runtime) {
         if (isClose) {
           return { ok: true };

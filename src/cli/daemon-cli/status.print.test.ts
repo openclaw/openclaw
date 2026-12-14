@@ -1,4 +1,3 @@
-// Daemon status print tests cover user-facing service status formatting.
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -153,6 +152,204 @@ describe("printDaemonStatus", () => {
     isSystemdUnavailableDetailMock.mockReset().mockReturnValue(false);
     renderSystemdUnavailableHintsMock.mockReset().mockReturnValue([]);
     isWSLEnvMock.mockClear();
+  });
+
+  const snapshotPluginDrifts = [
+    {
+      pluginId: "whatsapp",
+      installedVersion: "2026.9.1",
+      gatewayVersion: "2026.9.4",
+      source: "clawhub",
+      targetResolution: {
+        status: "resolved",
+        requestedTarget: "latest",
+        packageName: "@openclaw/whatsapp",
+        version: "2026.9.4",
+      },
+    },
+    {
+      pluginId: "matrix",
+      installedVersion: "2026.9.1",
+      gatewayVersion: "2026.9.4",
+      source: "clawhub",
+      targetResolution: {
+        status: "resolved",
+        requestedTarget: "latest",
+        packageName: "@openclaw/matrix",
+        version: "2026.9.4",
+      },
+    },
+    {
+      pluginId: "signal",
+      installedVersion: "2026.9.3",
+      gatewayVersion: "2026.9.4",
+      source: "clawhub",
+      targetResolution: {
+        status: "registry-current",
+        requestedTarget: "2026.9.4",
+        packageName: "@openclaw/signal",
+        version: "2026.9.3",
+      },
+    },
+  ] satisfies NonNullable<DaemonStatus["pluginVersionDrift"]>["drifts"];
+
+  const snapshotCases: Array<{
+    name: string;
+    platform: NodeJS.Platform;
+    status: StatusFixture;
+    options?: Parameters<typeof printDaemonStatusRuntime>[1];
+  }> = [
+    {
+      name: "ready",
+      platform: "linux",
+      status: { service: runningService, gateway, rpc: { ok: true, kind: "read" } },
+    },
+    {
+      name: "running-but-not-ready",
+      platform: "linux",
+      status: {
+        service: runningService,
+        gateway,
+        port: emptyPort("free"),
+        rpc: {
+          ok: false,
+          kind: "read",
+          timedOut: true,
+          gatewayReached: true,
+          error: "synthetic timeout\nretry after inspection",
+          eventLoop: {
+            degraded: true,
+            reasons: ["event_loop_delay"],
+            intervalMs: 5000,
+            delayP99Ms: 250,
+            delayMaxMs: 500,
+            utilization: 0.9,
+            cpuCoreRatio: 0.8,
+          },
+        },
+      },
+    },
+    {
+      name: "diagnostic-only",
+      platform: "linux",
+      status: {
+        service: { ...runningService, targetRole: "diagnostic-only" },
+        gateway,
+        port: emptyPort("free"),
+        rpc: { ok: false, error: "synthetic refusal" },
+      },
+    },
+    {
+      name: "macos-gui-session-missing",
+      platform: "darwin",
+      status: {
+        service: {
+          runtime: { status: "stopped", missingGuiSession: true },
+          command: { programArguments: [], environment: { OPENCLAW_PROFILE: "snapshot" } },
+        },
+      },
+    },
+    {
+      name: "windows-disabled-task",
+      platform: "win32",
+      status: {
+        service: {
+          label: "Scheduled Task",
+          runtime: { status: "stopped", state: "Disabled" },
+          command: {
+            programArguments: [],
+            environment: { OPENCLAW_WINDOWS_TASK_NAME: "Snapshot Gateway" },
+          },
+        },
+      },
+    },
+    {
+      name: "plugin-summary",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: { gatewayVersion: "2026.9.4", drifts: snapshotPluginDrifts },
+      },
+    },
+    {
+      name: "one-plugin-update",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: snapshotPluginDrifts.slice(0, 1),
+        },
+      },
+      options: { json: false, deep: true },
+    },
+    {
+      name: "multiple-plugin-updates",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: { gatewayVersion: "2026.9.4", drifts: snapshotPluginDrifts },
+      },
+      options: { json: false, deep: true },
+    },
+    {
+      name: "unresolved-plugin-update",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: [
+            ...snapshotPluginDrifts,
+            {
+              pluginId: "brave",
+              installedVersion: "2026.9.1",
+              gatewayVersion: "2026.9.4",
+              source: "npm",
+              packageName: "@openclaw/brave-plugin",
+              spec: "@openclaw/brave-plugin@2026.9.1",
+              targetResolution: {
+                status: "unresolved",
+                packageName: "@openclaw/brave-plugin",
+                requestedTarget: "2026.9.4",
+                error: "synthetic registry unavailable",
+              },
+            },
+          ],
+        },
+      },
+      options: { json: false, deep: true },
+    },
+    {
+      name: "json",
+      platform: "linux",
+      status: { service: runningService, rpc: { ok: true }, extraServices: [] },
+      options: { json: true, deep: true },
+    },
+  ];
+
+  it.each(snapshotCases)("keeps rendered bytes for $name", ({ platform, status, options }) => {
+    const transcript: Array<[string, string]> = [];
+    runtime.log.mockImplementation((text) => {
+      transcript.push(["stdout", text]);
+    });
+    runtime.error.mockImplementation((text) => {
+      transcript.push(["stderr", text]);
+    });
+    runtime.writeJson.mockImplementation((value) => {
+      transcript.push(["json", JSON.stringify(value, undefined, 2)]);
+    });
+    withEnv(
+      {
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_NIX_MODE: "1",
+        OPENCLAW_SUPERVISOR_MODE: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_CONTAINER: undefined,
+      },
+      () => withMockedPlatform(platform, () => printDaemonStatus(status, options)),
+    );
+    expect(transcript).toMatchSnapshot();
   });
 
   it.each([false, true])(

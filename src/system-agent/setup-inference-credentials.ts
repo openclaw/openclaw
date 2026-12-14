@@ -55,7 +55,6 @@ import {
   type SetupProviderAuthMethod,
 } from "./setup-provider-method.js";
 
-// CLI setup stays off the Gateway runtime graph; only Gateway setup loads node access.
 async function loadGatewayProviderAuthNodes(surface: "cli" | "gateway") {
   return surface === "gateway"
     ? (await import("../gateway/server-plugins.js")).createProviderAuthNodes()
@@ -240,7 +239,6 @@ async function stagePreparedCandidate(
   });
   const agentRuntimeId =
     preparedRuntime.agentRuntimeId ?? (preparedCodexSignIn ? "codex" : "openclaw");
-  // A new sign-in belongs to OpenClaw even when the previous route shared Codex's home.
   let preparedConfig =
     params.credentialState === "new" && agentRuntimeId === "codex"
       ? withCodexHomeScope(preparedRuntime.config, "agent")

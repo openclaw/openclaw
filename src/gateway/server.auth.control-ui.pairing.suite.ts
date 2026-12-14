@@ -368,8 +368,6 @@ export function registerControlUiPairingSuite(): void {
         nonce: nonce2,
       }),
     });
-    // A local shared-auth connect could pair a fresh identity at admin, so the
-    // widening self-approves silently instead of queueing an unanswerable prompt.
     expect(res.ok).toBe(true);
     pairing = await listDevicePairing();
     const pendingAfterAdmin = pairing.pending.filter(
@@ -407,8 +405,6 @@ export function registerControlUiPairingSuite(): void {
         nonce: nonce2,
       }),
     });
-    // A fresh Control UI browser identity holding the shared secret could pair
-    // at admin silently, so an existing row widens the same way.
     expect(upgraded.ok).toBe(true);
     const pending = await listDevicePairing();
     const pendingUpgrade = pending.pending.filter((entry) => entry.deviceId === identity.deviceId);
@@ -531,9 +527,6 @@ export function registerControlUiPairingSuite(): void {
         }),
       });
 
-      // Malformed persisted access lists never grant access by themselves: the
-      // connect is re-authorized by a fresh silent local approval, which also
-      // rewrites the row with a clean scope list.
       expect(result.ok).toBe(true);
       const repaired = await getPairedDevice(identity.deviceId);
       expect(repaired?.approvedScopes ?? []).toContain("operator.admin");
@@ -680,8 +673,6 @@ export function registerControlUiPairingSuite(): void {
           nonce: upgradeNonce,
         }),
       });
-      // Legacy-shaped rows must not break the upgrade flow: the silent local
-      // approval rewrites the row with the widened, normalized scope list.
       expect(upgraded.ok).toBe(true);
       wsUpgrade.close();
 

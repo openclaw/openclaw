@@ -440,7 +440,6 @@ describe("buildAgentSystemPrompt", () => {
     ],
   ])("%s", expectPromptCase);
   it("preserves Workshop guidance for deferred Code Mode tools", async () => {
-    // The skill-workshop plugin registers the Workshop section as its tool's prompt guidance.
     onTestFinished((await activateWorkshopPluginForTest()).reset);
     const deferred = { toolNames: ["exec", "wait"], capabilityToolNames: ["skill_workshop"] };
     expect(renderPrompt({ ...deferred, codeModeActive: true, promptMode: "minimal" })).toContain(

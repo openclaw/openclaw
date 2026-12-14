@@ -1,4 +1,3 @@
-/** Subscribed embedded tool lifecycles, including real executor bridge coverage. */
 import { getEventListeners } from "node:events";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -260,7 +259,6 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       let releasePlacement: (() => void) | undefined;
       try {
         await started.promise;
-        // The host can dispatch before the worker publishes its parked frontier.
         await vi.waitFor(() =>
           expect(
             readSessionWatchdogFailure(operation.watchdog.describeStop().error)?.pendingTools[0]
@@ -438,7 +436,6 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         });
         if (stopPhase !== "running") {
           if ("background" in args) {
-            // Abort before the watchdog captures this still-pending service preparation.
             vi.setSystemTime(Date.now() + 900_001);
             harness.runAbortController.abort();
           } else {
@@ -466,7 +463,6 @@ describe("Code Mode subscribed bridge lifecycle", () => {
             await operation.watchdog.tick(Date.now());
             await vi.waitFor(() => expect(operation.abortSignal.aborted).toBe(true));
           } else {
-            // Cross the dispatch allowance too: spawn must publish its later enforced deadline.
             await vi.advanceTimersByTimeAsync(processStartedAt + 1_800_000 - 1 - Date.now());
             await operation.watchdog.tick(Date.now());
             expect(operation.abortSignal.reason).toBeUndefined();
@@ -568,11 +564,9 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         { code: "return await autoreview({ mode: 'local' });", awaitResults: true },
         harness.runAbortController.signal,
       );
-      // Observe cancellation immediately, including the pre-fix watchdog abort.
       const settled = execution.catch((error: unknown) => error);
       try {
         await started.promise;
-        // Drive the owning watchdog boundary independently of bridge timers.
         vi.setSystemTime(Date.now() + SESSION_WATCHDOG_QUIET_TOOL_MS + 1);
         await operation.watchdog.tick(Date.now());
         await vi.waitFor(() =>
@@ -831,7 +825,6 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       expect(ownerState.continuation.retainedBytes).toBeGreaterThan(0);
       expect(testing.resumingRunIds.size).toBe(0);
 
-      // Both exec calls have returned; no wait is in flight to perform owner cleanup.
       clearToolSearchCatalog(owner);
       expect([...testing.activeRuns.keys()]).toEqual([survivorId]);
       await waitForPendingBridgeSettlement([pending], { kind: "awaiting" });
@@ -889,7 +882,6 @@ describe("Code Mode subscribed bridge lifecycle", () => {
   it.each(executors)(
     "%s does not publish a snapshot after its catalog closes during wait",
     async (executor) => {
-      // Worker startup must not consume the host budget before close_owner dispatches.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const owner = createHarness({ name: "close-during-wait", executor });
       const closeOwner = tool("close_owner", "Close the run catalog", async () => {
@@ -950,7 +942,6 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         owner.runAbortController.abort();
         expect(await waiting).toMatchObject({ status: "failed", code: "aborted" });
         expectNoCells();
-        // Abort returns before nested transcript and terminal finalization; join its owner.
         expect(lifecycle).toHaveBeenCalledOnce();
         await expect(lifecycle.mock.results[0]?.value).rejects.toThrow("Aborted");
         expect(countActiveToolExecutions(owner.runId)).toBe(0);
@@ -1005,7 +996,6 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         expect(harness.runAbortController.signal.aborted).toBe(false);
         expect(events).toEqual(["1:start"]);
 
-        // Advance the observer deadline only once the second write reaches the real FIFO.
         const queued = createDeferred();
         const schedule = toolSearchScheduling.runScheduledToolSearchCall;
         using scheduleSpy = vi.spyOn(toolSearchScheduling, "runScheduledToolSearchCall");

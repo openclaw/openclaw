@@ -29,7 +29,6 @@ async function fixture(spontaneous: boolean) {
   transport.stderr.resume();
   const closed = createDeferred();
   const descendant = createDeferred<number>();
-  // MCP transports expose callback properties rather than EventTarget listeners.
   // oxlint-disable-next-line unicorn/prefer-add-event-listener
   transport.onclose = () => closed.resolve();
   // oxlint-disable-next-line unicorn/prefer-add-event-listener
@@ -58,7 +57,6 @@ describe.skipIf(process.platform === "win32")("OpenClaw stdio process-group owne
         if (mode === "spontaneous") {
           await fs.writeFile(marker, "exit", "utf8");
           await withinTest(closed, signal);
-          // Observe automatic group cleanup before close() could initiate it itself.
           while (isPidAlive(pid)) {
             await delay(10, undefined, { signal });
           }

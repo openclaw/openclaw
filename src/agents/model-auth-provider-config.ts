@@ -252,7 +252,6 @@ export function hasSyntheticLocalProviderAuthConfig(params: {
     api: params.modelApi ?? providerConfig?.api,
     baseUrl: providerConfig?.baseUrl,
   };
-  // Only this adapter clears the SDK-generated bearer header for the marker.
   if (authOverride === "none") {
     return route.api === "openai-completions" && typeof route.baseUrl === "string";
   }

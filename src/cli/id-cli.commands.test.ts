@@ -69,7 +69,6 @@ beforeEach(() => {
     output += String(chunk);
     return true;
   });
-  // Fixed RPC I/O with the production scope gate, not a permissive method mock.
   vi.mocked(callGatewayFromCli)
     .mockClear()
     .mockImplementation(async (method, _opts, params, extra) => {

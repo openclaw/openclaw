@@ -12,7 +12,6 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
-/** A recorded wait with no surviving source ends through its exact lifecycle owner. */
 export async function recordUnreachableYieldFailure(params: {
   sessionKey: string;
   agentId: string;
@@ -51,7 +50,6 @@ export async function recordUnreachableYieldFailure(params: {
       outcome: { status: "error", error },
       reason: SUBAGENT_ENDED_REASON_ERROR,
       settleYielded: true,
-      // The exact session lifecycle above already owns the visible failure.
       suppressSessionEffects: true,
       triggerCleanup: true,
     },
@@ -64,7 +62,6 @@ export async function recordUnreachableYieldFailure(params: {
   });
 }
 
-/** Admission can fail before a reply owner exists to record its terminal outcome. */
 export async function recordRestartResumeFailure(params: {
   target: { agentId: string; storePath: string; sessionKey: string; env?: NodeJS.ProcessEnv };
   entry: InternalSessionEntry;
@@ -112,7 +109,6 @@ export async function recordRestartResumeFailure(params: {
   });
 }
 
-/** Observe the admitted input through completion before releasing its retained authority. */
 export async function acceptRestartResumeReceipt(
   receipt: SessionEventReceipt,
   sessionKey: string,

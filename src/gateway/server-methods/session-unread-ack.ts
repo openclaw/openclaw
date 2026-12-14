@@ -40,10 +40,6 @@ export function isReadMarkerOnly(patch: { unread?: boolean }): boolean {
   );
 }
 
-/**
- * A patch that carries nothing but the read acknowledgement itself (plus its
- * compare-and-swap preconditions).
- */
 function isSessionUnreadAckOnlyPatch(patch: { unread?: boolean }): boolean {
   return patch.unread === false && isReadMarkerOnly(patch);
 }

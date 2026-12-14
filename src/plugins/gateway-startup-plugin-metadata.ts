@@ -1,4 +1,3 @@
-// Builds deterministic metadata scopes for startup planning.
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -59,7 +58,6 @@ export function resolveGatewayStartupMetadataPluginIds(params: {
     return undefined;
   }
 
-  // Facts belong to this invocation; raw activation and effective configs can differ.
   const configs = sameConfig ? [params.config] : [params.config, activationSourceConfig];
   const pluginConfigs = sameConfig ? [pluginsConfig] : [pluginsConfig, activationSourcePlugins];
   const scope = new Set(

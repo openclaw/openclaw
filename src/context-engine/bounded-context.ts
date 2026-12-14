@@ -3,7 +3,6 @@ import { estimateTokens } from "../../packages/agent-core/src/harness/compaction
 import { selectBoundedContextStart } from "../config/sessions/session-bounded-context-selection.js";
 import type { AssembleResult } from "./types.js";
 
-/** Bounds only the model view; required instructions and the pending input stay with their owners. */
 export function boundContextEngineAssembly(
   assembled: AssembleResult,
   maxBytes: number | undefined,
@@ -45,8 +44,6 @@ export function boundContextEngineAssembly(
       return sum + estimateTokens(message) + (extraBytes ? Math.ceil(extraBytes / 4) : 0);
     }, 0),
     promptAuthority: "assembled",
-    // Persistent backends must replace the old native context, not append a
-    // bounded view to a thread that still contains the omitted messages.
     contextProjection: { mode: "thread_bootstrap", epoch: `bounded:${fingerprint}`, fingerprint },
   };
 }

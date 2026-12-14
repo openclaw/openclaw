@@ -24,8 +24,6 @@ import {
 } from "./backup-create.test-support.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 
-// Regression coverage for alternative SQLite filename discovery.
-
 async function declarePluginSqliteResources(state: OpenClawTestState): Promise<void> {
   const rootDir = state.path("synthetic-backup-plugin");
   await fs.mkdir(rootDir, { recursive: true });

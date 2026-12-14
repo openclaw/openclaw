@@ -289,7 +289,6 @@ it.each([
           : { ids: ["child"] },
     };
     await runDeniedAttempt({
-      // Match the fixture model's window for its full runtime/native tool prompt.
       contextTokenBudget: 8_192,
       toolExecutionAllow: ["read"],
       sessionManager,
@@ -300,7 +299,6 @@ it.each([
           let turn = 0;
           const agent = new Agent({
             initialState: { model, tools: allTools },
-            // AgentSession's result middleware normally classifies structured tool failures.
             afterToolCall: async ({ result, isError }) => ({
               isError: isError || isToolResultError(result),
             }),
@@ -333,7 +331,6 @@ it.each([
       return activity ? [activity.details] : [];
     });
     if (code) {
-      // Code Mode dispatched the call, which reached only the gated stand-in.
       expect(activities).toEqual([expect.objectContaining({ toolName })]);
     } else {
       expect(outcome).toMatchObject({

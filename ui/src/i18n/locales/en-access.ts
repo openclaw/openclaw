@@ -56,7 +56,6 @@ const enAccess = {
   },
 } satisfies TranslationMap;
 
-/** Registers the Access page's role copy (loaded with the page). */
 export const registerAccessEnglish = Object.assign(
   () => Object.assign(en.accessPage, enAccess.accessPage),
   { catalog: enAccess },

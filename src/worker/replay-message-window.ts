@@ -23,8 +23,6 @@ export function windowWorkerReplayMessages<T extends ReplayWindowMessage>(
     return { kind: "complete", messages };
   }
   const minimumStart = messages.length - limitMessages;
-  // Replay owner plus suffix is one authoritative unit. Starting after the
-  // owner leaves a context-blind suffix, so fail instead of trimming through it.
   const replayIndex = messages.findLastIndex((message) => message.providerReplay !== undefined);
   if (replayIndex >= 0 && messages.length - replayIndex > limitMessages) {
     return {
@@ -56,7 +54,6 @@ const PROCESSED_IMAGE_MARKER = {
   text: "[image data removed - already processed by model]",
 };
 
-/** Fit only the model projection; persisted images and replay checkpoints stay untouched. */
 export function fitWorkerReplayImages<T extends ReplayImageMessage>(
   messages: T[],
   measureBytes: (messages: T[]) => number,
@@ -65,8 +62,6 @@ export function fitWorkerReplayImages<T extends ReplayImageMessage>(
   if (measureBytes(messages) <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
     return messages;
   }
-  // Checkpoints can replay retained user images or require full-history recovery.
-  // Only the provider owner can authorize changes to that opaque replay unit.
   if (
     messages.some((message) => message.role === "assistant" && message.providerReplay !== undefined)
   ) {
@@ -108,8 +103,6 @@ export function fitWorkerReplayImages<T extends ReplayImageMessage>(
       }
       content[blockIndex] = PROCESSED_IMAGE_MARKER;
       fitted[index] = Object.assign({}, message, { content });
-      // The transport may escape nested JSON; plain image-block byte savings
-      // cannot decide whether this candidate fits or needs another image removed.
       if (measureBytes(fitted) <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
         return fitted;
       }

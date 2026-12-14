@@ -22,7 +22,6 @@ import {
 
 const sessionKey = "agent:main:stop-long-turn";
 const prompt = "Walk through every fixture step, then wait for my instruction.";
-// Two transcript rows per step put the opening prompt outside the 80-row history tail.
 const toolSteps = 42;
 
 function execCall(step: number, command: string) {
@@ -60,7 +59,6 @@ function execCall(step: number, command: string) {
   ];
 }
 
-/** Only the model is scripted: each step runs a real exec, then the last request stays pending. */
 async function startLongTurnProvider() {
   const firstRow = createDeferred();
   const pending = createDeferred();
@@ -82,7 +80,6 @@ async function startLongTurnProvider() {
             response.writeHead(404).end();
             return;
           }
-          // The script depends only on request order.
           request.resume();
           await once(request, "end");
           const step = requests++;
@@ -167,7 +164,6 @@ suite.define(() => {
             const { pane, composer, send, stop } = chatControls(page);
             await composer.waitFor();
             await assertServedUi(page, suite.server.baseUrl);
-            // The first command stays active while the browser withholds optional tool details.
             await page.route(
               /[/]chat-(?:message-activity-(?:view|operation)|tool-(?:cards|card-row)[.]solid)-[^/]+[.]js$/,
               async (route) => {
@@ -186,7 +182,6 @@ suite.define(() => {
             const opening = pane.getByText(prompt, { exact: true });
             await opening.waitFor();
 
-            // Any earlier-history boundary after Stop means the pane dropped rows it held.
             await page.evaluate(() => {
               const seen = { boundary: false };
               Object.assign(window, { stopLongTurnHistory: seen });
@@ -202,7 +197,6 @@ suite.define(() => {
             );
             expect(stopped.response.ok).toBe(true);
             await stop.waitFor({ state: "hidden" });
-            // Stop resets the delta cursor; the full tail no longer reaches the prompt.
             const tail = await wire.waitFor(
               (rpc) =>
                 rpc.request.method === "chat.history" &&
@@ -210,7 +204,6 @@ suite.define(() => {
               beforeStop,
             );
             expect(JSON.stringify(tail.response.payload)).not.toContain(prompt);
-            // One older read fills the gap to the start this pane already showed.
             await wire.waitFor(
               (rpc) =>
                 rpc.request.method === "chat.history" &&
@@ -225,7 +218,6 @@ suite.define(() => {
             );
 
             await opening.waitFor();
-            // The filled gap merges once; the prompt never renders twice.
             expect(await opening.count()).toBe(1);
             expect(
               await page.evaluate(

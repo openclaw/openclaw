@@ -16,7 +16,6 @@ function hashContent(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
-// The real remote scripts require GNU tools, as they do on the execution host.
 const hasGnuShell =
   process.platform !== "win32" &&
   spawnSync("stat", ["--version"], { encoding: "utf8" }).stdout?.includes("GNU coreutils");

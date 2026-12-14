@@ -24,12 +24,12 @@ describe("safeJsonStringify", () => {
   });
 
   it("base64-encodes Uint8Array payloads", () => {
-    const buf = new Uint8Array([0x48, 0x65, 0x6c, 0x6c, 0x6f]);
+    const buf = new Uint8Array([0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x00, 0x80, 0xff]);
     const result = safeJsonStringify({ data: buf });
     const parsed = JSON.parse(result!);
     expect(parsed.data).toEqual({
       type: "Uint8Array",
-      data: "SGVsbG8=",
+      data: "SGVsbG8AgP8=",
     });
   });
 

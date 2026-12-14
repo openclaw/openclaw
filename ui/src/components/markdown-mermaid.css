@@ -14,7 +14,6 @@ openclaw-mermaid > .actions {
   position: absolute;
   inset-block-start: 6px;
   inset-inline-end: 6px;
-  /* Chat lifts content buttons above touch targets; keep the toolbar above the preview. */
   z-index: 2;
   display: flex;
   align-items: center;

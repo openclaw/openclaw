@@ -1,12 +1,3 @@
-/**
- * Cold-load the built read-tool owner, then construct 5,000 headless tools.
- * Run each arm in a fresh process, counterbalancing base/candidate order:
- *   node --expose-gc scripts/perf/headless-tools-cold-import.mjs <tools-chunk.mjs> <createReadTool-export> [iterations]
- * Find the chunk/export in dist via `rg 'createReadTool as' dist/tools-*.mjs`.
- * Reports main-thread CPU, sampled allocation including collected objects,
- * post-GC retained bytes and parsed script counts. Inspector overhead applies
- * equally to both arms; this owner probe does not replace Gateway startup proof.
- */
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";

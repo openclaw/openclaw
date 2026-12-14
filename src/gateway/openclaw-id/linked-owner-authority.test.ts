@@ -1,8 +1,3 @@
-// A linked owner device (OCF-510) is the Gateway owner attributed to a person. Retained work,
-// resumed access grants and personal skill-library permissions derive from its owner
-// certificate admitted for that request, not a later change to that person's named role.
-// Stored-role changes and session skill seeding need the host database broker; they are
-// covered in server-methods/linked-owner-authority.test.ts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -52,7 +47,6 @@ function dispatchClient(principal?: OpenClawIdTunnelPrincipal) {
     scopes: ["operator.admin"],
     readCurrentRoleFacts: () => ({ assignedRole: null }),
   });
-  // The same synthetic operator client tool dispatch builds from an admitted run.
   return createSyntheticPluginRuntimeClient({
     operatorRoleActor: { kind: "operator", profileId: "person" },
     operatorRunAuthority: authority,

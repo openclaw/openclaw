@@ -115,7 +115,6 @@ export async function observeQaGatewayUpdate(
       assert(!options.expected, "No new release trial for the expected update outcome");
       return;
     }
-    // Only repeat read-only observations; update.run may already have changed the serving process.
     const readDuringRestart = async (
       method: "health" | "update.runs.get",
       params: Record<string, unknown>,
@@ -136,7 +135,6 @@ export async function observeQaGatewayUpdate(
           ) {
             continue;
           }
-          // update.run acknowledges admission before staging. Only follow requests in this attempt.
           const { run } = runResponse.parse(
             await readDuringRestart("update.runs.get", { runId: id }),
           );
@@ -144,7 +142,6 @@ export async function observeQaGatewayUpdate(
             return null;
           }
           assert.equal(run.runId, id, "Gateway returned a different update run");
-          // The launcher can finish between our first filesystem read and the terminal RPC response.
           current = await readFreshTrial();
           if (run.status === "skipped" && run.reason === "already-current") {
             assert.notEqual(

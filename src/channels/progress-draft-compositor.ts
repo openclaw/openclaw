@@ -40,7 +40,7 @@ import {
   resolveChannelProgressDraftMaxLineChars,
   resolveChannelProgressDraftMaxLines,
   resolveChannelStreamingProgressCommentary,
-  resolveChannelStreamingPreviewToolProgress,
+  readChannelStreamingToolProgress,
   resolveChannelStreamingSuppressDefaultToolProgressMessages,
 } from "./streaming.js";
 
@@ -52,8 +52,6 @@ export type {
   ChannelProgressDraftCompositorLine,
   ChannelProgressDraftCompositorSnapshot,
 } from "./progress-draft-compositor.types.js";
-
-const QUIET_STORED_LINE_KINDS = new Set(["approval", "operation-status", "subagent-status"]);
 
 export function createChannelProgressDraftCompositor(params: ChannelProgressDraftCompositorParams) {
   const now = params.now ?? Date.now;
@@ -67,13 +65,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       .split("\n")
       .map((line) => line.replace(/^_(.*)_$/su, "$1"))
       .join("\n");
-  const previewToolProgressEnabled =
-    params.active &&
-    resolveChannelStreamingPreviewToolProgress(
-      params.entry,
-      params.mode !== "progress",
-      params.mode,
-    );
+  const toolProgress = readChannelStreamingToolProgress(params.entry, params.mode);
+  const previewToolProgressEnabled = params.active && (toolProgress ?? params.mode !== "progress");
   const quietProgress = params.presentation === "summary" || !previewToolProgressEnabled;
   const commentaryProgressEnabled =
     params.active && resolveChannelStreamingProgressCommentary(params.entry, false, params.mode);
@@ -393,7 +386,11 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     const shouldStoreLine =
       !quietProgress ||
       options?.reasoningLine === true ||
-      (typeof progressLine === "object" && QUIET_STORED_LINE_KINDS.has(progressLine.kind));
+      (typeof progressLine === "object" &&
+        (progressLine.kind === "approval" ||
+          (toolProgress !== false &&
+            (progressLine.kind === "operation-status" ||
+              progressLine.kind === "subagent-status"))));
     const needsAttention =
       shouldStoreLine &&
       (isChannelProgressPriorityLine(progressLine) ||
@@ -547,7 +544,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
             (typeof current === "object" && current.id === status.id))
         ) {
           diffStatTracker.commitItemEvent(payload);
-          if (payload.kind !== "subagent") {
+          if (current && payload.kind !== "subagent") {
             lines = lines.filter(
               (line) => typeof line !== "object" || line.kind !== "operation-status",
             );

@@ -9,7 +9,6 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "./openclaw-state-db.js";
 
-/** Release callers before native handles, and native handles before their files. */
 export function useAgentDatabaseDirectories(beforeClose: () => void | Promise<void> = () => {}) {
   const directories = createTempDirTracker();
   afterEach(async () => {

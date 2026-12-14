@@ -66,7 +66,6 @@ export function parsePluginSdkShippedSurface(value: unknown): PluginSdkShippedSu
   return { schema, release: value.release, commit: value.commit, entrypoints };
 }
 
-/** Private runtime facades without a types condition are not a declared public contract. */
 export function typedPluginSdkSubpaths(packageJson: unknown): string[] {
   if (!isRecord(packageJson) || !isRecord(packageJson.exports)) {
     throw new Error("package.json must declare exports");
@@ -94,7 +93,6 @@ export type PluginSdkShippedSurfaceFailure = {
   names: string[];
 };
 
-/** Budgets cannot authorize removals; only dated, qualified compatibility records can. */
 export function evaluatePluginSdkShippedSurface(
   inventory: PluginSdkShippedSurface,
   current: ReadonlyMap<string, readonly string[]>,
@@ -129,7 +127,6 @@ export function evaluatePluginSdkShippedSurface(
         !authorized.has(`${surface}.${name}`) &&
         !authorized.has(`${surface} ${name}`),
     );
-    // Qualified records cannot authorize deleting the entrypoint itself.
     if (currentNames === undefined || missing.length > 0) {
       failures.push({ subpath, missingSubpath: currentNames === undefined, names: missing });
     }

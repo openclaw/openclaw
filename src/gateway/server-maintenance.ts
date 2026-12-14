@@ -75,16 +75,10 @@ import { sweepUnreachableSessionYields } from "./session-yield-sweep.js";
 import { checkGatewayInstallationReplacement } from "./stale-install.js";
 import { startWorktreeMaintenance } from "./worktree-maintenance.js";
 
-// Hourly sweep plus a one-day grace bounds orphan storage without racing the
-// stage-before-row-commit window.
 const DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS = 60 * 60_000;
-// Maintenance phases can run 10s early; keep cleanup beyond the two-minute reconnect wave.
 const MEDIA_CLEANUP_STARTUP_DELAY_MS = 130_000;
 const TELEMETRY_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
-// A real host freeze loses at least 45s beyond the expected maintenance cadence;
-// shorter gaps are ordinary event-loop load and must not churn channel sockets.
 const HOST_THAW_MIN_FROZEN_MS = 45_000;
-// Allow active turns to settle over 20 normal ticks without retaining stale recovery work.
 const HOST_THAW_RESTART_WINDOW_MS = 10 * 60_000;
 
 type HostThawChannelRestartOutcome =
@@ -191,8 +185,6 @@ export function startGatewayMaintenanceTimers(params: {
     if (!snapshot.idle) {
       return { status: "retry", reason: "active-work" };
     }
-    // Inspection and admission commit are synchronous: no new work can enter
-    // between them, and a busy tick never changes the admission phase.
     let invalidated = false;
     const admission = tryBeginGatewaySuspendAdmission(
       () => {
@@ -309,14 +301,11 @@ export function startGatewayMaintenanceTimers(params: {
     if (gapMs >= TICK_INTERVAL_MS + HOST_THAW_MIN_FROZEN_MS) {
       const cpuCoreRatio = cpuMs / gapMs;
       if (cpuCoreRatio >= 0.5) {
-        // Keep load evidence intact; ordinary maintenance owns health and presence.
         params.logHealth.info(
           `host timing gap attributed to event-loop load: gap ${Math.round(gapMs)}ms, CPU ratio ${cpuCoreRatio.toFixed(2)}; skipping thaw recovery`,
         );
       } else {
         pendingFrozenMs = Math.max(pendingFrozenMs ?? 0, gapMs - TICK_INTERVAL_MS);
-        // Capture before admission checks or any awaited recovery step: another
-        // owner may replace these accounts while this thaw waits for idle work.
         const targets = captureThawRestartTargets(
           params.channelManager,
           pendingChannelRestart?.targets,
@@ -329,8 +318,6 @@ export function startGatewayMaintenanceTimers(params: {
       }
     }
     expireChannelRestart();
-    // Suspension/restart owns the closed period. Recovery must wait rather than
-    // waking channels while the controller deliberately keeps the gateway quiet.
     if ((pendingFrozenMs === undefined && !pendingChannelRestart) || isThawAdmissionClosed()) {
       return;
     }
@@ -354,7 +341,6 @@ export function startGatewayMaintenanceTimers(params: {
         try {
           await checkTelemetryUpdate(params.getRuntimeConfig, scheduler.signal);
         } catch {
-          // Telemetry retries on its next jittered maintenance deadline.
         } finally {
           if (!scheduler.signal.aborted) {
             scheduleTelemetry(
@@ -457,8 +443,6 @@ export function startGatewayMaintenanceTimers(params: {
     params.nodeSendToAllSubscribed("tick", payload);
   });
 
-  // Warm once; an unobserved Gateway needs no periodic snapshot. Health requests
-  // refresh stale snapshots, and connected clients still receive passive updates.
   let initialHealthRefresh = true;
   schedulePeriodic(
     "health",
@@ -489,8 +473,6 @@ export function startGatewayMaintenanceTimers(params: {
     onError: (message) => params.logHealth.error(`managed worktree cleanup failed: ${message}`),
   });
 
-  // Queue tombstone expiry and reference-aware media GC share one maintenance
-  // cycle even when the general media TTL sweep is disabled.
   const mediaScheduler = params.scheduler.scope();
   const mediaCleanupAtMs = mediaScheduler.now() + MEDIA_CLEANUP_STARTUP_DELAY_MS;
   const runDeliveryQueueMediaGc =
@@ -597,8 +579,6 @@ export function startGatewayMaintenanceTimers(params: {
       return isFutureDateTimestampMs(expiresAtMs, { nowMs: now });
     };
     const isActiveRunDedupeKey = (key: string, dedupeEntry: DedupeEntry) => {
-      // Keep idempotency records for active runs so retries cannot create
-      // duplicate chat/agent work while a command is still draining.
       const runId = resolveDedupeRunId(key, dedupeEntry);
       const entry = runId ? sources.get(runId) : undefined;
       return entry !== undefined && (entry.adapter.kind === "agent") === key.startsWith("agent:");
@@ -633,11 +613,8 @@ export function startGatewayMaintenanceTimers(params: {
     pruneMapToMaxSize(params.agentRunSeq, AGENT_RUN_SEQ_MAX);
 
     const ABORTED_RUN_TTL_MS = 60 * 60_000;
-    // Prune expired control-plane rate-limit buckets to prevent unbounded
-    // growth when many unique clients connect over time.
     pruneStaleControlPlaneBuckets(now);
 
-    // Idle execution and queued delivery retain their projection until their owners settle.
     for (const [runId, record] of params.chatRunState.runs) {
       if (
         sources.has(runId) ||
@@ -654,12 +631,9 @@ export function startGatewayMaintenanceTimers(params: {
       } else if (now - record.lastActivityAt <= ABORTED_RUN_TTL_MS) {
         continue;
       }
-      while (params.chatRunState.registry.shift(runId)) {
-        // No execution or delivery owner remains to consume these registrations.
-      }
+      while (params.chatRunState.registry.shift(runId)) {}
       params.chatRunState.clearRun(runId);
     }
-    // Sweep stale agent run contexts (orphaned when lifecycle end/error is missed).
     sweepStaleRunContexts();
     if (params.resolveGatewayContext && !isGatewayWorkAdmissionClosed()) {
       const resolveGatewayContext = params.resolveGatewayContext;
@@ -753,7 +727,6 @@ export function startGatewayMaintenanceTimers(params: {
       ]).then((results) => {
         throwSettledAggregate(results, "Gateway periodic maintenance failed to stop");
       });
-      // Drain starts before shutdown joins; retain failures for its warning report.
       void periodicTasksStopPromise.catch(() => {});
     }
     return periodicTasksStopPromise;

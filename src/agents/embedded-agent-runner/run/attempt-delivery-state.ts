@@ -3,7 +3,6 @@ import { MAX_MESSAGING_HISTORY_ENTRIES } from "../../embedded-agent-messaging-hi
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/** Project settled facts, retaining prior generations without collapsing repeated sends. */
 export function copyAttemptDeliveryState(
   attempt: EmbeddedRunAttemptResult & { asyncWorkStarted?: true },
   previous?: Partial<EmbeddedRunAttemptResult> & { asyncWorkStarted?: true },

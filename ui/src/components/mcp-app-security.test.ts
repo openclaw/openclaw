@@ -162,8 +162,6 @@ describe("MCP App sandbox security", () => {
   });
 
   it("rejects widget prompts that hide a slash or bang directive behind control characters", async () => {
-    // The server strips these C0 controls (and DEL) from chat input before
-    // command classification; the client must agree before the prefix check.
     for (const control of ["\u0001", "\u0004", "\u000b", "\u001f", "\u007f"]) {
       const frame = mountFrame();
       frame.focus();

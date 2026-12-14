@@ -20,7 +20,6 @@ const receive = (message) => {
 };
 const delayMs = Math.max(0, Number(deadlineNs - process.hrtime.bigint()) / 1_000_000);
 const timer = setTimeout(() => {
-  // A deadline spent starting this worker can run before its queued cancellation event.
   for (let next = receiveMessageOnPort(port); next; next = receiveMessageOnPort(port)) {
     receive(next.message);
   }

@@ -38,7 +38,6 @@ it("imports and seeds history only from the selected Claude config root", () =>
       expect(await readClaudeCliFallbackSeed({ cliSessionId: sessionId })).toMatchObject({
         recentTurns: [selected],
       });
-      // Explicit offline homes remain isolated from the running Gateway's account.
       expect(await readMessages()).toHaveLength(3);
       await fs.rm(selectedFile);
       expect(await readClaudeCliSessionMessagesAsync({ cliSessionId: sessionId })).toEqual([]);
@@ -166,7 +165,6 @@ it("bounds oversized Claude messages and continues after malformed records", () 
       "utf8",
     );
     const omitted = expect.stringContaining("exceeded 1 MiB");
-    // A tool result must keep its shape, or the placeholder renders as a user turn.
     expect(await readMessages()).toMatchObject([
       messageShape("oversized-user-0", omitted),
       messageShape("oversized-tool-result", [
