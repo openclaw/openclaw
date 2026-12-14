@@ -559,7 +559,20 @@ export const createExtensionTestShards = () => [{
     expect(evaluate(exclusions.env.EXTENSION_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
     const extensionJob = workflow.jobs["plugin-prerelease-extension-shard"];
     expect(extensionJob.strategy).toMatchObject({ "fail-fast": false });
-    expect(evaluate(extensionJob.strategy["max-parallel"])).toBe(12);
+    const parallelism = extensionJob.strategy["max-parallel"];
+    const boat = { runnerBackend: "boat" } as const;
+    expect(evaluate(parallelism, boat)).toBe(14);
+    expect(evaluate(parallelism)).toBe(12);
+    expect(evaluate(parallelism, { ...boat, runAttempt: 2 })).toBe(12);
+    expect(evaluate(parallelism, { ...boat, repository: "contributor/openclaw" })).toBe(12);
+    expect(evaluate(parallelism, { ...boat, eventName: "workflow_dispatch" })).toBe(12);
+    expect(
+      evaluate(parallelism, {
+        ...boat,
+        eventName: "workflow_dispatch",
+        inputs: { full_release_validation: true },
+      }),
+    ).toBe(36);
     expect(
       extensionJob.steps.find((step: WorkflowStep) => step.name === "Run extension shard").env,
     ).toMatchObject({
