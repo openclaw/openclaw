@@ -163,9 +163,13 @@ function isUnsafeRemovalTarget(target: string): boolean {
     return true;
   }
   const home = resolveHomeDir();
+  // Resolve the protected home, not the deletion target: other home spellings
+  // must be refused while an unrelated symlink can still be unlinked safely.
+  const homes = home ? [home, resolveIdentityPathViaExistingAncestorSync(home)] : [];
   return (
-    Boolean(home && resolved === path.resolve(home)) ||
-    isPathInside(resolved, path.resolve(process.cwd()))
+    homes.some(
+      (candidate) => isPathInside(candidate, resolved) && isPathInside(resolved, candidate),
+    ) || isPathInside(resolved, path.resolve(process.cwd()))
   );
 }
 

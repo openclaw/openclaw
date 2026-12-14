@@ -59,9 +59,9 @@ async function createFixture() {
   return { state, run };
 }
 
-it.skipIf(process.platform === "win32")(
-  "built workspace uninstall refuses a configured home reached through a parent alias",
-  async () => {
+it.skipIf(process.platform === "win32").each(["requested", "canonical"] as const)(
+  "built workspace uninstall refuses the %s spelling of a configured home",
+  async (spelling) => {
     const { state, run } = await createFixture();
     const parent = state.path("home-parent");
     const home = path.join(parent, "home");
@@ -71,7 +71,9 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink(parent, alias, "dir");
     const marker = path.join(home, "MEMORY.md");
     await fs.writeFile(marker, "retained home data");
-    await state.writeConfig({ agents: { entries: { main: { workspace: requested } } } });
+    await state.writeConfig({
+      agents: { entries: { main: { workspace: spelling === "requested" ? requested : home } } },
+    });
 
     for (const dryRun of [true, false]) {
       const result = run(dryRun, { OPENCLAW_HOME: requested });

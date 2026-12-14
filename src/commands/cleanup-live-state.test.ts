@@ -560,9 +560,9 @@ it.runIf(process.platform !== "win32").each(["directory", "link"] as const)(
   },
 );
 
-it.runIf(process.platform !== "win32")(
-  "refuses a configured home reached through a parent alias before any workspace removal",
-  async () => {
+it.runIf(process.platform !== "win32").each(["requested", "canonical"] as const)(
+  "refuses the %s spelling of a configured home before any workspace removal",
+  async (spelling) => {
     const state = await makeState();
     const parent = state.path("actual-parent");
     const home = path.join(parent, "home");
@@ -577,7 +577,10 @@ it.runIf(process.platform !== "win32")(
     await state.writeConfig({
       agents: {
         ownership: "explicit",
-        entries: { main: { workspace: other }, other: { workspace: requested } },
+        entries: {
+          main: { workspace: other },
+          other: { workspace: spelling === "requested" ? requested : home },
+        },
       },
     });
     const config = await fs.readFile(state.configPath);
