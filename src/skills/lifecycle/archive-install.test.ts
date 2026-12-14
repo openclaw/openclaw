@@ -274,6 +274,33 @@ describe("skill archive install", () => {
   });
 
   it.each([
+    ["alpha", "a/b/c/d/e", true],
+    ["skills", "a/b/c/d/e/f", false],
+  ] as const)("preserves the installed scan budget for %s", async (slug, child, sibling) => {
+    const { workspaceDir, extractedRoot } = await fixture("Parent");
+    await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
+    if (sibling) {
+      await fs.mkdir(path.join(workspaceDir, "skills/skills"), { recursive: true });
+    }
+    await writeSkill(path.join(extractedRoot, child), skillFileContent("Child"));
+    const result = await applyExtractedSkillRoot({
+      workspaceDir,
+      extractedRoot,
+      slug,
+      mode: "install",
+      rootMarkers: clawHubMarkers,
+      discoveryLimits: { maxCandidatesPerRoot: 1 },
+    });
+    expect(result.ok).toBe(true);
+    const dir = path.join(workspaceDir, "skills", slug);
+    if (sibling) {
+      await expect(read(dir)).resolves.toBe("Parent");
+    } else {
+      expect(await fs.readdir(dir)).not.toContain("SKILL.md");
+    }
+  });
+
+  it.each([
     ["examples/SKILL.md", "# Example without a description"],
     ["a/b/c/d/e/f/SKILL.md", skillFileContent("Too deep")],
   ])("keeps the parent usable when discovery skips %s", async (child, content) => {

@@ -155,7 +155,7 @@ export function loadSkillRootRecords(
     rejectHardlinks?: boolean;
     mode?: "audit";
     terminal?: true;
-    groupName?: string;
+    stagedGroup?: Parameters<typeof discoverSkillCandidates>[0]["stagedGroup"];
     acceptDirectChild?: Parameters<typeof discoverSkillCandidates>[0]["acceptDirectChild"];
     onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
   },
@@ -197,7 +197,7 @@ export function loadSkillRootRecords(
     limits,
     allowedSymlinkTargetRealPaths,
     terminal: params.terminal,
-    groupName: params.groupName,
+    stagedGroup: params.stagedGroup,
     acceptDirectChild: params.acceptDirectChild,
     onDiagnostic: params.onDiagnostic,
   });

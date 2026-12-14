@@ -92,11 +92,11 @@ async function normalizeClawHubInstructions(
     entries.some((entry) => entry.isDirectory()) &&
     !(await pathExists(canonical)) &&
     loadSkillRootRecords({
-      dir: stageDir,
-      groupName,
+      dir: path.dirname(stageDir),
+      stagedGroup: { name: groupName, dir: stageDir },
       source: "openclaw-workspace",
       config: { skills: { limits } },
-    }).length > 0
+    }).some(({ skill }) => isPathInside(stageDir, skill.baseDir))
   ) {
     return;
   }
