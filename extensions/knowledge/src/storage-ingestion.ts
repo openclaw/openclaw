@@ -14,7 +14,6 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import { acceptedMemoryRows } from "./memory-import-sources.js";
 import { referenceIds } from "./merge.js";
 import {
   SavePage,
@@ -25,6 +24,7 @@ import {
   type WriteKind,
 } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
+import { memoryVersion } from "./publication-request-id.js";
 import {
   RelinkInput,
   RELINK_EXAMPLES_MAX,
@@ -155,6 +155,50 @@ function recordedRememberPlan(
 const CLAIM_GROUP_INPUT_MIB = 32;
 
 type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
+
+function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
+  if (plan.actor !== "agent" || plan.agentId !== agent) {
+    return undefined;
+  }
+  if (plan.memoryImportRows) {
+    return plan.memoryImportRows;
+  }
+  // Older whole originals use the row request ID as the attachment ID. Verify it
+  // against retained evidence before treating an unmarked group as an import.
+  if (!plan.records?.length || !plan.members) {
+    return undefined;
+  }
+  const rows = [];
+  for (const [index, record] of plan.records.entries()) {
+    const { attribution, evidence, assertion_origin } = record.metadata;
+    const original = evidence?.[0];
+    const parts = /^(lancedb:.+) \((.*), saved ([^ ]+)\)$/su.exec(attribution ?? "");
+    if (
+      !parts ||
+      assertion_origin !== "source" ||
+      !original ||
+      original.attribution !== attribution
+    ) {
+      return undefined;
+    }
+    const row = memoryVersion(
+      vault,
+      agent,
+      parts[1]!,
+      original.sha256,
+      Date.parse(parts[3]!),
+      parts[2]!,
+    );
+    if (
+      original.path !== `artifacts/${row.requestId}/memory.txt` ||
+      row.requestId !== plan.members[index]
+    ) {
+      return undefined;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
 
 export class StorageIngestion extends StorageLifecycle {
   async resumeMemoryImport(access: VaultAccess) {

@@ -19,10 +19,9 @@ import {
   MemoryImportPath,
 } from "./memory-import-progress-contract.js";
 import type { ClaimInput } from "./mutation-contract.js";
-import { publicationRequestId } from "./publication-request-id.js";
+import { memoryVersion, publicationRequestId } from "./publication-request-id.js";
 import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
-import type { Plan } from "./storage-types.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
 export function hasMemorySourceSelection(
@@ -225,21 +224,6 @@ export async function verifyMemoryImportSource(
 
 type SavedRow = Static<typeof LanceDbImportPage>["entries"][number];
 
-function memoryVersion(
-  vault: string,
-  agent: string,
-  rowPath: string,
-  textSha256: string,
-  createdAt: number,
-  category: string,
-) {
-  const sha256 = digest(JSON.stringify([textSha256, createdAt, category]));
-  const requestId = publicationRequestId(
-    JSON.stringify(["lancedb", vault, agent, rowPath, sha256]),
-  );
-  return { path: rowPath, sha256, requestId };
-}
-
 function identify(row: SavedRow, vault: string, agent: string) {
   const textSha256 = digest(row.text);
   return {
@@ -247,54 +231,6 @@ function identify(row: SavedRow, vault: string, agent: string) {
     textSha256,
     ...memoryVersion(vault, agent, `lancedb:${row.id}`, textSha256, row.createdAt, row.category),
   };
-}
-
-export function acceptedMemoryRows(
-  plan: Plan,
-  vault: string,
-  agent: string,
-): Plan["memoryImportRows"] {
-  if (plan.actor !== "agent" || plan.agentId !== agent) {
-    return undefined;
-  }
-  if (plan.memoryImportRows) {
-    return plan.memoryImportRows;
-  }
-  // Older whole originals use the row request ID as the attachment ID. Verify it
-  // against retained evidence before treating an unmarked group as an import.
-  if (!plan.records?.length || !plan.members) {
-    return undefined;
-  }
-  const rows = [];
-  for (const [index, record] of plan.records.entries()) {
-    const { attribution, evidence, assertion_origin } = record.metadata;
-    const original = evidence?.[0];
-    const parts = /^(lancedb:.+) \((.*), saved ([^ ]+)\)$/su.exec(attribution ?? "");
-    if (
-      !parts ||
-      assertion_origin !== "source" ||
-      !original ||
-      original.attribution !== attribution
-    ) {
-      return undefined;
-    }
-    const row = memoryVersion(
-      vault,
-      agent,
-      parts[1]!,
-      original.sha256,
-      Date.parse(parts[3]!),
-      parts[2]!,
-    );
-    if (
-      original.path !== `artifacts/${row.requestId}/memory.txt` ||
-      row.requestId !== plan.members[index]
-    ) {
-      return undefined;
-    }
-    rows.push(row);
-  }
-  return rows;
 }
 
 type LanceDbMemorySource = ReturnType<typeof identify>;
