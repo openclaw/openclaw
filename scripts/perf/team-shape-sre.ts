@@ -21,12 +21,26 @@ import path from "node:path";
 import { createHistogram, type RecordableHistogram } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { preloadEvidenceProblem, type SrePreload } from "./team-shape-preload.ts";
 import type { StressRun } from "./team-shape-stress-report.ts";
 import type { UsabilityMeasurements } from "./team-shape-usability-targets.ts";
 
 type WsClient = Pick<ReturnType<typeof createGatewayWsClient>, "request" | "waitOpen" | "close">;
+
+export function prepareSreFixturePlugins(config: OpenClawConfig) {
+  const plugins = config.plugins ?? {};
+  config.plugins = {
+    ...plugins,
+    enabled: true,
+    ...(plugins.allow?.length ? { allow: [...new Set([...plugins.allow, "workboard"])] } : {}),
+    entries: {
+      ...plugins.entries,
+      workboard: { ...plugins.entries?.workboard, enabled: true },
+    },
+  };
+}
 
 export type RefusedCallStormOptions = {
   preset: string | null;

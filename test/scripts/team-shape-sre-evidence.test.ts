@@ -12,6 +12,7 @@ import {
 } from "../../scripts/perf/team-shape-preload.ts";
 import {
   startSreFaultModes,
+  prepareSreFixturePlugins,
   settleSreCutoff,
   resolveRefusedCallStormOptions,
   stormEvidenceProblem,
@@ -45,6 +46,49 @@ import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-ev
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+
+it("loads real Workboard scope metadata for SRE baseline and storm fixtures", () => {
+  const baseline = {
+    plugins: {
+      enabled: false,
+      allow: ["openai"],
+      entries: {
+        openai: { enabled: true },
+        workboard: { enabled: false, config: { retained: true } },
+      },
+    },
+  };
+  const storm = structuredClone(baseline);
+  prepareSreFixturePlugins(baseline);
+  prepareSreFixturePlugins(storm);
+  prepareSreFixturePlugins(storm);
+  expect(storm).toEqual(baseline);
+  const standalone: import("../../src/config/types.openclaw.js").OpenClawConfig = {
+    plugins: { enabled: false },
+  };
+  prepareSreFixturePlugins(standalone);
+  expect(standalone.plugins).toEqual({
+    enabled: true,
+    entries: { workboard: { enabled: true } },
+  });
+  const unrestricted = {
+    plugins: { enabled: true, allow: [], entries: { openai: { enabled: true } } },
+  };
+  prepareSreFixturePlugins(unrestricted);
+  expect(unrestricted.plugins).toEqual({
+    enabled: true,
+    allow: [],
+    entries: { openai: { enabled: true }, workboard: { enabled: true } },
+  });
+  expect(baseline.plugins).toEqual({
+    enabled: true,
+    allow: ["openai", "workboard"],
+    entries: {
+      openai: { enabled: true },
+      workboard: { enabled: true, config: { retained: true } },
+    },
+  });
+});
 
 describe("committed stress receipt reader", () => {
   const fixture = useTranscriptFixture("stress-receipt-reader-");

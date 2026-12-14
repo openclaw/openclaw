@@ -402,6 +402,8 @@ interval and repeats until the window ends, like a client that retries a
 permanent refusal on a fixed timer. The preset `workboard-forbidden` is 27
 connections calling `workboard.boards.list` and `workboard.cards.list` with a
 2,000 ms interval and only `operator.sessions.read`.
+SRE probe baselines and fault runs both enable the bundled Workboard plugin, so
+its registered methods and read-scope requirements are present in both arms.
 `--refused-call-storm-multiplier N` multiplies the connection count. Explicit
 `--refused-call-storm-connections`, `-methods`, `-interval-ms` and `-scopes`
 can select only the already-audited read-only methods; unknown methods or grants are refused.
@@ -437,8 +439,10 @@ messages to every client. Use the same setting on every arm.
 
 Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`
 fills the Gateway's main heap with retained ballast to 80 % of its limit (the
-product's own memory warning ratio) before startup, keeping 256 MiB for the
-young generation. Heaps too small to attain that pressure are rejected before startup.
+product's own memory warning ratio) when the measured window starts, after startup
+and warmup, keeping 256 MiB for the young generation. Containment is verified before
+allocation; heaps too small to attain that pressure reject the start control.
+This avoids exhausting the remaining heap during startup before any measurement.
 It prints `SRE_HEAP_BALLAST {...}` with the reached values.
 
 Fault mode root-pileup: `--gateway-preload scripts/perf/sre-root-leak-preload.mjs`

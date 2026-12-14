@@ -75,6 +75,7 @@ import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
 import { controlSrePreload, stopSrePreload, resolveSrePreload } from "./team-shape-preload.ts";
 import {
   resolveRefusedCallStormOptions,
+  prepareSreFixturePlugins,
   startSreFaultModes,
   settleSreCutoff,
   SRE_PROBE_INTERVAL_MS,
@@ -1596,6 +1597,9 @@ if (teamPluginCatalog) {
   for (const id of bundled) {
     cfg.plugins.entries[id] = { ...cfg.plugins.entries[id], enabled: true };
   }
+}
+if (refusedCallStorm || values["usability-probes"]) {
+  prepareSreFixturePlugins(cfg);
 }
 let knowledgeRoot: string | undefined;
 let knowledgeRevision = 0;
@@ -6300,7 +6304,13 @@ try {
         "openai",
         ...(values["turn-start-rich-context"] ? ["memory-core"] : []),
       ]);
-      const invalid = [...new Set([...teamStressPlugins, ...requiredActive])].filter(
+      const invalid = [
+        ...new Set([
+          ...teamStressPlugins,
+          ...requiredActive,
+          ...(refusedCallStorm || values["usability-probes"] ? ["workboard"] : []),
+        ]),
+      ].filter(
         (id) =>
           !plugins.some(
             (plugin: unknown) =>
