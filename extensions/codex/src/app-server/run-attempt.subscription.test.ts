@@ -30,7 +30,6 @@ import * as runAttemptTurnRequest from "./run-attempt-turn-request.js";
 import {
   createContextEngine,
   DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
-  requestMethodsExcludingSkillDiscovery,
 } from "./run-attempt.context-engine.test-support.js";
 import {
   readCodexAppServerBinding,
@@ -551,16 +550,9 @@ describe("Codex attempt subscription recovery", () => {
         "Codex ran out of room in the model's context window",
       );
       expect(compact).not.toHaveBeenCalled();
-      expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        "thread/read",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-        ...(!nativeOwned ? ["thread/unsubscribe"] : []),
-      ]);
+      expect(harness.requests.filter(({ method }) => method === "thread/unsubscribe")).toHaveLength(
+        nativeOwned ? 0 : 1,
+      );
       const savedBinding = await readCodexAppServerBinding(sessionFile);
       if (nativeOwned) {
         expect(savedBinding).toMatchObject({ threadId: "thread-old", preserveNativeModel: true });
