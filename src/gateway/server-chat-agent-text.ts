@@ -19,7 +19,6 @@ export type LivePayloadOptions = {
   liveText?: GatewayBroadcastOpts["liveText"];
   notificationRun?: GatewayBroadcastOpts["notificationRun"];
   targetConnIds?: ReadonlySet<string>;
-  excludeConnIds?: ReadonlySet<string>;
 };
 
 export function createAgentTextDelivery({

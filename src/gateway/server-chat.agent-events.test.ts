@@ -1488,6 +1488,64 @@ describe("agent event handler", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a failure terminal behind transcript publication after persistence settles (owned=%s)",
+    async (owned) => {
+      const runId = "run-held-transcript-failure";
+      const sessionKey = "session-held-transcript-failure";
+      const lifecycleGeneration = getAgentEventLifecycleGeneration();
+      const claimId = owned ? claimOwnedRun(runId, { sessionKey, lifecycleGeneration }) : undefined;
+      const persistence = createDeferred();
+      const publication = createDeferred<boolean>();
+      persistGatewaySessionLifecycleEventMock.mockReturnValueOnce(persistence.promise);
+      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
+      h.clearAgentRunContext.mockImplementation(clearRegisteredAgentRunContext);
+      h.register(runId, sessionKey, runId, { chatSend: true, senderConnId: "sender" });
+      h.handler.retireTranscript(
+        {
+          sessionKey,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Saved partial reply" }],
+            __openclaw: { runId, idempotencyKey: "saved-partial" },
+            idempotencyKey: "saved-partial",
+          },
+        },
+        publication.promise,
+      );
+      const event = {
+        runId,
+        sessionKey,
+        lifecycleGeneration,
+        ...(claimId ? { contextClaimId: claimId } : {}),
+        seq: 1,
+        ts: Date.now(),
+        stream: "lifecycle" as const,
+        data: { phase: "error", error: "Synthetic settled failure", executionSettled: true },
+      };
+      try {
+        await h.handler(event);
+        persistence.resolve();
+        await waitForFast(() => expect(h.clearAgentRunContext).toHaveBeenCalled());
+        expect(h.chat()).toEqual([]);
+        expect(h.targetedChat()).toEqual([]);
+        publication.resolve(true);
+        await h.handler.dispose();
+        await waitForFast(() => expect(h.chat()).toHaveLength(1));
+        expect(h.chat()[0]?.[1]).toMatchObject({ runId, state: "error" });
+        expect(h.chat()[0]?.[2]).not.toHaveProperty("excludeConnIds");
+        expect(h.targetedChat()).toEqual([]);
+      } finally {
+        persistence.resolve();
+        publication.resolve(true);
+        await h.handler.dispose();
+        if (claimId) {
+          releaseAgentRunContext(runId, claimId);
+        }
+      }
+    },
+  );
+
   it("broadcasts a terminal fallback snapshot when persistence fails", async () => {
     vi.mocked(loadGatewaySessionRow).mockReturnValue({
       key: "session-failed-write",

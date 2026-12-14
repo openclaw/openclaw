@@ -473,9 +473,9 @@ describe("gateway server chat lifecycle", () => {
         };
         ws.on("message", collect);
         reader.on("message", collectObserved);
-        const readNotices = async () => {
+        const readNotices = async (client = reader) => {
           const history = await rpcReq<{ messages: Array<Record<string, unknown>> }>(
-            reader,
+            client,
             "chat.history",
             { sessionKey: "main" },
           );
@@ -509,8 +509,13 @@ describe("gateway server chat lifecycle", () => {
             expect(await readNotices()).toEqual([]);
             expect(observedTerminals).toHaveLength(0);
           }
+          const historyReady = replayConflict ? undefined : terminalEvent(ws, runId);
           release.resolve();
           expect((await observed).payload).toMatchObject({ state: "error" });
+          if (historyReady) {
+            expect((await historyReady).payload).toEqual(terminals[0]);
+            expect(await readNotices(ws)).toHaveLength(1);
+          }
           if (replayConflict) {
             await settleGatewayFixture();
           }
@@ -525,7 +530,7 @@ describe("gateway server chat lifecycle", () => {
             },
           ]);
           await settleGatewayFixture();
-          expect(terminals).toHaveLength(1);
+          expect(terminals).toHaveLength(replayConflict ? 1 : 2);
           expect(observedTerminals).toHaveLength(1);
         } finally {
           release.resolve();

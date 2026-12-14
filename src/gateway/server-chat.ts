@@ -477,7 +477,7 @@ export function createAgentEventHandler({
             getSessionRowProjection,
           );
           broadcastBufferedChatDelta(terminalDelivery);
-          const publishTerminal = () => {
+          const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
             const text = terminalBuffer.text;
             const shouldSuppressSilent = terminalReply?.disposition === "silent";
@@ -549,23 +549,10 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts.failureNotice;
             if (!failureNotice) {
-              if (earlySenderConnId) {
-                const sender = new Set([earlySenderConnId]);
-                sendLivePayload("chat", terminalSessionKey, payload, {
-                  ...terminalDelivery,
-                  targetConnIds: sender,
-                });
-                publishAfterPersistence(() => {
-                  if (terminalIsCurrent()) {
-                    sendLivePayload("chat", terminalSessionKey, payload, {
-                      ...terminalDelivery,
-                      excludeConnIds: sender,
-                    });
-                  }
-                });
-              } else {
-                sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
-              }
+              sendLivePayload("chat", terminalSessionKey, payload, {
+                ...terminalDelivery,
+                ...(targetConnIds ? { targetConnIds } : {}),
+              });
               return;
             }
             void failureNotice.then((notice) => {
@@ -587,12 +574,16 @@ export function createAgentEventHandler({
               publishTerminal();
             }
           };
-          if (
-            terminalState === "error" &&
-            terminalPersistence &&
-            !evt.replayAdmissionConflict &&
-            !earlySenderConnId
-          ) {
+          const publishReplayConflictEarly =
+            chatLink?.chatSend === true &&
+            evt.replayAdmissionConflict === true &&
+            evt.data.executionSettled === true &&
+            !opts.failureNotice &&
+            !terminalSuppressErrorNotice;
+          if (terminalState === "error" && terminalPersistence && !publishReplayConflictEarly) {
+            if (earlySenderConnId) {
+              publishTerminal(new Set([earlySenderConnId]));
+            }
             publishAfterPersistence(publish);
           } else {
             publish();
@@ -786,7 +777,6 @@ export function createAgentEventHandler({
           ? GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT
           : undefined,
       sessionKeys: deliverySessionKeys,
-      ...(opts?.excludeConnIds ? { excludeConnIds: opts.excludeConnIds } : {}),
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
