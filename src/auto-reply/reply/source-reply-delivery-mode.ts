@@ -7,7 +7,10 @@ import {
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSilentReplySettings } from "../../config/silent-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isInternalPluginEvent,
+  isProgressCardRefreshInputProvenance,
+} from "../../sessions/input-provenance.js";
 import type { SessionSendPolicyDecision } from "../../sessions/send-policy.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { classifySilentReplyConversationType } from "../../shared/silent-reply-policy.js";
@@ -208,19 +211,23 @@ export function resolveSourceReplyVisibilityPolicy(params: {
       });
   const sendPolicyDenied = params.sendPolicy === "deny";
   const progressRefresh = isProgressCardRefreshInputProvenance(params.ctx.InputProvenance);
+  const internalPlugin = isInternalPluginEvent(params.ctx.InputProvenance);
   const suppressAutomaticSourceDelivery =
-    progressRefresh || sourceReplyDeliveryMode === "message_tool_only";
+    progressRefresh || internalPlugin || sourceReplyDeliveryMode === "message_tool_only";
   const suppressDelivery = sendPolicyDenied || suppressAutomaticSourceDelivery;
   const deliverySuppressionReason = sendPolicyDenied
     ? "sendPolicy: deny"
-    : progressRefresh
-      ? "progress card refresh"
-      : suppressAutomaticSourceDelivery
-        ? "sourceReplyDeliveryMode: message_tool_only"
-        : "";
+    : internalPlugin
+      ? "internal plugin event"
+      : progressRefresh
+        ? "progress card refresh"
+        : suppressAutomaticSourceDelivery
+          ? "sourceReplyDeliveryMode: message_tool_only"
+          : "";
 
   const suppressTyping =
     progressRefresh ||
+    internalPlugin ||
     sendPolicyDenied ||
     params.explicitSuppressTyping === true ||
     params.shouldSuppressTyping === true;

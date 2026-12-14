@@ -34,6 +34,7 @@ import {
   pullRequestTitleFromCommitSubject,
   releaseNoteReferences,
   releasePullRequestReferencesToSuppress,
+  recoverIssue217632,
   recoverUnavailablePullRequests,
   recoverUnavailableIssues,
   loadHistoricalIssueSnapshot,
@@ -927,6 +928,62 @@ process.exitCode = errors.length ? 1 : 0;
     expect(record).toContain("**PR #156166** Thanks @contributor.");
     expect(record).not.toContain("155121");
   });
+
+  it.each(["carrier", "merge", "live", "unstructured", "other issue", "inactive", "conflict"])(
+    "bounds the audited #217632 record: %s",
+    (mode) => {
+      const merge = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
+      const carrier = "70749eaee8f4cb9c6b7de83952fa63a72ceeac9f";
+      const hash = mode === "merge" ? merge : carrier;
+      const nodes = new Map<number, object>([
+        [
+          217674,
+          {
+            __typename: "PullRequest",
+            number: 217674,
+            mergedAt: "2026-12-10T19:56:05Z",
+            mergeCommit: { oid: mode === "conflict" ? carrier : merge },
+          },
+        ],
+      ]);
+      if (mode === "live") {
+        nodes.set(217632, { __typename: "Issue", number: 217632 });
+      }
+      const recover = () =>
+        recoverIssue217632(
+          {
+            nodes,
+            notFound: new Set(
+              mode === "unstructured" ? [] : [mode === "other issue" ? 217631 : 217632],
+            ),
+          },
+          {
+            target: hash,
+            targetTimestamp: Date.parse(
+              mode === "merge" ? "2026-12-10T19:56:04Z" : "2026-12-12T02:50:11Z",
+            ),
+            activeCommits: [
+              { hash: mode === "inactive" ? "unproven" : hash, pullRequests: [217674] },
+            ],
+          },
+        );
+      if (mode === "carrier" || mode === "merge") {
+        expect(recover()).toMatchObject({
+          recordedThanks: ["RizulChauhan"],
+          historicalProvenance: {
+            number: 217632,
+            pullRequest: 217674,
+            mergeCommit: merge,
+            coveredCommit: hash,
+          },
+        });
+      } else if (mode === "conflict") {
+        expect(recover).toThrow("could not verify the in-range closing PR #217674");
+      } else {
+        expect(recover()).toBeUndefined();
+      }
+    },
+  );
 
   it.each([
     "source",

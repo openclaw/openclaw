@@ -122,8 +122,9 @@ Sandbox Common Smoke runs daily at 05:23 UTC and retains PR and manual runs.
 Plugin NPM Release runs its nonpublishing metadata and unpublished-package pack
 preview hourly. Schedules cannot enter its manual-only approval or publication
 jobs. Vitest Cache Warm runs at minute 17 of every hour, retaining its manual
-and repository-dispatch recovery paths. The warmer is independent. Its
-completion before CI is not guaranteed.
+and repository-dispatch recovery paths. The macOS dependency publisher checks
+for its exact pnpm store before restoring an archive. On a miss it restores
+and publishes as usual. The warmer runs independently of CI.
 
 ### Restore per-push CI
 

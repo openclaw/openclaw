@@ -9838,6 +9838,46 @@ struct ChatViewModelTests {
         }
     }
 
+    @Test @MainActor func `no connected model only when every model is missing its sign-in`() async throws {
+        let missing = modelChoice(
+            id: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            available: false,
+            unavailableReason: "missing-auth")
+        let missingOther = modelChoice(
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            provider: "openai",
+            available: false,
+            unavailableReason: "missing-auth")
+        let ready = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")
+        let failed = modelChoice(
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            provider: "openai",
+            available: false,
+            unavailableReason: "auth-failed")
+        for (catalog, expected) in [
+            ([missing, missingOther], true),
+            ([missing, ready], false),
+            ([missing, failed], false),
+        ] {
+            let (_, vm) = await makeViewModel(
+                historyResponses: [historyPayload()],
+                sessionsResponses: [sessionsResponse(sessionEntry(
+                    key: "main",
+                    updatedAt: 1,
+                    model: missing.modelID,
+                    modelProvider: missing.provider))],
+                modelResponses: [catalog],
+                modelAvailabilityIsSessionScoped: true)
+            try await loadAndWaitBootstrap(vm: vm)
+
+            #expect(vm.hasNoConnectedModel == expected)
+            #expect(vm.selectedModelUnavailableReason == .missingAuth)
+        }
+    }
+
     @Test @MainActor func `cooldown unknown and unscoped availability do not block send`() async throws {
         for (reason, sessionScoped) in [
             ("cooldown", true),
