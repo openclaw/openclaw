@@ -274,7 +274,7 @@ export async function generatePostgresSchemas(
             item.sql = null;
             item.category = "same-version SQLite index";
             item.reason =
-              "Additive SQLite partial index on session_nodes(session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+              "Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
             data.tables.find((table) => table.name === item.table)!.indexes--;
           }
         }
