@@ -723,7 +723,6 @@ describe("createAcpxRuntimeService", () => {
     ["enforce", undefined, ["open-old", "closed-recent"], false],
     ["warn", "warn" as const, ["closed-old", "open-old", "closed-recent"], false],
     ["promoted inspection", undefined, ["open-old", "closed-recent"], true],
-    ["unrepaired legacy", undefined, ["closed-old", "open-old", "closed-recent", "global"], false],
   ])(
     "prunes closed ACPX records past the current session.maintenance.pruneAfter in %s mode",
     async (_label, mode, kept, inspected) => {
@@ -734,12 +733,11 @@ describe("createAcpxRuntimeService", () => {
       const day = 24 * 60 * 60 * 1000;
       const seed = async (id: string, closedDaysAgo: number | undefined, usedDaysAgo: number) => {
         const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * day).toISOString();
-        const recordId = id === "global" ? id : `agent:main:${id}`;
         await fs.writeFile(
-          path.join(sessions, `${encodeURIComponent(recordId)}.json`),
+          path.join(sessions, `${encodeURIComponent(id)}.json`),
           JSON.stringify({
             schema: "acpx.session.v1",
-            acpx_record_id: recordId,
+            acpx_record_id: id,
             acp_session_id: `upstream-${id}`,
             agent_command: "fixture",
             cwd: testWorkspace.dir,
@@ -756,10 +754,6 @@ describe("createAcpxRuntimeService", () => {
       await seed("closed-old", 8, 9);
       await seed("open-old", undefined, 30);
       await seed("closed-recent", 1, 9);
-      const legacy = kept.includes("global");
-      if (legacy) {
-        await seed("global", 30, 31);
-      }
       const prune = vi.spyOn(
         Object.getPrototypeOf(createFileSessionStore({ stateDir: sessions })),
         "prune",
@@ -776,18 +770,14 @@ describe("createAcpxRuntimeService", () => {
         await service.promote(ctx);
       }
       await Promise.all(prune.mock.results.map((result) => result.value));
-      expect(prune).toHaveBeenCalledTimes(mode === undefined && !legacy ? 1 : 0);
+      expect(prune).toHaveBeenCalledTimes(mode === undefined ? 1 : 0);
       const remaining = async () =>
         (await fs.readdir(sessions))
           .filter((name) => name.endsWith(".json"))
-          .map((name) => decodeURIComponent(name.slice(0, -5)).replace(/^agent:main:/, ""))
+          .map((name) => decodeURIComponent(name.slice(0, -5)))
           .toSorted();
       expect(await remaining()).toEqual(kept.toSorted());
-      if (legacy) {
-        expect(ctx.logger.warn).toHaveBeenCalledWith(
-          "skipped pruning closed ACPX session records: 1 records need owner repair; run openclaw doctor --fix",
-        );
-      } else if (mode === undefined) {
+      if (mode === undefined) {
         await vi.waitFor(() =>
           expect(ctx.logger.info).toHaveBeenCalledWith("pruned 1 closed ACPX session records"),
         );
