@@ -401,8 +401,32 @@ export async function redactAiSnapshotFieldValues(
   if (!sensitive.needsRedaction && !localNames.size) {
     return lines.join("\n");
   }
+  // AI can omit the joined label and emit adjacent inline text instead.
+  // Playwright drops the whitespace between those siblings.
+  const fragments: Array<{ index: number; text: string; length: number }> = [];
+  const flushFragments = () => {
+    if (fragments.length > 1) {
+      const parts = fragments.map(({ text }) => text);
+      if ([parts.join(""), parts.join(" ")].some((label) => sensitive.redact(label) !== label)) {
+        for (const { index, length } of fragments) {
+          lines[index] = lines[index]!.slice(0, -length) + REDACTED_FIELD_VALUE;
+        }
+      }
+    }
+    fragments.length = 0;
+  };
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
+    const previous = fragments.at(-1);
+    const inline =
+      parsed &&
+      !parsed.nameToken &&
+      !INTERACTIVE_ROLES.has(parsed.role) &&
+      parsed.tail.startsWith(": ") &&
+      line.endsWith(parsed.tail);
+    if (previous && (!inline || getIndentLevel(lines[previous.index]!) !== getIndentLevel(line))) {
+      flushFragments();
+    }
     if (!parsed) {
       const placeholder = line.match(/^(\s*- \/placeholder: )(.+)$/s);
       if (placeholder) {
@@ -419,7 +443,10 @@ export async function redactAiSnapshotFieldValues(
       if (tail.startsWith(": ") && line.endsWith(tail)) {
         const text = decodeSnapshotScalar(tail.slice(2));
         if (sensitive.redact(text) !== text) {
+          flushFragments();
           lines[index] = line.slice(0, line.length - tail.length + 2) + REDACTED_FIELD_VALUE;
+        } else if (inline) {
+          fragments.push({ index, text, length: tail.length - 2 });
         }
       }
     }
@@ -438,6 +465,7 @@ export async function redactAiSnapshotFieldValues(
       lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
     }
   }
+  flushFragments();
   return lines.join("\n");
 }
 

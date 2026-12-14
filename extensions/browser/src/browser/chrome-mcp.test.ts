@@ -37,7 +37,11 @@ import {
   openChromeMcpTab,
 } from "./chrome-mcp-tabs.js";
 import { takeChromeMcpLabeledScreenshot } from "./chrome-mcp.snapshot-page.js";
-import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
+import {
+  buildAiSnapshotFromChromeMcpSnapshot,
+  flattenChromeMcpSnapshotToAriaResult,
+  type ChromeMcpSnapshotNode,
+} from "./chrome-mcp.snapshot.js";
 import {
   createFakeSession,
   createPageSession,
@@ -475,6 +479,43 @@ describe("chrome MCP page parsing", () => {
       REDACTED_FIELD_VALUE,
     ]);
     expect(root.children?.[2]?.children?.[0]?.name).toBe(REDACTED_FIELD_VALUE);
+  });
+
+  it("masks split text in a copied label and preserves independent controls", async () => {
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(
+          snapshotWithControls(
+            { id: "otp", role: "textbox", value: "AlphaCanary" },
+            {
+              id: "copy",
+              role: "button",
+              name: "Copy AlphaCanary",
+              children: [
+                { id: "prefix", role: "StaticText", name: "Alpha" },
+                { id: "suffix", role: "StaticText", name: "Canary" },
+                { id: "link", role: "link", name: "Help" },
+              ],
+            },
+          ),
+        ),
+      evaluate_script: () =>
+        textResult(
+          JSON.stringify([
+            { tagName: "INPUT", type: "text", autocomplete: "one-time-code" },
+            { tagName: "BUTTON", type: null, autocomplete: null },
+            { tagName: "A", type: null, autocomplete: null },
+          ]),
+        ),
+    });
+    const root = await takeChromeMcpSnapshot(targets[0]!);
+    for (const output of [
+      buildAiSnapshotFromChromeMcpSnapshot({ root }),
+      flattenChromeMcpSnapshotToAriaResult(root),
+    ]) {
+      expect(JSON.stringify(output)).not.toMatch(/Alpha|Canary/);
+      expect(JSON.stringify(output)).toContain("Help");
+    }
   });
 
   it("masks valued fields when Chrome MCP cannot describe their DOM attributes", async () => {

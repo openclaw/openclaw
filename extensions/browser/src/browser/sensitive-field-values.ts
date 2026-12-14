@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { axValue, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
+import { INTERACTIVE_ROLES } from "./snapshot-roles.js";
 
 export const REDACTED_FIELD_VALUE = "[redacted]";
 
@@ -443,6 +444,16 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
+// A matched accessible name can span formatting nodes. Stop at an
+// independent control or named subtree rather than hiding its contents.
+export function labelChildKind(role: string | undefined, name: string | undefined) {
+  const normalized = role?.toLowerCase() ?? "";
+  if (normalized === "statictext" || normalized === "inlinetextbox") {
+    return "text";
+  }
+  return !name && !INTERACTIVE_ROLES.has(normalized) ? "wrapper" : "independent";
+}
+
 export function redactAXLabels(nodes: RawAXNode[], sensitive: SensitiveSnapshotValues): void {
   if (!sensitive.needsRedaction) {
     return;
@@ -476,11 +487,12 @@ export function redactAXLabels(nodes: RawAXNode[], sensitive: SensitiveSnapshotV
     if (!node) {
       continue;
     }
-    const role = axValue(node.role);
-    if (role === "StaticText" || role === "InlineTextBox") {
-      node.name = { value: REDACTED_FIELD_VALUE };
-    } else if (role !== "generic" && role !== "none") {
+    const kind = labelChildKind(axValue(node.role), axValue(node.name));
+    if (kind === "independent") {
       continue;
+    }
+    if (kind === "text") {
+      node.name = { value: REDACTED_FIELD_VALUE };
     }
     for (const child of node.childIds ?? []) {
       textChildren.add(child);

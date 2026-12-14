@@ -30,10 +30,12 @@ import { buildChromeMcpRouteSnapshot } from "./chrome-mcp.snapshot-result.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
+  REDACTED_FIELD_VALUE,
   SNAPSHOT_FIELD_EXPRESSION,
   SensitiveSnapshotValues,
   findSnapshotFields,
   isSensitiveFieldDescriptor,
+  labelChildKind,
   parseFieldDescriptor,
   redactSnapshotFieldValue,
 } from "./sensitive-field-values.js";
@@ -125,10 +127,13 @@ async function redactChromeMcpSensitiveFieldValues(
   if (!sensitive.needsRedaction) {
     return;
   }
-  const pending = [root];
-  for (let node = pending.pop(); node; node = pending.pop()) {
-    if (node.name) {
-      node.name = sensitive.redact(node.name);
+  const pending = [{ node: root, maskText: false }];
+  for (let entry = pending.pop(); entry; entry = pending.pop()) {
+    const { node, maskText } = entry;
+    const kind = maskText ? labelChildKind(node.role, node.name) : "independent";
+    const original = node.name;
+    if (original) {
+      node.name = kind === "text" ? REDACTED_FIELD_VALUE : sensitive.redact(original);
     }
     if (typeof node.value === "string") {
       node.value = sensitive.redactSelection(node.role, node.value);
@@ -137,7 +142,7 @@ async function redactChromeMcpSensitiveFieldValues(
       node.description = sensitive.redact(node.description);
     }
     for (const child of node.children ?? []) {
-      pending.push(child);
+      pending.push({ node: child, maskText: kind !== "independent" || node.name !== original });
     }
   }
 }
