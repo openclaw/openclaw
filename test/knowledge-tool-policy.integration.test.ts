@@ -259,18 +259,30 @@ it.each([true, false])(
   },
 );
 
-it("keeps the source wording when a Memory import has no usable calendar date", async () => {
-  const text = "The Orchard committee meets at noon.";
+it.each([
+  { text: "The Orchard committee meets at noon.", kind: "event", occurred_at: "12:00" },
+  {
+    text: "Processing of the permit was paused until 2025-01-01T00:00:00Z.",
+    kind: "fact",
+    expires_at: "2025-01-01T00:00:00Z",
+  },
+])("keeps a Memory import visible without an unsupported date: $text", async (item) => {
+  const { text } = item;
   const { f, file } = await openImport(text);
-  const result = { excerpt: text, items: [{ kind: "event", text, occurred_at: "12:00" }] };
+  const result = { excerpt: text, items: [item] };
   expect(await f.tool(progress, { operation: "save", file, result })).toMatchObject({
     saved: 1,
     unresolvedDate: true,
     completed: [],
   });
   const [hit] = (await f.tool("knowledge_records", { kind: "claim" })).records;
-  const saved = await f.ui("record_detail", { id: hit.id, includeEvidence: true });
+  const saved = await f.ui("record_detail", {
+    id: hit.id,
+    includeEvidence: true,
+    metadataView: "full",
+  });
   expect(saved.record.occurredAt).toBeUndefined();
+  expect(saved.record.metadata.expires_at).toBeUndefined();
   expect(saved.evidence[0]).toMatchObject({ verified: true, excerpt: text });
 });
 

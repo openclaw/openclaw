@@ -37,18 +37,10 @@ const calendar = new RegExp(
 );
 
 function dateRole(prefix: string): DateField | undefined {
-  if (
-    /\b(?:valid (?:from|since)|effective(?: from| on)?|starts?(?: on| at)?|valid_from)[: ]*$/iu.test(
-      prefix,
-    )
-  ) {
+  if (/\b(?:valid (?:from|since)|effective(?: from| on)?|valid_from)[: ]*$/iu.test(prefix)) {
     return "valid_from";
   }
-  if (
-    /\b(?:valid (?:until|through)|until|expires?(?: at| on)?|expiry|expires_at)[: ]*$/iu.test(
-      prefix,
-    )
-  ) {
+  if (/\b(?:valid (?:until|through)|expires?(?: at| on)?|expiry|expires_at)[: ]*$/iu.test(prefix)) {
     return "expires_at";
   }
   if (/\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(prefix)) {
@@ -59,6 +51,7 @@ function dateRole(prefix: string): DateField | undefined {
 
 function statedDates(text: string) {
   const dates: { value: string; role: DateField | undefined }[] = [];
+  let afterValidityStart: number | undefined;
   for (const match of text.matchAll(calendar)) {
     const [raw, ordinal, first, month, last, year] = match;
     if ((first || ordinal) && last) {
@@ -73,7 +66,12 @@ function statedDates(text: string) {
     ) {
       continue;
     }
-    const role = dateRole(prefix);
+    const closesValidity =
+      afterValidityStart !== undefined &&
+      /^\s+(?:until|through)\s+$/iu.test(prefix.slice(afterValidityStart));
+    const role = closesValidity ? "expires_at" : dateRole(prefix);
+    afterValidityStart =
+      role === "valid_from" && validSourceDate(raw) ? match.index + raw.length : undefined;
     if (!month) {
       dates.push({ value: raw, role });
       continue;
