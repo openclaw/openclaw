@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { markdownToSignalText, markdownToSignalTextChunks } from "./format.js";
 
 describe("Signal formatting", () => {
+  it.each([
+    "set up a fallback model: https://gateway.example/control/settings/agents/writer#agent.model.fallbacks",
+    "set up a fallback model in Settings → Models → More settings → Fallback model",
+  ])("keeps provider recovery guidance readable in plain text (%s)", (guidance) => {
+    const text = `OpenAI reported a billing problem with the account OpenClaw uses. Send /model to choose another model, or ${guidance}.`;
+    expect(markdownToSignalText(text).text).toBe(text);
+  });
+
   it("marks assistant-authored transcript role headers as monospace", () => {
     const result = markdownToSignalText("user[Thu 2026-07-02] question");
 
@@ -132,5 +140,67 @@ describe("Signal formatting", () => {
       "> word word word word word word word",
       "> word word word word",
     ]);
+  });
+
+  it("keeps quote depth and transcript header ranges across message splits", () => {
+    const seed = 0x51a1cafe;
+    let state = seed;
+    const next = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state >>> 16;
+    };
+
+    for (const chunkMode of ["length", "newline"] as const) {
+      for (const nestedDepth of [2, 3, 4]) {
+        const limit = 64 + (next() % 65);
+        const day = String(1 + (next() % 28)).padStart(2, "0");
+        const paragraphs = [
+          { depth: nestedDepth - 1, text: "Opening note" },
+          { depth: nestedDepth, header: `user[2026-07-${day}]`, text: "nested reply" },
+          { depth: nestedDepth - 1, header: `[2026-07-${day}] assistant:`, text: "outer reply" },
+          { depth: 0, text: "Unquoted footer" },
+        ].map(({ depth, header, text }) => {
+          const prefix = "> ".repeat(depth);
+          const width = limit - prefix.length;
+          const padding =
+            "notes ".repeat(Math.floor((width - 1) / 6)) + "review".slice(0, ((width - 1) % 6) + 1);
+          return { depth, prefix, header, text: header ? `${padding} ${header} ${text}` : text };
+        });
+        const input = paragraphs.map(({ prefix, text }) => prefix + text).join("\n\n");
+        const chunks = markdownToSignalTextChunks(input, limit, { chunkMode });
+        const label = `seed=0x${seed.toString(16)} mode=${chunkMode} depth=${nestedDepth} limit=${limit}`;
+
+        for (const { prefix, header } of paragraphs) {
+          if (!header) {
+            continue;
+          }
+          const packet = chunks.find(({ text }) => text.includes(header));
+          expect(packet?.text.slice(0, prefix.length + header.length), label).toBe(prefix + header);
+          expect(packet?.styles, label).toContainEqual({
+            start: prefix.length,
+            length: header.length,
+            style: "MONOSPACE",
+          });
+        }
+        expect(
+          chunks.every(({ text }) => text.length <= limit),
+          label,
+        ).toBe(true);
+        const wordsWithDepth = (text: string, depth: number) =>
+          text
+            .split(/\s+/u)
+            .filter(Boolean)
+            .map((word) => [depth, word]);
+        const actual = chunks.flatMap(({ text }) =>
+          text.split("\n").flatMap((line) => {
+            const prefix = /^(?:> )*/u.exec(line)?.[0] ?? "";
+            return wordsWithDepth(line.slice(prefix.length), prefix.length / 2);
+          }),
+        );
+        expect(actual, label).toEqual(
+          paragraphs.flatMap(({ depth, text }) => wordsWithDepth(text, depth)),
+        );
+      }
+    }
   });
 });

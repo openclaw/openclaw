@@ -1,3 +1,4 @@
+import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { hasPendingRequesterTurnResult } from "./subagent-requester-turn-custody.js";
 
@@ -8,12 +9,10 @@ export function needsSubagentActivation(entry: SubagentRunRecord): boolean {
     entry.execution.status !== "terminal" ||
     entry.cleanupCompletedAt === undefined ||
     Boolean(
-      // Collectors retain their spawning turn for cancellation, without owing a requester wake.
       hasPendingRequesterTurnResult(entry) ||
       entry.requesterSettleWake ||
       entry.pauseReason ||
-      entry.killIntent ||
-      entry.killReconciliation ||
+      hasSubagentKill(entry) ||
       entry.collectorLaunchCleanupPending,
     )
   );
@@ -26,7 +25,6 @@ export function subagentSweepAt(entry: SubagentRunRecord): number {
     entry.delivery?.status === "in_progress" ||
     entry.delivery?.status === "suspended"
   ) {
-    // Unfinished rows may still own live completion or resource cleanup.
     return 0;
   }
   if (entry.archiveAtMs) {
@@ -37,7 +35,6 @@ export function subagentSweepAt(entry: SubagentRunRecord): number {
     : (entry.cleanupCompletedAt ?? Infinity) + SUBAGENT_SESSION_RUN_TTL_MS + 1;
 }
 
-/** Only registry publication changes membership; time promotes retained cleanup candidates. */
 export class SubagentRunWorkIndex {
   readonly activationRuns = new Map<string, SubagentRunRecord>();
   private readonly sweepRuns = new Map<string, SubagentRunRecord>();

@@ -1,8 +1,8 @@
-// Memory Core tests cover manager embedding policy plugin behavior.
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildMemoryEmbeddingBatches,
+  type MemoryEmbeddingRetryProfileName,
   runMemoryEmbeddingBatchRetryWithSplit,
   runMemoryEmbeddingRetryLoop,
 } from "./manager-embedding-policy.js";
@@ -12,26 +12,30 @@ function expectDelayBetween(delayMs: number | undefined, min: number, max: numbe
   expect(delayMs).toBeLessThanOrEqual(max);
 }
 
-/** Exercise classification and terminal settlement through the actual retry loop. */
 async function expectRetryAttempts(
-  message: string,
+  failure: Error,
   expectedCalls: number,
-  profile: "index" | "query" = "index",
-): Promise<void> {
-  const failure = new Error(message);
-  const run = vi.fn(async () => {
-    throw failure;
-  });
-  const waitForRetry = vi.fn(async () => {});
+  profile: MemoryEmbeddingRetryProfileName = "index",
+) {
+  const run = vi.fn<() => Promise<never>>().mockRejectedValue(failure);
+  const waits: number[] = [];
   await expect(
     runMemoryEmbeddingRetryLoop({
       profile,
       run,
-      waitForRetry,
+      waitForRetry: async (delayMs) => void waits.push(delayMs),
     }),
   ).rejects.toBe(failure);
   expect(run).toHaveBeenCalledTimes(expectedCalls);
-  expect(waitForRetry).toHaveBeenCalledTimes(expectedCalls - 1);
+  expect(waits).toHaveLength(expectedCalls - 1);
+  return waits;
+}
+
+function rateLimit(retryAfterMs?: number) {
+  return Object.assign(new Error("gemini embeddings failed (429)"), {
+    status: 429,
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+  });
 }
 
 async function probeBatchSplits(message: string): Promise<boolean> {
@@ -116,13 +120,18 @@ describe("memory embedding policy", () => {
   });
 
   it("retries transient rate limit and 5xx errors", async () => {
+    const failure = Object.assign(new Error("openai embeddings failed: 429 rate limit"), {
+      status: 429,
+    });
     const run = vi.fn(async () => {
       const call = run.mock.calls.length;
       if (call === 1) {
-        throw new Error("openai embeddings failed: 429 rate limit");
+        throw failure;
       }
       if (call === 2) {
-        throw new Error("openai embeddings failed: 502 Bad Gateway (cloudflare)");
+        failure.message = "openai embeddings failed: 502 Bad Gateway (cloudflare)";
+        failure.status = 502;
+        throw failure;
       }
       return "ok";
     });
@@ -143,21 +152,7 @@ describe("memory embedding policy", () => {
   });
 
   it("uses the bounded long retry budget for a bare 429", async () => {
-    const run = vi.fn(async () => {
-      throw Object.assign(new Error("gemini embeddings failed (429)"), { status: 429 });
-    });
-    const waits: number[] = [];
-
-    await expect(
-      runMemoryEmbeddingRetryLoop({
-        profile: "index",
-        run,
-        waitForRetry: async (delayMs) => void waits.push(delayMs),
-      }),
-    ).rejects.toThrow("429");
-
-    expect(run).toHaveBeenCalledTimes(5);
-    expect(waits).toHaveLength(4);
+    const waits = await expectRetryAttempts(rateLimit(), 5);
     for (const [index, range] of [
       [4000, 6000],
       [8000, 12_000],
@@ -169,20 +164,16 @@ describe("memory embedding policy", () => {
   });
 
   it.each([
-    ["index", "valid", 30_000, 30_000, 36_000],
-    ["index", "hostile", Number.MAX_SAFE_INTEGER, 48_000, 60_000],
-    ["query", "hostile", 60_000, 6400, 8000],
+    ["index", 30_000, 30_000, 36_000],
+    ["query", 6000, 6000, 7200],
+    ["query", 8000, 8000, 8000],
+    ["query", 0, 500, 600],
   ] as const)(
-    "honors and caps a $profile $name structured cooldown",
-    async (profile, _name, retryAfterMs, min, max) => {
+    "honors a %s cooldown of %i ms within its allowance",
+    async (profile, retryAfterMs, min, max) => {
       const run = vi
         .fn<() => Promise<string>>()
-        .mockRejectedValueOnce(
-          Object.assign(new Error("gemini embeddings failed (429)"), {
-            status: 429,
-            retryAfterMs,
-          }),
-        )
+        .mockRejectedValueOnce(rateLimit(retryAfterMs))
         .mockResolvedValueOnce("ok");
       const waits: number[] = [];
 
@@ -197,14 +188,25 @@ describe("memory embedding policy", () => {
     },
   );
 
-  it("keeps query-path hostile cooldown waits within the interactive retry budget", async () => {
+  it.each([
+    ["index", Number.MAX_SAFE_INTEGER],
+    ["query", 60_000],
+  ] as const)(
+    "does not shorten a %s cooldown of %i ms to fit its allowance",
+    async (profile, delay) => {
+      await expectRetryAttempts(rateLimit(delay), 1, profile);
+    },
+  );
+
+  it("stops when another provider minimum cannot fit the remaining query budget", async () => {
+    const first = rateLimit(6000);
+    const second = rateLimit(6000);
+    const run = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(first)
+      .mockRejectedValueOnce(second)
+      .mockResolvedValueOnce("unexpected retry");
     const waits: number[] = [];
-    const run = vi.fn(async () => {
-      throw Object.assign(new Error("gemini embeddings failed (429)"), {
-        status: 429,
-        retryAfterMs: 60_000,
-      });
-    });
 
     await expect(
       runMemoryEmbeddingRetryLoop({
@@ -212,12 +214,34 @@ describe("memory embedding policy", () => {
         run,
         waitForRetry: async (delayMs) => void waits.push(delayMs),
       }),
-    ).rejects.toThrow("429");
+    ).rejects.toBe(second);
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(waits).toHaveLength(1);
+    expectDelayBetween(waits[0], 6000, 7200);
+  });
+
+  it("honors successive provider minimums that fit the query budget", async () => {
+    const run = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(rateLimit(4000))
+      .mockRejectedValueOnce(rateLimit(3000))
+      .mockResolvedValueOnce("ok");
+    const waits: number[] = [];
+
+    await expect(
+      runMemoryEmbeddingRetryLoop({
+        profile: "query",
+        run,
+        waitForRetry: async (delayMs) => void waits.push(delayMs),
+      }),
+    ).resolves.toBe("ok");
 
     expect(run).toHaveBeenCalledTimes(3);
     expect(waits).toHaveLength(2);
-    expect(waits.every((delayMs) => delayMs <= 8000)).toBe(true);
-    expect(waits.reduce((total, delayMs) => total + delayMs, 0)).toBe(8000);
+    expectDelayBetween(waits[0], 4000, 4800);
+    expectDelayBetween(waits[1], 3000, 3600);
+    expect(waits.reduce((total, delayMs) => total + delayMs, 0)).toBeLessThanOrEqual(8000);
   });
 
   it.each([
@@ -230,41 +254,17 @@ describe("memory embedding policy", () => {
       status: 429,
       ...fields,
     });
-    const run = vi.fn(async () => {
-      throw quotaError;
-    });
-    const waitForRetry = vi.fn(async () => {});
-
-    await expect(
-      runMemoryEmbeddingRetryLoop({
-        profile: "index",
-        run,
-        waitForRetry,
-      }),
-    ).rejects.toBe(quotaError);
-    expect(run).toHaveBeenCalledOnce();
-    expect(waitForRetry).not.toHaveBeenCalled();
+    await expectRetryAttempts(quotaError, 1);
   });
 
   it.each(["index", "query"] as const)(
     "keeps %s 5xx failures on the short retry budget",
     async (profile) => {
-      const run = vi.fn(async () => {
-        throw Object.assign(new Error("gemini embeddings failed: upstream rate limit"), {
-          status: 503,
-          retryAfterMs: 60_000,
-        });
+      const failure = Object.assign(new Error("gemini embeddings failed: upstream rate limit"), {
+        status: 503,
+        retryAfterMs: 60_000,
       });
-      const waits: number[] = [];
-
-      await expect(
-        runMemoryEmbeddingRetryLoop({
-          profile,
-          run,
-          waitForRetry: async (delayMs) => void waits.push(delayMs),
-        }),
-      ).rejects.toThrow("gemini embeddings failed");
-      expect(run).toHaveBeenCalledTimes(3);
+      const waits = await expectRetryAttempts(failure, 3, profile);
       expectDelayBetween(waits[0], 400, 600);
       expectDelayBetween(waits[1], 800, 1200);
     },
@@ -274,7 +274,6 @@ describe("memory embedding policy", () => {
     const controller = new AbortController();
     const run = vi.fn(async () => {
       controller.abort(new Error("memory_search timed out after 15s"));
-      // "timed out" matches the retryable transport pattern; abort must still win.
       throw new Error("memory embeddings query timed out after 60s");
     });
     const waitForRetry = vi.fn(async () => {});
@@ -329,98 +328,46 @@ describe("memory embedding policy", () => {
     }
   });
 
-  const RETRY_BOUNDARY_FIXTURES: Array<{
-    label: string;
-    profile?: "index" | "query";
-    message: string;
-    expectedCalls: number;
-  }> = [
-    // Network/service failures retry; batch watchdog timeouts go straight to splitting.
-    {
-      label: "fetch failed transport error",
-      message: "TypeError: fetch failed | other side closed",
-      expectedCalls: 3,
-    },
-    { label: "undici socket error", message: "undici error: UND_ERR_SOCKET", expectedCalls: 3 },
-    { label: "ECONNRESET read error", message: "read ECONNRESET", expectedCalls: 3 },
-    { label: "socket hang up", message: "socket hang up", expectedCalls: 3 },
-    { label: "ECONNREFUSED", message: "ECONNREFUSED", expectedCalls: 3 },
-    { label: "EHOSTUNREACH", message: "EHOSTUNREACH", expectedCalls: 3 },
-    {
-      label: "embedding batch timeout",
-      message: "memory embeddings batch timed out",
-      expectedCalls: 1,
-    },
-    { label: "5xx service error", message: "HTTP 503: service unavailable", expectedCalls: 3 },
-    // Permanent errors never retry.
-    {
-      label: "worker terminated by user",
-      message: "worker terminated by user",
-      expectedCalls: 1,
-    },
-    {
-      label: "embedding validation failure",
-      message: "embedding validation failed",
-      expectedCalls: 1,
-    },
-    {
-      label: "splittable item-limit error (max/got)",
-      message: "Embeddings API input limit exceeded: max 10, got 33. Request id: fixture-000597000",
-      expectedCalls: 1,
-    },
-    {
-      label: "splittable item-limit error (max input length)",
-      message: "embeddings max input length is 16",
-      expectedCalls: 1,
-    },
-    {
-      label: "splittable input array item cap",
-      message: 'HTTP 400: {"error":{"code":"1214","message":"input array max 64"}}',
-      expectedCalls: 1,
-    },
-    {
-      label: "HTTP 400 client error",
-      message: "HTTP 400: request id fixture-000597000",
-      expectedCalls: 1,
-    },
-    {
-      label: "431 request headers too large",
-      message: "431 request_headers_too_large",
-      expectedCalls: 1,
-    },
-    // Rate-limit errors retry up to the long 5-attempt budget.
-    {
-      label: "HTTP 429 rate limit (index)",
-      profile: "index",
-      message: "HTTP 429: rate limit",
-      expectedCalls: 5,
-    },
-    {
-      label: "HTTP 429 rate limit (query)",
-      profile: "query",
-      message: "HTTP 429: rate limit",
-      expectedCalls: 3,
-    },
-    {
-      label: "HTTP 503 transient error (query)",
-      profile: "query",
-      message: "HTTP 503: service unavailable",
-      expectedCalls: 3,
-    },
-    {
-      label: "HTTP 400 permanent error (query)",
-      profile: "query",
-      message: "HTTP 400: invalid input",
-      expectedCalls: 1,
-    },
+  const recoverableTransport = [
+    "TypeError: fetch failed | other side closed",
+    "undici error: UND_ERR_SOCKET",
+    "read ECONNRESET",
+    "socket hang up",
+  ];
+  const endpointOutages = ["ECONNREFUSED", "EHOSTUNREACH"];
+  const watchdog = "memory embeddings batch timed out";
+  const itemLimits = [
+    "Embeddings API input limit exceeded: max 10, got 33. Request id: fixture-000597000",
+    "embeddings max input length is 16",
   ];
 
-  it.each(RETRY_BOUNDARY_FIXTURES)(
-    "retries $label for $expectedCalls total attempt(s)",
-    async ({ profile, message, expectedCalls }) => {
-      await expectRetryAttempts(message, expectedCalls, profile);
+  it.each([...recoverableTransport, ...endpointOutages, "HTTP 503: service unavailable"])(
+    "uses the transient retry budget for %s",
+    async (message) => {
+      await expectRetryAttempts(new Error(message), 3);
     },
   );
+
+  it.each([
+    watchdog,
+    "worker terminated by user",
+    "embedding validation failed",
+    ...itemLimits,
+    'HTTP 400: {"error":{"code":"1214","message":"input array max 64"}}',
+    "HTTP 400: request id fixture-000597000",
+    "431 request_headers_too_large",
+  ])("does not retry %s", async (message) => {
+    await expectRetryAttempts(new Error(message), 1);
+  });
+
+  it.each([
+    ["index", "HTTP 429: rate limit", 5],
+    ["query", "HTTP 429: rate limit", 3],
+    ["query", "HTTP 503: service unavailable", 3],
+    ["query", "HTTP 400: invalid input", 1],
+  ] as const)("%s: %s takes %i attempt(s)", async (profile, message, attempts) => {
+    await expectRetryAttempts(new Error(message), attempts, profile);
+  });
 
   it.each([
     Object.assign(
@@ -481,31 +428,20 @@ describe("memory embedding policy", () => {
   });
 
   it("splits recoverable transport failures and batch watchdog timeouts", async () => {
-    const splittableMessages = [
-      "TypeError: fetch failed | other side closed",
-      "undici error: UND_ERR_SOCKET",
-      "read ECONNRESET",
-      "socket hang up",
-      "memory embeddings batch timed out",
-    ];
-
-    for (const message of splittableMessages) {
+    for (const message of [...recoverableTransport, watchdog]) {
       expect(await probeBatchSplits(message)).toBe(true);
     }
-    expect(await probeBatchSplits("ECONNREFUSED")).toBe(false);
-    expect(await probeBatchSplits("EHOSTUNREACH")).toBe(false);
+    for (const message of endpointOutages) {
+      expect(await probeBatchSplits(message)).toBe(false);
+    }
   });
 
   it("splits only provider errors with an explicit numeric embedding item limit", async () => {
     for (const message of [
-      "Embeddings API input limit exceeded: max 10, got 33. Request id: fixture-000597000",
-      "embeddings max input length is 16",
+      ...itemLimits,
       'HTTP 400: {"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}',
-      // Zhipu embedding-3 caps `input` at 64 items under its generic 1214 code.
       'openai-compatible embeddings failed: HTTP 400: {"error":{"code":"1214","message":"input array max 64"}}',
-      // Zhipu embedding-3 rejects batches over 64 items with a Chinese message (#136261).
       'HTTP 400: {"error":{"code":"1214","message":"input数组最大不得超过64条"}}',
-      // Mistral rejects the aggregate token count of a batch and asks for more batches (#183556).
       'openai-compatible embeddings failed: HTTP 400: {"object":"error","message":"Too many tokens overall, split into more batches.","type":"invalid_request_prompt","code":"3210"}',
     ]) {
       expect(await probeBatchSplits(message)).toBe(true);
@@ -513,18 +449,15 @@ describe("memory embedding policy", () => {
 
     for (const message of [
       "embedding input exceeds maximum token length 4096",
-      // A single input over the per-input token limit cannot be helped by splitting.
       "Too many tokens in input, max 8192 per input",
       "Too many tokens per day",
       "embeddings max input length is unknown",
       "Embeddings API input limit exceeded",
       'HTTP 400: {"code":"InvalidParameter","param":"input","message":"input must be a string"}',
-      // A batch-size complaint without an explicit numeric cap is not splittable.
       "batch size is invalid",
       "batch size is invalid, it should not be larger than unknown; request id 12345",
       "batch size is invalid, it should not be smaller than 20",
       "input size is invalid, it should not be larger than 20",
-      // Code 1214 alone, an item index, or a bare limit phrase without a number stay terminal.
       'HTTP 400: {"error":{"code":"1214","message":"input array element 3 must be a string"}}',
       'HTTP 400: {"error":{"code":"1214","message":"input array exceeds the maximum length"}}',
       "input array item max length 64",
@@ -715,33 +648,20 @@ describe("memory embedding policy", () => {
     expect(splits).toEqual(["4:2", "2:1", "2:1"]);
   });
 
-  it("does not split exhausted service retry errors", async () => {
+  it.each([
+    ["openai embeddings failed: 429 rate limit", "429 rate limit", 5],
+    ["connect ECONNREFUSED 127.0.0.1:11434", "ECONNREFUSED", 3],
+  ] as const)("does not split exhausted %s", async (message, reason, attempts) => {
     const run = vi.fn(async () => {
-      throw new Error("openai embeddings failed: 429 rate limit");
+      throw new Error(message);
     });
-
     await expect(
       runMemoryEmbeddingBatchRetryWithSplit({
         items: ["a", "b"],
         run,
         waitForRetry: async () => {},
       }),
-    ).rejects.toThrow("429 rate limit");
-    expect(run).toHaveBeenCalledTimes(5);
-  });
-
-  it("does not split whole-endpoint transport outages", async () => {
-    const run = vi.fn(async () => {
-      throw new Error("connect ECONNREFUSED 127.0.0.1:11434");
-    });
-
-    await expect(
-      runMemoryEmbeddingBatchRetryWithSplit({
-        items: ["a", "b"],
-        run,
-        waitForRetry: async () => {},
-      }),
-    ).rejects.toThrow("ECONNREFUSED");
-    expect(run).toHaveBeenCalledTimes(3);
+    ).rejects.toThrow(reason);
+    expect(run).toHaveBeenCalledTimes(attempts);
   });
 });

@@ -29,8 +29,6 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: mocks.note })
 vi.mock("../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: mocks.readCommand }),
 }));
-// Spy on the real scanner so the warning collector runs the production scan path;
-// the native launchctl result is controlled through execLaunchctl below.
 vi.mock("../daemon/launchd.js", async (importActual) => {
   const actual = await importActual<typeof import("../daemon/launchd.js")>();
   mocks.findJobs = vi.fn(actual.findStaleOpenClawUpdateLaunchdJobs);
@@ -452,16 +450,15 @@ describe("noteStartupOptimizationHints", () => {
     vi.spyOn(os, "totalmem").mockReturnValue(4 * 1024 ** 3);
   });
 
-  it("does not warn when compile cache and no-respawn are configured", () => {
+  it("does not warn when the CLI compile cache is configured", () => {
     noteStartupOptimizationHints({
       NODE_COMPILE_CACHE: "/var/tmp/openclaw-compile-cache",
-      OPENCLAW_NO_RESPAWN: "1",
     });
 
     expect(mocks.note).not.toHaveBeenCalled();
   });
 
-  it("warns when compile cache is under /tmp and no-respawn is not set", () => {
+  it("warns when the CLI compile cache is under /tmp", () => {
     noteStartupOptimizationHints({
       NODE_COMPILE_CACHE: "/tmp/openclaw-compile-cache",
     });
@@ -472,11 +469,9 @@ describe("noteStartupOptimizationHints", () => {
     expect(message).toBe(
       [
         "- NODE_COMPILE_CACHE points to /tmp; use /var/tmp so cache survives reboots and warms startup reliably.",
-        "- OPENCLAW_NO_RESPAWN is not set to 1; set it when you want routine gateway restarts to stay in-process instead of handing off to a managed supervisor.",
-        "- Suggested env for low-power hosts:",
+        "- Optional cache for CLI commands only (not Gateway services):",
         "  export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache",
         "  mkdir -p /var/tmp/openclaw-compile-cache",
-        "  export OPENCLAW_NO_RESPAWN=1",
       ].join("\n"),
     );
   });
@@ -484,7 +479,6 @@ describe("noteStartupOptimizationHints", () => {
   it("warns when compile cache is disabled via env override", () => {
     noteStartupOptimizationHints({
       NODE_COMPILE_CACHE: "/var/tmp/openclaw-compile-cache",
-      OPENCLAW_NO_RESPAWN: "1",
       NODE_DISABLE_COMPILE_CACHE: "1",
     });
 
@@ -493,10 +487,9 @@ describe("noteStartupOptimizationHints", () => {
     expect(message).toBe(
       [
         "- NODE_DISABLE_COMPILE_CACHE is set; startup compile cache is disabled.",
-        "- Suggested env for low-power hosts:",
+        "- Optional cache for CLI commands only (not Gateway services):",
         "  export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache",
         "  mkdir -p /var/tmp/openclaw-compile-cache",
-        "  export OPENCLAW_NO_RESPAWN=1",
         "  unset NODE_DISABLE_COMPILE_CACHE",
       ].join("\n"),
     );

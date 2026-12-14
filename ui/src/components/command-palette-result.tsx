@@ -14,7 +14,6 @@ import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 import { ThemeBrandingIcon } from "./theme-brand-icon.tsx";
 
-// Solid escapes every rendered text segment.
 function highlightMatch(text: string, query: string) {
   const match = matchQuery(text, query);
   const index = match?.index ?? -1;
@@ -29,18 +28,12 @@ function highlightMatch(text: string, query: string) {
   );
 }
 
-// Search rows are options, not documents: no tables, raw HTML, media loads, or
-// nested links. Parse inline syntax, then let Solid escape all text and emit only
-// the small formatting vocabulary that fits the existing two-line preview.
 const snippetParser = new MarkdownIt({ html: false, linkify: false });
-// These URLs are display text, never navigation targets. Encoding or decoding
-// them would hide matches in Unicode destinations or authored percent escapes.
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
 function renderSnippet(text: string, query: string) {
   function destinationSuffix(destination: string, labelMatched: boolean): string {
-    // Preserve the reason a row matched, without adding another navigation target.
     return destination && matchQuery(destination, query) && !labelMatched
       ? ` (${destination})`
       : "";

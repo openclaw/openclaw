@@ -4,7 +4,6 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import * as ledger from "../../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
-import { updateRunReportInputFromResult } from "../../infra/update-run-report.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
@@ -155,7 +154,6 @@ it.each(["not-needed", "not-attempted", "succeeded", "failed"] as const)(
       }),
     );
     expect(action).toContain("installed Gateway is healthy");
-    // `gateway stop` refuses a non-interactive shell without --force; repair names the same command.
     expect(action).toContain(
       "stop the Gateway through its service owner first (`openclaw gateway stop --force` for the managed service), then run `openclaw update repair`",
     );
@@ -210,11 +208,9 @@ it.each(["unsettled", "foreign"] as const)(
     const nextAction = guidance(result, {
       environment: { container: false, stateDir: "/fixture/state" },
     });
-    const input = updateRunReportInputFromResult(result, { origin: { nextAction } });
-    expect(input.origin?.nextAction).toBe(nextAction);
     expect(nextAction).toContain("This update recorded possible data at risk (active-mutation)");
     if (unsettled) {
-      expect(input.steps).toContainEqual(
+      expect(result.steps).toContainEqual(
         expect.objectContaining({
           failureFacts: expect.arrayContaining([
             expect.objectContaining({ code: "doctor-processes-unsettled" }),
@@ -313,7 +309,6 @@ it.each(["stopped", "unsettled", "starting"])(
   },
 );
 
-// Each outcome renders what was observed when the failure was reported and one command.
 it.each([
   {
     observed: "running candidate",

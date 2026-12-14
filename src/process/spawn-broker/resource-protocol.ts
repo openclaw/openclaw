@@ -5,7 +5,6 @@ export const SPAWN_BROKER_STARTUP_TIMEOUT_MS = 15_000;
 
 const monotonic = process.hrtime.bigint.bind(process.hrtime);
 
-/** Native startup shares the host's monotonic clock across Node contexts. */
 export function spawnBrokerStartupNowMs(): number {
   return Number(monotonic() / 1_000_000n);
 }
@@ -15,7 +14,16 @@ export type BrokerBootstrap = {
   nativeResource?: NativeResourceAuthority & { generation: number };
 };
 
-/** The domain decoder, not a transport adapter, restores this original cleanup payload. */
+export function createBrokerBootstrap(
+  authority: NativeResourceAuthority | undefined,
+  generation: number,
+): BrokerBootstrap {
+  return {
+    type: "bootstrap",
+    ...(authority ? { nativeResource: { ...authority, generation } } : {}),
+  };
+}
+
 export class BrokerNativeResourceCloseError extends Error {
   constructor(readonly payload: unknown) {
     super("Native resource cleanup failed");
@@ -23,16 +31,13 @@ export class BrokerNativeResourceCloseError extends Error {
   }
 }
 
-/** Captured by the live spawn owner before its submitting Worker can start. */
 export type BrokerResourceAttachment = {
   endpoint: string;
   secret: string;
   generation: number;
-  /** Same-host monotonic milliseconds, scoped to this native source's startup. */
   startupDeadline?: number;
   id: number;
   moduleUrl: string;
-  /** Resolved by the host when a compiled broker receives a source resource. */
   sourceLoaderUrl?: string;
   input?: unknown;
   ownerPort: boolean;

@@ -18,7 +18,6 @@ type PluginInstallPreflightResult =
       installedVersion: string;
     };
 
-/** Resolves one installed plugin by its stable ClawHub package identity. */
 export async function resolveInstalledClawHubPlugin(params: { clawhubPackage: string }) {
   const records = await loadInstalledPluginIndexInstallRecords();
   const matches = Object.entries(records).filter(

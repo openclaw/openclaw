@@ -25,8 +25,6 @@ import {
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../../../plugins/registry-inspection-resources.js";
 import { retireInspectionInstances } from "../../../plugins/registry-inspection.test-support.js";
-// Subagent registry lifecycle tests cover completion, cleanup, announce retry,
-// detached task status, and resource retirement around child-run endings.
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -418,7 +416,6 @@ describe("subagent registry lifecycle hardening", () => {
     lifecycleRevision: "child-lifecycle-revision",
   };
   beforeAll(() => {
-    // Session reads and retained generation checks must observe the same canonical row.
     sessionAccessor.replaceSessionEntrySync(
       { agentId: "main", sessionKey: "agent:main:subagent:child" },
       {
@@ -833,7 +830,6 @@ describe("subagent registry lifecycle hardening", () => {
   ])(
     "preserves cleanup $phase when another run settles (related=$related)",
     async ({ phase, related }) => {
-      // Retire native idle maintenance before this policy fixture takes over the clock.
       await getOpenClawStateWorkerOwner().close();
       vi.useFakeTimers();
       const entry = createRunEntry({
@@ -1453,117 +1449,6 @@ describe("subagent registry lifecycle hardening", () => {
       capturedAt: 4_000,
     });
     expect(readLifecycleRun(entry).archiveAtMs).toBe(5_000);
-  });
-
-  it("skips frozen-result refill for a sessions_yield-paused run", async () => {
-    const entry = createRunEntry({
-      expectsCompletionMessage: true,
-      endedAt: 4_000,
-      pauseReason: "sessions_yield",
-    });
-    const captureSubagentCompletionReply = vi.fn(async () => "text from the next turn");
-    const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
-
-    expect(await controller.refreshFrozenResultFromSession(entry.childSessionKey)).toBe(false);
-
-    // The yield cleared this row's result on purpose. Whatever the session holds
-    // now belongs to the turn that runs next, so refreezing it would announce a
-    // stranger's output as the paused run's completion.
-    expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
-    expect(readLifecycleRun(entry).completion?.resultText).toBeUndefined();
-  });
-
-  it("refreshes only the newest pending completion generation for a shared session", async () => {
-    const childSessionKey = "agent:main:subagent:shared-refresh";
-    const older = createRunEntry({
-      runId: "run-shared-refresh-old",
-      childSessionKey,
-      generation: 1,
-      createdAt: 1_000,
-      expectsCompletionMessage: true,
-      endedAt: 4_000,
-      outcome: { status: "ok" },
-      completion: {
-        required: true,
-        resultText: "older generation result",
-        capturedAt: 4_000,
-      },
-    });
-    const newer = createRunEntry({
-      runId: "run-shared-refresh-new",
-      childSessionKey,
-      generation: 2,
-      createdAt: 2_000,
-      expectsCompletionMessage: true,
-      endedAt: 5_000,
-      outcome: { status: "ok" },
-      completion: {
-        required: true,
-        resultText: "newer generation placeholder",
-        capturedAt: 5_000,
-      },
-    });
-    const olderBefore = structuredClone(older);
-    const persist = vi.fn();
-    const controller = createLifecycleController({
-      entry: newer,
-      runs: new Map([
-        [older.runId, older],
-        [newer.runId, newer],
-      ]),
-      beforeWrite: persist,
-      captureSubagentCompletionReply: vi.fn(async () => "latest session reply"),
-    });
-
-    expect(await controller.refreshFrozenResultFromSession(childSessionKey)).toBe(true);
-
-    expect(readLifecycleRun(older)).toEqual(olderBefore);
-    expect(readLifecycleRun(newer).completion).toMatchObject({
-      resultText: "latest session reply",
-      capturedAt: expect.any(Number),
-    });
-    expect(persist).toHaveBeenCalledOnce();
-    expect(persist).toHaveBeenCalledWith(expect.objectContaining({ runIds: [newer.runId] }));
-  });
-
-  it("rejects a frozen-result refresh when a newer generation registers during capture", async () => {
-    const childSessionKey = "agent:main:subagent:refresh-race";
-    const entry = createRunEntry({
-      runId: "run-refresh-race-old",
-      childSessionKey,
-      generation: 1,
-      expectsCompletionMessage: true,
-      endedAt: 4_000,
-      outcome: { status: "ok" },
-    });
-    const runs = new Map([[entry.runId, entry]]);
-    const captured = createDeferredCore<string>();
-    const captureSubagentCompletionReply = vi.fn(() => captured.promise);
-    const persist = vi.fn();
-    const controller = createLifecycleController({
-      entry,
-      runs,
-      beforeWrite: persist,
-      captureSubagentCompletionReply,
-    });
-
-    const refresh = controller.refreshFrozenResultFromSession(childSessionKey);
-    await waitForLifecycleState(() =>
-      expect(captureSubagentCompletionReply).toHaveBeenCalledOnce(),
-    );
-    const successor = createRunEntry({
-      runId: "run-refresh-race-new",
-      childSessionKey,
-      generation: 2,
-      createdAt: 2_000,
-    });
-    runs.set(successor.runId, successor);
-    captured.resolve("reply owned by the successor");
-
-    expect(await refresh).toBe(false);
-    expect(readLifecycleRun(entry).completion?.resultText).toBeUndefined();
-    expect(successor.completion?.resultText).toBeUndefined();
-    expect(persist).not.toHaveBeenCalled();
   });
 
   it.each(["error", "reply", "snapshot"] as const)(
@@ -2604,27 +2489,25 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
     });
 
-    await expect(completeRun(controller, entry, { triggerCleanup: true })).resolves.toBeUndefined();
+    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
 
-    await waitForLifecycleState(() =>
-      expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
-        method: "sessions.delete",
-        params: {
-          key: entry.childSessionKey,
-          deleteTranscript: true,
-          emitLifecycleHooks: true,
-          agentId: "main",
-          expectedSessionId: "child-session-id",
-          expectedLifecycleRevision: "child-lifecycle-revision",
-        },
-        timeoutMs: 10_000,
-        prepareDispatchCurrent: expect.any(Function),
-        assertDispatchCurrent: expect.any(Function),
-      }),
-    );
+    expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
+      method: "sessions.delete",
+      params: {
+        key: entry.childSessionKey,
+        deleteTranscript: true,
+        emitLifecycleHooks: true,
+        agentId: "main",
+        expectedSessionId: "child-session-id",
+        expectedLifecycleRevision: "child-lifecycle-revision",
+      },
+      timeoutMs: 10_000,
+      prepareDispatchCurrent: expect.any(Function),
+      assertDispatchCurrent: expect.any(Function),
+    });
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
     expect(finalPostimage?.delivery?.status === "delivered").toBe(false);
-    await waitForLifecycleState(() => expect(runs.has(entry.runId)).toBe(false));
+    expect(runs.has(entry.runId)).toBe(false);
     expect(finalPostimage?.delivery?.announcedAt).toBeUndefined();
   });
 
@@ -3339,11 +3222,6 @@ describe("subagent registry lifecycle hardening", () => {
   it("drains the retire + announce tail for a duplicate completion held behind a slow first browser cleanup", async ({
     signal,
   }) => {
-    // The dispatch flag dedupes only the browser tab-close IPC. A duplicate
-    // completion caller must still reach retireRunModeBundleMcpRuntime and
-    // startSubagentAnnounceCleanupFlow while the first caller's cleanup
-    // promise is still pending, so a slow browser driver cannot strand
-    // completion delivery behind it.
     const entry = createRunEntry({
       expectsCompletionMessage: true,
     });
@@ -3378,15 +3256,11 @@ describe("subagent registry lifecycle hardening", () => {
       terminalReply: { disposition: "visible" as const, text: "final completion reply" },
     };
 
-    // First caller takes the dispatch flag and parks inside the cleanup wrapper.
     const joinCleanup = observeRootWork();
     const firstCompletion = controller.completeSubagentRun(completeParams);
     try {
       await withinTest(firstCleanupEntered.promise, signal);
 
-      // Second caller observes the flag set, skips the cleanup wrapper, and must
-      // still drain the retire + announce tail without waiting on the first
-      // caller's still-pending cleanup.
       await controller.completeSubagentRun({ ...completeParams, endedAt: 3_999 });
       await withinTest(announceEntered.promise, signal);
 
@@ -3513,7 +3387,6 @@ describe("requester settle wake trigger", () => {
         notifyContextEngineSubagentEnded: async (params, options) => {
           try {
             await cleanup.notifyContextEngineSubagentEnded(params, options);
-            // A cooperating descendant must keep the root counted even after notification returns.
             void trackAsyncWork(async () => {
               await descendantGate.promise;
               descendantDone.resolve();
@@ -3533,7 +3406,6 @@ describe("requester settle wake trigger", () => {
             skipRequesterSettleWake: true,
           }),
         );
-        // Admission is parked while the originating async owner becomes permanently closed.
         await caller.drain();
         expect(factory).not.toHaveBeenCalled();
         if (mode === "restart-before-admission") {
@@ -4163,7 +4035,6 @@ describe("requester settle wake trigger", () => {
             mode === "stale generation" ? 0 : admittedGeneration,
           );
         }
-        // The immutable pre-settlement value cannot resurrect committed outbox custody.
         await captureRequesterContinuationCaller({
           requesterSessionKey,
           requesterSessionId,
@@ -4263,7 +4134,6 @@ describe("requester settle wake trigger", () => {
       });
       if (required) {
         await Promise.resolve();
-        // The child cannot wake its requester while that exact requester turn owns it.
         expect(readLifecycleRun(entry).completion?.resultText).toBe("delete-mode findings");
         expect(runs.has(entry.runId)).toBe(true);
         expect(readLifecycleRun(entry).requesterSettleWake).toMatchObject({ status: "pending" });
@@ -4530,16 +4400,12 @@ describe("requester settle wake trigger", () => {
         maybeWakeRequesterAfterAllChildrenSettled: settleWake,
       });
 
-      // Schedule from inside an admitted cleanup parent that finishes before
-      // the wake settles — the quiescence window: the wake must reserve its
-      // own root before the parent releases.
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         await finishCleanup(controller, entry);
       });
       expect(settleWake).toHaveBeenCalledTimes(1);
       await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(1));
 
-      // Closing admission retains ownership of already admitted work until it settles.
       markGatewayRestartDraining();
       expect(getActiveGatewayRootWorkCount()).toBe(1);
 
@@ -4550,10 +4416,5 @@ describe("requester settle wake trigger", () => {
     }
   });
 
-  registerCleanupBurstAuthorityTest({
-    createRunEntry,
-    createLifecycleController,
-    waitForLifecycleState,
-  });
+  registerCleanupBurstAuthorityTest({ createRunEntry, createLifecycleController });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

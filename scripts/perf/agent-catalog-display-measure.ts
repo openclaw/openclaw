@@ -1,12 +1,3 @@
-/**
- * Prepared agent-display catalog CPU and allocation with 1,000 models and 40 plugins.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-catalog-display-measure.ts
- * Add --owner /absolute/base-view.ts to load a saved original owner through the same
- * import graph. Alternate base/candidate order; --iterations defaults to 3000.
- * Add --allocations for a separate sampled-allocation pass, including collected objects.
- * Fixtures/imports/warmup are excluded. Display identities must stay identical; compare
- * CPU/allocation per view with host load. Real Gateway RPC proof covers transport/latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

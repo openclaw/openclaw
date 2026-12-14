@@ -16,6 +16,7 @@ import { diffCounts } from "./diff.tsx";
 import { DraftContent } from "./draft-detail.tsx";
 import {
   archivedWorkshopSkills,
+  membershipLabel,
   MutationButton,
   renderUses,
   sortWorkshopSkills,
@@ -37,14 +38,34 @@ type StartProps = { view: WorkshopView; reads: WorkshopReads; page: WorkshopPage
 type SkillRowEntry = SkillWorkshopSkillSummary | SkillsWorkshopListResult["archived"][number];
 type HistoryGroup = { key: "today" | "thisWeek" | "earlier"; changes: SkillWorkshopChange[] };
 
-/**
- * The start page asks three questions in order: does a draft wait for me, what changed, and
- * where is that skill. Each is one view; a skill or draft then opens as its own page.
- */
 export function StartPage(props: StartProps & { query: string; onQuery: (query: string) => void }) {
   const list = () => props.view().snapshot!.list;
-  const archived = createMemo(() => archivedWorkshopSkills(list()));
-  // Newest first, like an inbox.
+  const library = createMemo(() => {
+    const active: SkillRowEntry[] = sortWorkshopSkills(
+      list().skills,
+      props.view().snapshot!.changes,
+      props.view().sort,
+    );
+    const archived: SkillRowEntry[] = archivedWorkshopSkills(list());
+    const move = props.view().membership;
+    if (move) {
+      const source = move.destination === "archived" ? active : archived;
+      const target = move.destination === "archived" ? archived : active;
+      const index = source.findIndex((entry) => entry.name === move.name);
+      if (index !== -1) {
+        const [entry] = source.splice(index, 1);
+        if (move.destination === "active" && props.view().sort === "uses") {
+          target.push(entry!);
+        } else {
+          target.unshift(entry!);
+        }
+        if (move.destination === "active" && props.view().sort === "name") {
+          target.sort((a, b) => a.name.localeCompare(b.name));
+        }
+      }
+    }
+    return { active, archived };
+  });
   const drafts = createMemo(() => (list().drafts ?? []).toReversed());
   const history = createMemo(() => workshopHistory(props.view().snapshot!));
   const views = createMemo<WorkshopStartView[]>(() =>
@@ -57,10 +78,10 @@ export function StartPage(props: StartProps & { query: string; onQuery: (query: 
         ? t("skillWorkshop.tabs.history")
         : t("skillWorkshop.skills.title");
   const count = (view: WorkshopStartView) =>
-    view === "drafts" ? drafts().length : view === "skills" ? list().skills.length : null;
+    view === "drafts" ? drafts().length : view === "skills" ? library().active.length : null;
   const empty = () =>
-    list().skills.length === 0 &&
-    archived().length === 0 &&
+    library().active.length === 0 &&
+    library().archived.length === 0 &&
     drafts().length === 0 &&
     history().length === 0 &&
     props.view().startView !== "drafts";
@@ -122,7 +143,7 @@ export function StartPage(props: StartProps & { query: string; onQuery: (query: 
             view={props.view}
             reads={props.reads}
             page={props.page}
-            archived={archived()}
+            library={library()}
             query={props.query}
             onQuery={props.onQuery}
           />
@@ -132,7 +153,6 @@ export function StartPage(props: StartProps & { query: string; onQuery: (query: 
   );
 }
 
-/** The workshop follows the active agent; the picker shows only in the sidebar's Show All mode. */
 function AgentScope(props: { view: WorkshopView }) {
   return (
     <AgentScopeControl
@@ -153,7 +173,6 @@ function SkillTile() {
 }
 
 function Drafts(props: StartProps & { drafts: SkillWorkshopDraft[] }) {
-  // A draft row opens its diff in place; the selected draft is the open one until it is closed.
   const [closedDraft, setClosedDraft] = createSignal<string | null>(null);
   return (
     <div class="sw-list__rows sw-queue">
@@ -177,7 +196,6 @@ function Drafts(props: StartProps & { drafts: SkillWorkshopDraft[] }) {
   );
 }
 
-/** Today, this week (the six days before today) and earlier, by the change's local date. */
 function groupHistory(changes: readonly SkillWorkshopChange[]): HistoryGroup[] {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
@@ -225,7 +243,6 @@ function History(props: Pick<StartProps, "view" | "page"> & { changes: SkillWork
   );
 }
 
-/** A row opens the individual skill's History, where changes can be compared or undone. */
 function HistoryRow(props: Pick<StartProps, "view" | "page"> & { change: SkillWorkshopChange }) {
   return (
     <div class="sw-row sw-row--history">
@@ -257,24 +274,19 @@ function HistoryRow(props: Pick<StartProps, "view" | "page"> & { change: SkillWo
 
 function LearnedSkills(
   props: StartProps & {
-    archived: SkillsWorkshopListResult["archived"];
+    library: Record<WorkshopFilter, SkillRowEntry[]>;
     query: string;
     onQuery: (query: string) => void;
   },
 ) {
-  const list = () => props.view().snapshot!.list;
-  // The list method returns every skill of the agent, so the search filters the whole library.
   const needle = () => props.query.trim().toLowerCase();
   const matches = (text: string) => !needle() || text.toLowerCase().includes(needle());
-  const rows = createMemo<SkillRowEntry[]>(() =>
-    props.view().filter === "active"
-      ? sortWorkshopSkills(list().skills, props.view().snapshot!.changes, props.view().sort).filter(
-          (skill) => matches(`${skill.name} ${skill.description ?? ""}`),
-        )
-      : props.archived.filter((skill) => matches(skill.name)),
+  const rows = createMemo(() =>
+    props.library[props.view().filter].filter((skill) =>
+      matches("description" in skill ? skill.name + " " + skill.description : skill.name),
+    ),
   );
-  const count = (filter: WorkshopFilter) =>
-    filter === "active" ? list().skills.length : props.archived.length;
+  const count = (filter: WorkshopFilter) => props.library[filter].length;
   return (
     <div class="sw-skills">
       <CatalogDiscoverySearch>
@@ -351,10 +363,27 @@ function LearnedSkills(
   );
 }
 
-/** A learned skill: what it is and how much it is used. */
 function SkillRow(props: { skill: SkillRowEntry; view: WorkshopView; page: WorkshopPage }) {
+  const move = () => {
+    const pending = props.view().membership;
+    return pending?.name === props.skill.name ? pending : null;
+  };
   const live = () => ("versions" in props.skill ? null : props.skill);
-  const archived = () => ("versions" in props.skill ? props.skill : null);
+  const description = () => {
+    const moving = move();
+    if (moving) {
+      return membershipLabel(moving.destination);
+    }
+    const entry = props.skill;
+    if ("versions" in entry) {
+      const latest = entry.versions[0];
+      return (
+        latest &&
+        t("skillWorkshop.skills.archivedAgo", { time: formatRelativeTimestamp(latest.createdAtMs) })
+      );
+    }
+    return entry.description;
+  };
   const unused = () => {
     const skill = live();
     if (!skill) {
@@ -376,25 +405,10 @@ function SkillRow(props: { skill: SkillRowEntry; view: WorkshopView; page: Works
         <SkillTile />
         <span class="sw-row__text">
           <span class="sw-row__name">{props.skill.name}</span>
-          <Show
-            when={archived()}
-            fallback={
-              live()?.description && <span class="sw-row__desc">{live()?.description}</span>
-            }
-          >
-            {(skill) =>
-              skill().versions[0] && (
-                <span class="sw-row__desc">
-                  {t("skillWorkshop.skills.archivedAgo", {
-                    time: formatRelativeTimestamp(skill().versions[0]!.createdAtMs),
-                  })}
-                </span>
-              )
-            }
-          </Show>
+          <Show when={description()}>{(value) => <span class="sw-row__desc">{value()}</span>}</Show>
         </span>
       </button>
-      <Show when={live()}>
+      <Show when={!move() && live()}>
         <div class="sw-row__aside">
           {unused() !== null ? (
             <span
@@ -425,7 +439,6 @@ function DraftRow(props: {
   const bodyId = `sw-draft-${createUniqueId()}`;
   const liveSkill = () =>
     props.view().snapshot!.list.skills.find((skill) => skill.name === props.draft.skillName);
-  // Line counts come from the open row's loaded diff; closed rows load nothing to count.
   const counts = createMemo(() => {
     const viewer = props.view().viewer;
     if (
@@ -508,7 +521,7 @@ function DraftRow(props: {
               </Show>
             </span>
             {props.draft.summary && <span class="sw-row__desc">{props.draft.summary}</span>}
-            {/* On a phone the uses and age read under the summary. */}
+            {}
             <span class="sw-row__meta">
               <Show when={liveSkill()}>
                 {(skill) => <span class="sw-row__meta-uses">{renderUses(skill().useCount)}</span>}

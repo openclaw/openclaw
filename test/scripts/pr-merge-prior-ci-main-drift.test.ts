@@ -214,7 +214,6 @@ describePosix("prior-CI forward main admission", () => {
       const main = f.commit(f.tree("before\n", "second advance\n"), [previous]);
       const failed = fault === "previous-main" ? previous : fault === "reread-main" ? main : f.base;
       if (fault === "previous-main") {
-        // Failure reporting must not load the PR checkout's configuration.
         writeFileSync(join(f.worktree, "tsconfig.json"), "{ invalid caller tsconfig");
       }
       state.observations = [{}, {}, {}, { main: previous }, { main }];
@@ -225,7 +224,6 @@ describePosix("prior-CI forward main admission", () => {
       state.priorCi.revokeAdminOnMainFetch = true;
       probe = { role: fault, oid: failed, exit: 128 };
     }
-    // Keep initial commit acquisition valid; fail the final local-only window.
     state.observations.at(-1)!.priorCi = finalProbeFault;
     f.save(state);
     const result = refuse("final prior-CI main cannot be verified with local-only Git");

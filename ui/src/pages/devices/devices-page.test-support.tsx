@@ -249,7 +249,6 @@ export async function selectEntryAction(
   action: string,
   name = "MacBook Pro",
 ) {
-  // Let initial native readiness settle before keeping an interactive row reference.
   await waitForSolid(() => expect(container.textContent).toContain(name));
   openDeviceDisclosures(container);
   const selector = `[data-device-action="${action}"]`;

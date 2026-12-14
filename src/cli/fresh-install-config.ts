@@ -15,7 +15,6 @@ function isIncompleteWizardConfig(value: unknown): boolean {
   );
 }
 
-// The config writer stamps this privacy opt-out into every new file, so it proves nothing authored.
 function isFirstWritePluginsConfig(value: unknown): boolean {
   if (!isRecord(value)) {
     return false;
@@ -51,12 +50,9 @@ export async function shouldStartLocalOnboarding(
   if (!snapshot.valid || snapshot.sourceConfig.gateway?.mode === "remote") {
     return false;
   }
-  // Migrations add an implicit agent roster, so only the pre-migration view shows authored setup.
   if (isUnconfiguredConfigSource(snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig)) {
     return true;
   }
-  // Inference persists before setup finishes; only its owning receipt can
-  // distinguish interrupted local onboarding from an authored model-only config.
   const { readLocalOnboardingStateForConfigAsync } =
     await import("../state/local-onboarding-state.js");
   return (

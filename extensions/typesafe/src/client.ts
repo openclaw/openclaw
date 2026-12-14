@@ -30,7 +30,6 @@ const IMAGE_OPT_IN_HEADER = "TypeSafe-Danger-Zone-Images";
 const API_BASE_URL = `${HOSTED_ORIGIN}/v1`;
 const unsupported = { status: "unavailable", reason: "unsupported-input" } as const;
 
-/** Evaluate explicit state without ambient credentials, retries, or vendor diagnostics. */
 export async function evaluateTypeSafeDecision(
   batch: TypeSafeDecisionBatch,
   assets: ImageAssets | undefined,
@@ -39,7 +38,6 @@ export async function evaluateTypeSafeDecision(
 ): Promise<ProviderDecisionOutcomeV2> {
   const model = context.model.id;
   const hosted = usesHostedEndpoint(config);
-  // Kev requires a local System One server.
   if (model === "kev-latest" && hosted) {
     return unsupported;
   }
@@ -68,7 +66,6 @@ export async function evaluateTypeSafeDecision(
   ) {
     return unsupported;
   }
-  // Legacy loopback config never uses the hosted plugin key.
   const sendsCredential =
     (!config.baseUrl || Boolean(config.providerConfig)) &&
     config.providerConfig?.authHeader !== false;
@@ -85,9 +82,7 @@ export async function evaluateTypeSafeDecision(
       baseUrl,
       endpointPath: "systemone",
       body,
-      // The opt-in describes this request body, not a persistent provider setting.
       requestHeaders: { [IMAGE_OPT_IN_HEADER]: assets ? "true" : null },
-      // The synthetic local marker is no-auth evidence, never a bearer credential.
       authHeaders: (apiKey): Record<string, string> =>
         sendsCredential && apiKey !== "typesafe-local" ? { Authorization: `Bearer ${apiKey}` } : {},
       maxResponseBytes: MAX_JSON_BYTES,

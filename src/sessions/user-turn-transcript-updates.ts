@@ -142,6 +142,7 @@ type ModelPromptProjectionParams = {
   text: string;
   assertCurrent: () => void;
   assertWritable: () => void;
+  externalDispatch: boolean;
   onCommitted: (
     admission: UserTurnTranscriptAdmissionReceipt,
     message: PersistedUserTurnMessage,
@@ -153,6 +154,9 @@ export function preparePersistedModelPromptProjection(
 ): PreparedModelPromptProjection | undefined {
   if (readModelPromptProjection(params.message) !== undefined) {
     prepareModelPromptProjection(params.message, params.text);
+    return undefined;
+  }
+  if (params.externalDispatch) {
     return undefined;
   }
   params.assertWritable();

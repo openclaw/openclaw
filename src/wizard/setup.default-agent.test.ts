@@ -1,4 +1,3 @@
-// Classic setup tests keep every workspace-owned effect on the configured default agent.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
@@ -299,7 +298,6 @@ describe("runSetupWizard default-agent ownership", () => {
     const commitStarted = createDeferred();
     const commit = createDeferred();
     const failure = new Error("Recommendation persistence failed");
-    // Keep the injected rejection observed when checking a missing-await regression.
     void commit.promise.catch(() => undefined);
     const commitResult = vi.fn(() => {
       commitStarted.resolve();

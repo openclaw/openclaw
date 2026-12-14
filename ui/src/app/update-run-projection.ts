@@ -1,6 +1,9 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
-import { formatDurationPrecise } from "../../../src/infra/format-time/format-duration.ts";
+import {
+  formatDurationCompact,
+  formatDurationPrecise,
+} from "../../../src/infra/format-time/format-duration.ts";
 import {
   projectUpdateRunHistory,
   type UpdateRunServingIdentity,
@@ -16,16 +19,21 @@ import {
   type UpdateRunRecord,
   type UpdateRunStep,
 } from "../../../src/infra/update-run-record.ts";
-import { resolveUpdateRunIdentity } from "../../../src/infra/update-run-report.ts";
 import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
+import { isReleaseUpdateRun } from "../../../src/infra/update-run-timing.ts";
 import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 
 registerUpdateActionsEnglish();
 
 export function updateRunStepOwner(step: string): string {
-  // Diagnostic suffixes identify ledger receipts, not additional installation work.
   return step.replace(/^(?:diagnostic|warning):(.+?)(?::\d+)?$/u, "$1");
+}
+
+export function formatUpdateRunDuration(ms: number): string {
+  return ms < 1000
+    ? "<1s"
+    : (formatDurationCompact(Math.floor(ms / 1000) * 1000, { spaced: true }) ?? "<1s");
 }
 
 function isServingUpdateTarget(
@@ -34,7 +42,6 @@ function isServingUpdateTarget(
 ) {
   const { reason, before, after, target, verification } = run;
   const rollback = verification.rollbackOutcome?.status;
-  // Rollback can rewrite `after` with the restored package, even at the same version.
   if (
     (reason !== "post-update-failed" &&
       reason !== "version-mismatch" &&
@@ -69,10 +76,12 @@ export function projectUpdateRun(
   serving?: UpdateRunServingIdentity,
 ) {
   const terminal = run.status !== "running";
-  // Machine lint receipts stay in saved diagnostics, not user-facing steps or output.
-  const visibleSteps = run.steps.filter(({ step }) => !step.startsWith("finalize:doctor-lint:"));
+  const visibleSteps = run.steps.filter(
+    ({ step }) => !step.startsWith("notice:") && !step.startsWith("finalize:doctor-lint:"),
+  );
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
+  const releaseRun = isReleaseUpdateRun(run);
   const historical = connected ? projectUpdateRunHistory(run, serving) : null;
   const targetNote =
     historical && serving && isServingUpdateTarget(run, serving)
@@ -102,7 +111,9 @@ export function projectUpdateRun(
     if (
       !recorded &&
       phase !== run.phase &&
-      (phase === "repairing" || (repairRun && phase !== "finished"))
+      (phase === "repairing" ||
+        (repairRun && phase !== "finished") ||
+        (releaseRun && phase === "verifying"))
     ) {
       return [];
     }
@@ -118,20 +129,23 @@ export function projectUpdateRun(
       } else if (phase === run.phase) {
         status = "in_progress";
       } else if (terminal || index < currentIndex) {
-        // A phase absent from the durable timeline was not performed, even on success.
         status = "skipped";
       }
     }
-    return [{ step: phase, status, label: t(`updates.run.phase.${phase}`) }];
+    return [
+      {
+        step: phase,
+        status,
+        label: t(`updates.run.phase.${phase}`),
+        startedAtMs: recorded?.startedAtMs,
+      },
+    ];
   });
-  // Supplemental receipts share the ledger but do not represent installation steps.
   const steps = visibleSteps.filter(
     (step) =>
-      !step.step.startsWith("notice:") &&
       !step.step.startsWith("diagnostic:") &&
       !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
   );
-  // An active operation owns the panel even before it has emitted diagnostic text.
   const detailStep =
     steps.findLast((step) => step.status === "in_progress") ??
     visibleSteps.findLast((step) => step.status === "in_progress" && step.detail) ??
@@ -154,7 +168,13 @@ export function projectUpdateRun(
   );
   const details = detailStep ? (stepDetails.get(updateRunStepOwner(detailStep.step)) ?? "") : "";
   const facts = run.verification;
-  const identity = resolveUpdateRunIdentity(facts, run.after);
+  const identityMismatch =
+    Boolean(
+      facts.runningVersion && run.after.version && facts.runningVersion !== run.after.version,
+    ) ||
+    Boolean(
+      facts.runningBuildId && run.after.buildId && facts.runningBuildId !== run.after.buildId,
+    );
   const booleanState = (value: boolean | undefined): "pass" | "warn" | "fail" | "pending" =>
     value === undefined ? (terminal ? "warn" : "pending") : value ? "pass" : "fail";
   const oracles = [
@@ -166,10 +186,10 @@ export function projectUpdateRun(
     {
       name: "version",
       state:
-        identity.kind === "unavailable"
+        facts.versionMatch === false && !identityMismatch
           ? "warn"
-          : booleanState(identity.kind === "unobserved" ? undefined : identity.kind === "verified"),
-      observed: identity.kind !== "unobserved",
+          : booleanState(facts.versionMatch),
+      observed: facts.versionMatch !== undefined,
     },
     {
       name: "plugins",
@@ -201,18 +221,22 @@ export function projectUpdateRun(
       : t("updates.run.progress", { completed: String(completed), total: String(total) }),
     phases: managedByOcm
       ? []
-      : phases.map(({ step, status, label }) => ({
+      : phases.map(({ step, status, label, startedAtMs }) => ({
           step,
           status,
           label,
+          startedAtMs,
           detail: stepDetails.get(step),
         })),
-    steps: steps.map(({ step, status }) => ({
+    steps: steps.map(({ step, status, startedAtMs }) => ({
       step,
       status,
+      startedAtMs,
       detail: stepDetails.get(updateRunStepOwner(step)),
     })),
     detailStep: detailStep?.step,
+    detailRunning:
+      detailStep?.status === "in_progress" ? { startedAtMs: detailStep.startedAtMs } : undefined,
     details,
     historicalVerificationLabel: historical ? t("updates.run.recordedVerification") : undefined,
     oracles: managedByOcm ? [] : oracles.filter((oracle) => !terminal || oracle.observed),

@@ -1,4 +1,3 @@
-// Bounded, untraced owner mode for metric-store.benchmark.test-support.ts.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -58,7 +57,6 @@ export async function measureRecords(options: {
   const { result: operations, ...record } = measureSynchronous(recordUpdates);
   const scrapes = [];
   for (let index = 0; index < renderSamples; index++) {
-    // The full cycle includes one update per series; scrape timing isolates deferred work.
     const { result: rendered, ...cycle } = measureSynchronous(() => {
       updateAll();
       return measureSynchronous(() => store.render());

@@ -1,5 +1,4 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-// Register fixture mocks before modules that consume them.
 // oxfmt-ignore
 import {
   installRunMainTestHooks,
@@ -378,7 +377,6 @@ describe("runCli exit behavior", () => {
 
     expect(setupWizardCommandMock).toHaveBeenCalledWith({});
     expect(runTuiMock).not.toHaveBeenCalled();
-    // Onboarding probes providers from this process, as `openclaw onboard` does.
     expect(startProxyMock).toHaveBeenCalledBefore(setupWizardCommandMock);
   });
 
@@ -394,7 +392,6 @@ describe("runCli exit behavior", () => {
 
     expect(setupWizardCommandMock).not.toHaveBeenCalled();
     expectBoundTui({ url, configuredRemote: true, token: "unverified-remote-auth" });
-    // The Gateway owns provider egress for a bound TUI.
     expect(startProxyMock).not.toHaveBeenCalled();
   });
 
@@ -541,7 +538,6 @@ describe("runCli exit behavior", () => {
       deliver: false,
       local: true,
     });
-    // The embedded agent runs in this process, so the managed proxy must be active first.
     expect(startProxyMock).toHaveBeenCalledExactlyOnceWith(proxy);
     expect(startProxyMock).toHaveBeenCalledBefore(runTuiMock);
   });

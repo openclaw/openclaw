@@ -86,6 +86,13 @@ const OBSERVE = "desktop.observe";
 const requestCount = (gateway: Awaited<ReturnType<typeof installMockGateway>>, method: string) =>
   expect.poll(async () => (await gateway.getRequests(method)).length);
 
+const populatedDesktop = {
+  id: "worker-desktop-1",
+  type: "worker",
+  status: "available",
+  desktop: true,
+};
+
 function coldOpenScenario(
   populated = false,
   processName = "Build application",
@@ -126,6 +133,7 @@ function coldOpenScenario(
               totalTokens: 2000,
               totalTokensFresh: true,
               contextTokens: 100000,
+              placement: { state: "active", environmentId: populatedDesktop.id },
             },
             {
               key: "agent:main:subagent:panel-content",
@@ -158,14 +166,8 @@ function coldOpenScenario(
           ? populatedBrowser("browser", "OpenClaw", "https://example.test/")
           : [browserTabs(false)],
       },
-      "environments.list": {
-        environments: rows({
-          id: "worker-desktop-1",
-          type: "worker",
-          status: "available",
-          desktop: true,
-        }),
-      },
+      "environments.list": { environments: rows(populatedDesktop) },
+      ...(populated ? { [INVENTORY]: populatedDesktop } : {}),
       "session.discussion.info": {
         state: "open",
         ...(populated
@@ -497,6 +499,7 @@ suite.define(() => {
           body: { targetId: "blacksmith-tab", type: "png" },
           method: "POST",
           path: "/screenshot",
+          query: { operatorInput: false },
           tabScope: { sessionKey: "agent:main:main" },
         });
 
@@ -620,7 +623,6 @@ suite.define(() => {
       expect(await gateway.getRequests(INVENTORY)).toHaveLength(inventoryCount);
       expect(await gateway.getRequests(OBSERVE)).toHaveLength(observeCount);
 
-      // Returning cancels the old deadline; it cannot close a visible desktop later.
       await page.clock.fastForward(30_001);
       expect(await rfb.events()).toEqual(["authenticated:1"]);
       expect(await canvas.isVisible()).toBe(true);
@@ -670,7 +672,6 @@ suite.define(() => {
         .click();
       await expect.poll(rfb.events).toEqual(["authenticated:1", "authenticated:2", "closed:1"]);
       await canvas.click();
-      // macOS sends a single state-change keydown when CapsLock is enabled.
       await canvas.dispatchEvent("keydown", { key: "CapsLock", code: "CapsLock" });
       const capsLock = [
         { down: true, keysym: 0xffe5 },

@@ -1,4 +1,5 @@
 import type {
+  GatewayAgentRow,
   GatewaySessionRow,
   ModelAuthStatusResult,
   ModelCatalogResult,
@@ -17,9 +18,7 @@ import type { ChatComposerDisabledBanner } from "./components/chat-composer-type
 type ChatModelSetupState = {
   catalog: boolean;
   connected: boolean;
-  agentsLoaded: boolean;
-  selectedAgentFound: boolean;
-  agentModel?: string | null;
+  selectedAgent: GatewayAgentRow | undefined;
   modelCatalogState: ChatModelCatalogState;
   modelAuthStatusResult?: ModelAuthStatusResult | null;
   chatModelCatalog?: ModelCatalogResult["models"];
@@ -38,7 +37,7 @@ export function resolveChatModelSetup(
     ? resolveChatModelOverrideValue(state) || policy.defaultModel
     : state.modelCatalogState.initialized === false
       ? undefined
-      : (state.activeSession?.model ?? state.agentModel);
+      : (state.activeSession?.model ?? state.selectedAgent?.model?.primary);
   const modelSetupRequired = requiresChatModelSetup(state);
   const provider = policy?.restricted ? undefined : state.activeSession?.modelProvider;
   const agentRuntime = policy?.restricted ? undefined : state.activeSession?.agentRuntime?.id;
@@ -74,8 +73,7 @@ export function resolveChatModelSetup(
     modelUnavailableBanner = !message
       ? undefined
       : reason === "auth-failed"
-        ? // A rejected sign-in is fixed under Models, the same action its failed reply offers.
-          {
+        ? {
             kind: "above-composer",
             text: message,
             actionLabel: t("chat.recovery.openModels"),
@@ -105,13 +103,12 @@ export function requiresChatModelSetup(state: ChatModelSetupState): boolean {
       state.activeSession.placement.inference === "worker") ||
     state.modelCatalogState.modelSelectionPolicy?.restricted ||
     !state.connected ||
-    !state.agentsLoaded ||
-    !state.selectedAgentFound
+    !state.selectedAgent
   ) {
     return false;
   }
   return (
-    !state.agentModel?.trim() ||
+    !state.selectedAgent.model?.primary?.trim() ||
     hasNoConnectedChatModel(state.chatModelCatalog ?? [], state.modelAuthStatusResult)
   );
 }

@@ -32,8 +32,6 @@ function isMigrationImport(opts: OnboardOptions): boolean {
 async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: RuntimeEnv) {
   const snapshot = await readConfigFileSnapshot();
   if (!snapshot.valid) {
-    // Avoid rewriting an invalid config snapshot; doctor owns recovery so setup
-    // does not erase malformed user state.
     rejectOnboardingOption(
       opts,
       runtime,
@@ -48,13 +46,8 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
   const mode = opts.mode ?? "local";
 
   if (isMigrationImport(opts)) {
-    // Import flow owns its own commit path because migrations may intentionally
-    // shrink legacy config after extracting credentials.
-    /** Runs a setup migration import with non-interactive prompt failures. */
     const providerId = opts.importFrom?.trim();
     if (!providerId) {
-      // Migration import cannot safely prompt in non-interactive mode; require the
-      // provider id so the import path is deterministic.
       rejectOnboardingOption(
         opts,
         runtime,
@@ -121,8 +114,6 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
     const existingRemote = baseConfig.gateway?.remote;
     const remoteUrlChanged =
       gatewayCredentialScope(existingRemote?.url ?? "") !== gatewayCredentialScope(remoteUrl ?? "");
-    // A remote block belongs to one endpoint. Reusing it for a different URL can
-    // send old credentials or keep routing through the old SSH target.
     const preservedRemote = remoteUrlChanged
       ? {}
       : { ...existingRemote, ...preserveGatewaySshRemotePort(baseConfig, remoteUrl) };
@@ -201,7 +192,6 @@ export async function runNonInteractiveSetup(
 ) {
   await withSetupMigrationTargetLock(resolveStateDir(), async () => {
     if (isMigrationImport(opts)) {
-      // Migration must inspect freshness before opening the shared lease DB.
       await runNonInteractiveSetupExclusive(opts, runtime);
       return;
     }
@@ -210,7 +200,6 @@ export async function runNonInteractiveSetup(
         scope: "core:onboarding",
         key: "global",
         database: { scope: "shared" },
-        // Bound one run to five minutes while allowing one predecessor to finish.
         leaseMs: 5 * 60_000,
         waitMs: 10 * 60_000,
         leaseLabel: "non-interactive onboarding lease",

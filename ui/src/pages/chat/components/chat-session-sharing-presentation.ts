@@ -83,7 +83,6 @@ function selectChatSessionSharingItem(
   }
 }
 
-/** Presents admitted work; the pane still owns reads, writes, and their outcomes. */
 export function createChatSessionSharingPresentation(
   source: () => ChatSessionSharingProps | null | undefined,
 ) {
@@ -149,7 +148,6 @@ export function createChatSessionSharingPresentation(
     const view = activity();
     const { target } = view;
     const pending = (async () => {
-      // Admission and its synchronous publication precede the presentation transaction.
       const selected = selectChatSessionSharingItem(props, value);
       if (!(selected instanceof Promise)) {
         return selected;
@@ -163,7 +161,6 @@ export function createChatSessionSharingPresentation(
     });
     const completed = pending.then(() => undefined);
     void setCompletion(completed);
-    // The view may retire before its error slot observes this operation.
     void completed.catch(() => undefined);
     return pending.catch(
       (cause: unknown) =>

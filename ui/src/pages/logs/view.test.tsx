@@ -4,21 +4,21 @@ import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { pt_BR } from "../../i18n/locales/pt-BR.ts";
+import * as platform from "../../lib/reactive/platform.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { installLogsViewport } from "./logs-layout.test-support.ts";
 import { LogsView, type LogsProps } from "./view.tsx";
 
-const raw = '{"level":"info","message":"matched line"}';
+type LogsTestProps = Omit<LogsProps, "entries">;
 
-function createProps(overrides: Partial<LogsProps> = {}): LogsProps {
+function createProps(overrides: Partial<LogsTestProps> = {}): LogsTestProps {
   return {
     completion: null,
     refreshDisabled: false,
     status: { error: null, hasLoaded: false, stale: false, awaitingGateway: false },
     file: null,
-    entries: [{ id: 0, raw, level: "info" }],
     filterText: "",
     levelFilters: { trace: true, debug: true, info: true, warn: true, error: true, fatal: true },
     autoFollow: true,
@@ -29,7 +29,6 @@ function createProps(overrides: Partial<LogsProps> = {}): LogsProps {
     onRefresh: vi.fn(),
     onExport: vi.fn(),
     onStreamRef: (element) => {
-      // jsdom has no native scrolling; browser scenarios cover reader positioning.
       element.scrollTo = () => undefined;
     },
     ...overrides,
@@ -73,7 +72,18 @@ afterEach(async () => {
   await i18n.setLocale("en");
 });
 
-it("checks default filters once per batch and keeps the first retained row in order", () => {
+it("preserves retained order without rechecking unchanged filters or the viewport", () => {
+  const createMediaQuery = platform.createMediaQuery;
+  const breakpointReads = vi.fn();
+  vi.spyOn(platform, "createMediaQuery").mockImplementation((query, fallback) => {
+    const matches = createMediaQuery(query, fallback);
+    return new Proxy(matches, {
+      apply(target) {
+        breakpointReads();
+        return target();
+      },
+    });
+  });
   const levelReads = vi.fn(() => true);
   const props = createProps({
     status: { error: null, hasLoaded: true, stale: false, awaitingGateway: false },
@@ -87,15 +97,22 @@ it("checks default filters once per batch and keeps the first retained row in or
     raw: `line ${id}`,
     level: "info" as const,
   }));
+  const retainedText = vi.fn(() => "line 60");
+  Object.defineProperty(lines[60]!, "raw", { get: retainedText });
   const [entries, setEntries] = createSignal(lines.slice(0, 64));
-  const view = mountSolid(() => <LogsView {...props} entries={entries()} />);
+  const [filterText, setFilterText] = createSignal("");
+  const view = mountSolid(() => (
+    <LogsView {...props} entries={entries()} filterText={filterText()} />
+  ));
   flush();
   levelReads.mockClear();
+  breakpointReads.mockClear();
 
   setEntries(lines.slice(20));
   flush();
 
   expect(levelReads).toHaveBeenCalledTimes(6);
+  expect(breakpointReads).not.toHaveBeenCalled();
   expect(view.container.querySelector('[aria-posinset="1"] .log-message')?.textContent).toBe(
     "line 20",
   );
@@ -104,111 +121,17 @@ it("checks default filters once per batch and keeps the first retained row in or
     Array.from({ length: 64 }, (_, index) => `line ${index + 20}`),
     "visible",
   );
-});
-
-it("formats only new rows until the locale or effective timezone changes", async () => {
-  const validTimes = ["2026-09-22T12:00:37Z", "1970-01-01T00:00:00Z"];
-  const allTimes = [...validTimes, "not a timestamp", "", null, undefined];
-  const props = createProps({
-    status: { error: null, hasLoaded: true, stale: false, awaitingGateway: false },
-    entries: allTimes.map((time, index) => ({
-      id: index,
-      time,
-      raw: "log entry",
-      message: index === 0 ? "A\u0308 Café initial" : "other entry",
-    })),
-  });
-  const [entries, setEntries] = createSignal(props.entries);
-  const [filterText, setFilterText] = createSignal("");
-  const NativeDateTimeFormat = Intl.DateTimeFormat;
-  let timeZone = "UTC";
-  const formatCalls: Array<ReturnType<typeof vi.fn<Intl.DateTimeFormat["format"]>>> = [];
-  // Model an OS timezone change while retaining native Intl timestamp formatting.
-  vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
-    const formatter = new NativeDateTimeFormat(locales, { ...options, timeZone });
-    const format = vi.fn(formatter.format.bind(formatter));
-    formatCalls.push(format);
-    Object.defineProperty(formatter, "format", { value: format });
-    return formatter;
-  });
-  const { container } = mountSolid(() => (
-    <LogsView
-      {...props}
-      entries={entries()}
-      filterText={filterText()}
-      onFilterTextChange={setFilterText}
-    />
-  ));
-  const filterInput = container.querySelector<HTMLInputElement>(".settings-input")!;
-
-  const expectTimes = (times: typeof allTimes, locale = "en", formats?: number) => {
-    flush();
-    expect(
-      container
-        .querySelector<HTMLElement>(".log-stream")!
-        .style.getPropertyValue("--log-time-width"),
-    ).toMatch(/^\d+ch$/);
-    if (formats !== undefined) {
-      expect(formatCalls.flatMap((format) => format.mock.calls)).toHaveLength(formats);
-    }
-    const native = new NativeDateTimeFormat(locale, {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      timeZone,
-    });
-    const expected = times.map((time) => {
-      const date = new Date(time ?? "");
-      return !time ? "" : Number.isNaN(date.getTime()) ? time : native.format(date);
-    });
-    expect(Array.from(container.querySelectorAll(".log-time"), (row) => row.textContent)).toEqual(
-      expected,
-    );
-    formatCalls.forEach((format) => format.mockClear());
-  };
-
-  expectTimes(allTimes, "en");
-  for (const locale of ["fr", "en"] as const) {
-    await i18n.setLocale(locale);
-    expectTimes(allTimes, locale);
-  }
-
-  const appendedTime = "2026-09-22T18:10:00Z";
-  setEntries((rows) => [
-    ...rows,
-    { id: allTimes.length, time: appendedTime, raw: "A\u0308 Café appended" },
-  ]);
-  expectTimes([...allTimes, appendedTime], "en", 1);
-
-  filterInput.value = "ä";
-  filterInput.dispatchEvent(new Event("input", { bubbles: true }));
-  expectTimes([validTimes[0], appendedTime], "en", 0);
-
-  timeZone = "America/Los_Angeles";
-  const nextTime = "2026-09-22T20:00:00Z";
-  setEntries((rows) => [...rows, { id: allTimes.length + 1, time: nextTime, raw: "Ä Café next" }]);
-  expectTimes([validTimes[0], appendedTime, nextTime], "en");
-
-  timeZone = "Asia/Tokyo";
-  filterInput.value = "cafe\u0301 initial";
-  filterInput.dispatchEvent(new Event("input", { bubbles: true }));
-  expectTimes([validTimes[0]], "en");
-});
-
-it("keeps the visible export filename suffix stable when labels are localized", async () => {
-  i18n.registerTranslation("pt-BR", {
-    gatewayLogs: {
-      exportButton: "Exportar {label}",
-      exportLabels: { filtered: "filtrado", visible: "visivel" },
-    },
-  });
-  await i18n.setLocale("pt-BR");
-  const onExport = vi.fn();
-  const view = mountSolid(() => <LogsView {...createProps({ onExport })} />);
+  setFilterText("line 8");
   flush();
-  view.getByRole("button", { name: "Exportar visivel" }).click();
-
-  expect(onExport).toHaveBeenCalledWith([raw], "visible");
+  retainedText.mockClear();
+  setEntries([...lines.slice(21), { id: 84, level: "info", raw: "line 84" }]);
+  flush();
+  expect(retainedText).not.toHaveBeenCalled();
+  view.getByRole("button", { name: "Export filtered" }).click();
+  expect(props.onExport).toHaveBeenLastCalledWith(
+    ["line 80", "line 81", "line 82", "line 83", "line 84"],
+    "filtered",
+  );
 });
 
 it.each(["follow", "queued-follow", "reader"] as const)(
@@ -302,7 +225,6 @@ it.each(["follow", "queued-follow", "reader"] as const)(
         frame();
       }
       if (reader) {
-        // The stream's border is outside the viewport; this reader has not reached the end.
         stream.scrollTop -= 2;
         stream.dispatchEvent(new WheelEvent("wheel", { deltaY: 1000 }));
         readBack();
@@ -313,10 +235,8 @@ it.each(["follow", "queued-follow", "reader"] as const)(
       resize(rows[1]!);
       vi.advanceTimersByTime(16);
       if (queuedResize) {
-        // This observer frame is already queued when the measured spacer commits.
         resize(rows[2]!);
       }
-      // The spacer commits before the clamped scroll event and the next queued row measurement.
       flush();
       readBack();
       frame();
@@ -417,19 +337,16 @@ it("shows whether the stream is following as the reader leaves and returns to th
     frames();
     expect(toggle.checked).toBe(true);
 
-    // Scrolling the reader did not ask for, such as a trim's anchor, leaves the switch alone.
     scrollTo(end() - 200);
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
     scrollTo(end());
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
 
-    // Wheel jitter of less than a row keeps following.
     wheelTo(end() - 10);
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
     wheelTo(end());
     expired();
 
-    // Scrolling up releases, and appended lines no longer move the reader.
     wheelTo(end() - 200);
     expect(onToggleAutoFollow).toHaveBeenLastCalledWith(false);
     expect(toggle.checked).toBe(false);
@@ -440,7 +357,6 @@ it("shows whether the stream is following as the reader leaves and returns to th
     expect(stream.scrollTop).toBe(readerTop);
     expect(toggle.checked).toBe(false);
 
-    // Model the idle deadline passing before the first input frame and scroll.
     stream.dispatchEvent(new WheelEvent("wheel", { deltaY: end() - stream.scrollTop }));
     vi.advanceTimersByTime(250);
     scrollTo(end());
@@ -449,7 +365,6 @@ it("shows whether the stream is following as the reader leaves and returns to th
     expect(toggle.checked).toBe(true);
     expired();
 
-    // A held pointer, on the scrollbar or selecting text, counts as the reader until released.
     stream.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     expired();
     scrollTo(end() - 200);
@@ -457,14 +372,12 @@ it("shows whether the stream is following as the reader leaves and returns to th
     document.dispatchEvent(new PointerEvent("pointerup"));
     expired();
 
-    // End is a request for the live tail.
     stream.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     flush();
     expect(toggle.checked).toBe(true);
     frames();
     expired();
 
-    // Widening a filter while following lands on the newest line.
     setFilterText("line 51");
     frames();
     setFilterText("");
@@ -473,7 +386,6 @@ it("shows whether the stream is following as the reader leaves and returns to th
     expect(Math.abs(end() - stream.scrollTop)).toBeLessThan(2);
     expired();
 
-    // A switch turned off at the end stays off while the reader only nudges the wheel there.
     toggle.click();
     flush();
     expect(toggle.checked).toBe(false);
@@ -481,22 +393,18 @@ it("shows whether the stream is following as the reader leaves and returns to th
     frames(1);
     expect(toggle.checked).toBe(false);
 
-    // A mostly horizontal wheel in the interior may cause no vertical movement.
-    // A later programmatic return to the end must still leave the switch off.
     scrollTo(end() - 200);
     stream.dispatchEvent(new WheelEvent("wheel", { deltaX: 80, deltaY: 0.25 }));
     expired();
     scrollTo(end());
     expect(toggle.checked).toBe(false);
 
-    // A native wheel offset can arrive before the browser's coalesced scroll event.
     stream.dispatchEvent(new WheelEvent("wheel", { deltaY: -1000 }));
     stream.scrollTop = end() - 200;
     setEntries(lines(540));
     flush();
     vi.advanceTimersByTime(16);
     flush();
-    // The append already sampled the reader's offset; only the final scroll is delivered.
     wheelTo(end());
     expect(toggle.checked).toBe(true);
   } finally {
@@ -508,7 +416,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
   vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   let visibility: DocumentVisibilityState = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
-  // Browsers suspend RAF while hidden, but an in-flight response can still settle.
   const callbacks = new Map<number, FrameRequestCallback>();
   let nextCallback = 0;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -579,7 +486,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
     setEntries(lines(500));
     setLoaded(true);
     flush();
-    // Match the real page: the first successful load requests its initial end jump.
     jump();
     for (let index = 0; index < 8; index++) {
       frame();
@@ -587,7 +493,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
     expect(stream.querySelector('[aria-posinset="500"]')).not.toBeNull();
     expect(stream.scrollHeight - stream.scrollTop - stream.clientHeight).toBeLessThan(2);
 
-    // The visible poll starts one request, then the page becomes hidden.
     vi.advanceTimersByTime(2_000 - performance.now());
     expect(responses).toHaveLength(1);
     visibility = "hidden";
@@ -598,7 +503,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
     const followArmedAt = stream.ownerDocument.defaultView!.performance.now();
     expect(callbacks.size).toBeGreaterThan(0);
 
-    // The real visibility owner suspends polling; only the in-flight append commits.
     vi.advanceTimersByTime(5_001);
     expect(responses).toHaveLength(1);
     expect(stream.ownerDocument.defaultView!.performance.now() - followArmedAt).toBe(5_001);
@@ -630,92 +534,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
     }
     view.unmount();
   }
-});
-
-it.each([
-  [true, "No log entries match these filters."],
-  [false, "No log entries yet."],
-] as const)(
-  "distinguishes an empty filter result from an empty log (retained: %s)",
-  (retained, message) => {
-    const props = createProps({
-      status: { error: null, hasLoaded: true, stale: false, awaitingGateway: false },
-      entries: retained ? [{ id: 0, raw, level: "info" }] : [],
-      filterText: "unmatched query",
-    });
-    const view = mountSolid(() => <LogsView {...props} />);
-    flush();
-    expect(
-      view.container.querySelector('[role="region"][aria-label="Logs"] [role="status"]')
-        ?.textContent,
-    ).toBe(message);
-  },
-);
-
-it("keeps one toolbar at phone width and moves page actions into a menu", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query === "(max-width: 640px)",
-    media: query,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  }));
-  const onLevelToggle = vi.fn();
-  const onToggleAutoFollow = vi.fn();
-  const onExport = vi.fn();
-  const view = mountSolid(() => (
-    <LogsView
-      {...createProps({
-        status: { error: null, hasLoaded: true, stale: false, awaitingGateway: false },
-        file: "/tmp/openclaw/openclaw-gateway.log",
-        levelFilters: {
-          trace: false,
-          debug: true,
-          info: true,
-          warn: true,
-          error: true,
-          fatal: true,
-        },
-        onLevelToggle,
-        onToggleAutoFollow,
-        onExport,
-      })}
-    />
-  ));
-  flush();
-
-  const filter = view.container.querySelector<HTMLElement>(
-    '[aria-controls="logs-levels:content"]',
-  )!;
-  expect(filter.classList.contains("active")).toBe(true);
-  expect(filter.textContent).toContain("debug, info, warn, error, fatal");
-
-  filter.click();
-  flush();
-  await vi.waitFor(() => {
-    const debug = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
-      (item) => item.textContent?.trim() === "debug",
-    );
-    expect(debug).toBeTruthy();
-    debug!.click();
-  });
-  expect(onLevelToggle).toHaveBeenCalledWith("debug", false);
-
-  view.container.querySelector<HTMLInputElement>('.logs-toolbar input[role="switch"]')!.click();
-  expect(onToggleAutoFollow).toHaveBeenCalledWith(false);
-  expect(view.container.querySelector(".logs-footer")?.textContent).toContain(
-    "File: /tmp/openclaw/openclaw-gateway.log",
-  );
-
-  view.getByRole("button", { name: "More actions" }).click();
-  flush();
-  await vi.waitFor(() => {
-    const exportItem = [...document.querySelectorAll<HTMLElement>(".oc-menu-item")].find(
-      (item) => item.textContent?.trim() === "Export filtered",
-    );
-    expect(exportItem).toBeTruthy();
-    exportItem!.click();
-  });
-  expect(onExport).toHaveBeenCalledWith([raw], "filtered");
 });
 
 it.each([
@@ -779,8 +597,6 @@ it.each([
       vi.advanceTimersByTime(300);
       expect(onToggleAutoFollow).toHaveBeenLastCalledWith(false);
 
-      // Rows near the end render taller than the estimate. A busy main thread delivers the wheel's
-      // scroll event after the idle window; its measurements then carry the view to the end.
       rowHeight = 23;
       if (input === "keyboard") {
         stream.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));

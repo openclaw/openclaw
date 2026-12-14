@@ -41,7 +41,6 @@ suite.define(() => {
       const screenshot = path.join(suite.artifactDir, "chat.png");
       await writeFile(screenshot, frame.png);
       console.log(`Screenshot: ${screenshot}`);
-      // The acknowledgment is the only assistant text, spoken by the run that waits.
       await thread
         .locator(".chat-group.assistant .chat-text")
         .getByText(emptyAssistantAcknowledgment, { exact: true })

@@ -19,7 +19,6 @@ export function isDownloadStartingNavigationError(err: unknown, expectedUrl?: st
   );
 }
 
-/** Capture downloads started synchronously by one Browser action. */
 export function beginActionDownloadCaptureOnPage(
   page: Page,
   opts: {
@@ -35,8 +34,6 @@ export function beginActionDownloadCaptureOnPage(
     waiters: [],
     ...(opts.beforeSave ? { beforeSave: opts.beforeSave } : {}),
   };
-  // One page event belongs to one action. A newer overlapping action owns
-  // future events; older captures may still drain saves they already started.
   state.actionDownloadCapture = capture;
   const detach = () => {
     if (state.actionDownloadCapture === capture) {
@@ -76,8 +73,6 @@ export function beginActionDownloadCaptureOnPage(
         }
         await waitForEvent(remainingQuietMs);
       }
-      // Establish event ownership before awaiting file I/O. Slow saves must not
-      // hold the action window open and absorb unrelated later downloads.
       detach();
       const downloads = await Promise.all(capture.pending);
       return downloads.length > 0 ? downloads : undefined;

@@ -23,7 +23,6 @@ type PersistSessionEntryParams = {
   shouldPersist?: (entry: SessionEntry | undefined) => boolean;
 };
 
-/** Persists one session entry while keeping the caller's in-memory store aligned. */
 export async function persistAgentSession(
   params: PersistSessionEntryParams,
 ): Promise<SessionEntry | undefined> {
@@ -44,8 +43,6 @@ export async function persistAgentSession(
     if (current.sessionId !== params.initialEntry.sessionId) {
       return null;
     }
-    // Agent turns persist broad snapshots. Project only this turn's changes
-    // so a stale snapshot cannot restore fields changed or cleared meanwhile.
     return mergeSessionSnapshotChanges({
       initial: params.initialEntry,
       next: params.entry,

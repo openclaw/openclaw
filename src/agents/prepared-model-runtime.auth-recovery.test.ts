@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   getPreparedModelRuntimeMocks,
@@ -53,6 +52,7 @@ import {
 } from "./prepared-model-runtime-generation-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
+  acquireAgentRunPreparedModelRuntime,
   advancePreparedModelRuntimeConfig,
   beginPreparedModelRuntimePluginDrain,
   loadPublishedGatewayReplyDispatchRuntime as loadPublishedDispatch,
@@ -141,7 +141,6 @@ describe("configured plugin generation recovery", () => {
       source: "test",
       provider: instance.wrap(policy("Captured policy", "low")),
     });
-    // An activated Gateway registry has no prepared-owned disposal lifetime.
     const gateway = createPluginRegistryOwner(registry);
     markPluginRegistryActive(registry);
     const { snapshot } = await publishOwner(
@@ -177,7 +176,6 @@ describe("configured plugin generation recovery", () => {
       expect(snapshot.isCurrent()).toBe(false);
       expect(isPluginRegistryRetired(registry)).toBe(false);
       expect(readThinking()?.defaultLevel).toBe("low");
-      // Committing the Gateway successor, not staling the catalog, closes the lender.
       gateway.publish(ambient);
       expect(isPluginRegistryRetired(registry)).toBe(true);
       expect(readThinking).toThrow(PluginInstanceUnavailableError);
@@ -198,7 +196,6 @@ describe("configured plugin generation recovery", () => {
       bindPluginMetadataSnapshotCache(mocks.pluginMetadataSnapshot, cache);
       const { registry, instance } = registeredInstance("owned-retirement");
       if (source === "admitted registry") {
-        // An admitting Gateway link does not make this prepared instance its loan.
         const gatewayRegistry = createEmptyPluginRegistry();
         bindPluginRegistryGatewayOwner(registry, { current: () => gatewayRegistry });
       }
@@ -365,7 +362,6 @@ describe("auth publication generation recovery", () => {
               }),
           { code: "PLUGIN_REFRESH_FAILED", build },
         );
-        // Plugin JavaScript can attach objects even to the standard diagnostic fields.
         Object.defineProperties(failure, {
           name: { value: { build, toString: () => "RefreshFailure" } },
           message: { value: { build, toString: () => "refresh failed" } },
@@ -405,7 +401,6 @@ describe("auth publication generation recovery", () => {
         completed.push(await failPublication());
       }
       const control = new WeakRef({});
-      // JSC's conservative scanning may pin one build even after this timer hop.
       await new Promise<void>((resolve) => {
         setTimeout(() => {
           forceFullGc();
@@ -674,6 +669,48 @@ describe("auth publication generation recovery", () => {
       mocks.resolveAmbientCredentials.mockImplementation(() => ({}));
       await expect(loadDispatch()).resolves.toMatchObject({ agentId: "default" });
       expect((await prepare(input)).isCurrent()).toBe(true);
+    },
+  );
+
+  it.for(["default", "worker"] as const)(
+    "recovers a %s owner stranded by an exhausted auth refresh at run admission",
+    async (agentId) => {
+      const { config, snapshot } = await publishOwner(["default", "worker"]);
+      const owner = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)!;
+      mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+        (params) => params.reusableRegistry ?? createEmptyPluginRegistry(),
+      );
+      const failed = createDeferred<Error>();
+      using _ = {
+        [Symbol.dispose]: registerPreparedModelRuntimePublicationListener((event) => {
+          if (event.phase === "failed") {
+            failed.resolve(event.error);
+          }
+        }),
+      };
+      mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => {
+        throw new PreparedModelRuntimePublicationSupersededError("synthetic superseded");
+      });
+      mocks.mutationListener?.({ agentDir: owner.input.agentDir, affectsInheritedStores: false });
+      await expect(failed.promise).resolves.toMatchObject({
+        message: expect.stringContaining("after 2 fresh-generation retries"),
+      });
+      mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => ({}));
+      const acquire = () =>
+        acquireAgentRunPreparedModelRuntime(fixture.agentInput(agentId, config), {
+          catalogMode: "static",
+        });
+      const first = await acquire();
+      try {
+        expect(first.snapshot.isCurrent()).toBe(true);
+        expect(first.snapshot.agentId).toBe(agentId);
+      } finally {
+        await first[Symbol.asyncDispose]();
+      }
+      const recoveryBuilds = mocks.resolveAmbientCredentials.mock.calls.length;
+      expect(recoveryBuilds).toBeGreaterThan(0);
+      await (await acquire())[Symbol.asyncDispose]();
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(recoveryBuilds);
     },
   );
 

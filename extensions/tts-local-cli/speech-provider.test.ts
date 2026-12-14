@@ -1,6 +1,5 @@
 import { truncateSync, writeFileSync } from "node:fs";
 import path from "node:path";
-// Prepare the native process runtime before the subprocess deadline cases start.
 import "openclaw/plugin-sdk/process-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { SpeechProviderConfig, SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";

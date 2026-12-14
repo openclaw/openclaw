@@ -1,6 +1,3 @@
-// Subagent registry steer-restart tests cover replacing child runs after steer
-// commands while preserving lifecycle hooks and completion delivery.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import {
@@ -22,8 +19,11 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import * as gatewayCallRuntime from "../../../gateway/call.js";
+import * as attachmentCleanup from "../subagent-attachment-cleanup.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
+import { settleRestartInterruptedSubagentRun } from "./subagent-registry-sweep-settle.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -111,7 +111,6 @@ vi.mock("../../../config/sessions/session-accessor.js", async (importOriginal) =
   patchSessionEntryCore: async () => null,
 }));
 
-// Controller reservation reads use the same synthetic requester as lifecycle reads.
 vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../../config/sessions/session-entry-read-runtime.js")
@@ -128,14 +127,10 @@ const runSubagentEndedHookMock = vi.fn(async (_eventValue?: unknown, _ctx?: unkn
 const emitSessionLifecycleEventMock = vi.hoisted(() => vi.fn());
 const removeInternalSessionEffectsSessionMock = vi.fn(async (_target?: unknown) => {});
 
-function countMatching<T>(items: readonly T[], predicate: (item: T) => boolean) {
-  let count = 0;
-  for (const item of items) {
-    if (predicate(item)) {
-      count += 1;
-    }
-  }
-  return count;
+function announcementCount(runId: string) {
+  return announceSpy.mock.calls.filter(
+    ([params]) => (params as { childRunId?: string } | undefined)?.childRunId === runId,
+  ).length;
 }
 
 const requireRecord = createRequireRecord("record", "expected-label");
@@ -157,20 +152,9 @@ function requireSubagentEndedHookCall(runId: string): {
   };
 }
 
-function requireSessionLifecycleEventCall(label: string): Record<string, unknown> {
-  const call = emitSessionLifecycleEventMock.mock.calls[0];
-  if (!call) {
-    throw new Error(`expected ${label}`);
-  }
-  return requireRecord(call[0], label);
-}
-
-function requireFirstAnnounceCall(): Record<string, unknown> {
-  const call = announceSpy.mock.calls[0];
-  if (!call) {
-    throw new Error("expected announce call");
-  }
-  return requireRecord(call[0], "announce params");
+function expectOnlyAnnouncement(runId: string) {
+  expect(announceSpy).toHaveBeenCalledTimes(1);
+  expect(announceSpy.mock.calls[0]?.[0]).toMatchObject({ childRunId: runId });
 }
 
 const noopContextEngine = {
@@ -244,9 +228,7 @@ describe("subagent registry steer restarts", () => {
     }
     lifecycleHandler = undefined;
     announceSpy.mockReset();
-    announceSpy.mockResolvedValue("delivered");
     runSubagentEndedHookMock.mockReset();
-    runSubagentEndedHookMock.mockImplementation(async () => {});
     emitSessionLifecycleEventMock.mockReset();
     removeInternalSessionEffectsSessionMock.mockClear();
     await mod.resetSubagentRegistryForTests({ persist: false });
@@ -283,15 +265,17 @@ describe("subagent registry steer restarts", () => {
   };
 
   const registerRun = (
-    params: {
-      runId: string;
-      childSessionKey: string;
-      task: string;
-      requesterSessionKey?: string;
-      requesterDisplayKey?: string;
-    } & Partial<
-      Pick<RegisterSubagentRunInput, "spawnMode" | "requesterOrigin" | "expectsCompletionMessage">
-    >,
+    params: Pick<RegisterSubagentRunInput, "runId" | "childSessionKey" | "task"> &
+      Partial<
+        Pick<
+          RegisterSubagentRunInput,
+          | "requesterSessionKey"
+          | "requesterDisplayKey"
+          | "spawnMode"
+          | "requesterOrigin"
+          | "expectsCompletionMessage"
+        >
+      >,
   ) => {
     sessionStore[params.childSessionKey] = {
       sessionId: `sess-${params.childSessionKey}`,
@@ -299,17 +283,12 @@ describe("subagent registry steer restarts", () => {
       updatedAt: 1,
     };
     return mod.registerSubagentRun({
-      runId: params.runId,
-      childSessionKey: params.childSessionKey,
       childAgentId: "main",
       sessionEntry: sessionStore[params.childSessionKey],
-      requesterSessionKey: params.requesterSessionKey ?? MAIN_REQUESTER_SESSION_KEY,
-      requesterDisplayKey: params.requesterDisplayKey ?? MAIN_REQUESTER_DISPLAY_KEY,
-      requesterOrigin: params.requesterOrigin,
-      task: params.task,
+      requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
+      requesterDisplayKey: MAIN_REQUESTER_DISPLAY_KEY,
       cleanup: "keep",
-      spawnMode: params.spawnMode,
-      expectsCompletionMessage: params.expectsCompletionMessage,
+      ...params,
     });
   };
 
@@ -355,27 +334,10 @@ describe("subagent registry steer restarts", () => {
     });
   };
 
-  const replaceRunAfterSteer = async (params: {
-    previousRunId: string;
-    nextRunId: string;
-    transcriptTarget?: {
-      agentId: string;
-      sessionId: string;
-      sessionKey: string;
-      storePath: string;
-    };
-    task?: string;
-    lifecycleGeneration?: string;
-    preserveFrozenResultFallback?: boolean;
-  }) => {
-    const replaced = await mod.replaceSubagentRunAfterSteerCore({
-      previousRunId: params.previousRunId,
-      nextRunId: params.nextRunId,
-      transcriptTarget: params.transcriptTarget,
-      task: params.task,
-      lifecycleGeneration: params.lifecycleGeneration,
-      preserveFrozenResultFallback: params.preserveFrozenResultFallback,
-    });
+  const replaceRunAfterSteer = async (
+    params: Parameters<typeof mod.replaceSubagentRunAfterSteerCore>[0],
+  ) => {
+    const replaced = await mod.replaceSubagentRunAfterSteerCore(params);
     expect(replaced).toBe(true);
 
     const runs = listMainRuns();
@@ -388,13 +350,6 @@ describe("subagent registry steer restarts", () => {
   afterEach(async () => {
     vi.useRealTimers();
     await settleSubagentRegistryPersistenceWork();
-    announceSpy.mockReset();
-    announceSpy.mockResolvedValue("delivered");
-    runSubagentEndedHookMock.mockReset();
-    runSubagentEndedHookMock.mockImplementation(async () => {});
-    emitSessionLifecycleEventMock.mockReset();
-    lifecycleHandler = undefined;
-    removeInternalSessionEffectsSessionMock.mockClear();
     await mod.resetSubagentRegistryForTests({ persist: false });
     clearRuntimeConfigSnapshot();
   });
@@ -430,7 +385,7 @@ describe("subagent registry steer restarts", () => {
       emitLifecycleEnd("run-new");
 
       await settleSubagentRegistryPersistenceWork(() => settleRootWork(true));
-      expect(announceSpy).toHaveBeenCalledTimes(1);
+      expectOnlyAnnouncement("run-new");
       const matchingCalls = runSubagentEndedHookMock.mock.calls.filter((call) => {
         const ctx = call[1] as { runId?: string } | undefined;
         return ctx?.runId === "run-new";
@@ -439,9 +394,6 @@ describe("subagent registry steer restarts", () => {
       const hookCall = requireSubagentEndedHookCall("run-new");
       expect(hookCall.event.runId).toBe("run-new");
       expect(hookCall.ctx.runId).toBe("run-new");
-
-      const announce = requireFirstAnnounceCall();
-      expect(announce.childRunId).toBe("run-new");
     } finally {
       await settleRootWork();
     }
@@ -574,7 +526,7 @@ describe("subagent registry steer restarts", () => {
       const hookCall = requireSubagentEndedHookCall(run.runId);
       expect(hookCall.event.runId).toBe(run.runId);
       expect(hookCall.ctx.runId).toBe(run.runId);
-      expect(requireSessionLifecycleEventCall("replacement lifecycle event")).toMatchObject({
+      expect(emitSessionLifecycleEventMock.mock.calls[0]?.[0]).toMatchObject({
         sessionKey: previous.childSessionKey,
         reason: "subagent-status",
       });
@@ -584,7 +536,6 @@ describe("subagent registry steer restarts", () => {
   });
 
   it("updates task to the dispatched steer message when provided", async () => {
-    // Restart recovery must redispatch the steer instruction, not the original task.
     await registerRun({
       runId: "run-steer-task-old",
       childSessionKey: "agent:main:subagent:steer-task",
@@ -596,14 +547,11 @@ describe("subagent registry steer restarts", () => {
     expect(previous?.taskRunId).toBe("run-steer-task-old");
     expect(previous?.generation).toBe(1);
 
-    const run = expectDefined(
-      await replaceRunAfterSteer({
-        previousRunId: "run-steer-task-old",
-        nextRunId: "run-steer-task-new",
-        task: "new steer instruction from user",
-      }),
-      'replaceRunAfterSteer({ previousRunId: "run-steer-task-old", nextRunId... test invariant',
-    );
+    const run = await replaceRunAfterSteer({
+      previousRunId: "run-steer-task-old",
+      nextRunId: "run-steer-task-new",
+      task: "new steer instruction from user",
+    });
 
     expect(run.task).toBe("new steer instruction from user");
     expect(run.taskRunId).toBe("run-steer-task-old");
@@ -646,17 +594,11 @@ describe("subagent registry steer restarts", () => {
       };
     });
 
-    const replaced = await mod.replaceSubagentRunAfterSteerCore({
+    const run = await replaceRunAfterSteer({
       previousRunId: "run-wake-old",
       nextRunId: "run-wake-new",
       preserveFrozenResultFallback: true,
     });
-    expect(replaced).toBe(true);
-
-    const run = listMainRuns().find((entry) => entry.runId === "run-wake-new");
-    if (!run) {
-      throw new Error("expected wake replacement run");
-    }
     expect(run.completion?.resultText).toBeUndefined();
     expect(run.completion?.fallbackResultText).toBe("final summary before wake");
     expect(run.completion?.fallbackCapturedAt).toBe(1234);
@@ -693,29 +635,166 @@ describe("subagent registry steer restarts", () => {
       emitLifecycleEnd("run-parent");
       await parentPublished;
       await settleRootWork(true);
-      const initialChildRunIds = announceSpy.mock.calls.map(
-        (call) => ((call[0] ?? {}) as { childRunId?: string }).childRunId,
-      );
-      expect(countMatching(initialChildRunIds, (id) => id === "run-parent")).toBe(1);
+      expect(announcementCount("run-parent")).toBe(1);
 
       emitLifecycleEnd("run-child");
       await childPublished;
       await settleRootWork(true);
-      {
-        const childRunIds = announceSpy.mock.calls.map(
-          (call) => ((call[0] ?? {}) as { childRunId?: string }).childRunId,
-        );
-        expect(countMatching(childRunIds, (id) => id === "run-parent")).toBe(2);
-        expect(countMatching(childRunIds, (id) => id === "run-child")).toBe(1);
-      }
-
-      const childRunIds = announceSpy.mock.calls.map(
-        (call) => ((call[0] ?? {}) as { childRunId?: string }).childRunId,
-      );
-      expect(countMatching(childRunIds, (id) => id === "run-parent")).toBe(2);
-      expect(countMatching(childRunIds, (id) => id === "run-child")).toBe(1);
+      expect(announcementCount("run-parent")).toBe(2);
+      expect(announcementCount("run-child")).toBe(1);
     } finally {
       await settleRootWork();
     }
+  });
+
+  describe("graceful restart resume", () => {
+    const childSessionKey = "agent:main:subagent:restart-resume";
+    const keepForRestartResume = async (attachmentId?: string) => {
+      await registerCompletionModeRun("run-interrupted", childSessionKey, "resumable task");
+      Object.assign(sessionStore[childSessionKey]!, {
+        resumeAfterRestart: {
+          sourceRunId: "run-interrupted",
+          operatorSource: {
+            kind: "channel-owner",
+            sender: { channelId: "discord", accountId: "work", senderId: "111" },
+          },
+        },
+      });
+      emitLifecycleEnd("run-interrupted", { aborted: true, stopReason: "restart" });
+      await settleSubagentRegistryPersistenceWork();
+      expect(announceSpy).not.toHaveBeenCalled();
+      expect(mod.getSubagentRunByRunId("run-interrupted")?.execution.endedAt).toBeUndefined();
+      await updateRun("run-interrupted", (draft) => {
+        draft.execution.lifecycleGeneration = "previous-gateway";
+        draft.attachmentId = attachmentId;
+      });
+    };
+
+    const keepYieldedRun = async () => {
+      await registerCompletionModeRun("run-yielded", childSessionKey, "yielded exec task");
+      await updateRun("run-yielded", (draft) => {
+        markSubagentRunPausedAfterYield({ entry: draft, endedAt: Date.now() - 1_000 });
+        draft.execution.lifecycleGeneration = "previous-gateway";
+      });
+    };
+
+    const expectRefusedResume = async (
+      runId: string,
+      error: unknown,
+      settleRootWork: ReturnType<typeof observeRootWork>,
+    ) => {
+      Object.assign(sessionStore[childSessionKey]!, { resumeAfterRestart: undefined });
+      await mod.settleRestartRetainedSubagentRun(childSessionKey);
+      await mod.settleRestartRetainedSubagentRun(childSessionKey);
+      await settleSubagentRegistryPersistenceWork(() => settleRootWork(true));
+      expect(announceSpy).toHaveBeenCalledTimes(1);
+      expect(mod.getSubagentRunByRunId(runId)?.execution).toMatchObject({
+        status: "terminal",
+        outcome: { status: "error", error },
+      });
+    };
+
+    it("wakes the parent once, with the resumed run's result", async () => {
+      const settleRootWork = observeRootWork();
+      using removeAttachments = vi.spyOn(
+        attachmentCleanup,
+        "cleanupMaterializedSubagentAttachments",
+      );
+      const attachmentId = "f566e64f-9288-4ba0-bd5c-a07aaedcadc0";
+      try {
+        await keepForRestartResume(attachmentId);
+
+        await expect(
+          mod.adoptRestartRetainedSubagentRun({ childSessionKey, runId: "run-resumed" }),
+        ).resolves.toBe(true);
+        expect(listMainRuns().map((run) => run.runId)).toEqual(["run-resumed"]);
+        expect(removeAttachments).not.toHaveBeenCalled();
+        emitLifecycleEnd("run-resumed");
+
+        await settleSubagentRegistryPersistenceWork(() => settleRootWork(true));
+        expect(removeAttachments).toHaveBeenCalledWith(
+          expect.objectContaining({ childSessionKey, attachmentId }),
+        );
+        expectOnlyAnnouncement("run-resumed");
+      } finally {
+        await settleRootWork();
+      }
+    });
+
+    it("settles the kept row once as interrupted when the resume is refused", async () => {
+      const settleRootWork = observeRootWork();
+      try {
+        await keepForRestartResume();
+        await expectRefusedResume(
+          "run-interrupted",
+          expect.stringContaining("The Gateway restarted"),
+          settleRootWork,
+        );
+      } finally {
+        await settleRootWork();
+      }
+    });
+
+    it("still settles a crash-interrupted child once without a resume marker", async () => {
+      await registerCompletionModeRun("run-crashed", childSessionKey, "crashed task");
+      await updateRun("run-crashed", (draft) => {
+        draft.execution.lifecycleGeneration = "previous-gateway";
+      });
+      const complete = vi.fn(async () => {});
+      const entry = expectDefined(mod.getSubagentRunByRunId("run-crashed"), "crashed row");
+
+      await expect(
+        settleRestartInterruptedSubagentRun({
+          runId: entry.runId,
+          entry,
+          complete,
+          processStartedAt: Number.POSITIVE_INFINITY,
+        }),
+      ).resolves.toBe(true);
+      expect(complete).toHaveBeenCalledOnce();
+    });
+
+    it("adopts a yielded child kept for graceful restart resume and wakes the parent once", async () => {
+      const settleRootWork = observeRootWork();
+      try {
+        await keepYieldedRun();
+        Object.assign(sessionStore[childSessionKey]!, {
+          resumeAfterRestart: {
+            sourceRunId: "run-yielded",
+            operatorSource: {
+              kind: "channel-owner",
+              sender: { channelId: "telegram", accountId: "default", senderId: "111" },
+            },
+          },
+        });
+
+        await expect(
+          mod.adoptRestartRetainedSubagentRun({ childSessionKey, runId: "run-yielded-resumed" }),
+        ).resolves.toBe(true);
+        const adopted = mod.getSubagentRunByRunId("run-yielded-resumed");
+        expect(adopted?.pauseReason).toBeUndefined();
+        expect(adopted?.execution.status).toBe("running");
+
+        emitLifecycleEnd("run-yielded-resumed");
+        await settleSubagentRegistryPersistenceWork(() => settleRootWork(true));
+        expectOnlyAnnouncement("run-yielded-resumed");
+      } finally {
+        await settleRootWork();
+      }
+    });
+
+    it("settles a yielded child once when its graceful restart resume is refused", async () => {
+      const settleRootWork = observeRootWork();
+      try {
+        await keepYieldedRun();
+        await expectRefusedResume(
+          "run-yielded",
+          "Descendant completion can no longer continue this yielded requester.",
+          settleRootWork,
+        );
+      } finally {
+        await settleRootWork();
+      }
+    });
   });
 });

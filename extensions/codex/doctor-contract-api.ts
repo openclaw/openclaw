@@ -20,15 +20,12 @@ function isStaleManagedCodexGenerationCommand(command: unknown): boolean {
   if (!path.isAbsolute(trimmed) && !/^~[/\\]/u.test(trimmed)) {
     return false;
   }
-  // The POSIX launcher follows symlinks before resolving '..'; a lexical match can be wrong.
   if (trimmed.split(path.sep === "\\" ? /[/\\]/u : "/").includes("..")) {
     return false;
   }
   try {
     const projectsDir = path.join(resolveConfigDir(process.env), "npm", "projects");
     const [name, child] = path.relative(projectsDir, resolveUserPath(trimmed)).split(path.sep);
-    // Recovery for the historical layout from src/plugins/install-paths.ts, not
-    // a parser for future installs. Cleanup now preserves configured generations.
     if (
       !name ||
       !child ||
@@ -82,7 +79,6 @@ function hasBlankNetworkProxyOptionalFields(value: unknown): boolean {
   );
 }
 
-// These keys shipped in v2026.8.1; only Doctor consumes them after retirement.
 const RETIRED_TURN_IDLE_TIMEOUT_KEYS = [
   "turnCompletionIdleTimeoutMs",
   "turnAssistantCompletionIdleTimeoutMs",
@@ -146,9 +142,6 @@ export const legacyConfigRules: LegacyConfigRule[] = [
   },
 ];
 
-/**
- * Repairs legacy Codex plugin config while preserving unrelated config.
- */
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): {
   config: OpenClawConfig;
   changes: string[];
@@ -269,8 +262,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
   {
     id: "codex-app-server-sidecars-to-plugin-state",
     label: "Codex app-server thread bindings",
-    // Config normalization loads this artifact too; state-only imports belong
-    // behind the inventory, detection, and migration callbacks.
     collectBackupResources: async (params) =>
       (
         await import("./src/migration/session-binding-sidecars.js")

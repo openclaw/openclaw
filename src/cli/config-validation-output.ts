@@ -11,7 +11,6 @@ import { shortenHomePath } from "../utils.js";
 import { formatInvalidConfigRepairHint } from "./config-recovery-hints.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 
-/** An unavailable read cannot establish whether authored settings need repair. */
 export function formatConfigReadFailureForCli(
   snapshot: Pick<ConfigFileSnapshot, "path" | "issues" | "readError">,
 ): string | undefined {
@@ -25,7 +24,6 @@ export function formatConfigReadFailureForCli(
   ].join("\n");
 }
 
-/** Render one failure document; the caller retains its existing exit and recovery policy. */
 export function writeInvalidConfigCliJson(
   runtime: RuntimeEnv,
   snapshot: Pick<

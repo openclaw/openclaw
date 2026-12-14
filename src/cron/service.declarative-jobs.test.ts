@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
 import { toPublicCronJob } from "./public-job.js";
@@ -233,6 +234,27 @@ it.each(["auto-disabled", "stream-exhausted"] as const)(
   },
 );
 
+it("ignores a new Gateway request ID but persists a changed grant on redeclaration", async () => {
+  const { cron, storePath } = await setup();
+  const input = declaration({ agentId: "ops" });
+  const declare = (sourceRunId: string, grant: string) =>
+    add(cron, input, {
+      operatorSource: {
+        version: 1,
+        kind: "gateway",
+        agentId: "ops",
+        sourceRunId,
+        snapshot: operatorRecoverySnapshotFixture("owner", grant),
+      },
+    });
+  const { id } = await declare("first", "original");
+  expect((await declare("second", "original")).updated).toBe(false);
+  expect((await storedJob(storePath, id)).operatorSource?.source.sourceRunId).toBe("first");
+  expectUpdate(await declare("third", "renewed"), id);
+  const renewed = await storedJob(storePath, id);
+  expect(renewed.operatorSource?.source.snapshot.authPolicy?.grantGeneration).toBe("renewed");
+});
+
 it("keeps the first creator across declaration convergence and restart", async () => {
   const { cron: writer, storePath } = await setup();
   const sourceConversation = {
@@ -333,8 +355,8 @@ it.each(["ordinary update", "declarative convergence"] as const)(
       ["same condition", "condition", "condition", { sameOwnerEdit: true }],
       ["same script", "script", "script", { sameOwnerEdit: true }],
       ["same absent owner", "none", "none", { sameOwnerEdit: true }],
-      ["once made explicit false", "condition", "condition", { once: false }],
-      ["once enabled", "condition", "condition", { once: true }],
+      ["once made explicit false", "condition", "condition", { once: false, sameOwnerEdit: true }],
+      ["once enabled", "condition", "condition", { once: true, sameOwnerEdit: true }],
       ["explicit null state", "condition", "condition", { script, state: nullState }],
       ["explicit timestamps", "condition", "script", { state: timestamps }],
     ];

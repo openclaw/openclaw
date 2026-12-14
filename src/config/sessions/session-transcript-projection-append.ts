@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import type { SessionTranscriptActiveFacts } from "./session-transcript-active-facts.js";
 import type { PreparedTranscriptPayload, TranscriptPayloadRecord } from "./transcript-payload.js";
 import {
@@ -72,7 +73,6 @@ function readMessageText(message: unknown): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-/** Extracts the searchable user/assistant text from one transcript event. */
 export function extractTranscriptIndexEntry(
   event: unknown,
   fallbackTimestamp: number,
@@ -83,11 +83,10 @@ export function extractTranscriptIndexEntry(
   const message = isRecord(event.message) ? event.message : undefined;
   const role = message?.role;
   const id = event.id.trim();
-  if (!id || (role !== "user" && role !== "assistant")) {
+  if (!message || !id || (role !== "user" && role !== "assistant")) {
     return undefined;
   }
-  // Derived search text only: PostgreSQL text cannot hold NUL, and both engines index alike.
-  const text = readMessageText(message)?.replaceAll("\0", " ");
+  const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
   if (!text) {
     return undefined;
   }
@@ -109,17 +108,11 @@ export function hasTranscriptMessage(event: unknown): boolean {
   return isRecord(event) && Object.hasOwn(event, "message") && event.message !== undefined;
 }
 
-/** Control facts still belong in bounded context acquisition, even without a replay message. */
 export function transcriptEventContextEligibility(event: unknown): 0 | 1 {
   const message = isRecord(event) && (event.type === "custom_message" ? event : event.message);
   return isRecord(message) && message.excludeFromContext === true ? 0 : 1;
 }
 
-/**
- * Context byte accounting charges what can reach the model. A `custom` entry holds host or
- * plugin state (for example the saved system-prompt checkpoint) and never projects into a
- * model message, so it stays in bounded acquisition but is not charged.
- */
 export function transcriptEventChargesContextBytes(event: unknown): boolean {
   return (
     transcriptEventContextEligibility(event) === 1 && !(isRecord(event) && event.type === "custom")
@@ -136,13 +129,11 @@ export function shouldProjectActiveEvent(event: unknown): boolean {
   );
 }
 
-/** Inputs come from the payload writer; no payload-table lookup is needed. */
 function prepareSessionTranscriptActiveFacts(
   payload: TranscriptPayloadRecord,
   contextEligible: number | null,
   serializedBytes: number,
 ): SessionTranscriptActiveFacts | undefined {
-  // Invalid or native-depth-exceeding input keeps its existing read-time behavior.
   if (payload.navigation_valid === 0) {
     return undefined;
   }
@@ -158,7 +149,6 @@ function prepareSessionTranscriptActiveFacts(
     : { serializedBytes, dependencyNavigationJson: "{}" };
 }
 
-/** Resolves one append against an already-complete projection without mutating storage. */
 export function prepareSessionTranscriptProjectionAppend(
   params: TranscriptIndexAppend & { cursor: SessionTranscriptProjectionCursor },
 ): PreparedSessionTranscriptProjectionAppend | undefined {

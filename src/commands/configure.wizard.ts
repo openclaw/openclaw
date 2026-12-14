@@ -223,7 +223,6 @@ async function promptWebToolsConfig(
   };
 }
 
-/** Run the configure wizard, optionally limited to selected sections. */
 export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
   try {
     intro("OpenClaw configure");
@@ -237,8 +236,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       runtime.exit(1);
       return;
     }
-    // Keep only path ownership across the interactive wizard. Each commit re-reads under
-    // the mutation lock and must use that fresh snapshot's env/include conflict facts.
     const configWriteOwnership = {
       ...(prepared.writeOptions.assertConfigPathForWrite
         ? { assertConfigPathForWrite: prepared.writeOptions.assertConfigPathForWrite }
@@ -394,7 +391,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
     }
     let setupAgentId: string | undefined;
     const resolveSetupTarget = async () => {
-      // Only agent-scoped steps choose an owner; keep that choice across sections.
       setupAgentId ??=
         nextConfig.agents?.ownership === "explicit"
           ? tryResolveAmbientOwnerAgentId(nextConfig)
@@ -576,8 +572,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         return;
       }
 
-      // Section flags retain their canonical setup order regardless of flag order;
-      // the complete config is committed once before service or health effects.
       for (const { value: section } of CONFIGURE_SECTION_OPTIONS) {
         if (section === "daemon" || section === "health" || !selectedSections.includes(section)) {
           continue;
@@ -619,7 +613,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         const before = nextConfig;
         await sectionActions[choice]();
         if (choice !== "daemon" && choice !== "health") {
-          // Interactive setup commits each section before showing another prompt.
           hasPendingConfig ||= choice !== "memory" || nextConfig !== before;
           await persistPendingConfig();
         }
@@ -681,8 +674,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       mode: "local",
       localPrecedence: "env-first",
     });
-    // Service activation can precede the listener; only a successful daemon action
-    // earns the startup grace period, not failed/skipped or config-only work.
     const probe =
       daemonSetupOutcome === "succeeded" ? waitForGatewayReachable : probeGatewayReachable;
     let gatewayProbe = probeAuth.warning

@@ -255,4 +255,50 @@ describe("reply requester authority", () => {
     });
     expect(queueMessage).toHaveBeenCalledOnce();
   });
+
+  it("keeps steering in a restricted room of a forked session under that room's policy", async () => {
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "telegram" }),
+      groups: {
+        resolveToolPolicy: ({ cfg, groupId }) =>
+          groupId ? cfg.channels?.telegram?.groups?.[groupId]?.tools : undefined,
+      },
+    };
+    await withPluginRuntimeRegistryScope(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      async () => {
+        const run = createQueueTestRun({ prompt: "room a work" });
+        run.run.sessionKey = "agent:agent:fork:7a0f6c7e";
+        run.run.chatType = "group";
+        run.run.groupId = "room-a";
+        run.run.config = {
+          channels: { telegram: { groups: { "room-a": { tools: { deny: ["exec"] } } } } },
+        };
+        run.run.requesterOrigin = {
+          sessionKey: run.run.sessionKey,
+          messageProvider: "telegram",
+          chatType: "group",
+          groupId: "room-a",
+          senderId: "alice",
+        };
+        const operation = createTestReplyOperation({ sessionId: "fork-room-steering" });
+        await operation.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
+        await operation.bindToolAuthorityRouteAsync(run.run);
+        const queueMessage = vi.fn(async () => {});
+        operation.attachBackend({ kind: "embedded", cancel: vi.fn(), queueMessage });
+        operation.setPhase("running");
+        const inject = (groupId: string) =>
+          queueCurrentReplyRunMessage("fork-room-steering", "next instruction", {
+            isInboundUserMessage: true,
+            toolAuthorityOverlay: { ...toolAuthorityOverlay(run), groupId },
+          });
+        await expect(inject("room-a")).resolves.toEqual({ status: "accepted" });
+        await expect(inject("room-b")).resolves.toMatchObject({
+          status: "rejected",
+          reason: "tool_authority_mismatch",
+        });
+        expect(queueMessage).toHaveBeenCalledOnce();
+      },
+    );
+  });
 });

@@ -111,7 +111,6 @@ it.each([
   async ({ bound, crossAgent }) => {
     const parentKey = await create(parent, "capability-parent", { spawnDepth: 2 });
     const childOwner = crossAgent ? sibling : parent;
-    // Creation/lineage and inherited policy are owned by memory, session-patch and workspace tests.
     const childKey = await create(childOwner, "child", {
       spawnDepth: 3,
       spawnedBy: parentKey,
@@ -165,12 +164,13 @@ it("reads unbound ACP requester delivery from memory", async () => {
     parentSessionKey: parentKey,
     requesterAgentId: parent.agentId,
     ownerAgentId: sibling.agentId,
+    spawnMode: "run",
+    requestThreadBinding: false,
+    streamToParentRequested: false,
     ctx: {},
   });
   expect(requester).toMatchObject({
-    isSubagentSession: false,
-    hasActiveSubagentBinding: false,
-    hasThreadContext: false,
+    streamToParent: false,
   });
 });
 

@@ -8,7 +8,6 @@ import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { acquireTestPortBlock } from "../../test-utils/port-claims.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 
-/** Native service adapter outlives the signaled driver, so recovery is observable after exit. */
 export async function createMutableInterruptionService(packageRoot: string, signal: AbortSignal) {
   const claim = await acquireTestPortBlock({ offsets: [0, 1], signal });
   const transitions: string[] = [];
@@ -110,7 +109,6 @@ export async function createMutableInterruptionService(packageRoot: string, sign
   };
 }
 
-/** Install service observations before the shared signal child imports the update owners. */
 export function mutableCompensationFixtureSource(): string {
   const url = (key: keyof typeof updateExecutorNativeEntrypoints) =>
     JSON.stringify(resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints[key]).href);

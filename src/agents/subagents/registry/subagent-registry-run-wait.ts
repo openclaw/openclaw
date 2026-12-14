@@ -16,6 +16,7 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
 import { waitForAgentRun } from "../../run-wait.js";
 import { withSubagentOutcomeTiming } from "../announce/subagent-announce-output.js";
+import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
@@ -137,7 +138,6 @@ export abstract class SubagentWaitManager {
         try {
           assertSubagentRegistryWriteSourceCurrent(stateContext);
         } catch {
-          // Closing the original store retires this retry, even if the run is still resident.
           return;
         }
         void this.waitForSubagentCompletion(runId, entry, waitTimeoutMs, true);
@@ -168,7 +168,6 @@ export abstract class SubagentWaitManager {
         timeoutMs,
         callGateway: this.options.callGateway,
       });
-      // In-process restart never retains the old wait owner's authority.
       if (!isAgentEventLifecycleGenerationCurrent(lifecycleGeneration)) {
         return;
       }
@@ -181,7 +180,6 @@ export abstract class SubagentWaitManager {
       if (!waitTerminalOutcome) {
         return;
       }
-      // Reconciliation can yield to worker IO before the terminal owner takes custody.
       releaseCompletionWork = retainGatewayRootWorkAdmissionContinuation();
       const waitStatus = waitTerminalOutcome.status;
       const yielded =
@@ -279,9 +277,6 @@ export abstract class SubagentWaitManager {
           typeof wait.stopReason === "string" ||
           typeof wait.livenessState === "string";
         const now = Date.now();
-        // A plain agent.wait timeout has no terminal snapshot. For explicit
-        // subagent run timeouts, the stored run deadline is the completion
-        // contract so parent sessions are woken instead of retrying forever.
         const hardDeadlineMs = resolveSubagentRunDeadlineMs(entry, observedStartedAt);
         const hardRunTimeoutEndedAt =
           hardDeadlineMs !== undefined && now + WAIT_TIMEOUT_DEADLINE_SKEW_MS >= hardDeadlineMs
@@ -326,8 +321,7 @@ export abstract class SubagentWaitManager {
               }
               if (
                 typeof current.execution.endedAt === "number" ||
-                current.killIntent ||
-                current.killReconciliation ||
+                hasSubagentKill(current) ||
                 current.execution.startedAt === observedStartedAt
               ) {
                 return { value: undefined };
@@ -429,8 +423,6 @@ export abstract class SubagentWaitManager {
     }
   };
 
-  // Child completion outlives the spawning attempt, so all launch and retry
-  // paths must start without inheriting its soon-to-be-disposed writer.
   readonly waitForSubagentCompletion = (
     runId: string,
     expectedEntry: SubagentRunRecord,
@@ -441,7 +433,6 @@ export abstract class SubagentWaitManager {
     capWaitToStoredDeadline = false,
   ): Promise<void> => {
     const waiting = runWithoutOwnedSessionTranscriptWrites(async () => {
-      // A current Gateway may observe historical execution; the wait owns this generation.
       const lifecycleGeneration = getAgentEventLifecycleGeneration();
       const stateContext = captureOpenClawStateWorkerContext();
       try {
@@ -457,7 +448,6 @@ export abstract class SubagentWaitManager {
         if (hasSqliteWorkerOutcomeUnknown(error)) {
           throw error;
         }
-        // Recovery also awaits writes, so its original owner can retire after the first failure.
         if (
           !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
           !isSameSubagentRunOwner(this.options.runs.get(runId), expectedEntry)
@@ -472,7 +462,6 @@ export abstract class SubagentWaitManager {
         throw error;
       }
     });
-    // Detached launches report failures; awaited callers still receive the original rejection.
     void waiting.catch((error: unknown) => {
       log.warn("subagent completion wait recovery failed", { runId, error });
     });

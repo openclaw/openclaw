@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureExecRequestCustodySelection } from "../../infra/exec-request-context.js";
+import type { ExplicitRunStopSource } from "../../sessions/session-run-stopped.js";
 import { captureExecRequestCancellation } from "../bash-process-control.js";
 import { withAgentHarnessDescendantCancellation } from "../harness/descendant-cancellation.js";
 import type { AgentHarnessDescendantCancellationResult } from "../harness/types.js";
@@ -10,7 +11,9 @@ import {
 } from "./registry/subagent-control-scope.js";
 import { killAllControlledSubagentRuns } from "./registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "./registry/subagent-exec-request-ownership.js";
+import { hasRequesterTurnYielded } from "./registry/subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./registry/subagent-run-generation.js";
+import { enqueueStoppedSubagentsNotice } from "./registry/subagent-stop-notice.js";
 
 export async function abortControlledSubagents(params: {
   cfg: OpenClawConfig;
@@ -24,8 +27,8 @@ export async function abortControlledSubagents(params: {
   sessionOrigin?: SubagentRequestSessionOrigin;
   assertCurrent?: () => void;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
-  /** Accepted parent effects retain cleanup reporting after a later guard rejects. */
   parentStopAccepted?: () => boolean;
+  stopSource?: ExplicitRunStopSource;
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -39,8 +42,6 @@ export async function abortControlledSubagents(params: {
     agentSessionKey: params.sessionKey,
     agentId: params.agentId,
   };
-  // The Stop caller owns cancellation, not the stopped subagent's tool permissions.
-  // Reading those permissions would reenter ingress already closed by deletion.
   const controller = {
     ...resolveSubagentControllerIdentity(controllerParams),
     controlScope: "children" as const,
@@ -107,7 +108,6 @@ export async function abortControlledSubagents(params: {
   let native: Promise<PromiseSettledResult<AgentHarnessDescendantCancellationResult>> | undefined;
   const commandErrors: unknown[] = [];
   const beforeKill = async (sealRootSelection = () => {}) => {
-    // Keep both cancellation owners inside the existing legacy dispatch reservation.
     sealRootSelection();
     let entered = false;
     let accepted = false;
@@ -129,11 +129,13 @@ export async function abortControlledSubagents(params: {
       const sessionId = params.sessionId ?? sessionOrigin?.target.sessionId;
       yieldedRequesters = sessionId
         ? requestSelection.runs.flatMap((entry) => {
-            // A settled yielded cohort releases its spawning turn links. Stop
-            // captures the parent's current lifecycle owner instead of reviving them.
+            const parked = entry.requesterSettleWake?.requesterYieldBatch
+              ? entry.requesterSettleWake.requesterRunId
+              : undefined;
             const requesterTurnRunId =
+              parked ??
               params.yieldedRequesterRunId ??
-              (entry.requesterTurnYielded ? entry.requesterTurnRunId : undefined);
+              (hasRequesterTurnYielded(entry) ? entry.requesterTurnRunId : undefined);
             return selected.ownsRoot(entry) &&
               entry.requesterSessionKey === controller.controllerSessionKey &&
               (entry.requesterAgentId ?? controller.controllerAgentId) ===
@@ -148,11 +150,13 @@ export async function abortControlledSubagents(params: {
                     requester: {
                       agentId: controller.controllerAgentId,
                       sessionKey: controller.controllerSessionKey,
-                      sessionId,
+                      sessionId: (parked && entry.completionRequesterSessionId) || sessionId,
                       lifecycleRevision:
-                        params.lifecycleRevision ??
-                        sessionOrigin?.target.lifecycleRevision ??
-                        undefined,
+                        parked && entry.completionRequesterSessionId
+                          ? entry.completionRequesterLifecycleRevision
+                          : (params.lifecycleRevision ??
+                            sessionOrigin?.target.lifecycleRevision ??
+                            undefined),
                       requesterTurnRunId,
                     },
                   },
@@ -164,7 +168,6 @@ export async function abortControlledSubagents(params: {
       try {
         execAborted = commands.cancel();
       } finally {
-        // Native reservations live until this callback returns; join their cancellation here.
         await native;
       }
       return true;
@@ -198,7 +201,6 @@ export async function abortControlledSubagents(params: {
         commandErrors.push(error);
         return true;
       }
-      // A stale native reservation must not strand an independently captured parent.
       assertCurrent();
       return stop(async () => {
         throw error;
@@ -217,6 +219,7 @@ export async function abortControlledSubagents(params: {
         runs: requestSelection.runs,
         requestSelection,
         suppressTaskDelivery: true,
+        deferInertRoots: params.requesterTurnRunId === undefined,
         onCancelled: (entry) => {
           const captured = yieldedRequesters.find((item) =>
             isSameSubagentRunOwner(entry, item.entry),
@@ -233,7 +236,6 @@ export async function abortControlledSubagents(params: {
     failure = { error };
   }
   try {
-    // The parent may already have accepted Stop before the caller was revoked.
     await commands.settle();
   } catch (error) {
     commandErrors.push(error);
@@ -252,6 +254,15 @@ export async function abortControlledSubagents(params: {
     ...registryCancelledRequesters,
     ...(settledNative?.status === "fulfilled" ? settledNative.value.cancelledRequesters : []),
   ];
+  if (params.stopSource) {
+    enqueueStoppedSubagentsNotice({
+      source: params.stopSource,
+      requesterSessionKey: controller.controllerSessionKey,
+      requesterAgentId: controller.controllerAgentId,
+      killed,
+      labels: descendants?.labels ?? [],
+    });
+  }
   if (failure && !settledNative && !descendants && !execAborted && !params.parentStopAccepted?.()) {
     throw commandErrors.length > 0
       ? new AggregateError([failure.error, ...commandErrors], "Request cancellation was incomplete")
