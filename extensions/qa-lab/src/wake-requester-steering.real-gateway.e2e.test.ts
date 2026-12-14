@@ -1,5 +1,4 @@
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -148,7 +147,6 @@ it.skipIf(process.platform === "win32").each([
 ])(
   "$name",
   async ({ sender, kind, restriction, expectJoin }) => {
-    const restricted = restriction !== "none";
     const state = createQaBusState();
     const transport = createQaChannelTransport(state);
     const bus = await startQaBusServer({ state });
@@ -266,9 +264,6 @@ it.skipIf(process.platform === "win32").each([
     const last = requests.at(-1)!;
     const doneReplies = outbound().filter((text) => text.includes("QA-OWNER-COMPLETION-DONE"));
     const summary = {
-      restricted,
-      requests: requests.length,
-      followupSeen: Boolean(firstFollowup),
       followupAfterWakeReply: firstFollowup
         ? doneBefore(firstFollowup, followupIndex(firstFollowup))
         : null,
@@ -276,22 +271,13 @@ it.skipIf(process.platform === "win32").each([
         (item) =>
           isRecord(item) && item.role === "user" && itemText(item).includes("WAKE-FOLLOWUP-MARK"),
       ).length,
-      doneReplies: doneReplies.length,
-      ordinaryTools: toolNames(firstTurn).length,
-      followupTools: firstFollowup ? toolNames(firstFollowup).length : null,
-      wakeTools: wakeRequest ? toolNames(wakeRequest).length : null,
       wakeToolsMatchProducer: wakeRequest
         ? JSON.stringify(toolNames(wakeRequest)) === JSON.stringify(toolNames(firstTurn))
         : null,
       sameToolList: firstFollowup
         ? JSON.stringify(toolNames(firstFollowup)) === JSON.stringify(toolNames(firstTurn))
         : null,
-      outbound: outbound().map((text) => text.slice(0, 60)),
     };
-    await writeFile(
-      `/tmp/wake-steer-${sender}-${kind}-${restriction}.json`,
-      JSON.stringify({ ...summary, sender, kind, restriction }),
-    ).catch(() => {});
     expect(JSON.stringify(inputItems(firstTurn))).toContain("Owner completion QA check");
     expect(firstFollowup).toBeDefined();
     expect(summary.wakeToolsMatchProducer).toBe(true);

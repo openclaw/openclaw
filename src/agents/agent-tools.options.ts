@@ -90,7 +90,6 @@ export type OpenClawCodingToolsOptions = {
   conversationToolPolicy?: GroupToolPolicyConfig;
   inputProvenance?: InputProvenance;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
-  sessionEventSteerEligible?: true;
 } & OpenClawSharedToolsOptions &
   Omit<ModelAwareToolContext, "requesterAgentIdOverride"> &
   AgentRunClientContext &
@@ -116,6 +115,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  sessionEventSteerEligible?: true;
 };
 
 export type PluginCodingToolsOptions = Omit<

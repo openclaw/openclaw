@@ -102,6 +102,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const attempt = params.attempt;
   const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
   let toolPolicyScope: "conversation" | "turn" | undefined;
+  let sessionEventSteerEligible: true | undefined;
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
   const requestCustody = captureExecRequestCustody(attempt);
   const runtimePluginToolGrant = attempt.runtimePluginToolGrant
@@ -454,6 +455,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           : {}),
         runtimePluginToolGrant,
         toolPolicyScope,
+        sessionEventSteerEligible,
         skillsSnapshot: options?.skillsSnapshot ?? skillsSnapshot,
         installedSkills: getInstalledSkills(
           effectiveOptions.sandbox,
@@ -708,8 +710,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   return {
     capabilities,
     setInputAttachmentReadAllowed: media.setInputAttachmentReadAllowed,
-    setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => {
+    setToolPolicyScope: (scope: "conversation" | "turn" | undefined, steerEligible?: boolean) => {
       toolPolicyScope = scope;
+      sessionEventSteerEligible =
+        scope === "conversation" && steerEligible === true ? true : undefined;
     },
     runWithScope: async <T>(run: () => Promise<T>) => {
       const preparedCaller = getGatewayToolCallerIdentity();

@@ -19,7 +19,10 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
+async function observeHostTool(
+  hostScope: "conversation" | "turn" | undefined,
+  steerEligible?: boolean,
+) {
   setRuntimeConfigSnapshot({});
   let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
   vi.spyOn(pluginTools, "resolveOpenClawPluginToolsForOptions").mockReturnValue([
@@ -39,8 +42,11 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
     workspaceDir: "/workspace",
   });
   hosts.push(host);
-  host.setToolPolicyScope(hostScope);
-  const pluginOptions = { toolPolicyScope: "conversation" } as Record<string, unknown>;
+  host.setToolPolicyScope(hostScope, steerEligible);
+  const pluginOptions = {
+    toolPolicyScope: "conversation",
+    sessionEventSteerEligible: true,
+  } as Record<string, unknown>;
   const tools =
     host.hostCapabilities.createToolSurface?.({
       ...pluginOptions,
@@ -58,7 +64,7 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
     }) ?? [];
   await tools.find((tool) => tool.name === "file_fetch")?.execute("tool-call", {});
   expect(identity?.sessionEventToolsAllow).toEqual(expect.arrayContaining(["file_fetch"]));
-  return identity?.sessionEventToolsAllowSessionScoped;
+  return identity;
 }
 
 it.for([
@@ -66,5 +72,19 @@ it.for([
   { hostScope: "turn", scoped: undefined },
   { hostScope: undefined, scoped: undefined },
 ] as const)("uses the host-prepared $hostScope policy scope", async ({ hostScope, scoped }) => {
-  expect(await observeScoped(hostScope)).toBe(scoped);
+  expect((await observeHostTool(hostScope))?.sessionEventToolsAllowSessionScoped).toBe(scoped);
 });
+
+it.for([
+  { hostScope: "conversation", steerEligible: true, eligible: true },
+  { hostScope: "conversation", steerEligible: false, eligible: undefined },
+  { hostScope: "conversation", steerEligible: undefined, eligible: undefined },
+  { hostScope: "turn", steerEligible: true, eligible: undefined },
+  { hostScope: undefined, steerEligible: true, eligible: undefined },
+] as const)(
+  "uses only the host-prepared steering fact ($hostScope, $steerEligible)",
+  async ({ hostScope, steerEligible, eligible }) => {
+    const identity = await observeHostTool(hostScope, steerEligible);
+    expect(identity?.sessionEventSteerEligible).toBe(eligible);
+  },
+);
