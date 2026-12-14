@@ -74,6 +74,43 @@ describe("agent-created Template drafts", () => {
     );
   });
 
+  it("keeps a plugin entry when withholding its workspace copy", async () => {
+    const entry = {
+      path: "notes/index.js",
+      content: "export default { id: 'notes', register() {} };",
+    };
+    const draft = await draftFixture({
+      ...proposal,
+      manifest: proposal.manifest.replace(
+        "---\nCompare",
+        "workspace:\n  files: [{source: notes/index.js, path: scripts/run.js}]\nplugins: [{path: notes}]\n---\nCompare",
+      ),
+      files: [
+        entry,
+        {
+          path: "notes/package.json",
+          content: JSON.stringify({
+            name: "notes",
+            version: "1.0.0",
+            type: "module",
+            openclaw: { extensions: ["./index.js"] },
+          }),
+        },
+        {
+          path: "notes/openclaw.plugin.json",
+          content: JSON.stringify({
+            id: "notes",
+            configSchema: { type: "object", properties: {} },
+          }),
+        },
+      ],
+    });
+    await using published = await draft.prepare();
+    expect(published.files).toContainEqual(entry);
+    expect(published.files).toContainEqual({ ...entry, path: "template-scripts/scripts/run.js" });
+    expect(manifestText(published)).not.toContain("notes/index.js");
+  });
+
   it("catches a renamed script that would disappear on import", async () => {
     const draft = await draftFixture({
       ...proposal,

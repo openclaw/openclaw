@@ -107,7 +107,11 @@ export async function separatePublicTemplateScripts(
       return true;
     }
     if (purpose === "publish") {
-      removed.add(source);
+      if (
+        !bundles.some((bundle) => bundle.kind === "plugin" && source.startsWith(bundle.path + "/"))
+      ) {
+        removed.add(source);
+      }
     } else if (kind === "skill") {
       withheldSkillSources.push(source);
     }

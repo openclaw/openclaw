@@ -51,7 +51,9 @@ export function TemplateReviewCard(props: {
     review().files.flatMap((file) => {
       const archive = kind !== "workspace";
       const prefix = TEMPLATE_SCRIPTS + "/";
-      if (archive && file.path.startsWith(prefix) !== (kind === "script")) {
+      const script =
+        "publisher" in review() && !file.workspacePaths?.length && file.path.startsWith(prefix);
+      if (archive && script !== (kind === "script")) {
         return [];
       }
       const archiveName = kind === "script" ? file.path.slice(prefix.length) : file.path;
