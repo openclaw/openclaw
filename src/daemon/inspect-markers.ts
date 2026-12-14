@@ -48,8 +48,7 @@ function unwrapGatewayCommand(argv: string[], cwd?: string) {
     inner;
     inner = resolveCarrierCommandArgv(args)
   ) {
-    const options = args.slice(1, args.length - inner.length);
-    if (options.some((arg) => /^(?:--chdir(?:=|$)|-[^-]*[CD])/u.test(arg))) {
+    if (args[1]?.startsWith("-") && args[1] !== "--") {
       directory = undefined;
     }
     args = inner;
@@ -57,7 +56,7 @@ function unwrapGatewayCommand(argv: string[], cwd?: string) {
   return { args, directory };
 }
 
-export function classifyGatewayCommand(
+function classifyGatewayCommand(
   programArguments: string[],
   workingDirectory?: string,
   environment?: unknown,
@@ -93,7 +92,10 @@ export function classifyGatewayCommand(
     if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
       return job;
     }
-    if (index === 0 || (typeof job === "object" && job.marker)) {
+    if (typeof job === "object" && !job.marker) {
+      return "unknown";
+    }
+    if (index === 0 || typeof job === "object") {
       result = job;
     }
   }
@@ -143,12 +145,11 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
     if (pkg?.kind === "unknown" && pathMayExistSync(path.join(root, "package.json"))) {
       return null;
     }
-    const directoryName = paths.basename(root);
     const packageName =
       pkg?.kind === "package"
         ? pkg.name
-        : paths.basename(paths.dirname(root)) === "node_modules" || directoryName === "clawdbot"
-          ? directoryName
+        : paths.basename(paths.dirname(root)) === "node_modules"
+          ? paths.basename(root)
           : undefined;
     if (packageName === "openclaw" || packageName === "clawdbot") {
       return packageName;
@@ -171,7 +172,7 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
   return legacyHint ? "clawdbot" : null;
 }
 
-function detectGatewayCommandMarker(
+export function detectGatewayCommandMarker(
   args: string[],
   environment?: unknown,
   cwd?: string,

@@ -23,7 +23,7 @@ import {
 } from "./inspect-files.js";
 import {
   areSystemdCommandsMaintenance,
-  classifyGatewayCommand,
+  detectGatewayCommandMarker,
   hasGatewayServiceMarker,
   detectSystemdGatewayExecutionMarker,
   detectLaunchdGatewayExecutionMarker,
@@ -381,35 +381,41 @@ async function scanGatewayServices(
         if (
           svc.legacy &&
           svc.sourcePath &&
-          LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`) &&
-          (await hasSystemdManager("user", env))
+          LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
         ) {
           const target = { scope: "user" as const, unitName: svc.label, unitPath: svc.sourcePath };
-          const loaded = await readSystemdServiceCommandLocation(env, target).catch(
-            (error: unknown) => {
-              if (hasCommandProcessCleanupError(error)) {
-                throw error;
-              }
-              errors.push({
-                source: target.unitPath,
-                message: "Loaded systemd Gateway definition could not be inspected.",
-              });
-              return null;
-            },
-          );
-          if (loaded?.kind !== "not-loaded") {
-            const command = loaded?.command;
-            const effective =
-              command &&
-              classifyGatewayCommand(command.programArguments, command.workingDirectory || home);
-            const marker = typeof effective === "object" ? effective.marker : null;
-            svc.marker = marker ?? undefined;
-            svc.legacy =
-              marker === "clawdbot" &&
-              command?.sourcePath === svc.sourcePath &&
-              !command.runningCommandUnverified;
-            svc.managedGateway = marker === "openclaw";
+          try {
+            const loaded = (await hasSystemdManager("user", env))
+              ? await readSystemdServiceCommandLocation(env, target)
+              : undefined;
+            if (loaded?.kind === "command") {
+              const command = loaded.command;
+              const marker = detectGatewayCommandMarker(
+                command.programArguments,
+                undefined,
+                command.workingDirectory || home,
+              );
+              svc.marker = marker === "maintenance" ? undefined : (marker ?? undefined);
+              svc.legacy =
+                marker === "clawdbot" &&
+                command.sourcePath === svc.sourcePath &&
+                !command.runningCommandUnverified;
+            } else if (await pathEntryExists(`${svc.sourcePath}.d`)) {
+              svc.marker = undefined;
+              svc.legacy = false;
+            }
+          } catch (error) {
+            if (hasCommandProcessCleanupError(error)) {
+              throw error;
+            }
+            errors.push({
+              source: target.unitPath,
+              message: "Loaded systemd Gateway definition could not be inspected.",
+            });
+            svc.marker = undefined;
+            svc.legacy = false;
           }
+          svc.managedGateway = !svc.legacy;
         }
         push(svc);
       }

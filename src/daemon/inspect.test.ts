@@ -231,14 +231,21 @@ it("offers cleanup only when the loaded legacy command agrees with the running s
   await write(sourcePath, CLAWDBOT_GATEWAY_CONTENTS);
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
     kind: "command",
-    command: { sourcePath, programArguments: ["/usr/bin/openclaw", "gateway", "run"] },
+    command: {
+      sourcePath,
+      programArguments: [
+        "sh",
+        "-c",
+        "cd /srv/openclaw && exec node dist/entry.js gateway || exec clawdbot gateway",
+      ],
+    },
   });
   const env = { HOME: home, DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus" };
   expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
   expect((await listManagedOpenClawGatewayServices(env)).services).toMatchObject([{ sourcePath }]);
   const legacy = {
     sourcePath,
-    programArguments: ["node", "/opt/clawdbot/dist/entry.js", "gateway"],
+    programArguments: ["node", "/opt/clawdbot-prod/dist/entry.js", "gateway"],
   };
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation)
     .mockResolvedValueOnce({
@@ -248,6 +255,14 @@ it("offers cleanup only when the loaded legacy command agrees with the running s
     .mockResolvedValueOnce({ kind: "command", command: legacy });
   expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
   expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: true }]);
+  await write(
+    `${sourcePath}.d/override.conf`,
+    "[Service]\nExecStart=\nExecStart=openclaw gateway\n",
+  );
+  vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+    kind: "not-loaded",
+  });
+  expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
 });
 
 it("resets inline metadata for an unbranded systemd command", async () => {
@@ -364,7 +379,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
   );
   await writeCommand(
     "env-cd",
-    "/usr/bin/env --chdir=%h/current/openclaw node dist/entry.js gateway\nWorkingDirectory=%h/clawdbot",
+    '/usr/bin/env -S "--chdir=%h/current/openclaw node dist/entry.js gateway"\nWorkingDirectory=%h/clawdbot',
   );
   await fs.mkdir(path.join(home, "apps"));
   await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");
