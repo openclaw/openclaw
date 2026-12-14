@@ -24,6 +24,8 @@ const frozenBaselines = {
   upgradeSurvivorBaselines: ["openclaw@2026.7.35", "openclaw@2026.7.8", "openclaw@2026.7.9"],
 };
 const npmVersionsArgs = ["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"];
+const promotionPreview =
+  "Evidence reuse preview: reuse run 123 (stable-qualified-beta-final-v1), pending authenticated admission";
 
 function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
   return fixture.readCalls(fixture.ghCallsPath).filter(isWorkflowDispatch).map(ghApiEndpoint);
@@ -36,6 +38,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     { dryRun: true, preview: "unavailable" },
     { dryRun: true, preview: "inventory unavailable" },
     { dryRun: true, preview: "changelog-only" },
+    { dryRun: true, preview: "stable promotion" },
     { dryRun: false, preview: "exact" },
   ] as const)("selects release reuse ($dryRun, $preview)", ({ dryRun, preview }) => {
     const aggregatePreview = {
@@ -45,6 +48,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         "Evidence reuse preview: start fresh — could not list prior successful validation runs",
       "changelog-only":
         "Evidence reuse preview: reuse run 123 (changelog-only-release-v1), pending authenticated admission",
+      "stable promotion": promotionPreview,
       exact:
         "Evidence reuse preview: reuse run 123 (exact-target-full-validation-v1), pending authenticated admission",
     }[preview];
@@ -111,6 +115,9 @@ describe("candidate-owned full release dispatch entry point", () => {
     }
     expect(result.stdout, result.stderr).toContain("actions/runs/52 (attempt 3)");
     expect(result.stderr).not.toContain("Pinned recovery unavailable");
+    if (preview === "unavailable") {
+      expect(result.stderr).toContain("Evidence reuse preview unavailable: lookup exited 1");
+    }
     if (dryRun) {
       expect(result.stdout).toContain("publication artifacts were automatically selected");
       if (aggregatePreview === undefined) {
@@ -126,6 +133,22 @@ describe("candidate-owned full release dispatch entry point", () => {
       runId: "52",
       runAttempt: 3,
     });
+  });
+
+  it("keeps stable promotion available when no matching final producer exists", () => {
+    const f = createDispatchFixture({ candidateOwned: true, aggregatePreview: promotionPreview });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(promotionPreview);
+    expect(result.stdout).not.toContain("Pinned publication artifacts");
+    expect(dispatches(f)).toEqual([]);
+    expect(f.refs()).toEqual([]);
   });
 
   it.each([false, true])("keeps ordinary reuse without a pin (opt-out: %s)", (optOut) => {

@@ -64,10 +64,14 @@ For a full candidate-admitted publish dispatch with evidence reuse enabled,
 the SHA-pinned helper can select an original artifact producer from the last 20
 completed parents. It pins a compatible source with available producer receipts
 unless the preview identifies exact-target whole-run reuse. An unavailable
-preview does not prevent pinning. The helper prints the selected run
-and attempt, including in dry-run. GitHub still authenticates the selected bytes
+preview does not prevent pinning. The helper prints the selected run and attempt,
+including in dry-run. GitHub still authenticates the selected bytes
 and receipts. An explicit `publication_artifact_source_json` takes precedence;
 an empty value opts out without disabling ordinary evidence reuse.
+
+A stable final retry with a compatible final producer keeps those bytes
+instead of reusing beta product evidence and rebuilding final artifacts.
+To prefer ordinary beta-to-final evidence lookup on that retry, pass an empty pin.
 
 ## Pinned aggregate recovery
 

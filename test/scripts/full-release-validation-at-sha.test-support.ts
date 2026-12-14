@@ -806,7 +806,7 @@ exec /bin/bash "$@"
         ...githubEnv,
         NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import", preloadPath].filter(Boolean).join(" "),
         MOCK_GH_CALLS: ghCallsPath,
-        MOCK_AGGREGATE_PREVIEW: options.aggregatePreview,
+        MOCK_AGGREGATE_PREVIEW: options.aggregatePreview ?? "",
         MOCK_GIT_CALLS: gitCallsPath,
         MOCK_ORIGIN: origin,
         MOCK_PATH_GH_CALLS: pathGhCallsPath,
